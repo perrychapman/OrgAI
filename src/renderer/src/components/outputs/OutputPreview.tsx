@@ -73,7 +73,7 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
     p.then(
       (preview) => {
         if (seq.current !== mine) return
-        cache.set(key, preview)
+        if (output.kind !== 'pdf') cache.set(key, preview)
         setState({ status: 'ready', preview })
       },
       () => {
@@ -83,7 +83,7 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
     return () => {
       seq.current++
     }
-  }, [projectId, id, key, attempt, missing, older])
+  }, [projectId, id, key, attempt, missing, older, output.kind])
 
   // The list row's one fact (NEW-FUNCTIONALITY B5), once the current version's preview has loaded: slides, CSV rows, lines.
   const ready = state.status === 'ready' ? state.preview : null
@@ -144,7 +144,7 @@ export default function OutputPreview({ output, context = 'detail', onOpenLarge,
       body = <Suspense fallback={<p className="output-preview-note">Loading PDF…</p>}><PdfView key={key} base64={p.base64} title={output.title} /></Suspense>
       break
     case 'document':
-      body = <DocumentView blocks={p.blocks} sections={p.sections} truncated={p.truncated} title={output.title} />
+      body = <DocumentView blocks={p.blocks} sections={p.sections} pageBreaks={p.pageBreaks} truncated={p.truncated} title={output.title} />
       break
     case 'sheets':
       body = <SheetView sheets={p.sheets} truncatedSheets={p.truncatedSheets} />

@@ -15,7 +15,7 @@ import { keepDraft } from '../OutputDetail'
 import '../../../styles/file-sheet-marks.css'
 
 const PANE = '[data-testid="output-pane"]'
-const VIEWPORT = '[data-testid="diagram-viewport"], [data-testid="slide-stage"], [data-testid="output-preview"] [role="group"][tabindex="0"]'
+const VIEWPORT = '[data-testid="diagram-viewport"], [data-testid="slide-stage"], [data-pdf-page][tabindex="0"], [data-testid="output-preview"] [role="group"][tabindex="0"]'
 
 /** The preview's focusable viewport inside the pane that holds `from` (the document when there is none). */
 export function previewViewport(from: Element | null): HTMLElement | null {

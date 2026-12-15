@@ -33,8 +33,8 @@ import {
 const ids = (kind: OutputKind): string[] => (toolsFor(kind) ?? []).filter((t) => t.enabled).map((t) => t.id)
 
 describe('toolsFor (the 4.2 table)', () => {
-  it('hides the strip for pdf and other', () => {
-    expect(toolsFor('pdf')).toBeNull()
+  it('shows drawing tools for PDF and hides the strip for unviewable files', () => {
+    expect(toolsFor('pdf')?.filter((tool) => tool.enabled).map((tool) => tool.id)).toEqual(['select', 'highlight', 'draw', 'erase', 'box', 'circle'])
     expect(toolsFor('other')).toBeNull()
   })
 
@@ -89,7 +89,7 @@ describe('toolsFor (the 4.2 table)', () => {
     const t = loadingTools('image')!
     expect(t.every((x) => !x.enabled && x.reason === REASON_LOADING)).toBe(true)
     expect(REASON_LOADING).toBe('Loading the file.')
-    expect(loadingTools('pdf')).toBeNull()
+    expect(loadingTools('other')).toBeNull()
   })
 })
 

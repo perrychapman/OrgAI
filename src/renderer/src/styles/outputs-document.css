@@ -35,6 +35,7 @@
   overflow-wrap: anywhere;
 }
 .output-doc-pages { display: grid; gap: 12px; min-width: 0; }
+.output-doc-pages .output-doc-block { display: flow-root; }
 .output-doc-page-headers {
   display: flex;
   justify-content: space-between;

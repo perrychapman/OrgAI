@@ -1,6 +1,6 @@
 import type { CSSProperties, ReactElement, ReactNode } from 'react'
-import { useMemo, useRef, useState } from 'react'
-import type { DocumentBlock, DocumentRun, DocumentSection } from '@shared/types'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { DocumentBlock, DocumentPageBreak, DocumentRun, DocumentSection } from '@shared/types'
 import { spoofHost } from '../Markdown'
 import { isSafeImageDataUrl, safeDocHref } from '../../lib/outputPreview'
 import { anchorDescription, blockPartOffsets, blockText, docItems, docItemsRange, quoteOf, segmentsOf, type TextRange } from '../../lib/outputNotes'
@@ -8,6 +8,7 @@ import { NoteMark, findNoted, useScrollToShown, useTextSelection, useViewedNotes
 import { useBlockCursor } from './useBlockCursor'
 import { CopyButton, FindTool, PreviewBar, ReadingTools, scaleStyle, useFileBarForm, useFilesBar, useTextScale } from './PreviewBar'
 import { Button } from '../ui/Button'
+import { fragmentBlock, paginateWord, wordFragmentKey } from '../../lib/wordPagination'
 import '../../styles/outputs-document.css'
 
 /** A heading's level shifted down so the document never competes with the detail's own headings: h1 -> h4, capped at h6. */
@@ -199,24 +200,6 @@ function blockOf(node: Node, root: Element): Element | null {
   return b && root.contains(b) ? b : null
 }
 
-function paperPages(blocks: DocumentBlock[], sections: DocumentSection[] | undefined) {
-  const sectionsByStart = new Map(sections?.map((section) => [section.startBlock, section]))
-  const pages: { section?: DocumentSection; indexes: number[] }[] = [{ section: sectionsByStart.get(0), indexes: [] }]
-  blocks.forEach((block, index) => {
-    let current = pages[pages.length - 1]
-    const section = sectionsByStart.get(index)
-    if (section && index > 0 && current.indexes.length > 0) {
-      current = { section, indexes: [] }
-      pages.push(current)
-    } else if (section) {
-      current.section = section
-    }
-    if (block.type === 'pageBreak') pages.push({ section: current.section, indexes: [] })
-    else current.indexes.push(index)
-  })
-  return pages
-}
-
 function pageStyle(section: DocumentSection | undefined): CSSProperties | undefined {
   const page = section?.page
   if (!page) return undefined
@@ -228,15 +211,47 @@ function pageStyle(section: DocumentSection | undefined): CSSProperties | undefi
 }
 
 /** Word preview composed from safe plain-text blocks and renderer-owned styling. */
-export default function DocumentView({ blocks, sections, truncated, title }: { blocks: DocumentBlock[]; sections?: DocumentSection[]; truncated?: boolean; title: string }): ReactElement {
+export default function DocumentView({ blocks, sections, pageBreaks, truncated, title }: { blocks: DocumentBlock[]; sections?: DocumentSection[]; pageBreaks?: DocumentPageBreak[]; truncated?: boolean; title: string }): ReactElement {
   const ref = useRef<HTMLDivElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const files = useFilesBar()
   const compact = useFileBarForm() === 'compact'
-  const pages = useMemo(() => paperPages(blocks, sections), [blocks, sections])
+  const [measure, setMeasure] = useState({ heights: new Map<string, number>(), capacities: new Map<number, number>(), signature: '' })
+  const pages = useMemo(() => paginateWord(blocks, sections, pageBreaks, measure.heights, measure.capacities), [blocks, sections, pageBreaks, measure])
   const [page, setPage] = useState(1)
   const [zoom, setZoom] = useState(100)
   const scale = useTextScale()
+  useLayoutEffect(() => {
+    const root = ref.current
+    if (!root) return
+    let frame = 0
+    const read = (): void => {
+      const heights = new Map<string, number>()
+      const capacities = new Map<number, number>()
+      for (const fragment of root.querySelectorAll<HTMLElement>('[data-doc-fragment]')) {
+        heights.set(fragment.dataset.docFragment ?? '', Math.ceil(fragment.getBoundingClientRect().height))
+      }
+      for (const sheet of root.querySelectorAll<HTMLElement>('[data-doc-page]')) {
+        const section = Number(sheet.dataset.docSection)
+        if (capacities.has(section)) continue
+        const style = getComputedStyle(sheet)
+        const chrome = [...sheet.querySelectorAll<HTMLElement>(':scope > .output-doc-page-headers')].reduce((sum, item) => sum + item.offsetHeight, 0)
+        const body = parseFloat(style.minHeight) - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) - chrome - 2
+        if (Number.isFinite(body)) capacities.set(section, Math.max(100, Math.floor(body)))
+      }
+      const signature = JSON.stringify([[...heights], [...capacities]])
+      setMeasure((old) => old.signature === signature ? old : { heights, capacities, signature })
+    }
+    const schedule = (): void => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(read)
+    }
+    schedule()
+    const observer = new ResizeObserver(schedule)
+    observer.observe(root)
+    for (const fragment of root.querySelectorAll<HTMLElement>('[data-doc-fragment]')) observer.observe(fragment)
+    return () => { observer.disconnect(); cancelAnimationFrame(frame) }
+  }, [pages, zoom, scale])
   const items = useMemo(() => docItems(blocks), [blocks])
   const cursor = useBlockCursor({ rootRef: ref, itemSelector: '[data-doc-item]', resetKey: blocks,
     canExtend: (a, b) => items[a]?.block === items[b]?.block,
@@ -275,8 +290,11 @@ export default function DocumentView({ blocks, sections, truncated, title }: { b
     const text = blockText(block)
     const inStart = blockOf(r.startContainer, root) === startEl
     const endEl = blockOf(r.endContainer, root)
-    const start = inStart ? blockOffsetIn(startEl, r.startContainer, r.startOffset) : 0
-    const end = endEl === startEl ? blockOffsetIn(startEl, r.endContainer, r.endOffset) : text.length
+    const base = Number(startEl.getAttribute('data-block-start') ?? 0)
+    const start = base + (inStart ? blockOffsetIn(startEl, r.startContainer, r.startOffset) : 0)
+    const end = endEl && Number(endEl.getAttribute('data-block')) === index
+      ? Number(endEl.getAttribute('data-block-start') ?? 0) + blockOffsetIn(endEl, r.endContainer, r.endOffset)
+      : Number(startEl.getAttribute('data-block-end') ?? text.length)
     if (end <= start) return null
     const anchor = { type: 'block' as const, index, start, end, quote: quoteOf(text.slice(start, end)) }
     return { anchor, description: anchorDescription(anchor) }
@@ -304,13 +322,17 @@ export default function DocumentView({ blocks, sections, truncated, title }: { b
         if (shown) setPage(Number(shown.getAttribute('data-doc-page')))
       }}>
         <div ref={ref} className="output-doc-pages" role="group" aria-label={`${title} text`} tabIndex={0} onKeyDown={cursor.onKeyDown}>
-          {pages.map(({ section, indexes }, pageIndex) => (
-            <section key={pageIndex} className="output-doc-body" data-doc-page={pageIndex + 1} style={pageStyle(section)}>
+          {pages.map(({ section, fragments }, pageIndex) => (
+            <section key={pageIndex} className="output-doc-body" data-doc-page={pageIndex + 1} data-doc-section={section?.startBlock ?? -1} style={pageStyle(section)}>
               {section?.header && <header className="output-doc-page-headers">{section.header}</header>}
-              {indexes.map((i) => {
-                const b = blocks[i]
-                return <div key={i} className="output-doc-block" data-block={i} data-doc-item={b.type === 'heading' || b.type === 'paragraph' || b.type === 'code' ? '' : undefined}>
-                  <Block block={b} ranges={byBlock.get(i) ?? []} />
+              {fragments.map((fragment) => {
+                const key = wordFragmentKey(fragment)
+                const b = fragmentBlock(blocks[fragment.block], fragment)
+                const ranges = (byBlock.get(fragment.block) ?? []).filter((range) => range.start < fragment.end && range.end > fragment.start)
+                  .map((range) => ({ ...range, start: Math.max(0, range.start - fragment.start), end: Math.min(fragment.end, range.end) - fragment.start }))
+                return <div key={key} className="output-doc-block" data-doc-fragment={key} data-block={fragment.block} data-block-start={fragment.start} data-block-end={fragment.end}
+                  data-doc-item={fragment.start === 0 && (b.type === 'heading' || b.type === 'paragraph' || b.type === 'code') ? '' : undefined}>
+                  <Block block={b} ranges={ranges} />
                 </div>
               })}
               <footer className="output-doc-page-headers"><span>{section?.footer}</span><span>Page {pageIndex + 1} of {pages.length}</span></footer>

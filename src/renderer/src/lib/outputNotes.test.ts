@@ -62,7 +62,7 @@ describe('anchors', () => {
     expect(noteHint('markdown')).toBe('Select text to add a note.')
     expect(noteHint('xlsx')).toBe('Select cells to add a note.')
     expect(noteHint('pptx')).toBe('Mark an area to add a note.')
-    expect(noteStyleOf('pdf')).toBe('none')
+    expect(noteStyleOf('pdf')).toBe('region')
   })
 })
 

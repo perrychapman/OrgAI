@@ -26,6 +26,9 @@ type Result =
   /** A refusal, a held run, no target or a failed call: `text` is the whole line (main's sentence, then the marks are kept). */
   | { kind: 'refused' | 'held' | 'none' | 'error'; text: string; goto: boolean }
 
+const SENT = 'Sent. The team answers in the conversation.'
+const requests = new Map<string, string>()
+
 export interface AskTeamBarProps {
   marking?: boolean
   /** The run in view: the revise goes to it when outputs:reviseOptions offers it. */
@@ -42,7 +45,8 @@ export interface AskTeamBarProps {
 export default function AskTeamBar({ runId, above, lead, marks, trail, marking = false }: AskTeamBarProps): ReactElement | null {
   const ctx = useOutputDetail()
   const uid = useId()
-  const [text, setText] = useState('')
+  const requestKey = JSON.stringify([ctx?.output.projectId, ctx?.output.id, ctx?.version])
+  const [text, setText] = useState(() => requests.get(requestKey) ?? '')
   const [pending, setPending] = useState(false)
   const [problem, setProblem] = useState('')
   const [result, setResult] = useState<Result | null>(null)
@@ -95,12 +99,12 @@ export default function AskTeamBar({ runId, above, lead, marks, trail, marking =
       instruction: text.trim(),
       target: { type: 'run', runId: runTarget }
     })
-    if (!alive.current) return
     if ('refused' in res) {
       const view = refusalView(res.refused)
       say({ kind: view.goto ? 'held' : 'refused', text: view.text, goto: view.goto }, view.text)
       return
     }
+    requests.delete(requestKey)
     // The same pending revision the Revise dialog registers, so RevisionStatus says "Waiting for the team".
     useAppStore.getState().addPendingRevision({
       requestId: res.requestId,
@@ -111,15 +115,22 @@ export default function AskTeamBar({ runId, above, lead, marks, trail, marking =
       version: ctx.version,
       at: Date.now()
     })
+    if (!alive.current) return
     sentIds.current = new Set(noteIds)
     ctx.reloadNotes()
     setText('')
-    say({ kind: 'sent', withDraft }, 'Sent. The team answers in the conversation.')
+    say({ kind: 'sent', withDraft }, SENT)
   }
 
   const ask = async (): Promise<void> => {
     // A key held down or a second press while a request is in flight must not send twice.
     if (busy.current || !canSend) return
+    if (ctx.dirty || ctx.mode === 'edit') {
+      const line = 'Save or close the editor before sending your request.'
+      setProblem(line)
+      ctx.announce(line)
+      return
+    }
     const bad = validateInstruction('notes', text, count)
     if (bad) {
       setProblem(bad)
@@ -181,7 +192,7 @@ export default function AskTeamBar({ runId, above, lead, marks, trail, marking =
       {above}
       {result?.kind === 'sent' && (
         <p className="ask-team-status" data-testid="ask-team-status">
-          {result.withDraft ? SENT_TO_TEAM_WITH_DRAFT : SENT_TO_TEAM}
+          {SENT}
         </p>
       )}
       {result && result.kind !== 'sent' && (
@@ -215,6 +226,7 @@ export default function AskTeamBar({ runId, above, lead, marks, trail, marking =
               id={textId}
               value={text}
               rows={1}
+              disabled={pending}
               maxLength={OUTPUT_REVISE_TEXT_MAX}
               placeholder={placeholder}
               invalid={Boolean(problem)}
@@ -222,6 +234,9 @@ export default function AskTeamBar({ runId, above, lead, marks, trail, marking =
               data-testid="ask-team-text"
               onChange={(v) => {
                 setText(v)
+                requests.delete(requestKey)
+                if (v) requests.set(requestKey, v)
+                if (requests.size > 64) requests.delete(requests.keys().next().value ?? '')
                 if (problem) setProblem('')
               }}
               onKeyDown={(e) => {

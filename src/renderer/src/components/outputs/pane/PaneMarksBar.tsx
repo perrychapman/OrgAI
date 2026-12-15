@@ -75,6 +75,7 @@ export default function PaneMarksBar({ runId, marking, onMarkingChange }: PaneMa
     <div ref={root} className="pane-marks-bar" data-testid="pane-marks-bar" data-draft={draft ? 'true' : undefined} style={{ '--marks-list-max': `${room.max}px` } as CSSProperties}>
       <MarkDraft />
       <AskTeamBar
+        key={`${ctx.output.id}@${ctx.version}`}
         runId={runId}
         marking={marking}
         marks={<MarksToggle open={open} onToggle={() => setOpen((o) => !o)} listId={listId} toggleRef={toggleRef} />}
