@@ -278,6 +278,13 @@ describe('ui overhaul tokens (docs/design/ui-overhaul)', () => {
 })
 
 describe('output ink token (docs/design/outputs-viewer.md 4.4)', () => {
+  it('defines readable paper in every theme', () => {
+    for (const body of [darkBody, lightBody, systemBody]) {
+      for (const token of ['--paper', '--paper-ink', '--paper-muted', '--paper-line', '--paper-heading', '--paper-mark', '--paper-backdrop', '--paper-shadow']) expect(props(body)).toContain(token)
+      for (const token of ['--paper-ink', '--paper-muted', '--paper-heading']) expect(contrast(value(body, token), value(body, '--paper'))).toBeGreaterThanOrEqual(4.5)
+      expect(contrast(value(body, '--paper-ink'), value(body, '--paper-mark'))).toBeGreaterThanOrEqual(4.5)
+    }
+  })
   it('every theme block defines a translucent --mark-highlight', () => {
     for (const set of [dark, light, system]) expect(set).toContain('--mark-highlight')
     for (const body of [darkBody, lightBody, systemBody]) {

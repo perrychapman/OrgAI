@@ -52,7 +52,17 @@ function Runs({ runs, base = 0, ranges }: { runs: readonly DocumentRun[]; base?:
             </a>
           )
         }
-        return <span key={i}>{node}</span>
+        // File-supplied formatting is a hint, never arbitrary CSS.
+        const format = r as DocumentRun & { sizePt?: number; color?: string; font?: string }
+        const size = format.sizePt
+        const color = format.color
+        const font = format.font
+        const style = {
+          fontSize: typeof size === 'number' && Number.isFinite(size) && size >= 1 && size <= 400 ? `${size}pt` : undefined,
+          color: color && /^#[0-9a-f]{6}$/i.test(color) ? color : undefined,
+          fontFamily: font && /^[\w -]{1,64}$/.test(font) ? `"${font}", Aptos, Calibri, sans-serif` : undefined
+        }
+        return <span key={i} style={style}>{node}</span>
       })}
     </>
   )
