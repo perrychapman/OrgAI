@@ -1589,7 +1589,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       <DecisionTray items={decisionItems} selected={selectedDecision} onSelect={(i) => setPickedDecision(decisionItems[i].key)} onPin={pinShown} />
     </section>
   )
-  const conversationFeed = <TranscriptPanel variant="conversation" runId={runId} tagRunId={chainIds[chainIds.length - 1]} key={subject?.id ?? 'root'} agent={subject} entries={[]} feed={feed} lead={session ? null : loadEarlierRow} showThinking={stageThinking} tail={decisionsRegion} tailKey={decisionKeys} whoOf={whoOf} lines={streamLines} />
+  const conversationFeed = <TranscriptPanel variant="conversation" runId={runId} tagRunId={chainIds[chainIds.length - 1]} key={subject?.id ?? 'root'} agent={subject} entries={[]} feed={feed} firstSession={session ?? upto[0]?.summary.id} lead={session ? null : loadEarlierRow} showThinking={stageThinking} tail={decisionsRegion} tailKey={decisionKeys} whoOf={whoOf} lines={streamLines} />
   // A hidden panel, a rail or another tab never hides a decision: a one-line "Needs you" under the canvas shows it.
   const decisionsVisible = decisionsShown({ layout, dockState, tab: storedTab })
 

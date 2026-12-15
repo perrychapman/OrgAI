@@ -150,6 +150,7 @@ export async function checkTranscriptOverlap({ app, page, shot, script }) {
     check(await list.locator('.entry.text').count() <= 100 && !(await list.innerText()).includes('Private reader progress'), 'bounded lead transcript hides report actions')
     await list.evaluate(el => { el.scrollTop = 0 })
     await list.getByText('History row 40', { exact: true }).waitFor()
+    await page.getByText(/^Showing transcript items /).waitFor({ state: 'attached' })
     check(!(await list.innerText()).includes('History complete'), 'scrolling back unloads the tail')
     await page.locator('[data-testid=conversation-jump]').click()
     await list.getByText('History complete', { exact: true }).waitFor()

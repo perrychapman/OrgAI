@@ -36,6 +36,7 @@ interface Props {
   entries: TranscriptEntry[]
   /** The chain's merged feed: every session's entries (every agent's, Live.md N9) with dividers. Replaces `entries`. */
   feed?: FeedItem[]
+  firstSession?: string
   logs?: readonly LogLine[]
   /** Kept for callers; the stream is the only form. */
   variant?: 'conversation'
@@ -351,7 +352,7 @@ function WhoHead({ who }: { who: StreamWho }): ReactElement {
   )
 }
 
-export default function TranscriptPanel({ runId, agent, entries: ownEntries, feed, tagRunId, lead, showThinking = false, tail, tailKey, whoOf, lines }: Props): ReactElement {
+export default function TranscriptPanel({ runId, agent, entries: ownEntries, feed, firstSession, tagRunId, lead, showThinking = false, tail, tailKey, whoOf, lines }: Props): ReactElement {
   const projectId = useAppStore((s) => s.runs[runId]?.summary.projectId)
   const partial = useAppStore((s) => (agent ? s.runs[runId]?.partial[agent.id] : undefined))
   const runAgents = useAppStore((s) => s.runs[runId]?.agents)
@@ -366,7 +367,8 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
   const newer = start + WINDOW_SIZE < all.length
   const items = useMemo(() => all.slice(start, start + WINDOW_SIZE), [all, start])
   const focusRun = useAppStore((s) => s.chainFocusRun)
-  const pending = useRef<{ rows: { node: Element; top: number }[]; focus: boolean; direction: number } | null>(null)
+  const [pageNotice, setPageNotice] = useState('')
+  const pending = useRef<{ keyboard: boolean; rows: { node: Element; top: number }[]; focus: boolean; direction: number } | null>(null)
   const jump = useRef(false)
   const lastTop = useRef(0)
   const entries = useMemo(() => items.flatMap((i) => (i.kind === 'entry' ? [i.entry] : [])), [items])
@@ -386,14 +388,14 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
     reducedMotion: reduced
   })
   // Keep a surviving visible row stationary even when both ends of the window change.
-  const page = (direction: number): void => {
+  const page = (direction: number, keyboard = false): void => {
     const el = listRef.current
     if (!el || !el.clientHeight) return
     const edge = el.getBoundingClientRect().top
     const rows = Array.from(el.querySelectorAll('.entry, .chain-divider, .output-file-entry'))
       .filter(n => n.getBoundingClientRect().bottom > edge && n.getBoundingClientRect().top < edge + el.clientHeight)
       .map(node => ({ node, top: node.getBoundingClientRect().top }))
-    pending.current = { rows, focus: el.contains(document.activeElement), direction }
+    pending.current = { keyboard, rows, focus: el.contains(document.activeElement), direction }
     follow.holdHere()
     const next = Math.max(0, start + direction * PAGE_SIZE)
     setAnchor(itemId(all[Math.min(next, Math.max(0, all.length - WINDOW_SIZE))]))
@@ -407,7 +409,11 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
       const row = saved.rows.find(r => r.node.isConnected)
       if (row) el.scrollTop += row.node.getBoundingClientRect().top - row.top
       else el.scrollTop = saved.direction < 0 ? el.scrollHeight : 0
-      if (saved.focus && document.activeElement === document.body) el.focus({ preventScroll: true })
+      setPageNotice(`Showing transcript items ${start + 1} through ${start + items.length} of ${all.length}.`)
+      if (saved.keyboard && row?.node instanceof HTMLElement) {
+        row.node.tabIndex = -1
+        row.node.focus({ preventScroll: true })
+      } else if (saved.keyboard || (saved.focus && document.activeElement === document.body)) el.focus({ preventScroll: true })
     }
     if (jump.current) {
       jump.current = false
@@ -422,7 +428,6 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
   }, [follow.away, anchor, newer, items])
   // A live report can move its summary past a tool result without changing
   // the last id. Only a newly prepended session should release the follow.
-  const firstSession = all[0]?.kind === 'entry' ? all[0].runId : undefined
   const ends = useRef({ firstSession, runId })
   useLayoutEffect(() => {
     const before = ends.current
@@ -699,6 +704,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
   const index = useRunIndexes().get(tagRunId ?? runId)
   return (
     <div className="conversation-body" data-testid="conversation-transcript">
+      <span className="sr-only" role="status">{pageNotice}</span>
       <div ref={listRef} onScroll={event => {
         const el = event.currentTarget
         const delta = el.scrollTop - lastTop.current
@@ -706,7 +712,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
         if (delta < 0 && start > 0 && el.scrollTop < 120) page(-1)
         else if (delta > 0 && newer && el.scrollHeight - el.clientHeight - el.scrollTop < 120) page(1)
       }} className="transcript conversation-list live-stream" role="region" tabIndex={0} aria-label={`Conversation ${runTag(index)} scroll area`}>
-        {start > 0 ? <Button size="sm" variant="ghost" onClick={() => page(-1)}>Load older entries</Button> : feed && lead}
+        {start > 0 ? <Button size="sm" variant="ghost" onClick={() => page(-1, true)}>Load older entries</Button> : feed && lead}
         {splitAt > 0 && <div className="conversation-earlier">{earlierRows}</div>}
         <div className="conversation-newest" role="log" aria-live={anchor || newer ? 'off' : 'polite'} aria-label="Conversation">
           {visible.length === 0 && !partial && <p className="panel-note">Nothing yet.</p>}
@@ -718,7 +724,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
             </div>
           )}
         </div>
-        {newer && <Button size="sm" variant="ghost" onClick={() => page(1)}>Load newer entries</Button>}
+        {newer && <Button size="sm" variant="ghost" onClick={() => page(1, true)}>Load newer entries</Button>}
       </div>
       {(newer || follow.away) && (
         <div className="conversation-jump motion-enter">
