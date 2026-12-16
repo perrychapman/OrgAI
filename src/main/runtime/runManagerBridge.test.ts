@@ -141,6 +141,22 @@ const projectedOptions: RunManagerOptions = {
 }
 
 describe('project run provider continuation and caps', () => {
+  it('does not transfer an older conversation when only the saved project provider changed', async () => {
+    const p = proxyLead('claude-sonnet-4-5')
+    const claude = fake('claude', 'claude-sonnet-4-5')
+    const codex = fake('codex', 'gpt-5')
+    const { m, store } = setup(p, claude, codex, projectedOptions)
+    const old = runSummary({
+      projectId: p.id, status: 'paused', sessionId: 'private', autoResume: true,
+      connection: proxy.id, modelAdapter: 'claude'
+    })
+    store.upsert(old)
+    await expect(m.continueRun(p, old.id, 'Continue')).rejects.toThrow('project provider changed')
+    expect(m.summary(old.id)).toMatchObject({ status: 'paused', autoResume: true })
+    expect(claude.ctxs).toHaveLength(0)
+    expect(codex.ctxs).toHaveLength(0)
+  })
+
   it('hands over the transcript and remaining allowance when a proxy lead changes adapters without a saved model', async () => {
     const p = proxyLead('gpt-5', { maxBudgetUsd: 10 })
     const claude = fake('claude', 'claude-sonnet-4-5')

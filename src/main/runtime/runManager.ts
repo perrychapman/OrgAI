@@ -7689,7 +7689,15 @@ export class RunManager {
     const recordedConnection = target.connection ?? target.projectRunProvider ?? (target.modelAdapter === 'codex' ? 'openai' : 'anthropic')
     const recordedAdapter = target.modelAdapter ?? (project.provider.id === 'mock' ? 'mock' :
       recordedConnection === 'anthropic' ? 'claude' : recordedConnection === 'openai' ? 'codex' : undefined)
-    const switching = !target.sessionId || route.connection !== recordedConnection || route.adapter !== recordedAdapter
+    // A changed project default is not permission to send the transcript to another account.
+    if (route.connection !== recordedConnection && target.modelSelection?.connection !== route.connection) {
+      throw new Error('The project provider changed. Choose a model on the intended provider before continuing.')
+    }
+    // A mock transport can represent a stored native session. Compare its selected model's logical adapter.
+    const sessionAdapter = route.adapter === 'mock' && recordedAdapter !== 'mock' && target.modelSelection
+      ? this.options.catalog?.().find((m) => m.connection === route.connection && m.id === target.modelSelection?.model)?.adapter
+      : route.adapter
+    const switching = !target.sessionId || route.connection !== recordedConnection || sessionAdapter !== recordedAdapter
     const overrides = continuedOverrides(target.overrides ?? from.overrides, switching ? { ...opts, exec: !!target.overrides?.execMode } : opts, project)
     // A new provider session must not regain the conversation's already spent desktop budget.
     let carriedBudget = target.conversationBudgetUsd
