@@ -355,6 +355,17 @@ describe('ContinuationDriver', () => {
     expect(host.updatePlan).not.toHaveBeenCalled()
   })
 
+  it('delivers buffered CI after transient provider recovery', async () => {
+    const d = new ContinuationDriver({ ...host, recoveryDelaysMs: [100] })
+    d.watchCi(42, async () => 'Completed with conclusion success.')
+    expect(d.turnFailed(1, { transient: true })).toBe(true)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(host.nudges).toHaveLength(1)
+    d.turnEnded(2)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(host.nudges[1][0]).toContain('run 42: Completed with conclusion success.')
+  })
+
   it('holds the result through reports and decisions until idle', async () => {
     let blocked = true
     const d = new ContinuationDriver({ ...host, liveReports: () => Number(blocked), pendingInteractions: () => Number(blocked) })

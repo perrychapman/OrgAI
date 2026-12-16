@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, symlinkSync, linkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { ciPoll, prepareCiWatch, projectCiOrigin } from './ciWatch'
 import { fakeCtx } from './testHelpers'
 import { RepoCloneService, type RunFn } from '../repoClone'
@@ -17,7 +20,38 @@ describe('GitHub Actions status', () => {
     ['https://github.com.evil.test/owner/repo', undefined],
     ['https://github.com/a/b\nhttps://github.com/c/d', undefined]
   ])('pins only an unambiguous origin %s', async (stdout, expected) => {
-    expect(await projectCiOrigin('.', async () => ({ code: 0, stdout, stderr: '' }))).toBe(expected)
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ci-origin-')))
+    try {
+      mkdirSync(join(root, '.git'))
+      writeFileSync(join(root, '.git', 'config'), '[remote "origin"]\n' + stdout.trim().split('\n').map(url => 'url = ' + url).join('\n'))
+      expect(await projectCiOrigin(root)).toBe(expected)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses redirected Git metadata, junctions, and linked configs', async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'ci-link-')))
+    try {
+      const external = join(root, 'external')
+      mkdirSync(external)
+      const config = join(external, 'config')
+      writeFileSync(config, '[remote "origin"]\nurl = https://github.com/private/repo.git\n')
+      for (const kind of ['file', 'directory', 'hardlink']) {
+        const project = join(root, kind)
+        const git = join(project, '.git')
+        mkdirSync(project)
+        if (kind === 'file') writeFileSync(git, 'gitdir: ' + external)
+        else if (kind === 'directory') symlinkSync(external, git, 'junction')
+        else {
+          mkdirSync(git)
+          linkSync(config, join(git, 'config'))
+        }
+        expect(await projectCiOrigin(project)).toBeUndefined()
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
   it('validates the target and registers without a permission card', async () => {
     const ctx = fakeCtx()

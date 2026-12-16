@@ -1,5 +1,9 @@
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { execFile } from 'node:child_process'
+import { lstatSync, realpathSync } from 'node:fs'
+import { usablePath } from '../capabilities/paths'
+import { readRegularCapped } from '../outputs/paths'
 import { defaultRun, ghEnv, gitEnv, parseRepoSource, RepoCloneService, type RunFn } from '../repoClone'
 import { gitExecutable } from '../host/systemBinaries'
 import type { CiWatchStatus } from '@shared/types'
@@ -44,14 +48,26 @@ export function ciPoll(gh: string, repo: string, runId: number, sha: string, run
 }
 
 /** Snapshot only the selected folder's origin. Ignore parent repositories, includes and URL rewrites. */
-export async function projectCiOrigin(path: string, run: RunFn = defaultRun): Promise<string | undefined> {
+export async function projectCiOrigin(path: string): Promise<string | undefined> {
   try {
+    if (!usablePath(path) || realpathSync.native(path) !== path) return
+    const dir = join(path, '.git')
+    const file = join(dir, 'config')
+    if (!lstatSync(dir).isDirectory() || realpathSync.native(dir) !== dir) return
+    const stat = lstatSync(file)
+    if (!stat.isFile() || stat.nlink !== 1 || realpathSync.native(file) !== file) return
+    const config = readRegularCapped(file, 256 * 1024, stat)
+    // Parse the pinned bytes only. Git must never discover or open project metadata itself.
     const git = gitExecutable()
     if (!git) return
-    const result = await run(git, ['--git-dir=' + join(path, '.git'), 'config', '--local', '--no-includes', '--get-all', 'remote.origin.url'],
-      { cwd: tmpdir(), env: gitEnv(process.env), timeoutMs: 3000 })
-    if (result.code !== 0) return
-    return /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?(?:\r?\n)?$/i.exec(result.stdout)?.[1].toLowerCase()
+    const origin = await new Promise<string>((resolve) => {
+      const child = execFile(git, ['config', '--file', '-', '--no-includes', '--get-all', 'remote.origin.url'],
+        { cwd: tmpdir(), env: gitEnv(process.env), windowsHide: true, timeout: 3000, maxBuffer: 4096, encoding: 'utf8' },
+        (error, stdout) => resolve(error ? '' : stdout))
+      child.stdin?.on('error', () => resolve(''))
+      child.stdin?.end(config)
+    })
+    return /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?(?:\r?\n)?$/i.exec(origin)?.[1].toLowerCase()
   } catch {
     return undefined
   }

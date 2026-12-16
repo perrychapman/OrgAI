@@ -791,8 +791,8 @@ export class ContinuationDriver {
    */
   turnFailed(turnGen: number, input: { transient: boolean }): boolean {
     this.currentTurnGen = turnGen
-    this.cancel()
     const d = this.recoveryDecision(input.transient)
+    this.cancel(d.kind === 'retry')
     if (d.kind === 'give-up' && !this.recoveryGaveUp) {
       // Once per failure streak: a report waking the root into another failed turn does not say it again.
       this.recoveryGaveUp = true
@@ -816,6 +816,7 @@ export class ContinuationDriver {
     const again = this.recoveryDecision(true)
     const busy = this.host.orchestratorBusy()
     if (again.kind !== 'retry' || busy) {
+      this.stopWatch()
       this.host.log('info', `Provider retry ${attempt} dropped: ${busy ? 'the orchestrator is busy' : again.kind === 'none' ? again.reason : 'no tries left'}.`)
       try {
         this.host.recoveryDropped?.()

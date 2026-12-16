@@ -1669,11 +1669,17 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
     })
   }
   const liveContext = useMemo(() => ({ openAgentView, finished: finishedGroup }), [openAgentView, finishedGroup])
+  const ci = run.ciWatch
+  const ciStatus = ci && (!sessionOpen && ['watching', 'queued', 'running', 'retrying'].includes(ci.state)
+    ? ciLabels.stopped : ciLabels[ci.state])
   const sceneInspector = usesScenePalette(options.presentation) || factoryOn
   const officeMessages = usesScenePalette(options.presentation) && selectedAgent ? (messages ?? []).filter((m) => m.from === selectedAgent.id || m.to === selectedAgent.id) : []
 
   return (
     <FrameProvider announcement={arrival} compact={compactDecisions}>
+    <span className="sr-only" role="status" aria-atomic="true">
+      {ci && `CI · ${ciStatus} · ${ci.repo} #${ci.runId} · ${ci.sha.slice(0, 7)}`}
+    </span>
     <div className="live-view" data-kind={projectKindOf(project) === 'engagement' ? 'engagement' : undefined}>
       {setupDone && (
         <Banner
@@ -2017,15 +2023,11 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               autoFocus={continueIntent}
               notices={
                 <>
-                  <div className={run.ciWatch ? 'composer-notice info' : 'sr-only'} role="status" aria-atomic="true">
-                    {run.ciWatch && (
-                      <span data-testid="ci-watch" title={run.ciWatch.repo + ' · ' + run.ciWatch.sha}>
-                        CI · {!sessionOpen && ['watching', 'queued', 'running', 'retrying'].includes(run.ciWatch.state)
-                          ? ciLabels.stopped : ciLabels[run.ciWatch.state]} · <span className="sr-only">{run.ciWatch.repo} </span>
-                        #{run.ciWatch.runId} · {run.ciWatch.sha.slice(0, 7)}
-                      </span>
-                    )}
-                  </div>
+                  {ci && (
+                    <div className="composer-notice info" data-testid="ci-watch" title={ci.repo + ' · ' + ci.sha}>
+                      CI · {ciStatus} · #{ci.runId} · {ci.sha.slice(0, 7)}
+                    </div>
+                  )}
                   {session && <div className="composer-notice">Viewing {subject?.name}. Messages go to {rootAgent?.name ?? 'the lead'}.</div>}
                   {endedCopy?.notice && (
                     <div className="composer-notice cut" data-testid="composer-cut-notice">
