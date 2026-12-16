@@ -1,5 +1,4 @@
-import type { ConnectionId, ConnectionInfo, PermissionMode, ProjectKind } from '@shared/types'
-import { connectionLabel } from './connectionLabel'
+import type { ConnectionInfo, PermissionMode, ProjectKind } from '@shared/types'
 import { permissionWords, RECOMMENDED_PERMISSION_MODE } from './permissionWords'
 
 /** First launch (ui-overhaul Welcome board): the steps before the start choice. 'start' is the choice and form itself. */
@@ -32,34 +31,9 @@ export function writeWelcomeDone(s: Store = storage()): void {
   }
 }
 
-export interface ConnectOption {
-  id: ConnectionId
-  name: string
-  /** One plain line: connected as whom, or what is missing. */
-  sub: string
-  connected: boolean
-}
-
-/** Step 1's choices: every enabled connection, the effective default first, then connected ones, in list order. */
-export function connectOptions(list: readonly ConnectionInfo[] | null, defaultId: ConnectionId | null): ConnectOption[] {
-  if (!list) return []
-  const rows = list
-    .filter((c) => c.connection.enabled !== false)
-    .map((c, i) => {
-      const connected = c.status.state === 'connected'
-      const sub = connected
-        ? c.status.account
-          ? `Signed in as ${c.status.account}.`
-          : 'Ready for your teams to use.'
-        : c.status.state === 'connecting'
-          ? 'Connecting…'
-          : c.status.state === 'error'
-            ? 'Not working right now. Sign in again in Settings.'
-            : 'Not connected yet. Sign in once and every team can use it.'
-      const isDefault = c.isDefault || c.connection.id === defaultId
-      return { opt: { id: c.connection.id, name: connectionLabel(c.connection.id), sub, connected }, rank: (isDefault ? 0 : 2) + (connected ? 0 : 1), i }
-    })
-  return rows.sort((a, b) => a.rank - b.rank || a.i - b.i).map((r) => r.opt)
+/** Setup remains optional while providers load or when sign-in is unavailable. */
+export function welcomeContinueLabel(list: readonly ConnectionInfo[] | null, mock: boolean): string {
+  return mock || list?.some((c) => c.status.state === 'connected') ? 'Continue' : 'Continue without connecting'
 }
 
 export interface AskOption {
@@ -93,8 +67,8 @@ export const STAGE_TITLES: Record<1 | 2 | 3, { label: string; title: string; sub
   1: {
     label: 'Connect an AI',
     title: 'Connect the AI your teams will use',
-    sub: 'OrgAI runs teams on a provider you already have.',
-    foot: 'Sign-in opens in your browser. OrgAI never sees your password.'
+    sub: 'Connect Anthropic or OpenAI, or add a LiteLLM or OpenAI-compatible proxy.',
+    foot: 'Connect as many providers as you need. Open a connected provider’s settings to make it the default.'
   },
   2: {
     label: 'Your first work',

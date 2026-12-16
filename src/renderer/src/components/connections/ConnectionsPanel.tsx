@@ -31,10 +31,14 @@ const nameOf = (c: ConnectionInfo): string => (isProxyConnection(c.connection) ?
  * and Settings), and a pop-up per provider that holds every setting the old cards held. The pane keeps one polite live
  * region, the proxy tests in flight and the ChatGPT sign-in, so closing a pop-up loses neither.
  */
-export default function ConnectionsPanel({ runProvider, onRunProviderChange }: {
+type ConnectionsPanelProps = { welcome: true } | {
+  welcome?: false
   runProvider: ConnectionId | undefined
   onRunProviderChange: (provider: ConnectionId | undefined) => Promise<void>
-}): ReactElement {
+}
+
+export default function ConnectionsPanel(props: ConnectionsPanelProps): ReactElement {
+  const runProvider = props.welcome ? undefined : props.runProvider
   const connections = useAppStore((s) => s.connections)
   const error = useAppStore((s) => s.connectionsError)
   const load = useAppStore((s) => s.loadConnections)
@@ -186,10 +190,10 @@ export default function ConnectionsPanel({ runProvider, onRunProviderChange }: {
   const saveRunProvider = async (value: string): Promise<void> => {
     const next = connections?.find((c) => c.connection.id === value)
     if (value && next?.status.state !== 'connected') return
-    if (savingRunProvider.current) return
+    if (props.welcome || savingRunProvider.current) return
     savingRunProvider.current = true
     try {
-      await onRunProviderChange(next?.connection.id)
+      await props.onRunProviderChange(next?.connection.id)
       announce(next ? `New project and engagement runs use ${providerName(next)}.` : 'New runs use each project’s provider settings.')
     } catch (e) {
       announce(cleanIpcError(e))
@@ -214,7 +218,7 @@ export default function ConnectionsPanel({ runProvider, onRunProviderChange }: {
   const openInfo = open ? (connections ?? []).find((c) => c.connection.id === open.id) : undefined
 
   return (
-    <div id={APP_SETTINGS_SECTIONS.connections} className="pp-pane">
+    <div id={props.welcome ? undefined : APP_SETTINGS_SECTIONS.connections} className="pp-pane">
       <p className="sr-only" role="status" aria-live="polite" data-testid="connections-live">
         {live}
       </p>
@@ -235,33 +239,35 @@ export default function ConnectionsPanel({ runProvider, onRunProviderChange }: {
       ) : (
         <ConnectionsAnnounceContext.Provider value={announce}>
           <ProvidersPaneContext.Provider value={pane}>
-            {none && <Banner tone="neutral">No connection yet. Connect one to run projects.</Banner>}
-            <SettingsRowsCard id="appsettings-project-run-provider" title="Projects and engagements">
-              <SettingRow
-                id="project-run-provider"
-                title="Provider for new runs"
-                description="Applies to Team and Ask runs you start from a project or engagement."
-                width="select"
-                hint={selected && selected.status.state !== 'connected' ? `Connect ${providerName(selected)} below or choose another provider.` : undefined}
-                control={
-                  <Select
-                    label="Provider for new runs"
-                    describedBy={settingDescId('project-run-provider')}
-                    testId="project-run-provider"
-                    value={runProvider ?? ''}
-                    options={[
-                      { value: '', label: 'Use project settings' },
-                      ...connections.map((c) => ({
-                        value: c.connection.id,
-                        label: `${providerName(c)}${c.status.state === 'connected' ? '' : ' (disconnected)'}`,
-                        disabled: c.status.state !== 'connected' && c.connection.id !== runProvider
-                      }))
-                    ]}
-                    onChange={(value) => void saveRunProvider(value)}
-                  />
-                }
-              />
-            </SettingsRowsCard>
+            {!props.welcome && none && <Banner tone="neutral">No connection yet. Connect one to run projects.</Banner>}
+            {!props.welcome && (
+              <SettingsRowsCard id="appsettings-project-run-provider" title="Projects and engagements">
+                <SettingRow
+                  id="project-run-provider"
+                  title="Provider for new runs"
+                  description="Applies to Team and Ask runs you start from a project or engagement."
+                  width="select"
+                  hint={selected && selected.status.state !== 'connected' ? `Connect ${providerName(selected)} below or choose another provider.` : undefined}
+                  control={
+                    <Select
+                      label="Provider for new runs"
+                      describedBy={settingDescId('project-run-provider')}
+                      testId="project-run-provider"
+                      value={runProvider ?? ''}
+                      options={[
+                        { value: '', label: 'Use project settings' },
+                        ...connections.map((c) => ({
+                          value: c.connection.id,
+                          label: `${providerName(c)}${c.status.state === 'connected' ? '' : ' (disconnected)'}`,
+                          disabled: c.status.state !== 'connected' && c.connection.id !== runProvider
+                        }))
+                      ]}
+                      onChange={(value) => void saveRunProvider(value)}
+                    />
+                  }
+                />
+              </SettingsRowsCard>
+            )}
             <div ref={cardRef}>
               <SettingsTiles
                 id="appsettings-providers-card"
@@ -297,7 +303,7 @@ export default function ConnectionsPanel({ runProvider, onRunProviderChange }: {
                   {PROXIES_MAX} proxies is the most OrgAI keeps. Remove one to add another.
                 </p>
               ) : (
-                <span className="ui-hint">{`${proxies.length} of ${PROXIES_MAX} proxies`}</span>
+                !props.welcome && <span className="ui-hint">{`${proxies.length} of ${PROXIES_MAX} proxies`}</span>
               )}
               <span className="pp-spacer" />
               <Button size="sm" variant="ghost" loading={busy} title="Reload status and model lists" onClick={() => void refreshAll()}>

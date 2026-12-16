@@ -1,23 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import type { ConnectionInfo } from '@shared/types'
 import { DEFAULT_APP_SETTINGS } from '@shared/defaults'
-import { ASK_OPTIONS, WELCOME_DONE_KEY, askChoiceFor, connectOptions, nextStage, prevStage, readWelcomeDone, writeWelcomeDone } from './welcome'
+import { ASK_OPTIONS, WELCOME_DONE_KEY, askChoiceFor, welcomeContinueLabel, nextStage, prevStage, readWelcomeDone, writeWelcomeDone } from './welcome'
 
-const info = (id: string, state: 'connected' | 'disconnected' | 'error' | 'connecting', extra: Partial<ConnectionInfo> = {}, enabled = true): ConnectionInfo =>
-  ({ connection: { id, enabled }, status: { state }, modelCount: 0, isDefault: false, ...extra }) as unknown as ConnectionInfo
+const info = (state: ConnectionInfo['status']['state']) => ({ status: { state } }) as ConnectionInfo
 
 describe('welcome', () => {
-  it('lists enabled connections, the default first, then connected ones', () => {
-    const list = [info('openai', 'connected'), info('anthropic', 'disconnected', { isDefault: true }), info('proxy-x', 'connected', {}, false), info('proxy-y', 'error')]
-    const out = connectOptions(list, null)
-    expect(out.map((o) => o.id)).toEqual(['anthropic', 'openai', 'proxy-y'])
-    expect(out[0].connected).toBe(false)
-    expect(out[1].sub).toBe('Ready for your teams to use.')
-    expect(out[2].sub).toMatch(/Not working/)
+  it('offers to continue without a connection while loading, offline or still signing in', () => {
+    for (const list of [null, [], [info('disconnected'), info('error'), info('connecting')]]) {
+      expect(welcomeContinueLabel(list, false)).toBe('Continue without connecting')
+    }
   })
-  it('names the account when the provider reports one, and returns nothing before the list loads', () => {
-    expect(connectOptions([info('anthropic', 'connected', { status: { state: 'connected', account: 'Max plan' } })], 'anthropic')[0].sub).toBe('Signed in as Max plan.')
-    expect(connectOptions(null, null)).toEqual([])
+  it('recognizes a connected provider anywhere in the list and supports mock runs', () => {
+    expect(welcomeContinueLabel([info('disconnected'), info('connected')], false)).toBe('Continue')
+    expect(welcomeContinueLabel(null, true)).toBe('Continue')
   })
   it('chat skips the asking step; Back walks one step', () => {
     expect(nextStage(1, 'code')).toBe(2)
