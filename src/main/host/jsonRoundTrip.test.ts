@@ -146,12 +146,13 @@ describe('(b) JSON-safety scan of OrgAIApi', () => {
 
 describe('(c) representative round trips', () => {
   it('settings:set clearing defaultMaxBudgetUsd (the spec names defaultProjectDir, which AppSettings no longer has)', () => {
-    const args = [{ ...DEFAULT_APP_SETTINGS, defaultMaxBudgetUsd: undefined, quickRunModel: undefined } satisfies AppSettings]
+    const args = [{ ...DEFAULT_APP_SETTINGS, defaultMaxBudgetUsd: undefined, quickRunModel: undefined, projectRunProvider: undefined } satisfies AppSettings]
     const back = overWire(IPC.settingsSet, args)
     expect(back).toEqual(args)
     expect(Object.hasOwn(back[0] as object, 'defaultMaxBudgetUsd')).toBe(true)
     expect((back[0] as AppSettings).defaultMaxBudgetUsd).toBeUndefined()
     expect(Object.hasOwn(back[0] as object, 'quickRunModel')).toBe(true)
+    expect(Object.hasOwn(back[0] as object, 'projectRunProvider')).toBe(true)
   })
 
   it('projects:save clearing maxBudgetUsd, permissionMode and the automatic limits (spec defaultTier / worktreeSetupCommand do not exist)', () => {

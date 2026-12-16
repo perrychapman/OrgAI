@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentInstance, Project, RunEvent } from '@shared/types'
-import { defaultConnections } from '@shared/defaults'
+import { builtinModels, defaultConnections, modelFamily, roleConnection } from '@shared/defaults'
 import { ROOT_AGENT_ID, type RunConnection, type RuntimeAdapter, type RuntimeContext, type RuntimeSession, type SessionSettlement } from './types'
 import { RunManager, type RunManagerOptions } from './runManager'
 import { RunStore } from '../store/runs'
@@ -113,6 +113,47 @@ function setup(p: Project, claude: Fake, codex: Fake, options: RunManagerOptions
 }
 
 describe('RunManager bridged reports', () => {
+  it.each(['code', 'engagement'] as const)('routes the whole %s team and keeps its session on the selected provider', async (kind) => {
+    const claude = fake('claude', 'opus')
+    const codex = fake('codex', 'gpt-5', (ctx) => {
+      ctx.emit({ type: 'run.status', runId: ctx.run.id, status: 'running', sessionId: 'codex-session' })
+    })
+    const base = bridgedProject({ kind, path: dir })
+    const rootId = base.roles.find((role) => role.reportsTo === null)!.id
+    const p: Project = {
+      ...base,
+      roles: base.roles.map((r) => r.id === 'r-eng' ? { ...r, connection: 'anthropic', model: 'claude-sonnet-4-5' } : r),
+      runProviderModels: [{ id: `${rootId}:openai`, roleId: rootId, connection: 'openai', model: 'gpt-5-mini', effort: 'low' }]
+    }
+    const original = structuredClone(p)
+    const { m, resolveRoleConnection } = setup(p, claude, codex, {
+      dataDir: dir,
+      catalog: () => [...builtinModels('anthropic'), ...builtinModels('openai')],
+      resolveConnection: (_project, { adapter, connection }) => ({ adapter, connection })
+    })
+
+    const run = await m.start({ project: p, prompt: 'go with OpenAI', projectRunProvider: 'openai' })
+    expect(run).toMatchObject({ connection: 'openai', projectRunProvider: 'openai', modelAdapter: 'codex' })
+    const openAI = codex.ctxs[0]!
+    expect(openAI.roles.find((r) => r.id === rootId)).toMatchObject({ model: 'gpt-5-mini', effort: 'low' })
+    expect(openAI.roles.filter((r) => r.model !== 'inherit').every((r) => modelFamily(r.model) === 'openai')).toBe(true)
+    expect(openAI.roles.map((r) => roleConnection(r, openAI.project))).toEqual(p.roles.map(() => 'openai'))
+    expect(resolveRoleConnection).not.toHaveBeenCalled()
+    await m.stop(run.id)
+
+    const back = await m.start({ project: p, prompt: 'go with Anthropic', projectRunProvider: 'anthropic' })
+    expect(back).toMatchObject({ connection: 'anthropic', modelAdapter: 'claude' })
+    expect(claude.ctxs[0]!.roles.find((r) => r.id === rootId)?.model).toBe(base.roles.find((r) => r.id === rootId)?.model)
+    await m.stop(back.id)
+
+    const continued = await m.continueRun(p, run.id, 'continue the OpenAI conversation')
+    expect(continued).toMatchObject({ connection: 'openai', projectRunProvider: 'openai', resumedFrom: run.id })
+    expect(codex.ctxs[1]?.resumeSessionId).toBe('codex-session')
+    expect(resolveRoleConnection).not.toHaveBeenCalled()
+    expect(p).toEqual(original)
+    await m.stop(continued.id)
+  })
+
   it('runs a bridged role in a child session: agents carry their connection, priced per connection', async () => {
     const claude = fake('claude', 'claude-sonnet-4-5')
     const codex = fake('codex', 'gpt-5', (ctx) => {

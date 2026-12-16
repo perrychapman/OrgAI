@@ -3,7 +3,9 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { Effort, PermissionMode, PlanningMode, Project, StaffingGoal } from '@shared/types'
 import { isVirtualProjectId } from '@shared/types'
 import { setupPending } from '@shared/setup'
-import { projectConnection, projectKindOf } from '@shared/defaults'
+import { projectKindOf } from '@shared/defaults'
+import { APP_SETTINGS_SECTIONS, requestAppSettingsSection } from '../lib/settingsTarget'
+import { useProjectRunProvider } from '../lib/useProjectRunProvider'
 import { projectStartRefusal } from '../lib/remap'
 import { Banner } from './ui/Banner'
 import { newRunLead, projectKindCopy, projectNoun } from '../lib/projectKindCopy'
@@ -29,7 +31,6 @@ import { PlanningControl } from './runSettings/PlanningControl'
 import { planningToSend, showsPlanningChoice, EMPTY_RUN_SETTINGS, defaultRunEffort, defaultRunModel, isWideningMode, newRunPermissionChoices, startChoicesToSend, wideningConfirmOptions } from '../lib/runSettings'
 import { useConfirm } from './ui/ConfirmDialog'
 import type { RunModel } from '../lib/runSettings'
-import { useAssistantModel } from '../lib/assistantModels'
 import McpAuthNotice from './mcp/McpAuthNotice'
 import FolderTrustNotice from './FolderTrustNotice'
 import { RunSettingsRow } from './runSettings/RunSettingsRow'
@@ -85,20 +86,11 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
   )
   const liveSetup = useMemo(() => [...others].reverse().find((o) => o.kind === 'setup'), [others])
   const indexes = useRunIndexes()
-  const connections = useAppStore((s) => s.connections)
-  const loadConnections = useAppStore((s) => s.loadConnections)
-  const loadModels = useAppStore((s) => s.loadModels)
-  const ownConnection = projectConnection(project)
-  const catalog = useAppStore((s) => s.models[ownConnection])
   const virtual = isVirtualProjectId(project.id)
-  useEffect(() => {
-    if (virtual) return
-    if (!connections) void loadConnections()
-    if (!catalog) void loadModels(ownConnection)
-  }, [virtual, connections, catalog, ownConnection, loadConnections, loadModels])
+  const { project: runProject, provider: runProvider, label: providerLabel, unavailable, connections, catalog, tierModels, quickRunModel } = useProjectRunProvider(project)
   const startRefusalText = useMemo(
-    () => (virtual || setupPending(project) ? null : projectStartRefusal(project, connections, catalog ?? [])),
-    [virtual, project, connections, catalog]
+    () => (virtual || setupPending(project) ? null : projectStartRefusal(runProject, connections, catalog ?? [])),
+    [virtual, project, runProject, connections, catalog]
   )
   const [busy, setBusy] = useState(false)
   const [setupBusy, setSetupBusy] = useState(false)
@@ -135,7 +127,8 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
   }
   // Run settings for this draft only: not remembered across starts or projects, kept when a start is refused.
   const [pickedGoal, setPickedGoal] = useState<StaffingGoal | null>(null)
-  const [pickedModel, setPickedModel] = useState<RunModel | null>(null)
+  const [modelPick, setPickedModel] = useState<RunModel | null>(null)
+  const pickedModel = !runProvider || modelPick?.connection === runProvider ? modelPick : null
   const [pickedEffort, setPickedEffort] = useState<Effort | null>(null)
   const [pickedMode, setPickedMode] = useState<PermissionMode | null>(null)
   // The project mode the staged mode was chosen against (and confirmed against, when it widened).
@@ -176,13 +169,11 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
   useEffect(resetMode, [project.permissionMode])
   const showGoal = canChooseMode && showsGoalChoice(project, ask)
   const goal = selectedGoal(project, pickedGoal)
-  const quickRunModel = useAssistantModel('quickRunModel')
-  const tierModels = connections?.find((c) => c.connection.id === ownConnection)?.connection.tierModels
   const defaultModel = useMemo(
-    () => defaultRunModel(project, { ask, quickRunModel, tierModels, catalog }),
-    [project, ask, quickRunModel, tierModels, catalog]
+    () => defaultRunModel(runProject, { ask, quickRunModel, tierModels, catalog }),
+    [runProject, ask, quickRunModel, tierModels, catalog]
   )
-  const defaultEffort = defaultRunEffort(project, ask)
+  const defaultEffort = defaultRunEffort(runProject, ask)
   const runAdapter = (pickedModel ?? defaultModel)?.adapter ?? null
   const permissionChoices = useMemo(() => newRunPermissionChoices(), [])
   const shownMode = pickedMode ?? project.permissionMode
@@ -192,6 +183,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
   const noun = projectNoun(kind)
   const hasReferences = (project.referenceDirectories?.length ?? 0) > 0
   const askLead = `One assistant answers, with no team. It uses this ${noun}'s folders, services and skills under the same permissions.${hasReferences ? ' It can read the reference folders but not change them.' : ''}`
+  const providerSettings = <Button size="sm" onClick={() => requestAppSettingsSection(APP_SETTINGS_SECTIONS.connections)}>AI providers</Button>
 
   const beginSetup = async (): Promise<void> => {
     setSetupBusy(true)
@@ -276,9 +268,14 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
 
         <McpAuthNotice project={project} />
         <FolderTrustNotice project={project} />
-        {/* Ask runs one assistant on the project's connection and never bridges, so roles' connections do not apply. */}
+        {runProvider && (
+          <Banner tone={unavailable ? 'warning' : 'info'} testId="new-run-provider" actions={providerSettings}>
+            {unavailable ?? `This run uses ${providerLabel} from AI provider settings.`}
+          </Banner>
+        )}
+        {/* An Ask runs without the team's bridged roles. */}
         {startRefusalText && !ask && (
-          <Banner tone="warning" testId="new-run-start-refusal">
+          <Banner tone="warning" testId="new-run-start-refusal" actions={runProvider ? undefined : providerSettings}>
             {startRefusalText} Start still tries; the run reports the same problem if it cannot begin.
           </Banner>
         )}
@@ -289,7 +286,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
             settings={
               canChooseMode ? (
                 <RunSettingsRow surface="start">
-                  <StartModelControl picked={pickedModel} defaultModel={defaultModel} ask={ask} mockProject={project.provider.id === 'mock'} onChange={setPickedModel} />
+                  <StartModelControl picked={pickedModel} defaultModel={defaultModel} ask={ask} mockProject={project.provider.id === 'mock'} connection={runProvider} onChange={setPickedModel} />
                   <EffortControl picked={pickedEffort} defaultEffort={defaultEffort} adapter={runAdapter} onChange={setPickedEffort} />
                   <PermissionModeControl
                     value={shownMode}

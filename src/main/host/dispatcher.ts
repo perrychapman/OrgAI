@@ -750,9 +750,15 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
       if (ctx.surface !== 'desktop' && ctx.surface !== 'inproc') throw new HostRpcFailure('scope_denied', 'Evolving the team is the user\'s own decision, made in the OrgAI window or the terminal.')
       if (ctx.surface === 'inproc' && !ctx.grantedScopes?.includes('configure')) throw new HostRpcFailure('scope_denied', 'Evolving the team after a run needs the configure scope.')
     }
+    const storedSettings = settings.get()
+    const projectRunProvider = ctx.surface === 'desktop' ? storedSettings.projectRunProvider : undefined
+    if (projectRunProvider && project.provider.id !== 'mock' && !connections.isUsable(projectRunProvider)) {
+      throw new Error(`Connect ${connectionName(projectRunProvider, storedSettings)} in Settings > AI providers, or choose Use project settings for new runs.`)
+    }
     return runs.start({
       project,
       prompt: input.prompt,
+      ...(projectRunProvider ? { projectRunProvider } : {}),
       scaffold: input.scaffold,
       images: input.images,
       ...(input.team === 'single' ? { team: 'single' as const } : {}),

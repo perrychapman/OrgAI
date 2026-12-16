@@ -119,6 +119,7 @@ const SETTINGS_CLEARABLE: readonly FieldPath[] = [
   'defaultMaxBudgetUsd',
   'skillAssistModel',
   'quickRunModel',
+  'projectRunProvider',
   'notifications',
   'communityPrices',
   // The Dashboard greeting name: an own undefined clears it (cleanDisplayName).

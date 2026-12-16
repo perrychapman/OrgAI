@@ -134,6 +134,7 @@ import { BridgedSessions, bridgeKey } from './bridge'
 import { applyRosterChange, liveRosterApplies, liveRosterTakesSave, rosterChanged, rosterOf, runBaselineOf } from './runRoster'
 import { QUICK_ASSISTANT_SLUG, adapterForProject, cleanRunStaffing, effortOptionsFor, effectiveSubagentLimits, connectionName, connectionRecord, roleConnection, roleConnectionProblems, isKnownConnection, agentProducedNothing, isolateWritersOn, mcpSecretNames, mcpServersForRole, mixedFamilyRefusal, modelFamily, newId, projectConnection, projectKindOf, projectRulesLocation, resolveModelSetting, runMessagingOn, settingTier, singleRunProject, staffingGoalOf, writesToProjectFolder } from '@shared/defaults'
 import { referenceFolderOf } from './referenceDirectories'
+import { projectForRunProvider } from '@shared/projectRunProvider'
 import { aliasesFor, priceAgentUsage, resolvePrice, type PricingContext } from './pricing'
 import {
   IntervalTimer,
@@ -998,7 +999,7 @@ export interface RunManagerOptions {
    * Missing = the built-in roles use the 'deep' tier on the run's connection.
    */
   appSettings?: () => Pick<AppSettings, 'setupModel' | 'mcpAssistModel' | 'connections'> &
-    Partial<Pick<AppSettings, 'modelPrices' | 'communityPrices' | 'skillAssistModel' | 'quickRunModel' | 'spendWarnPercent'>>
+    Partial<Pick<AppSettings, 'proxies' | 'modelPrices' | 'communityPrices' | 'skillAssistModel' | 'quickRunModel' | 'spendWarnPercent'>>
   /** How a run reaches its models; errors become start errors. Missing = no RuntimeContext.connection. */
   resolveConnection?: (project: Project, choice: AdapterChoice) => RunConnection
   /**
@@ -1195,6 +1196,7 @@ export interface StartInput {
   /** The run being continued. */
   resumedFrom?: string
   modelSelection?: RunSummary['modelSelection']
+  projectRunProvider?: RunSummary['projectRunProvider']
   conversationBudgetUsd?: number
   /** Cost already recorded on the run being continued. */
   resumeBaseCostUsd?: number
@@ -2075,6 +2077,7 @@ export class RunManager {
     scaffold,
     resumeSessionId,
     modelSelection,
+    projectRunProvider,
     conversationBudgetUsd,
     resumedFrom,
     resumeBaseCostUsd,
@@ -2137,6 +2140,17 @@ export class RunManager {
     // Linked MCP servers come from the library as it is now (a deleted entry disables its links).
     if (continuationBudget !== undefined && continuationBudget <= 0) throw new Error('The conversation budget is spent; switching models does not reset it.')
     project = this.options.mcp?.withLibrary?.(project) ?? project
+    if (projectRunProvider) {
+      // Team-file refresh can reload the saved routing, so apply the user's run provider after it.
+      const settings = this.options.appSettings?.()
+      project = projectForRunProvider(project, {
+        connection: projectRunProvider,
+        tierModels: connectionRecord(settings, projectRunProvider)?.tierModels ?? {},
+        anthropicAuth: settings?.connections.anthropic.auth,
+        proxies: settings?.proxies,
+        catalog: this.options.catalog?.()
+      })
+    }
     // Team/library refreshes return stored projects, whose cap has not had conversation spend deducted.
     if (continuationBudget !== undefined) project = { ...project, maxBudgetUsd: Math.min(continuationBudget, projectBudgetUsd(project) ?? Infinity) }
     // The Chat's single assistant settles its model before the adapter is chosen.
@@ -2152,6 +2166,9 @@ export class RunManager {
     // the effort against that adapter, the permission mode, and the price of an explicitly chosen model under a cap.
     const choiceRun: StartChoiceRun = { kind, ...(quick ? { quick } : {}), ...(buildWorkspace ? { buildWorkspace } : {}), exec: !!overrides?.execMode, ...(team === 'single' ? { single: true } : {}) }
     const chosen = userChoice ? checkStartChoice(userChoice, choiceRun, this.options.catalog?.() ?? []) : undefined
+    if (projectRunProvider && chosen?.modelSelection && chosen.modelSelection.connection !== projectRunProvider) {
+      throw new Error(`This run uses ${connectionName(projectRunProvider, this.options.appSettings?.())}. Choose a model on that provider.`)
+    }
     // An explicit choice wins over the single assistant's quick-run model settled above.
     if (chosen?.modelSelection) modelSelection = chosen.modelSelection
     // UI overhaul, roles left out ("Who will work on it"): the user's choice is refused when it names an unknown role or the
@@ -2235,6 +2252,7 @@ export class RunManager {
       startedAt: Date.now(),
       totalCostUsd: 0,
       modelAdapter: choice.adapter,
+      ...(projectRunProvider ? { projectRunProvider } : {}),
       ...(conversationBudgetUsd !== undefined && conversationBudgetUsd > 0 && Number.isFinite(conversationBudgetUsd) ? { conversationBudgetUsd } : {}),
       // Labels the run's cost in the UI (CLI estimate, proxy prices, or none on a ChatGPT plan).
       connection: connection?.connection ?? choice.connection
@@ -7695,11 +7713,12 @@ export class RunManager {
       ...(opts[SCHEDULED_RESUME] ? { schedule: { ...opts[SCHEDULED_RESUME] } } : {}),
       resumeSessionId: switching ? undefined : sessionId,
       ...(target.modelSelection ? { modelSelection: target.modelSelection } : {}),
+      ...(target.projectRunProvider ? { projectRunProvider: target.projectRunProvider } : {}),
       ...(carriedBudget !== undefined ? { conversationBudgetUsd: carriedBudget } : {}),
       resumedFrom: target.id,
       // totalCostUsd may be a computed cost; only the provider's own total is subtracted from the next provider total.
       // On a proxy project the adapter total was a proxy estimate (older records may carry it as providerCostUsd): no base.
-      resumeBaseCostUsd: !isBuiltinConnectionId(projectConnection(project)) ? 0 : target.usage ? (target.usage.providerCostUsd ?? 0) : target.totalCostUsd,
+      resumeBaseCostUsd: !isBuiltinConnectionId(target.connection ?? projectConnection(project)) ? 0 : target.usage ? (target.usage.providerCostUsd ?? 0) : target.totalCostUsd,
       plan: target.kind === 'work' ? this.get(target.id)?.plan : undefined,
       ...(target.id !== from.id
         ? { notice: `Continued from run ${target.id} ("${excerpt(target.prompt)}"), the newest run of this session, instead of the older run ${from.id}.` }

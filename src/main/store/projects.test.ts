@@ -619,6 +619,23 @@ describe('Role.model validation', () => {
     for (const no of ['--some-cli-flag', '-m', 'a b', 'x\ny', 'x'.repeat(201), 42, {}]) expect(acceptableRoleModel(no), JSON.stringify(no)).toBe(false)
   })
 
+  it('cleans model choices for a run provider and drops entries for removed roles', () => {
+    const { project: cleaned } = sanitizeRoleModels(project({
+      roles: [role({ id: 'r', slug: 'root', model: 'opus' })],
+      runProviderModels: [
+        { id: 'old', roleId: 'r', connection: 'openai', model: '--invalid', effort: null },
+        { id: 'r:anthropic', roleId: 'r', connection: 'anthropic', model: 'sonnet', tier: 'everyday' },
+        { id: 'removed:openai', roleId: 'removed', connection: 'openai', model: 'gpt-5' },
+        { id: 'r:invalid', roleId: 'r', connection: 'invalid', model: 'gpt-5' }
+      ]
+    }))
+    expect(cleaned.runProviderModels).toEqual([
+      { id: 'r:openai', roleId: 'r', connection: 'openai', effort: null },
+      { id: 'r:anthropic', roleId: 'r', connection: 'anthropic', model: 'sonnet', tier: 'everyday' }
+    ])
+    expect(cleaned.roles[0]?.model).toBe('opus')
+  })
+
   it('sanitizeRoleModels falls back to the tier through the connection, else inherit, and logs once per value', () => {
     const log = vi.fn()
     const p = project({ provider: claudeProvider(), roles: [bad('--evil-a', 'deep'), bad('--evil-b'), role({ id: 'ok', slug: 'ok', model: 'sonnet' })] })

@@ -33,7 +33,15 @@ function resolveTier(project: Project, role: Role): { tier?: ModelTier; model?: 
  * selector when it has more (Claude). Every choice writes the same Role fields as before and applies at once; nothing here
  * raises a tier or an effort on its own.
  */
-export default function RoleModelPicker({ project, role }: { project: Project; role: Role }): ReactElement {
+type ModelEdit = (choice: Pick<Role, 'model' | 'tier'>) => void
+
+export default function RoleModelPicker({ project, role, appProvider, onModelChange, onEffortChange }: {
+  project: Project
+  role: Role
+  appProvider?: boolean
+  onModelChange: ModelEdit
+  onEffortChange: (effort: Effort | undefined) => void
+}): ReactElement {
   const updateRoles = useAppStore((s) => s.updateRoles)
   const setView = useAppStore((s) => s.setView)
   // Everything below follows the ROLE's connection: its own when pinned, else the project's (the root is always the project's).
@@ -80,13 +88,14 @@ export default function RoleModelPicker({ project, role }: { project: Project; r
         <label className="role-trow-label" htmlFor={runsOnId}>
           Runs on
         </label>
-        <span className="ui-hint">The connection this role uses.</span>
+        <span className="ui-hint">{appProvider ? 'Selected in App settings > AI providers.' : 'The connection this role uses.'}</span>
       </span>
       <select
         id={runsOnId}
         className="select"
         data-testid="role-runs-on"
-        value={ownConnection(role) ?? ''}
+        value={appProvider ? connection : ownConnection(role) ?? ''}
+        disabled={appProvider}
         aria-describedby={problem || pinned || moved ? `role-runs-on-hint-${role.id}` : undefined}
         aria-invalid={problem ? true : undefined}
         onChange={(e) => {
@@ -122,7 +131,7 @@ export default function RoleModelPicker({ project, role }: { project: Project; r
           setSaid(`${after !== base ? runsOnHintText(after, writer) : runsOnDefaultText(base)}${note ? ` ${note}` : ''}`)
         }}
       >
-        {runsOnOptions(role, project, list).map((o) => (
+        {(appProvider ? [{ value: connection, label: connectionLabel(connection), disabled: false }] : runsOnOptions(role, project, list)).map((o) => (
           <option key={o.value} value={o.value} disabled={o.disabled}>
             {o.label}
           </option>
@@ -143,12 +152,12 @@ export default function RoleModelPicker({ project, role }: { project: Project; r
       </span>
     </div>
   ) : null
-  const rootLine = isRoot ? (
+  const rootLine = isRoot || (appProvider && !runsOn) ? (
     <div className="role-trow">
       <span className="role-trow-text">
         <span className="role-trow-label">Runs on</span>
         <span className="ui-hint" data-testid="role-runs-on-root">
-          {rootRunsOnLine(base)}
+          {appProvider ? `${connectionLabel(connection)} for new team runs. Change it in App settings > AI providers.` : rootRunsOnLine(base)}
         </span>
       </span>
     </div>
@@ -167,12 +176,9 @@ export default function RoleModelPicker({ project, role }: { project: Project; r
       ? `Uses ${resolved.tier ? TIER_LABEL[resolved.tier] : 'the connection default'}${resolved.tier && tierModels[resolved.tier] ? ` (${tierModels[resolved.tier]})` : ''} from ${isRoot ? 'the connection' : 'its parent'}.`
       : undefined
 
-  const write = (w: { model: string; tier: ModelTier | undefined }): void => {
-    updateRoles(project.id, (roles) => roles.map((r) => (r.id === role.id ? { ...r, model: w.model, tier: w.tier } : r)))
-  }
   const pick = (value: string): void => {
     const w = applyModelChoice(value, tierModels)
-    if (w) write(w)
+    if (w) onModelChange(w)
   }
 
   if (!connected && connectionsLoaded) {
@@ -202,7 +208,7 @@ export default function RoleModelPicker({ project, role }: { project: Project; r
   }
 
   const effort = effortView(role.effort, adapter, connectionLabel(connection))
-  const setEffort = (v: string): void => updateRoles(project.id, (roles) => roles.map((r) => (r.id === role.id ? { ...r, effort: (v || undefined) as Effort | undefined } : r)))
+  const setEffort = (v: string): void => onEffortChange((v || undefined) as Effort | undefined)
   // Only a custom role shows a pinned id; tier and inherit roles read "Not set" (ux-review-config-2 N3).
   const exact = exactModelValue(role, tierModels)
   const stale = exact !== '' && !!catalog && !catalog.some((m) => m.id === exact)
@@ -242,7 +248,7 @@ export default function RoleModelPicker({ project, role }: { project: Project; r
             invalid={stale}
             message={stale ? `Not available on ${name}. Choose another model or Not set.` : undefined}
             description={proxy ? `Any model ${name} serves.` : 'Leave it on Not set to follow the tier.'}
-            onChange={(v) => write(applyExactModel(v, tierModels, role))}
+            onChange={(v) => onModelChange(applyExactModel(v, tierModels, role))}
             testId="role-exact-model"
           />
         </div>
@@ -297,8 +303,7 @@ export default function RoleModelPicker({ project, role }: { project: Project; r
  * unknown cost is never shown as zero). Nothing is checked while the role inherits or pins an exact model. Hidden until
  * the connection is connected and its models are loaded, because no tier maps before that. Picking applies at once.
  */
-export function RoleTierChoice({ project, role }: { project: Project; role: Role }): ReactElement | null {
-  const updateRoles = useAppStore((s) => s.updateRoles)
+export function RoleTierChoice({ project, role, onModelChange }: { project: Project; role: Role; onModelChange: ModelEdit }): ReactElement | null {
   const connection = roleConnection(role, project)
   const list = useAppStore((s) => s.connections)
   const catalog = useAppStore((s) => s.models[connection])
@@ -316,7 +321,7 @@ export function RoleTierChoice({ project, role }: { project: Project; role: Role
       options={tiers.map((t) => ({ value: t, label: TIER_LABEL[t], detail: tierModels[t], note: TIER_USE[t], costMarks: TIER_COST_RANK[t], testId: `role-model-tier-${t}` }))}
       onChange={(t) => {
         const w = applyModelChoice(t, tierModels)
-        if (w) updateRoles(project.id, (roles) => roles.map((r) => (r.id === role.id ? { ...r, model: w.model, tier: w.tier } : r)))
+        if (w) onModelChange(w)
       }}
     />
   )

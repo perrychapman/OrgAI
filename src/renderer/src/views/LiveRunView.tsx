@@ -22,6 +22,9 @@ import type { FactoryAgentInput } from '../lib/factory/types'
 import { factoryAgent } from '../lib/factory/agentView'
 import { officeAgentView } from '../lib/office/agentView'
 import { runRoleColor } from '../lib/runRoster'
+import { connectionLabel } from '../lib/connectionLabel'
+import { useDesktopRunSettings } from '../lib/useProjectRunProvider'
+import { openNewRunWith } from '../components/home/startRun'
 import { withOfficeDepartments } from '../lib/office/departments'
 import { CanvasViewMenu } from '../components/canvas/CanvasViewMenu'
 import { planToolbar, type ToolbarInput, type ToolbarPlan } from '../lib/canvasToolbar'
@@ -204,6 +207,10 @@ export default function LiveRunView({ project }: { project: Project }): ReactEle
 
 function RunView({ project, runId }: { project: Project; runId: string }): ReactElement {
   const run = useAppStore((s) => s.runs[runId])
+  const teamRun = run.summary.kind === 'work' && !run.summary.quick && run.summary.team !== 'single'
+  const newRunProvider = useDesktopRunSettings(teamRun)?.projectRunProvider
+  const runConnection = run.summary.connection
+  const newRunOnAnotherProvider = newRunProvider && runConnection && newRunProvider !== runConnection
   const selectedAgentId = useAppStore((s) => s.selectedAgentId)
   // Arriving from the Usage page in a window under 1100 px: the side panel opens wide so agent names are not clipped.
   const usageReturnRun = useAppStore((s) => s.usageReturn?.runId ?? null)
@@ -2011,6 +2018,14 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               notices={
                 <>
                   {session && <div className="composer-notice">Viewing {subject?.name}. Messages go to {rootAgent?.name ?? 'the lead'}.</div>}
+                  {newRunOnAnotherProvider && (
+                    <div className="composer-notice" data-testid="run-provider-scope">
+                      This run uses {connectionLabel(runConnection)}. New team runs use {connectionLabel(newRunProvider)}.{' '}
+                      <Button variant="link" size="sm" onClick={() => openNewRunWith(project.id, '', 'team')}>
+                        New team run on {connectionLabel(newRunProvider)}
+                      </Button>
+                    </div>
+                  )}
                   {endedCopy?.notice && (
                     <div className="composer-notice cut" data-testid="composer-cut-notice">
                       {endedCopy.notice}
