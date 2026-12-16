@@ -4983,6 +4983,10 @@ export interface OrgExportResult {
 
 /** runs:start. `scaffold` marks a new project's first build run so the setup banner can step aside. */
 export interface StartRunInput {
+  /** Desktop preview guard only. Null means use saved project routing. Never selects a provider. */
+  expectedRunProvider?: ConnectionId | null
+  /** Connection shown in the desktop preview when using saved project routing. */
+  expectedProjectConnection?: ConnectionId
   projectId: string
   /** May be empty when images are attached. */
   prompt: string
