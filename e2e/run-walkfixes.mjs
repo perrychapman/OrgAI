@@ -298,6 +298,13 @@ try {
   await ta.fill('')
   const height = () => ta.evaluate(el => el.clientHeight)
   const baseHeight = await height()
+  const help = page.locator(T('message-help'))
+  await help.focus()
+  await help.press('Enter')
+  await page.locator(T('message-shortcuts')).waitFor({ timeout: t(5000) })
+  check((await page.locator(T('message-shortcuts')).innerText()).includes('Shift+Enter'), 'Keyboard users can open the shortcut hint')
+  await page.keyboard.press('Escape')
+  await page.locator(T('message-shortcuts')).waitFor({ state: 'hidden', timeout: t(5000) })
   await ta.fill('Summarize the changes in this build. '.repeat(5))
   await sleep(400)
   check(await ta.evaluate((el, base) => el.clientHeight > base && el.scrollHeight <= el.clientHeight + 1, baseHeight),

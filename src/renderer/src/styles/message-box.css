@@ -177,13 +177,6 @@
 .composer[data-form='compact'] .composer-hint {
   flex: none;
   margin: 0;
-  cursor: help;
-}
-.composer[data-form='compact'] .composer-hint-text {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  clip-path: inset(50%);
 }
 .composer.ui-composer .composer-notices:empty {
   display: none;

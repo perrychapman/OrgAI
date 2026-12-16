@@ -7,6 +7,7 @@ import { ComposerImages, filesToImages } from './ImageAttachments'
 import { ArrowUp, CircleHelp, Paperclip, Square } from 'lucide-react'
 import { Button } from './ui/Button'
 import { IconButton } from './ui/IconButton'
+import { Popover } from './ui/Popover'
 import { Banner } from './ui/Banner'
 import { Icon } from './ui/Icon'
 import { cleanIpcError } from '../lib/ipcError'
@@ -300,9 +301,17 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
         {modeLabel}
       </Label>
       {modeSwitch}
-      <span className="composer-hint" id={hintId} title={compact ? hint ?? HINT : undefined}>
-        <Icon icon={CircleHelp} size="xs" />
-        <HintText hint={hint ?? HINT} />
+      <span className="composer-hint">
+        {compact ? (
+          <Popover trigger={<Icon icon={CircleHelp} size="xs" />} triggerLabel="Message shortcuts"
+            triggerTitle={hint ?? HINT} triggerClassName="icon-btn size-sm" placement="top-start"
+            label="Message shortcuts" triggerTestId="message-help" testId="message-shortcuts">
+            {hint ?? HINT}
+          </Popover>
+        ) : <Icon icon={CircleHelp} size="xs" />}
+        <span id={hintId} className={compact ? 'sr-only' : 'composer-hint-text'}>
+          <HintText hint={hint ?? HINT} />
+        </span>
       </span>
     </div>
   )
