@@ -240,6 +240,7 @@ import { ProposalSecretsNotSaved } from '../mcp/proposalSecrets'
 import { assistContext, buildToolsFor } from '../mcp/assist'
 import { skillAssistContext } from '../skills/assist'
 import { generateRunTitle } from '../ai/runTitle'
+import { validModelId } from '../connections/codexAccount'
 
 /** The path as the file system spells it (true case on Windows). Falls back to the input when it cannot be resolved. */
 export function canonicalPath(p: string): string {
@@ -1268,6 +1269,10 @@ export interface StartUserChoice {
 const CARRIED_CHOICES = Symbol('carriedChoices')
 
 interface CarriedChoices {
+  /** Route used to decide whether the continuation needs a transcript handoff and a remaining budget. */
+  route: Pick<AdapterChoice, 'connection' | 'adapter'>
+  /** Retire paused predecessors only after the successor passes start preflight. */
+  handover: () => void
   /** The continued run's root effort; start() drops it (with a warning) on an adapter that does not take it. */
   rootEffort?: Effort
   /** A chosen permission mode that continueRun decided to carry. */
@@ -2069,6 +2074,37 @@ export class RunManager {
     return this.options.resolveProject?.(run.projectId)
   }
 
+  private projectOnRunProvider(project: Project, connection: ConnectionId | undefined): Project {
+    if (!connection) return project
+    const settings = this.options.appSettings?.()
+    return projectForRunProvider(project, {
+      connection,
+      tierModels: connectionRecord(settings, connection)?.tierModels ?? {},
+      anthropicAuth: settings?.connections.anthropic.auth,
+      proxies: settings?.proxies,
+      catalog: this.options.catalog?.()
+    })
+  }
+
+  private projectWithRunTeam(project: Project, team: RunTeam | undefined, quick: QuickRunInfo | undefined): { project: Project; warning?: string } {
+    if (team === 'single') project = singleRunProject(project, this.options.appSettings?.().quickRunModel)
+    return quick?.team === 'single' || team === 'single' ? this.resolveQuickAssistant(project) : { project }
+  }
+
+  private projectWithRunModel(project: Project, selection: RunSummary['modelSelection']): Project {
+    if (!selection) return project
+    const selected = this.options.catalog?.().find((m) => m.id === selection.model && m.connection === selection.connection)
+    const originalConnection = projectConnection(project)
+    if (!selected && selection.connection !== originalConnection) throw new Error('Selected model is no longer available')
+    return {
+      ...project,
+      provider: { ...project.provider, connection: selection.connection, id: project.provider.id === 'mock' ? 'mock' : selected?.adapter ?? project.provider.id },
+      roles: project.roles.map((r) => r.reportsTo === null
+        ? { ...r, model: selection.model, connection: selection.connection }
+        : { ...r, connection: r.connection ?? originalConnection })
+    }
+  }
+
   async start({
     project,
     prompt,
@@ -2140,27 +2176,14 @@ export class RunManager {
     // Linked MCP servers come from the library as it is now (a deleted entry disables its links).
     if (continuationBudget !== undefined && continuationBudget <= 0) throw new Error('The conversation budget is spent; switching models does not reset it.')
     project = this.options.mcp?.withLibrary?.(project) ?? project
-    if (projectRunProvider) {
-      // Team-file refresh can reload the saved routing, so apply the user's run provider after it.
-      const settings = this.options.appSettings?.()
-      project = projectForRunProvider(project, {
-        connection: projectRunProvider,
-        tierModels: connectionRecord(settings, projectRunProvider)?.tierModels ?? {},
-        anthropicAuth: settings?.connections.anthropic.auth,
-        proxies: settings?.proxies,
-        catalog: this.options.catalog?.()
-      })
-    }
+    // Team-file refresh can reload the saved routing, so apply the user's run provider after it.
+    project = this.projectOnRunProvider(project, projectRunProvider)
     // Team/library refreshes return stored projects, whose cap has not had conversation spend deducted.
     if (continuationBudget !== undefined) project = { ...project, maxBudgetUsd: Math.min(continuationBudget, projectBudgetUsd(project) ?? Infinity) }
     // The Chat's single assistant settles its model before the adapter is chosen.
-    let quickWarning: string | undefined
-    if (team === 'single') project = singleRunProject(project, this.options.appSettings?.().quickRunModel)
-    if (quick?.team === 'single' || team === 'single') {
-      const resolved = this.resolveQuickAssistant(project)
-      project = resolved.project
-      quickWarning = resolved.warning
-    }
+    const resolvedTeam = this.projectWithRunTeam(project, team, quick)
+    project = resolvedTeam.project
+    const quickWarning = resolvedTeam.warning
     // ---- The desktop user's start-time choices (userChoice). Every check below runs before `summary` is created, so a
     // refusal leaves no run: nothing is stored and nothing is in this.runs. Model first (it settles the adapter), then
     // the effort against that adapter, the permission mode, and the price of an explicitly chosen model under a cap.
@@ -2193,12 +2216,7 @@ export class RunManager {
       project = { ...project, maxBudgetUsd: runBudgetUsd }
     }
     // Adapter and connection are settled before a run exists, so a refusal leaves no run behind.
-    if (modelSelection) {
-      const selected = this.options.catalog?.().find((m) => m.id === modelSelection.model && m.connection === modelSelection.connection)
-      if (!selected && modelSelection.connection !== projectConnection(project)) throw new Error('Selected model is no longer available')
-      const originalConnection = projectConnection(project)
-      project = { ...project, provider: { ...project.provider, connection: modelSelection.connection, id: project.provider.id === 'mock' ? 'mock' : selected?.adapter ?? project.provider.id }, roles: project.roles.map((r) => r.reportsTo === null ? { ...r, model: modelSelection.model, connection: modelSelection.connection } : { ...r, connection: r.connection ?? originalConnection }) }
-    }
+    project = this.projectWithRunModel(project, modelSelection)
     const { adapter, choice } = this.choose(project, kind)
     if (modelSelection && modelSelection.connection !== choice.connection) {
       throw new Error(chosen?.modelSelection ? 'That connection is not available. Choose another model.' : 'The original connection is no longer available for this session')
@@ -2219,15 +2237,37 @@ export class RunManager {
     const chosenMode: PermissionMode | undefined = chosen?.permissionMode ?? (carried?.permissionMode && !overrides?.execMode ? carried.permissionMode : undefined)
     const bridging = this.resolveBridged(project, choice, kind, { quick, team, buildWorkspace })
     const connection = this.options.resolveConnection?.(project, choice)
+    const effectiveConnection = connection?.connection ?? choice.connection
+    if (carried && (carried.route.connection !== choice.connection || carried.route.adapter !== choice.adapter ||
+      carried.route.connection !== effectiveConnection || (connection && carried.route.adapter !== connection.adapter))) {
+      throw new Error('The provider route changed while preparing this continuation. Try again.')
+    }
+    if (projectRunProvider && connection && (connection.connection !== choice.connection || connection.adapter !== choice.adapter)) {
+      throw new Error('The resolved provider does not match the selected run route. Try again.')
+    }
     // An explicit model under a project cap needs a known price, or the cap could not be enforced. Checked here, with
     // the same pricing as active.modelPriced, so the refusal still leaves no run.
     if (chosen?.modelSelection && projectBudgetUsd(project) !== undefined && !overrides?.allowUnpricedBudget && !this.modelIsPriced(chosen.modelSelection.model, choice.connection, connection)) {
       throw new Error('This model has no known price, so the project budget cannot be enforced.')
     }
-    // A daily / monthly cap is only enforceable on a priced model: an unknown-cost run would never count toward it.
-    const unpricedUnderCap = this.capUnpricedModel(project, kind, choice, connection, bridging, !!quick || !!buildWorkspace, modelSelection?.model)
+    const builtinModel = this.builtinRoleModel(kind, project, choice)
+    const periodCap = this.capsOn(this.liveCapProject(project.id, !!quick || !!buildWorkspace, project))
+    const effectiveProject = effectiveRunProject(project, overrides, { allowWidening })
+    // Exec and legacy conversation starts already have a budget refusal before adapter launch. Projected runs
+    // must check before any title completion or paused handover as well.
+    const budget = overrides?.execMode ? execBudgetUsd(effectiveProject, overrides) : runBudgetUsd ?? projectBudgetUsd(effectiveProject)
+    const perRunCap = budget !== undefined && !overrides?.allowUnpricedBudget &&
+      (!!projectRunProvider || (!overrides?.execMode && conversationBudgetUsd === undefined))
+    const sdkBudget = !periodCap && !overrides?.execMode && conversationBudgetUsd === undefined && runBudgetUsd === undefined &&
+      choice.adapter === 'claude' && effectiveConnection === 'anthropic'
+    const unpricedUnderCap = periodCap || perRunCap
+      ? this.capUnpricedModel(project, kind, choice, connection, bridging, modelSelection?.model ?? builtinModel?.model, {
+        skipNative: sdkBudget,
+        projected: !!projectRunProvider
+      })
+      : undefined
     if (unpricedUnderCap !== undefined) {
-      throw new Error(`This project has a daily or monthly spending limit, but ${logText(unpricedUnderCap)} has no known price, so the limit cannot be enforced. Set a model price in Settings or remove the limit.`)
+      throw new Error(`This project has a ${periodCap ? 'daily or monthly' : 'per-run'} spending limit, but ${logText(unpricedUnderCap)} has no known price, so the limit cannot be enforced. Set a model price in Settings or remove the limit.`)
     }
     const libraryEntries = (): McpLibraryEntry[] => this.options.mcp?.libraryEntries?.() ?? []
     if (hiddenContext === undefined && kind === 'mcp-assist') hiddenContext = assistContext(project, libraryEntries(), buildWorkspace ? { allowBuild: true } : {})
@@ -2255,7 +2295,7 @@ export class RunManager {
       ...(projectRunProvider ? { projectRunProvider } : {}),
       ...(conversationBudgetUsd !== undefined && conversationBudgetUsd > 0 && Number.isFinite(conversationBudgetUsd) ? { conversationBudgetUsd } : {}),
       // Labels the run's cost in the UI (CLI estimate, proxy prices, or none on a ChatGPT plan).
-      connection: connection?.connection ?? choice.connection
+      connection: effectiveConnection
     }
     if (resumedFrom) summary.resumedFrom = resumedFrom
     if (carriedTitle && kind === 'work') summary.title = carriedTitle
@@ -2351,6 +2391,7 @@ export class RunManager {
     // Only the automatic resume of a waitForReset chain is the same invocation; nothing else re-applies the grant.
     if (allowWidening && overrides?.execMode && overrides.waitForReset) this.widenedRuns.add(summary.id)
     this.store.upsert(summary)
+    carried?.handover()
     // The run this one continues is no longer waiting on the user: its hold ends with the continuation (RunHold).
     if (resumedFrom) this.clearHold(resumedFrom)
 
@@ -2551,13 +2592,17 @@ export class RunManager {
       const first = prompt.trim().split(/\r?\n/)[0].replace(/\s+/g, ' ').trim()
       summary.title = first.length > RUN_TITLE_MAX_CHARS ? `${first.slice(0, RUN_TITLE_MAX_CHARS - 1).trimEnd()}…` : first
     } else if (kind === 'work' && !summary.title && prompt.trim() && prompt.trim() !== RESUME_TEXT.trim()) {
-      active.titleTask = this.titleRun(active, adapter, {
-        prompt,
-        cwd: project.path,
-        model: this.options.fastModel?.(project, choice),
-        connection,
-        ...(titleContext ? { continues: titleContext } : {})
-      })
+      const titleModel = this.options.fastModel?.(project, choice)
+      if (!projectRunProvider || choice.adapter === 'mock' || (!periodCap && budget === undefined) ||
+        (titleModel && this.projectedModelIsPriced(titleModel, choice, connection))) {
+        active.titleTask = this.titleRun(active, adapter, {
+          prompt,
+          cwd: project.path,
+          model: titleModel,
+          connection,
+          ...(titleContext ? { continues: titleContext } : {})
+        })
+      }
     }
 
     // Plan first 'approve': RunPlan.approvedAt is main-owned. Only approvePlan (the user's answer on the plan card) stamps
@@ -2694,7 +2739,6 @@ export class RunManager {
           log.warn(`Run ${summary.id}: skills unavailable (${(e as Error).message})`)
         }
       }
-      const builtinModel = this.builtinRoleModel(kind, project, choice)
       if (builtinModel?.warning) emit({ type: 'log', runId: summary.id, level: 'warn', message: builtinModel.warning })
       if (quickWarning) emit({ type: 'log', runId: summary.id, level: 'warn', message: quickWarning })
       if (teamWarning) emit({ type: 'log', runId: summary.id, level: 'warn', message: teamWarning })
@@ -3875,7 +3919,7 @@ export class RunManager {
         // Budget before launch (cli-spec 6.2(3)): a spent chain (maxBudgetUsd 0 included) or an unpriced role model
         // ends the run as 'budget-exceeded' without ever starting the adapter.
         this.applyExecBudget(active, ctx)
-        const refusal = this.preLaunchBudgetRefusal(active, ctx)
+        const refusal = this.preLaunchBudgetRefusal(active, ctx, !!projectRunProvider && perRunCap)
         if (refusal) {
           emit({ type: 'log', runId: summary.id, level: 'warn', message: refusal })
           await this.finalizeExecRun(summary.id, 'budget-exceeded', { endedBy: 'budget' })
@@ -3935,13 +3979,13 @@ export class RunManager {
   }
 
   /** Why an exec run may not start under its budget, or null. */
-  private preLaunchBudgetRefusal(a: ActiveRun, ctx: RuntimeContext): string | null {
+  private preLaunchBudgetRefusal(a: ActiveRun, ctx: RuntimeContext, pricesChecked: boolean): string | null {
     const budget = a.execBudget
     if (budget === undefined) return null
     if (a.chainPriorCostUsd >= budget) {
       return `The budget of $${budget.toFixed(2)} is spent ($${a.chainPriorCostUsd.toFixed(2)} so far in this exec chain); the run did not start.`
     }
-    if (a.summary.overrides?.allowUnpricedBudget || !a.modelPriced) return null
+    if (pricesChecked || a.summary.overrides?.allowUnpricedBudget || !a.modelPriced) return null
     for (const role of ctx.roles) {
       if (a.modelPriced(role.model)) continue
       const name = logText(String(role.model))
@@ -6971,39 +7015,44 @@ export class RunManager {
     return projectSpend(p, this.spendRuns(p.id), now, this.helperSpendOf(p.id))
   }
 
-  /**
-   * The first model of a run that has no known price while the project has a daily or monthly cap (M2), or undefined. Uses
-   * the same pricing as the exec-budget check (modelIsPriced) and its mock exemption: a mock run, a mock bridged role, an
-   * 'inherit' model and a model that only the CLI resolves (a bare tier name) are not refused. A work run checks every role
-   * (a bridged role by its own connection); a setup-like run checks its built-in role's model. Chats, build sessions and
-   * virtual projects have no caps.
-   */
+  /** Projected model ids must have a known price on the route that will run them. */
+  private projectedModelIsPriced(model: string, route: Pick<AdapterChoice, 'connection' | 'adapter'>, connection: RunConnection | undefined): boolean {
+    if (!validModelId(model) || model === 'inherit') return false
+    // Codex passes a concrete id through. A tier or an unavailable Claude alias would select the CLI default.
+    if (route.adapter === 'codex' && (isModelTier(model.toLowerCase()) || (settingTier(model) && !connection?.models?.includes(model)))) return false
+    return resolvePrice(model, this.pricingContext(route.connection, connection)) !== null
+  }
+
+  /** The first unpriced model on a capped route. Bridged sessions use their own adapter and pricing. */
   private capUnpricedModel(
     project: Project,
     kind: RunKind,
     choice: AdapterChoice,
     connection: RunConnection | undefined,
     bridging: { bridged: BridgedRoleChoice[]; connections: Map<string, RunConnection> },
-    quickLike: boolean,
-    /** The root's selected model (StartInput.modelSelection, chosen or carried): it replaces a setup-like run's builtin model (review H1, F5 A1). */
-    selectedRootModel?: string
+    builtinRootModel: string | undefined,
+    { skipNative, projected }: { skipNative: boolean; projected: boolean }
   ): string | undefined {
-    if (!this.capsOn(this.liveCapProject(project.id, quickLike, project))) return undefined
     if (choice.adapter === 'mock') return undefined
+    const priced = (model: string, route: Pick<AdapterChoice, 'connection' | 'adapter'>, rc: RunConnection | undefined): boolean =>
+      projected ? this.projectedModelIsPriced(model, route, rc) : this.modelIsPriced(model, route.connection, rc)
     if (kind === 'work') {
+      const root = project.roles.find((role) => role.reportsTo === null) ?? project.roles[0]
+      if (projected && !skipNative && !root) return 'the default model'
       for (const role of project.roles) {
-        if (typeof role.model !== 'string' || !role.model) continue
         const bridged = bridging.bridged.find((b) => b.roleId === role.id)
+        const model = role.model || 'inherit'
         if (bridged) {
           if (bridged.adapter === 'mock') continue
-          if (!this.modelIsPriced(role.model, bridged.connection, bridging.connections.get(bridgeKey(bridged.connection, bridged.adapter)))) return role.model
-        } else if (!this.modelIsPriced(role.model, choice.connection, connection)) return role.model
+          if (!priced(model, bridged, bridging.connections.get(bridgeKey(bridged.connection, bridged.adapter)))) return model === 'inherit' ? 'the default model' : model
+        } else if (!skipNative && (role === root || model !== 'inherit') && !priced(model, choice, connection)) {
+          return model === 'inherit' ? 'the default model' : model
+        }
       }
       return undefined
     }
-    // A setup-like run's root runs on the selected model when there is one (start() writes it over the builtin role's).
-    const rootModel = selectedRootModel || this.builtinRoleModel(kind, project, choice)?.model
-    if (typeof rootModel === 'string' && rootModel && !this.modelIsPriced(rootModel, choice.connection, connection)) return rootModel
+    const model = builtinRootModel || 'inherit'
+    if (!skipNative && !priced(model, choice, connection)) return model === 'inherit' ? 'the default model' : model
     return undefined
   }
 
@@ -7625,10 +7674,22 @@ export class RunManager {
     const target = chain
       .filter((r) => (r.sessionId || r.modelSelection) && (r.status === 'finished' || r.status === 'error' || r.status === 'paused'))
       .reduce((best, r) => (r.startedAt > best.startedAt || (r.startedAt === best.startedAt && r.resumedFrom === best.id) ? r : best), from)
-    const sessionId = target.sessionId ?? from.sessionId
-
-    const selectedAdapter = this.options.catalog?.().find((m) => m.id === target.modelSelection?.model && m.connection === target.modelSelection?.connection)?.adapter
-    const switching = target.modelSelection && (!target.sessionId || target.modelSelection.connection !== target.connection || (selectedAdapter && selectedAdapter !== (target.modelAdapter ?? project.provider.id) && (target.modelAdapter ?? project.provider.id) !== 'mock'))
+    let projectRunProvider = target.projectRunProvider
+    const settings = this.options.appSettings?.()
+    if (projectRunProvider && settings && project.provider.id !== 'mock' && !isKnownConnection(settings, projectRunProvider)) {
+      const replacement = target.modelSelection?.connection
+      if (!replacement || !isKnownConnection(settings, replacement)) {
+        throw new Error('The provider used for this run no longer exists. Choose a model on another provider to continue.')
+      }
+      projectRunProvider = replacement
+    }
+    const projected = this.projectOnRunProvider(project, projectRunProvider)
+    const routedTeam = this.projectWithRunTeam(projected, target.team, target.quick).project
+    const route = adapterForProject(this.projectWithRunModel(routedTeam, target.modelSelection), this.options.catalog?.() ?? [])
+    const recordedConnection = target.connection ?? target.projectRunProvider ?? (target.modelAdapter === 'codex' ? 'openai' : 'anthropic')
+    const recordedAdapter = target.modelAdapter ?? (project.provider.id === 'mock' ? 'mock' :
+      recordedConnection === 'anthropic' ? 'claude' : recordedConnection === 'openai' ? 'codex' : undefined)
+    const switching = !target.sessionId || route.connection !== recordedConnection || route.adapter !== recordedAdapter
     const overrides = continuedOverrides(target.overrides ?? from.overrides, switching ? { ...opts, exec: !!target.overrides?.execMode } : opts, project)
     // A new provider session must not regain the conversation's already spent desktop budget.
     let carriedBudget = target.conversationBudgetUsd
@@ -7659,7 +7720,20 @@ export class RunManager {
     // as is (start() drops it with a warning where the adapter cannot take it). A chosen permission mode is carried
     // when it narrows the project's current mode, or the desktop user / the resume timer / a 'configure' caller is
     // continuing; otherwise the project's mode applies and the new run says so.
-    const carried: CarriedChoices = {}
+    const carried: CarriedChoices = {
+      route,
+      handover: () => {
+        for (const r of target.id === from.id ? [from] : [target, from]) {
+          if (r.status !== 'paused') continue
+          this.clearResume(r.id)
+          const strand = !!r.overrides?.execMode && !r.execOutcome && !handedToExec
+          const done = this.patchSummary(r.id, { status: 'finished', autoResume: false, ...(strand ? { execOutcome: 'interrupted' as const, endedBy: 'user' as const } : {}) })
+          if (!done) continue
+          this.broadcast(withEndFacts({ type: 'run.status', runId: done.id, status: 'finished', pausedUntil: done.pausedUntil, pauseReason: done.pauseReason, autoResume: false }, done))
+          if (strand) this.broadcastFinalized(done, 'interrupted')
+        }
+      }
+    }
     if (target.rootEffort && isEffort(target.rootEffort)) carried.rootEffort = target.rootEffort
     if (target.permissionModeChosen && target.permissionMode && isPermissionMode(target.permissionMode) && !handedToExec) {
       const chosenMode = target.permissionMode
@@ -7681,15 +7755,6 @@ export class RunManager {
     const ownCap = add ? add.usd : capValue(target.runBudgetUsd)
     if (ownCap !== undefined && target.kind === 'work') carried.runBudgetUsd = ownCap
     if (add) carried.logs = [...(carried.logs ?? []), { level: 'info', message: `You added ${money(add.usd)} to this run's budget.` }]
-    for (const r of target.id === from.id ? [from] : [target, from]) {
-      if (r.status !== 'paused') continue
-      this.clearResume(r.id)
-      const strand = !!r.overrides?.execMode && !r.execOutcome && !handedToExec
-      const done = this.patchSummary(r.id, { status: 'finished', autoResume: false, ...(strand ? { execOutcome: 'interrupted' as const, endedBy: 'user' as const } : {}) })
-      if (!done) continue
-      this.broadcast(withEndFacts({ type: 'run.status', runId: done.id, status: 'finished', pausedUntil: done.pausedUntil, pauseReason: done.pauseReason, autoResume: false }, done))
-      if (strand) this.broadcastFinalized(done, 'interrupted')
-    }
     const next = await this.start({
       project,
       prompt,
@@ -7697,7 +7762,7 @@ export class RunManager {
       kind: target.kind,
       ...(overrides ? { overrides } : {}),
       ...(opts.allowWidening ? { allowWidening: true } : {}),
-      ...(carried.rootEffort || carried.permissionMode || carried.logs || carried.excludedRoleIds || carried.planning || carried.runBudgetUsd !== undefined ? { [CARRIED_CHOICES]: carried } : {}),
+      [CARRIED_CHOICES]: carried,
       // The harness's own resume message is not a new task: keep the title of the run it continues.
       // A follow-up is titled with the task it continues as context, so it stays recognisable.
       ...(prompt === RESUME_TEXT.trim() && target.title
@@ -7711,14 +7776,14 @@ export class RunManager {
       ...(target.buildWorkspace ? { buildWorkspace: target.buildWorkspace } : {}),
       ...(target.team === 'single' ? { team: target.team } : {}),
       ...(opts[SCHEDULED_RESUME] ? { schedule: { ...opts[SCHEDULED_RESUME] } } : {}),
-      resumeSessionId: switching ? undefined : sessionId,
+      resumeSessionId: switching ? undefined : target.sessionId,
       ...(target.modelSelection ? { modelSelection: target.modelSelection } : {}),
-      ...(target.projectRunProvider ? { projectRunProvider: target.projectRunProvider } : {}),
+      ...(projectRunProvider ? { projectRunProvider } : {}),
       ...(carriedBudget !== undefined ? { conversationBudgetUsd: carriedBudget } : {}),
       resumedFrom: target.id,
       // totalCostUsd may be a computed cost; only the provider's own total is subtracted from the next provider total.
       // On a proxy project the adapter total was a proxy estimate (older records may carry it as providerCostUsd): no base.
-      resumeBaseCostUsd: !isBuiltinConnectionId(target.connection ?? projectConnection(project)) ? 0 : target.usage ? (target.usage.providerCostUsd ?? 0) : target.totalCostUsd,
+      resumeBaseCostUsd: switching || !isBuiltinConnectionId(recordedConnection) ? 0 : target.usage ? (target.usage.providerCostUsd ?? 0) : target.totalCostUsd,
       plan: target.kind === 'work' ? this.get(target.id)?.plan : undefined,
       ...(target.id !== from.id
         ? { notice: `Continued from run ${target.id} ("${excerpt(target.prompt)}"), the newest run of this session, instead of the older run ${from.id}.` }
