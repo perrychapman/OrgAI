@@ -660,10 +660,14 @@ export class ContinuationDriver {
 
   private watch?: {
     runId: number
-    poll: (signal: AbortSignal) => Promise<string | undefined>
+    poll: ((signal: AbortSignal) => Promise<string | undefined>) & {
+      report?: (state: 'watching' | 'unknown' | 'stopped') => void
+    }
     controller: AbortController
     deadline: number
-    inFlight?: Promise<string | undefined>
+    timer?: ReturnType<typeof setTimeout>
+    waiting: boolean
+    result?: string
   }
 
   watchCi(runId: number, poll: (signal: AbortSignal) => Promise<string | undefined>): string {
@@ -672,7 +676,9 @@ export class ContinuationDriver {
         plan.autoContinues >= (this.host.maxAutoContinues ?? DEFAULT_MAX_AUTO_CONTINUES) || this.thrashStopped)
       return 'Watch unavailable. An active plan with automatic continuation remaining is required.'
     if (this.watch) return 'Already watching CI run ' + this.watch.runId + '. End your turn to wait.'
-    this.watch = { runId, poll, controller: new AbortController(), deadline: Date.now() + 2 * 60 * 60_000 }
+    this.watch = { runId, poll, controller: new AbortController(), deadline: Date.now() + 2 * 60 * 60_000, waiting: false }
+    this.watch.poll.report?.('watching')
+    void this.checkCi()
     return 'Watching CI run ' + runId + '. End your turn now. Leave the plan active. The harness will report the result.'
   }
 
@@ -704,7 +710,7 @@ export class ContinuationDriver {
 
   /** No timer, no evaluation in flight, and `gen` was evaluated without a nudge (or skipped, or the driver is off). */
   isSettledForTurn(gen: number): boolean {
-    return !this.timer && !this.evaluating && this.lastEvaluatedTurnGen === gen
+    return !this.watch && !this.timer && !this.evaluating && this.lastEvaluatedTurnGen === gen
   }
 
   private markSettled(gen: number): void {
@@ -848,7 +854,7 @@ export class ContinuationDriver {
 
   /** The user spoke: drop a pending evaluation and lift an interrupt's hold. Unsettled until the next turn end. */
   userMessage(): void {
-    this.cancel()
+    this.cancel(true)
     this.held = false
     this.directAnswerSettled = false
     this.thrashStopped = false
@@ -861,7 +867,7 @@ export class ContinuationDriver {
 
   /** The user interrupted the turn: no automatic continues until they send a message. */
   hold(): void {
-    const pending = !!this.timer
+    const pending = !!this.timer || !!this.watch?.waiting
     this.cancel()
     this.held = true
     // A held run never nudges: a turn end still waiting for its evaluation is settled now.
@@ -875,18 +881,50 @@ export class ContinuationDriver {
 
   dispose(): void {
     this.disposed = true
-    const pending = !!this.timer
+    const pending = !!this.timer || !!this.watch?.waiting
     this.cancel()
     if (pending) this.markSettled(this.currentTurnGen)
   }
 
+  // Poll independently of the turn timer. Only an idle turn awaiting CI can be woken.
+  private async checkCi(): Promise<void> {
+    const watch = this.watch
+    if (!watch) return
+    const plan = drivablePlan(this.host.planning, this.host.getPlan())
+    if (!this.enabled || this.host.stopping() || plan?.status !== 'active' ||
+        plan.autoContinues >= (this.host.maxAutoContinues ?? DEFAULT_MAX_AUTO_CONTINUES)) {
+      this.stopWatch()
+      if (watch.waiting) void this.evaluate()
+      return
+    }
+    try {
+      watch.result = Date.now() >= watch.deadline
+        ? 'Timed out after two hours. Status unknown.'
+        : await watch.poll(watch.controller.signal)
+    } catch {
+      watch.result = 'Status unavailable. Check GitHub Actions before proceeding.'
+    }
+    if (this.watch !== watch) return
+    if (watch.result) {
+      watch.poll.report?.('unknown')
+      if (watch.waiting) void this.evaluate()
+    } else {
+      watch.timer = setTimeout(() => void this.checkCi(), 30_000)
+    }
+  }
+
   private stopWatch(): void {
-    this.watch?.controller.abort()
+    const watch = this.watch
     this.watch = undefined
+    if (!watch) return
+    clearTimeout(watch.timer)
+    watch.controller.abort()
+    if (!watch.result) watch.poll.report?.('stopped')
   }
 
   private cancel(keepWatch = false): void {
     if (!keepWatch) this.stopWatch()
+    else if (this.watch) this.watch.waiting = false
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
   }
@@ -905,7 +943,7 @@ export class ContinuationDriver {
       return result.decision
     } finally {
       this.evaluating = false
-      if (!sent && !this.timer && gen === this.currentTurnGen) this.markSettled(gen)
+      if (!sent && !this.watch && !this.timer && gen === this.currentTurnGen) this.markSettled(gen)
     }
   }
 
@@ -940,28 +978,12 @@ export class ContinuationDriver {
       if (decision.kind !== 'continue' || nudgeBlocked(input)) {
         this.stopWatch()
       } else {
-        const gen = this.currentTurnGen
-        let result: string | undefined
-        try {
-          watch.inFlight ??= Date.now() >= watch.deadline
-            ? Promise.resolve('Timed out after two hours. Status unknown.')
-            : watch.poll(watch.controller.signal)
-          result = await watch.inFlight
-        } catch {
-          result = 'Status unavailable. Check GitHub Actions before proceeding.'
-        }
-        if (this.watch !== watch || gen !== this.currentTurnGen) return { decision: { kind: 'none' }, sent: false }
-        watch.inFlight = undefined
-        if (!result) {
-          this.timer = setTimeout(() => {
-            this.timer = null
-            void this.evaluate()
-          }, 30_000)
+        if (!watch.result) {
+          watch.waiting = true
           return { decision: { kind: 'none' }, sent: false }
         }
         this.stopWatch()
-        // A network read may outlive a change in plan, usage limits or host state.
-        return this.decide('GitHub Actions run ' + watch.runId + ': ' + result)
+        return this.decide('GitHub Actions run ' + watch.runId + ': ' + watch.result)
       }
     }
     if (!plan && input.directAnswerOnly && decision.kind === 'none' && input.turnsWithoutPlan === 1) {

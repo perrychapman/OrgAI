@@ -154,7 +154,7 @@ IPC-safe types (Project, Role, RunEvent, UsageStatus, connections, models, remap
 - `src/main/runtime/prompts.ts`
 - `src/main/runtime/activity.ts`
 - `src/main/runtime/continuation.ts`
-- `src/main/runtime/ciWatch.ts` backs the root work tool `watch_ci`. After permission it uses local gh for the approved GitHub.com owner/repository, Actions run ID and commit SHA. Claude and Codex register a session-only poll with ContinuationDriver. While pending, each 30-second check leaves the plan and auto-continue count untouched. Completion, three consecutive read failures or a two-hour timeout use the normal continuation gate once. User input, interrupt and disposal cancel the watch. Mock has no network hook.
+- `src/main/runtime/ciWatch.ts` backs the root work tool `watch_ci`. Registration automatically reads a validated GitHub.com repository, Actions run ID and commit SHA via local gh without a permission card. Claude and Codex register a session-only poll with ContinuationDriver. Each 30-second check continues across chat turns without spending a model turn. `run.ci` updates `RunRecord.ciWatch` and the Live composer notice only when status changes. Completion, three consecutive read failures or a two-hour timeout use the normal continuation gate once after the current turn. Interrupt and disposal cancel the watch. Mock has no network hook.
 - `src/main/runtime/delegation.ts` (pure required-delegation decisions, preflight and texts) and `delegationLedger.ts` (the per-run ledger RunManager owns)
 - `src/main/runtime/integration.ts`
 - `src/main/runtime/permissionRules.ts`

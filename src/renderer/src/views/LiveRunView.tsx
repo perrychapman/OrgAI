@@ -202,6 +202,13 @@ export default function LiveRunView({ project }: { project: Project }): ReactEle
   )
 }
 
+const ciLabels = {
+  watching: 'Checking', queued: 'Queued', running: 'Running', retrying: 'Retrying',
+  stopped: 'Watch stopped', unknown: 'Status unknown', success: 'Passed', failure: 'Failed',
+  cancelled: 'Cancelled', skipped: 'Skipped', timed_out: 'Timed out', action_required: 'Action required',
+  neutral: 'Neutral', stale: 'Stale', startup_failure: 'Failed to start'
+}
+
 function RunView({ project, runId }: { project: Project; runId: string }): ReactElement {
   const run = useAppStore((s) => s.runs[runId])
   const selectedAgentId = useAppStore((s) => s.selectedAgentId)
@@ -2010,6 +2017,13 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               autoFocus={continueIntent}
               notices={
                 <>
+                  {run.ciWatch && (
+                    <div className="composer-notice info" role="status" data-testid="ci-watch"
+                      title={run.ciWatch.repo + ' · ' + run.ciWatch.sha}>
+                      CI · {!sessionOpen && ['watching', 'queued', 'running', 'retrying'].includes(run.ciWatch.state)
+                        ? ciLabels.stopped : ciLabels[run.ciWatch.state]} · #{run.ciWatch.runId} · {run.ciWatch.sha.slice(0, 7)}
+                    </div>
+                  )}
                   {session && <div className="composer-notice">Viewing {subject?.name}. Messages go to {rootAgent?.name ?? 'the lead'}.</div>}
                   {endedCopy?.notice && (
                     <div className="composer-notice cut" data-testid="composer-cut-notice">

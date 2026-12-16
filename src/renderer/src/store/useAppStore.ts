@@ -54,6 +54,7 @@ import type {
   QuestionAnswer,
   Role,
   RunEvent,
+  CiWatchStatus,
   RunPlan,
   RunStaffing,
   RunUsageSeries,
@@ -241,6 +242,7 @@ export interface RunState {
   messages: AgentMessage[]
   /** Work runs: the orchestrator's plan, once it set one. */
   plan?: RunPlan
+  ciWatch?: CiWatchStatus
   /** The run's usage over time (F5 A10): from the run record, then every run.usageSeries event (the whole series each time). */
   usageSeries?: RunUsageSeries
   /** Work runs: the latest staffing record (staffing.updated, or the run record), once one exists. Not shown yet. */
@@ -2539,6 +2541,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         case 'run.usageSeries':
           // P12: the run Usage tab reads it; each event carries the whole bounded series.
           run.usageSeries = e.series
+          break
+        case 'run.ci':
+          run.ciWatch = e.watch
           break
         case 'plan.updated':
           run.plan = e.plan

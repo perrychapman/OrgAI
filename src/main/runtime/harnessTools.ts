@@ -1456,7 +1456,7 @@ export const updatePlanSingle = defineTool({
 
 const watchCi = defineTool({
   name: 'watch_ci',
-  description: 'Wait up to 2h via gh for owner/repo, run ID and full SHA. End turn once approved.',
+  description: 'Watch GitHub Actions automatically for up to 2h via gh using owner/repo, run ID and full SHA. End turn after registration.',
   inputSchema: z.object({ repo: z.string().max(140), runId: z.number().int().positive(), sha: z.string().regex(/^[a-fA-F0-9]{40}$/) }),
   async handler(ctx, { repo, runId, sha }, hooks, caller) {
     if (!hooks.watchCi || ctx.bridgedChild || (caller.agentId && caller.agentId !== ROOT_AGENT_ID) ||
@@ -1467,8 +1467,6 @@ const watchCi = defineTool({
       return typeof poll === 'string' ? poll : hooks.watchCi(runId, poll)
     } catch {
       return 'Could not start the CI watch. No watch is active for this request.'
-    } finally {
-      hooks.onDecided?.()
     }
   }
 })

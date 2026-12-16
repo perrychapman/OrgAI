@@ -59,6 +59,24 @@ try {
   await newRun('Plain work for the walk fixes')
   await page.waitForFunction(() => document.querySelectorAll('.agent-node').length >= 2, null, { timeout: t(30_000) })
   await sleep(t(4000))
+  // Simulate the same main-to-renderer events as a live watch without contacting GitHub.
+  const [firstRun] = await page.evaluate((id) => window.orgai.runs.list(id), proj.id)
+  const sendCi = (state) => app.evaluate(({ BrowserWindow }, event) => {
+    BrowserWindow.getAllWindows()[0].webContents.send('runs:event', event)
+  }, { type: 'run.ci', runId: firstRun.id, watch: { repo: 'owner/repo', runId: 42, sha: 'a'.repeat(40), state } })
+  const draft = page.locator('.live-composer-region textarea')
+  await draft.fill('Keep this draft')
+  for (const [width, height, state, label] of [[1024, 640, 'running', 'Running'], [1600, 1000, 'success', 'Passed']]) {
+    await setSize(width, height)
+    await draft.focus()
+    await sendCi(state)
+    const notice = page.locator(T('ci-watch')).filter({ hasText: label })
+    await notice.waitFor({ timeout: t(5000) })
+    const box = await notice.boundingBox()
+    check(box && box.y >= 0 && box.y + box.height <= height && box.x >= 0 && box.x + box.width <= width, 'CI status visible at ' + width)
+    check(await draft.evaluate(el => el === document.activeElement && el.value === 'Keep this draft'), 'CI keeps draft and focus at ' + width)
+  }
+  await draft.fill('')
   // A: no checkbox or switch on the project run; thinking hidden by default.
   check((await page.locator(`${T('dock-show-thinking')}, ${T('run-stage-show-thinking')}`).count()) === 0, 'A the project run view has no Show thinking control')
   check((await page.locator('.live-dock input[type=checkbox]').count()) === 0, 'A no checkbox in the run panel')
