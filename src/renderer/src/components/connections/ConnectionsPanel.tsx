@@ -69,7 +69,26 @@ export default function ConnectionsPanel(props: ConnectionsPanelProps): ReactEle
     void load()
   }, [load])
 
-  const setOpenAI = useCallback((patch: Partial<OpenAISignIn>) => setOpenAIState((s) => ({ ...s, ...patch })), [])
+  // Closing just the dialog preserves the device code. Leaving setup loses the Cancel button,
+  // so release this step's attempt, including a login whose start resolves after unmount.
+  const pending = useRef<{ left: boolean; id?: string }>({ left: false })
+  useEffect(() => {
+    const attempt = pending.current
+    attempt.left = false
+    return () => {
+      if (!props.welcome) return
+      attempt.left = true
+      if (attempt.id) void window.orgai.connections.cancelLogin(attempt.id).catch(() => undefined)
+    }
+  }, [props.welcome])
+  const setOpenAI = useCallback((patch: Partial<OpenAISignIn>) => {
+    if (pending.current.left) {
+      if (patch.start) void window.orgai.connections.cancelLogin(patch.start.loginId).catch(() => undefined)
+      return
+    }
+    if ('start' in patch) pending.current.id = patch.start?.loginId
+    setOpenAIState((s) => ({ ...s, ...patch }))
+  }, [])
   // The ChatGPT sign-in finishes in the store's `login` slice, also while its pop-up is closed.
   const mine = login && openai.start && login.loginId === openai.start.loginId ? login : null
   useEffect(() => {
@@ -219,7 +238,7 @@ export default function ConnectionsPanel(props: ConnectionsPanelProps): ReactEle
 
   return (
     <div id={props.welcome ? undefined : APP_SETTINGS_SECTIONS.connections} className="pp-pane">
-      <p className="sr-only" role="status" aria-live="polite" data-testid="connections-live">
+      <p className="sr-only" role="status" aria-live="polite" aria-hidden={!!openInfo || undefined} data-testid="connections-live">
         {live}
       </p>
       <RemapNotices />
@@ -311,6 +330,7 @@ export default function ConnectionsPanel(props: ConnectionsPanelProps): ReactEle
               </Button>
             </div>
             <ProviderDialog
+              announcement={live}
               info={openInfo}
               intent={open?.intent ?? 'settings'}
               onClose={closeProvider}

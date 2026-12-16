@@ -21,12 +21,14 @@ const FIRST_CONTROL = '.seg input:checked, input:not([type=radio]), button:not(:
  * on the first control of the left column, or on the sign-in action when it was opened from a tile's Connect.
  */
 export default function ProviderDialog({
+  announcement,
   info,
   intent,
   onClose,
   onRemoved,
   existingNames
 }: {
+  announcement: string
   info: ConnectionInfo | undefined
   intent: OpenIntent
   onClose: () => void
@@ -58,6 +60,7 @@ export default function ProviderDialog({
           component tree, where the pop-up's Dialog would close too and lose unsaved edits (review M1). The pop-up's own
           cancel fires on its <dialog>, above this element, so stopping it here only affects the nested ones. */}
       <div ref={ref} className="pp-host" {...STOP_NESTED_CANCEL}>
+        <p className="sr-only" role="status" aria-live="polite">{announcement}</p>
         {info &&
           (isProxyConnection(info.connection) ? (
             <ProxyProvider key={info.connection.id} info={info} onClose={onClose} onRemoved={onRemoved} existingNames={existingNames} />

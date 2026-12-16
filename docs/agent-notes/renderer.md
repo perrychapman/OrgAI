@@ -245,9 +245,11 @@ fixes that change the notes above".
   on, at most once per 4 s; `<html data-chime-count>` mirrors the count for e2e. Every window that renders App chimes for
   its own runs (a run window too). Checked by `sound.test.ts` and `e2e/connections.mjs` (off by default, no chime).
 - **First launch.** `components/dashboard/FirstLaunch.tsx` + `lib/welcome.ts`: three steps (`welcome-setup`,
-  `data-stage` 1 to 3), Back / Skip setup / focus to the step heading, then the start choice. Step 1 lists the real
-  connections with their real status (a connected pick becomes the default through `setDefaultConnection`); step 3 saves
-  one of three real modes through `settings:set`. No API-key or gateway cards, no "Recommended" badge. `e2e/lib.mjs`
+  `data-stage` 1 to 3), Back / Skip setup / focus to the step heading, then the start choice. Step 1 reuses
+  `ConnectionsPanel` with Anthropic, OpenAI and Add a proxy, including API key options and explicit default selection
+  in each connected provider’s dialog. The run override stays in Settings. On leaving step 1, the panel requests
+  cancellation of its OpenAI sign-in as soon as it has a login ID. A login completed before the ID arrives stays
+  connected. Step 3 saves one of three real modes through `settings:set`. `e2e/lib.mjs`
   `launch()` marks setup done unless `welcome: true`; `layout.mjs` W1 to W4 walk the steps.
 - **Home** (`views/DashboardView.tsx`, view id `projects`, h1 "Home"). Corrected 2026-12-13 for app redesign P1
   (`docs/design/app-design-system/impl/P1.md`; checked by `e2e/dashboard.mjs`): F2 `TopBar`, a context row (status

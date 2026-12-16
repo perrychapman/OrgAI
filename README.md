@@ -52,17 +52,21 @@ The desktop app bundles the Claude and Codex runtimes. You need a provider accou
 
 ### 1. Connect an AI provider
 
-On a clean install, the welcome screen walks through **Connect an AI**, **Your first work**, and **How much to ask**. Sign in to Anthropic or choose **Continue without it** to look around. You can revisit connections in **Settings → AI providers**.
+On first launch, **Connect an AI** lets you set up multiple providers before you create a project. Choose **Connect** on Anthropic or OpenAI, or choose **Add a proxy** for a gateway. Finish signing in before continuing. You can close a provider dialog and open another without leaving the walkthrough.
 
-![First launch showing the Anthropic sign-in and Continue without it choices](docs/media/welcome.png)
+![Opening Anthropic, OpenAI and Add a proxy from the first step of setup](docs/media/connect-providers.gif)
+
+[View the first-launch screen as a still image](docs/media/welcome.png)
 
 | Connection | When to use it |
 | --- | --- |
 | Anthropic | Sign in with an existing Claude account or configure an Anthropic API key. |
-| OpenAI | Connect Codex and choose from the models available to your account. |
+| OpenAI | Sign in with ChatGPT in a browser or with a device code, or configure an OpenAI API key. |
 | LiteLLM or a compatible proxy | Give the gateway a name, configure the endpoint and credentials, and check which models it exposes. |
 
-The project can use a default connection while individual roles use different models. For instance, a lead can plan with Claude and delegate implementation to Codex. Available models, effort levels and tools depend on the connection.
+Open a connected provider’s **Settings** to make it the default for new projects and Chat. Choose **Continue** to pick your first work and permissions. To explore first, choose **Continue without connecting** and return later through **Settings → AI providers**.
+
+Individual roles can use different models. For instance, a lead can plan with Claude and delegate implementation to Codex. Available models, effort levels and tools depend on the connection.
 
 ### 2. Start a project or open Chat
 
