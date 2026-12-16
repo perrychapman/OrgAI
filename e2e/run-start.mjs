@@ -476,7 +476,13 @@ try {
     await openCustomLimit()
     const limit = page.locator(T('new-run-limit'))
     const text1 = `${IDLE_MARK} who and limit`
-    await page.locator('.composer textarea').fill(text1)
+    // Custom amount receives focus after its picker closes. Let that handoff
+    // finish before typing so the draft goes to the composer on macOS too.
+    await page.waitForFunction(() => document.activeElement?.dataset.testid === 'new-run-limit', null, { timeout: t(5000) })
+    const draftBox = page.locator('.composer textarea')
+    await draftBox.click()
+    await draftBox.fill(text1)
+    check(await draftBox.inputValue() === text1, 'W the task is in the composer before editing the limit')
     if (info.cap !== null) {
       await limit.fill(String(info.cap + 1))
       check((await page.locator(T('new-run-limit-error')).count()) === 1, 'W a limit above the project limit shows its reason')

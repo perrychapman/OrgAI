@@ -11,7 +11,7 @@
 //  M3  Interrupt turn leaves a line in the stream saying the turn was stopped by you
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { TMP, check, cleanup, createProject, finish, findProject, launch, makeFixtureRepo, projectTab, setReduceMotion, sleep, t } from './lib.mjs'
+import { TMP, check, cleanup, createProject, finish, findProject, launch, makeFixtureRepo, projectTab, setReduceMotion, settleMotion, sleep, t } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const NAME = 'E2E run walk fixes (orgai test)'
@@ -210,14 +210,16 @@ try {
   // M1 while wf-1 works: the footer says what choosing does, and a refusal says why.
   await page.locator(T('run-effort-change')).click()
   await page.locator(`${T('run-effort-picker')} .ui-pop-foot`).waitFor({ state: 'visible', timeout: t(5000) })
+  await settleMotion(page)
   const footer = ((await page.locator(`${T('run-effort-picker')} .ui-pop-foot`).innerText()) || '').replace(/\s+/g, ' ')
   check(/Reports are still working\. A change is refused until they finish/.test(footer), 'M1 the effort footer says a change is refused while reports work', footer)
   check(!/interrupts the current reply/.test(footer), 'M1 the footer no longer promises an interrupt it will refuse')
   const chipEffort = ((await page.locator(T('run-effort-current')).innerText()) || '').trim()
   if (chipEffort === 'Model default') {
     const unsetOpt = page.locator(`${T('run-effort-picker')} [role=option]`).first()
-    const dis = await unsetOpt.evaluate((el) => el.disabled === true || el.getAttribute('aria-disabled') === 'true')
-    check(/Model default/.test(await unsetOpt.innerText()) && dis, 'M1 Model default is listed as the current state and is not choosable', await unsetOpt.innerText())
+    const name = unsetOpt.locator('.ui-opt-name')
+    await name.waitFor({ state: 'visible', timeout: t(5000) })
+    check((await name.textContent()) === 'Model default' && await unsetOpt.isDisabled(), 'M1 Model default is listed as the current state and is not choosable', await unsetOpt.innerText())
     check(/pick a level to replace it/.test(footer), 'M1 the footer says a level can be chosen', footer)
   }
   const level = page.locator(`${T('run-effort-picker')} [role=option]:not([aria-disabled=true]):not([disabled])`).first()
