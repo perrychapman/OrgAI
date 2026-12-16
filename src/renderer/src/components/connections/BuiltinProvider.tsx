@@ -323,18 +323,29 @@ function OpenAISignInGroup({ conn, state, connected, busy, onSave, onSaveProbe, 
   const isKey = conn.auth.kind === 'apiKey'
 
   const signIn = async (): Promise<void> => {
-    pane.setOpenAI({ error: null, signing: true })
+    const attempt = new AbortController()
+    pane.setOpenAI({ error: null, signing: true, attempt })
     try {
       const res = await window.orgai.connections.login('openai', method)
-      pane.setOpenAI({ start: res })
+      if (attempt.signal.aborted) {
+        await window.orgai.connections.cancelLogin(res.loginId).catch(() => undefined)
+        pane.setOpenAI({ signing: false, attempt: undefined })
+        return
+      }
+      pane.setOpenAI({ start: res, attempt: undefined })
       // The code box appears with its text, which a screen reader does not read out by itself (review L2).
       if (res.method === 'deviceCode') announce('Code ready. Go to the address shown and enter the code.')
     } catch (e) {
-      pane.setOpenAI({ signing: false, error: errText(e) })
+      pane.setOpenAI({ signing: false, error: attempt.signal.aborted ? null : errText(e), attempt: undefined })
     }
   }
   const cancel = async (): Promise<void> => {
-    if (start) await window.orgai.connections.cancelLogin(start.loginId).catch(() => undefined)
+    if (!start) {
+      // Keep retry disabled until signIn receives and cancels the outstanding ID.
+      pane.openai.attempt?.abort()
+      return
+    }
+    await window.orgai.connections.cancelLogin(start.loginId).catch(() => undefined)
     pane.setOpenAI({ start: null, signing: false })
   }
 

@@ -7,6 +7,8 @@ import type { ConnectionInfo, ConnectionLoginStart } from '@shared/types'
  * its cue and its result is still announced).
  */
 export interface OpenAISignIn {
+  /** Shared across dialog reopenings while the login ID is still pending. */
+  attempt?: AbortController
   method: 'browser' | 'deviceCode'
   start: ConnectionLoginStart | null
   signing: boolean
