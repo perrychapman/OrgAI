@@ -16,11 +16,13 @@
 
 OrgAI is a desktop app and a standalone terminal workspace for Claude and Codex. Give a project a team, define who can delegate to whom, and send one task to the lead. As specialists join, the live chart shows who is working, what they were asked to do, and where they need your input.
 
-![A task is typed into New run. The lead delegates to three specialists, delivers files and requests permission to run tests.](docs/media/start-run.gif)
+![A task is typed into New run. The lead delegates to three leads and six specialists, delivers files and requests permission to run tests.](docs/media/start-run.gif)
 
 [View the live chart as a still image](docs/media/live.png)
 
-*The Atlas walkthrough uses the packaged Windows x64 app at v0.2.0. Welcome, Team and New run show a fresh, signed-out profile. The working sessions use scripted agents and example files so you can see a populated project without exposing private work.*
+*Captured in the packaged Windows x64 app at v0.2.0. Welcome shows a fresh install. The demos use scripted agents and fictional projects, files and usage figures.*
+
+The walkthrough follows **Atlas**, a service preparing for a pilot. Its ten-agent team is one of six projects in the workspace. While Atlas gets ready to launch, a mobile app needs a sync test, a data pipeline needs validation, and an audit team is preparing a memo. Watch how those requests come together in **Needs you**.
 
 ## What can you do with OrgAI?
 
@@ -75,13 +77,19 @@ When you open an unfamiliar repository, review its agent settings and tool confi
 
 With Architect setup enabled, you can review the proposed architecture, team and project settings separately. Request changes on a proposal to refine it in the same conversation. Approved architecture goes into `.orgai/ARCHITECTURE.md` so later runs can refer to it. You can also skip AI setup and start with a template.
 
-![Selecting the Orchestrator, Implementer and Reviewer in turn to inspect each role in the Team editor](docs/media/edit-team.gif)
+![Selecting the Orchestrator, Engineering Lead, API Engineer and Reviewer in turn to inspect each role in the Team editor](docs/media/edit-team.gif)
 
-[View the team chart and tools catalog as a still image](docs/media/team.png)
+[View the team chart and role settings as a still image](docs/media/team.png)
 
 The **Team** tab describes who *can* work on the project. The **Live** tab shows who *is* working on this particular task. In the editor, select a role to change its instructions, responsibilities, model, effort, tools and delegation rights. Save team files in the repository to share the setup with collaborators.
 
-For the Atlas pilot, the Orchestrator coordinates three specialists. The Implementer adds a readiness endpoint, the Reviewer checks the tests, and the Researcher checks the deployment requirements. Only the Implementer needs to edit source files.
+Atlas has three leads, each with two specialists. The chart makes it possible to trace a task from the Orchestrator to the role carrying it out.
+
+| Lead | Specialists | Pilot assignment |
+| --- | --- | --- |
+| Engineering | API Engineer and UI Engineer | Add a readiness endpoint and display its status. |
+| Quality | Test Engineer and Reviewer | Test degraded responses and review the changes. |
+| Release | Platform Engineer and Technical Writer | Prepare deployment checks and rollback instructions. |
 
 ### 4. Set the scope and start
 
@@ -103,7 +111,7 @@ For a first experiment, choose **Plan only** and describe a small change. For th
 
 Start in **Conversation** to read the lead’s updates. Switch to the canvas when work branches out. Select a specialist to inspect its transcript, tool calls and messages. The **Plan** tab shows which steps are complete, active or waiting, and **Logs** helps explain interruptions.
 
-In the Atlas run above, the lead is waiting for permission to run `npm test`. Three specialists are still working. The progress strip shows the team on step two of three. You can answer the request right there or return to it later from **Needs you**.
+In the Atlas run above, the lead is waiting for permission to run `npm test`. The other nine agents are still working. The progress strip shows the team on step two of three. You can answer the request right there or return to it later from **Needs you**.
 
 ### Three views of the same team
 
@@ -133,9 +141,9 @@ Open **History** to revisit a run after restarting the app. The saved record inc
 
 ![Home dashboard showing the Atlas project, activity and work waiting for a decision](docs/media/dashboard.png)
 
-A permission card shows the proposed action and the effect of each choice. In the example below, **Allow once** covers this invocation of `npm test`. **Allow for session** lasts until the session ends. **Always allow in this project** saves the displayed rule for future runs. Check the rule’s scope before saving it.
+A permission card shows the proposed action and the effect of each choice. In the example below, four projects are waiting. Choosing **Allow once** for Lantern’s `npm run test:sync` moves the queue to Quarry’s validation request. Atlas still needs its own approval. **Allow for session** lasts until the session ends. **Always allow in this project** saves the displayed rule for future runs. Check the rule’s scope before saving it.
 
-![Opening Needs you from Home, reviewing the npm test request, choosing Allow once and returning to the running task on Home](docs/media/review-request.gif)
+![Opening Needs you from Home, reviewing Lantern’s sync test request, choosing Allow once and returning to the running task on Home](docs/media/review-request.gif)
 
 [Read the approval options in a still image](docs/media/decisions.png)
 
@@ -197,12 +205,11 @@ A client engagement can outlast any one conversation. The **Knowledge** tab keep
 - **Schedules** can start a team task or a question at a chosen time or interval. The desktop app must be open. Review permissions and spending limits before scheduling unattended work.
 - **Usage** breaks activity down by project, run and model. Check token counts and estimated cost, then set project limits for individual runs, days or months. An unknown price means the cost is unavailable.
 
-<details>
-<summary>See the Usage page for the example run</summary>
+The example workspace has 46 runs. Switch between **Tokens**, **Runs** and **Cost** to see whether a busy day also had the highest spend.
 
-![Usage dashboard with the Atlas run and its estimated example cost](docs/media/usage.png)
+![Switching the Usage chart between tokens, runs and estimated cost across six projects and Chat](docs/media/track-usage.gif)
 
-</details>
+[View the usage breakdown as a still image](docs/media/usage.png)
 
 Project files and saved run records live on your computer. Model requests send relevant content to your configured provider, and connected tools can send data to external services. Review access before working with sensitive material.
 
