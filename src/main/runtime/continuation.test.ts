@@ -355,6 +355,21 @@ describe('ContinuationDriver', () => {
     expect(host.updatePlan).not.toHaveBeenCalled()
   })
 
+  it('holds the result through reports and decisions until idle', async () => {
+    let blocked = true
+    const d = new ContinuationDriver({ ...host, liveReports: () => Number(blocked), pendingInteractions: () => Number(blocked) })
+    const poll = vi.fn(async () => 'Completed with conclusion success.')
+    d.watchCi(42, poll)
+    d.turnEnded(1)
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(host.nudges).toEqual([])
+    blocked = false
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(host.nudges).toHaveLength(1)
+    expect(poll).toHaveBeenCalledTimes(1)
+    expect(host.nudges[0][0]).toContain('run 42: Completed with conclusion success.')
+  })
+
   it('shares a slow check across a peer wake and only resumes the latest turn', async () => {
     const d = new ContinuationDriver(host)
     let finish!: (s: string) => void

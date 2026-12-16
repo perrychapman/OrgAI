@@ -1,5 +1,7 @@
 import { tmpdir } from 'node:os'
-import { defaultRun, ghEnv, parseRepoSource, RepoCloneService, type RunFn } from '../repoClone'
+import { join } from 'node:path'
+import { defaultRun, ghEnv, gitEnv, parseRepoSource, RepoCloneService, type RunFn } from '../repoClone'
+import { gitExecutable } from '../host/systemBinaries'
 import type { CiWatchStatus } from '@shared/types'
 import type { RuntimeContext } from './types'
 
@@ -41,18 +43,33 @@ export function ciPoll(gh: string, repo: string, runId: number, sha: string, run
   }
 }
 
+/** Snapshot only the selected folder's origin. Ignore parent repositories, includes and URL rewrites. */
+export async function projectCiOrigin(path: string, run: RunFn = defaultRun): Promise<string | undefined> {
+  try {
+    const git = gitExecutable()
+    if (!git) return
+    const result = await run(git, ['--git-dir=' + join(path, '.git'), 'config', '--local', '--no-includes', '--get-all', 'remote.origin.url'],
+      { cwd: tmpdir(), env: gitEnv(process.env), timeoutMs: 3000 })
+    if (result.code !== 0) return
+    return /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?(?:\r?\n)?$/i.exec(result.stdout)?.[1].toLowerCase()
+  } catch {
+    return undefined
+  }
+}
+
 export async function prepareCiWatch(ctx: RuntimeContext, repo: string, runId: number, sha: string) {
   // Only a canonical github.com repository and a pinned workflow are eligible.
   const source = parseRepoSource('https://github.com/' + repo)
   if (!source.ok || !source.canFork || source.host !== 'github.com' || source.owner + '/' + source.repo !== repo)
     return 'CI watch needs a GitHub.com owner/repository.'
+  if (!ctx.publishCi || ctx.ciOrigin !== repo.toLowerCase()) return 'CI watch requires the project’s GitHub origin.'
   const gh = await new RepoCloneService({ dataDir: tmpdir() }).resolveBinary('gh')
   if (!gh) return 'CI watch needs GitHub CLI on PATH.'
   let last: State | undefined
   const report = (state: State) => {
     if (state === last || (last && !['watching', 'running', 'queued', 'retrying'].includes(last))) return
     last = state
-    ctx.emit({ type: 'run.ci', runId: ctx.run.id, watch: { repo, runId, sha, state } })
+    ctx.publishCi?.({ repo, runId, sha, state })
   }
   const poll = ciPoll(gh, repo, runId, sha, defaultRun, report)
   return Object.assign(poll, { report })

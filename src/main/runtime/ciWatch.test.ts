@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { ciPoll, prepareCiWatch } from './ciWatch'
+import { ciPoll, prepareCiWatch, projectCiOrigin } from './ciWatch'
 import { fakeCtx } from './testHelpers'
 import { RepoCloneService, type RunFn } from '../repoClone'
 
@@ -10,22 +10,33 @@ const response = (status: string, conclusion = '', headSha = sha) => ({
 })
 
 describe('GitHub Actions status', () => {
+  it.each([
+    ['https://github.com/Owner/Repo.git\n', 'owner/repo'],
+    ['git@github.com:Owner/Repo.git', 'owner/repo'],
+    ['ssh://git@github.com/Owner/Repo', 'owner/repo'],
+    ['https://github.com.evil.test/owner/repo', undefined],
+    ['https://github.com/a/b\nhttps://github.com/c/d', undefined]
+  ])('pins only an unambiguous origin %s', async (stdout, expected) => {
+    expect(await projectCiOrigin('.', async () => ({ code: 0, stdout, stderr: '' }))).toBe(expected)
+  })
   it('validates the target and registers without a permission card', async () => {
     const ctx = fakeCtx()
     ctx.requestPermission = vi.fn()
-    ctx.emit = vi.fn()
+    ctx.ciOrigin = 'owner/repo'
+    ctx.publishCi = vi.fn()
     const binary = vi.spyOn(RepoCloneService.prototype, 'resolveBinary').mockResolvedValue('gh')
     try {
       for (const repo of ['../repo', 'user/repo?token=x', 'host/owner/repo', 'owner/repo\n']) {
         expect(await prepareCiWatch(ctx, repo, 42, sha)).toContain('needs')
       }
+      expect(await prepareCiWatch(ctx, 'other/private', 42, sha)).toContain('origin')
       expect(binary).not.toHaveBeenCalled()
       const poll = await prepareCiWatch(ctx, 'owner/repo', 42, sha)
       if (typeof poll === 'string') throw Error(poll)
       expect(ctx.requestPermission).not.toHaveBeenCalled()
       for (const state of ['watching', 'running', 'running', 'success', 'stopped'] as const) poll.report(state)
-      expect(ctx.emit).toHaveBeenCalledTimes(3)
-      expect(ctx.emit).toHaveBeenLastCalledWith({ type: 'run.ci', runId: ctx.run.id, watch: { repo: 'owner/repo', runId: 42, sha, state: 'success' } })
+      expect(ctx.publishCi).toHaveBeenCalledTimes(3)
+      expect(ctx.publishCi).toHaveBeenLastCalledWith({ repo: 'owner/repo', runId: 42, sha, state: 'success' })
     } finally {
       binary.mockRestore()
     }

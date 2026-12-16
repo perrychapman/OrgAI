@@ -2017,13 +2017,15 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               autoFocus={continueIntent}
               notices={
                 <>
-                  {run.ciWatch && (
-                    <div className="composer-notice info" role="status" data-testid="ci-watch"
-                      title={run.ciWatch.repo + ' · ' + run.ciWatch.sha}>
-                      CI · {!sessionOpen && ['watching', 'queued', 'running', 'retrying'].includes(run.ciWatch.state)
-                        ? ciLabels.stopped : ciLabels[run.ciWatch.state]} · #{run.ciWatch.runId} · {run.ciWatch.sha.slice(0, 7)}
-                    </div>
-                  )}
+                  <div className={run.ciWatch ? 'composer-notice info' : 'sr-only'} role="status" aria-atomic="true">
+                    {run.ciWatch && (
+                      <span data-testid="ci-watch" title={run.ciWatch.repo + ' · ' + run.ciWatch.sha}>
+                        CI · {!sessionOpen && ['watching', 'queued', 'running', 'retrying'].includes(run.ciWatch.state)
+                          ? ciLabels.stopped : ciLabels[run.ciWatch.state]} · <span className="sr-only">{run.ciWatch.repo} </span>
+                        #{run.ciWatch.runId} · {run.ciWatch.sha.slice(0, 7)}
+                      </span>
+                    )}
+                  </div>
                   {session && <div className="composer-notice">Viewing {subject?.name}. Messages go to {rootAgent?.name ?? 'the lead'}.</div>}
                   {endedCopy?.notice && (
                     <div className="composer-notice cut" data-testid="composer-cut-notice">

@@ -182,6 +182,7 @@ import { log, logPermission, logRunEvent } from '../log'
 import { hasContent, sanitizeImages } from './attachments'
 import { breakParentCycles } from './agentTree'
 import { describePlanChange, peerDeliveryBlocked, planApprovalRefusal, planNudgesApply, sameApprovedPlan } from './continuation'
+import { projectCiOrigin } from './ciWatch'
 import { EffortChangeRefusal, PermissionModeRefusal } from './permissionModeRefusal'
 import { activityKindFor, isAuthFailure, isLiveAgent, runOutcome, settleAgent, withSkillActivity, type RunOutcome } from './activity'
 import { canNarrowPermissionMode, effectiveRunProject, execBudgetUsd, overlaidByAcceptEdits, overridesWidening, projectBudgetUsd, withoutWaitPolicy } from './runOverrides'
@@ -2352,7 +2353,7 @@ export class RunManager {
       // Usage is computed by the host; an adapter's run.usage is dropped.
       if (raw.type === 'run.usage' || raw.type === 'run.usageSeries' || raw.type === 'run.model' || raw.type === 'run.effort' || raw.type === 'run.permissionMode' || raw.type === 'run.roster' || raw.type === 'run.liveChange') return
       // Holds and spending warnings are RunManager's alone (an adapter can neither set nor clear them).
-      if (raw.type === 'run.hold' || raw.type === 'run.spendWarning') return
+      if (raw.type === 'run.hold' || raw.type === 'run.spendWarning' || raw.type === 'run.ci') return
       // The provider is retrying (adapters): RunSummary.providerRetry follows it; the event is rebuilt, never passed through.
       if (raw.type === 'provider.retry') {
         this.noteProviderRetry(active, raw)
@@ -3088,7 +3089,16 @@ export class RunManager {
       const gate = kind === 'work' && !summary.quick && summary.team !== 'single' ? this.createDelegation(active, project, choice.adapter, bridging.bridged.map((b) => b.roleId)) : undefined
       // The project's staffing profile, read once: a snapshot for the life of the run (spec 4.5).
       const staffingProfile = this.options.dataDir && staffingProfileApplies(summary, runProject) ? readStaffingProfile(this.options.dataDir, summary.projectId) : undefined
+      const ciOrigin = kind === 'work' && !restricted && choice.adapter !== 'mock' && projectKindOf(project) === 'code'
+        ? await projectCiOrigin(project.path) : undefined
       const ctx: RuntimeContext = {
+        ...(ciOrigin ? { ciOrigin } : {}),
+        publishCi: (watch) => {
+          if (!ciOrigin || watch.repo.toLowerCase() !== ciOrigin || !isWorkingRunStatus(summary.status) && summary.status !== 'idle') return
+          const event: RunEvent = { type: 'run.ci', runId: summary.id, watch }
+          this.recordEvent(active, event)
+          this.broadcast(event)
+        },
         ...(staffingProfile ? { staffingProfile: () => staffingProfile } : {}),
         run: summary,
         project: runProject,

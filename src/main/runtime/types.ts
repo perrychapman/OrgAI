@@ -327,6 +327,9 @@ export interface PeerMessage {
  * The adapter turns vendor-specific output into normalized RunEvents.
  */
 export interface RuntimeContext {
+  /** GitHub origin pinned by main before the root adapter starts. */
+  ciOrigin?: string
+  publishCi?(watch: import('@shared/types').CiWatchStatus): void
   run: RunSummary
   project: Project
   /**

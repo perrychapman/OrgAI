@@ -975,6 +975,18 @@ export class ContinuationDriver {
     const decision = nextNudge(input)
     const watch = this.watch
     if (watch) {
+      const temporary = input.liveReports > 0 || input.pendingInteractions > 0 || input.orchestratorBusy || input.rateLimited
+      if (temporary && plan?.status === 'active' && input.autoContinue && !input.stopping && !input.compactionThrash &&
+          plan.autoContinues < input.maxAutoContinues) {
+        watch.waiting = true
+        if (watch.result && !this.timer) {
+          this.timer = setTimeout(() => {
+            this.timer = null
+            void this.evaluate()
+          }, 5000)
+        }
+        return { decision: { kind: 'none' }, sent: false }
+      }
       if (decision.kind !== 'continue' || nudgeBlocked(input)) {
         this.stopWatch()
       } else {
