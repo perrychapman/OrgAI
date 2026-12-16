@@ -78,7 +78,7 @@ export async function prepareCiWatch(ctx: RuntimeContext, repo: string, runId: n
   const source = parseRepoSource('https://github.com/' + repo)
   if (!source.ok || !source.canFork || source.host !== 'github.com' || source.owner + '/' + source.repo !== repo)
     return 'CI watch needs a GitHub.com owner/repository.'
-  if (!ctx.publishCi || ctx.ciOrigin !== repo.toLowerCase()) return 'CI watch requires the project’s GitHub origin.'
+  if (!ctx.publishCi || (await ctx.ciOrigin) !== repo.toLowerCase()) return 'CI watch requires the project’s GitHub origin.'
   const gh = await new RepoCloneService({ dataDir: tmpdir() }).resolveBinary('gh')
   if (!gh) return 'CI watch needs GitHub CLI on PATH.'
   let last: State | undefined

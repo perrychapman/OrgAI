@@ -77,6 +77,13 @@ try {
     check(await draft.evaluate(el => el === document.activeElement && el.value === 'Keep this draft'), 'CI keeps draft and focus at ' + width)
   }
   await draft.fill('')
+  await page.getByRole('button', { name: /^Hide run panel/ }).click()
+  await page.locator(T('dock-show')).waitFor()
+  await sendCi('failure')
+  await page.locator(T('tray-announce')).filter({ hasText: 'Failed · owner/repo #42' }).waitFor({ state: 'attached', timeout: t(5000) })
+  check(!(await draft.isVisible()), 'CI announced through the frame with the dock hidden')
+  await page.locator(T('dock-show')).click()
+  await draft.waitFor()
   // A: no checkbox or switch on the project run; thinking hidden by default.
   check((await page.locator(`${T('dock-show-thinking')}, ${T('run-stage-show-thinking')}`).count()) === 0, 'A the project run view has no Show thinking control')
   check((await page.locator('.live-dock input[type=checkbox]').count()) === 0, 'A no checkbox in the run panel')

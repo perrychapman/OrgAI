@@ -56,7 +56,7 @@ describe('GitHub Actions status', () => {
   it('validates the target and registers without a permission card', async () => {
     const ctx = fakeCtx()
     ctx.requestPermission = vi.fn()
-    ctx.ciOrigin = 'owner/repo'
+    ctx.ciOrigin = Promise.resolve('owner/repo')
     ctx.publishCi = vi.fn()
     const binary = vi.spyOn(RepoCloneService.prototype, 'resolveBinary').mockResolvedValue('gh')
     try {

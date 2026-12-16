@@ -328,7 +328,7 @@ export interface PeerMessage {
  */
 export interface RuntimeContext {
   /** GitHub origin pinned by main before the root adapter starts. */
-  ciOrigin?: string
+  ciOrigin?: Promise<string | undefined>
   publishCi?(watch: import('@shared/types').CiWatchStatus): void
   run: RunSummary
   project: Project

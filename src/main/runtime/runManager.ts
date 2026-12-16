@@ -3089,12 +3089,14 @@ export class RunManager {
       const gate = kind === 'work' && !summary.quick && summary.team !== 'single' ? this.createDelegation(active, project, choice.adapter, bridging.bridged.map((b) => b.roleId)) : undefined
       // The project's staffing profile, read once: a snapshot for the life of the run (spec 4.5).
       const staffingProfile = this.options.dataDir && staffingProfileApplies(summary, runProject) ? readStaffingProfile(this.options.dataDir, summary.projectId) : undefined
+      // Snapshot the bytes now, but only watch_ci waits for the parser. Never suspend startup here.
+      let pinnedOrigin: string | undefined
       const ciOrigin = kind === 'work' && !restricted && choice.adapter !== 'mock' && projectKindOf(project) === 'code'
-        ? await projectCiOrigin(project.path) : undefined
+        ? projectCiOrigin(project.path).then(origin => { pinnedOrigin = origin; return origin }) : undefined
       const ctx: RuntimeContext = {
         ...(ciOrigin ? { ciOrigin } : {}),
         publishCi: (watch) => {
-          if (!ciOrigin || watch.repo.toLowerCase() !== ciOrigin || !isWorkingRunStatus(summary.status) && summary.status !== 'idle') return
+          if (!pinnedOrigin || watch.repo.toLowerCase() !== pinnedOrigin || (!isWorkingRunStatus(summary.status) && summary.status !== 'idle')) return
           const event: RunEvent = { type: 'run.ci', runId: summary.id, watch }
           this.recordEvent(active, event)
           this.broadcast(event)

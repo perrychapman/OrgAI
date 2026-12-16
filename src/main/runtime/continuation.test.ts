@@ -366,6 +366,20 @@ describe('ContinuationDriver', () => {
     expect(host.nudges[1][0]).toContain('run 42: Completed with conclusion success.')
   })
 
+  it('keeps CI when a report wakes the root before a retry', async () => {
+    let busy = false
+    const d = new ContinuationDriver({ ...host, orchestratorBusy: () => busy, recoveryDelaysMs: [100] })
+    d.watchCi(42, async () => 'Completed with conclusion success.')
+    expect(d.turnFailed(1, { transient: true })).toBe(true)
+    busy = true
+    await vi.advanceTimersByTimeAsync(200)
+    expect(host.nudges).toHaveLength(0)
+    busy = false
+    d.turnEnded(2)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(host.nudges[0][0]).toContain('run 42: Completed with conclusion success.')
+  })
+
   it('holds the result through reports and decisions until idle', async () => {
     let blocked = true
     const d = new ContinuationDriver({ ...host, liveReports: () => Number(blocked), pendingInteractions: () => Number(blocked) })

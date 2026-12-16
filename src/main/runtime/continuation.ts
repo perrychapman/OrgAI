@@ -816,7 +816,7 @@ export class ContinuationDriver {
     const again = this.recoveryDecision(true)
     const busy = this.host.orchestratorBusy()
     if (again.kind !== 'retry' || busy) {
-      this.stopWatch()
+      if (!busy) this.stopWatch()
       this.host.log('info', `Provider retry ${attempt} dropped: ${busy ? 'the orchestrator is busy' : again.kind === 'none' ? again.reason : 'no tries left'}.`)
       try {
         this.host.recoveryDropped?.()
