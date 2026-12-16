@@ -112,6 +112,7 @@ interface Props {
    * in the store as it is, text and images, and an empty draft may be handed over too.
    */
   handoff?: boolean
+  sendBlocked?: string
   /** The keyboard hint beside the label (default: Enter to send ...). */
   hint?: string
   /** Draw the label as this heading level instead of a span (a page whose box is one of its regions). */
@@ -154,7 +155,7 @@ export interface ComposerSendApi {
  * The message box shared by the run page and the New run page. Its text and images live in the store under
  * `draftKey`, so a half-typed task survives switching tabs, runs and projects and never lands in the wrong run.
  */
-export default function Composer({ draftKey, modeLabel, primaryLabel, placeholder, modeSwitch, settings, form = 'page', stop, primaryVariant = 'primary', notices, describedBy, autoFocus, focusToken, onSubmit, onFail, side, sendInSide, handoff, hint, labelAs, testId, fieldTestId, primaryTestId, pasteAnywhere, fieldLabel, actions, iconSend }: Props): ReactElement {
+export default function Composer({ draftKey, modeLabel, primaryLabel, placeholder, modeSwitch, settings, form = 'page', stop, primaryVariant = 'primary', notices, describedBy, autoFocus, focusToken, onSubmit, onFail, side, sendInSide, handoff, sendBlocked, hint, labelAs, testId, fieldTestId, primaryTestId, pasteAnywhere, fieldLabel, actions, iconSend }: Props): ReactElement {
   const compact = form === 'compact'
   // The keyboard hint row already says Enter and Shift+Enter, so the placeholder never repeats it.
   const fieldPlaceholder = placeholder
@@ -175,7 +176,7 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
   const reasonId = useId()
   const sendRef = useRef<HTMLSpanElement>(null)
   const Label = labelAs ?? 'span'
-  const canSend = (handoff || text.trim().length > 0 || images.length > 0) && !busy
+  const canSend = !sendBlocked && (handoff || text.trim().length > 0 || images.length > 0) && !busy
   const primary = primaryButton({ primaryLabel, primaryVariant, canSend, stop })
   const asIcon = form === 'compact' && !!iconSend
   const trailed = form === 'compact' && !!actions
@@ -342,7 +343,7 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
           variant={primary.variant}
           size={form === 'compact' ? 'sm' : undefined}
           disabled={primary.disabled}
-          title={primary.action === 'stop' || canSend || handoff ? undefined : `Type a message to enable ${primaryLabel}`}
+          title={sendBlocked ?? (primary.action === 'stop' || canSend || handoff ? undefined : `Type a message to enable ${primaryLabel}`)}
           onClick={() => (primary.action === 'stop' ? stop?.onStop() : void submit())}
           testId={primaryTestId}
         >
@@ -350,7 +351,7 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
         </Button>
       )}
       <span id={reasonId} className="sr-only">
-        {primary.action === 'stop' || canSend || handoff ? '' : `Type a message to enable ${primaryLabel}`}
+        {sendBlocked ?? (primary.action === 'stop' || canSend || handoff ? '' : `Type a message to enable ${primaryLabel}`)}
       </span>
     </span>
   )
@@ -438,7 +439,7 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
           {!(side && sendInSide) && (trailed ? <div className="composer-trail"><div className="composer-trail-actions">{actions}</div>{sendButton}</div> : sendButton)}
         </div>
       </div>
-      {side?.({ submit: () => void submit(), canSend, busy, reason: canSend ? '' : `Type a message to enable ${primaryLabel}`, reasonId })}
+      {side?.({ submit: () => void submit(), canSend, busy, reason: sendBlocked ?? (canSend ? '' : `Type a message to enable ${primaryLabel}`), reasonId })}
     </div>
   )
 }

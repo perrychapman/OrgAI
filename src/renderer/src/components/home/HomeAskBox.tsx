@@ -1,9 +1,8 @@
 import type { KeyboardEvent, ReactElement, ReactNode } from 'react'
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import type { Project, ProjectSpend } from '@shared/types'
 import { isVirtualProjectId } from '@shared/types'
 import { setupPending } from '@shared/setup'
-import { projectConnection } from '@shared/defaults'
 import { newRunDraftKey, useAppStore } from '../../store/useAppStore'
 import Composer from '../Composer'
 import { Banner } from '../ui/Banner'
@@ -11,7 +10,7 @@ import { Button } from '../ui/Button'
 import { Chip } from '../ui/Chip'
 import { projectStartRefusal } from '../../lib/remap'
 import { defaultRunModel } from '../../lib/runSettings'
-import { useAssistantModel } from '../../lib/assistantModels'
+import { useProjectRunProvider } from '../../lib/useProjectRunProvider'
 import { heroScopeLabel } from '../../lib/dashboardHero'
 import { permissionTitle } from '../../lib/permissionWords'
 import { hasFolderTrustField } from '../../lib/folderTrust'
@@ -75,30 +74,18 @@ export function HomeAskBox({
   after?: ReactNode
 }): ReactElement {
   const noteId = useId()
-  const connections = useAppStore((s) => s.connections)
-  const loadConnections = useAppStore((s) => s.loadConnections)
-  const loadModels = useAppStore((s) => s.loadModels)
+  const { preview, blocked, retry, project: runProject, provider, label, unavailable, connections, catalog, tierModels, quickRunModel } = useProjectRunProvider(project)
   const selectedId = useAppStore((s) => s.selectedProjectId)
-  const ownConnection = projectConnection(project)
-  const catalog = useAppStore((s) => s.models[ownConnection])
-  const quickRunModel = useAssistantModel('quickRunModel')
   const [busy, setBusy] = useState(false)
   const virtual = isVirtualProjectId(project.id)
-  useEffect(() => {
-    if (virtual) return
-    if (!connections) void loadConnections()
-    if (!catalog) void loadModels(ownConnection)
-  }, [virtual, connections, catalog, ownConnection, loadConnections, loadModels])
 
-  const tierModels = connections?.find((c) => c.connection.id === ownConnection)?.connection.tierModels
-  const lead = useMemo(() => defaultRunModel(project, { ask, quickRunModel, tierModels, catalog }), [project, ask, quickRunModel, tierModels, catalog])
+  const lead = useMemo(() => defaultRunModel(runProject, { ask, quickRunModel, tierModels, catalog }), [runProject, ask, quickRunModel, tierModels, catalog])
   const decisions = useProjectDecisionCount(project.id)
   const gate: StartGate = startGate({
     virtual,
     setupPending: setupPending(project),
     selected: selectedId === project.id,
-    // Ask runs one assistant on the project's connection and never bridges, so roles' connections do not apply.
-    startRefusal: virtual || ask ? null : projectStartRefusal(project, connections, catalog ?? []),
+    startRefusal: unavailable ?? (virtual || ask ? null : projectStartRefusal(runProject, connections, catalog ?? [])),
     capText: capReachedText(spend),
     spendUnknownWithCap: spend === null && hasSpendCap(project),
     spendLoadingWithCap: spend === undefined && hasSpendCap(project),
@@ -119,7 +106,7 @@ export function HomeAskBox({
     // Synchronous up to the start call: the to-do link of the draft is taken before anything awaits (linkedStart).
     setBusy(true)
     try {
-      await startRunWithDefaults(project.id, text, images, { ask })
+      await startRunWithDefaults(project.id, text, images, { ask, preview })
     } finally {
       setBusy(false)
     }
@@ -133,6 +120,7 @@ export function HomeAskBox({
       <Chip as="span" data-testid="home-model" title={lead ? `${lead.label} (${lead.model})` : "The connection's default model"}>
         {leadModelChip(lead?.label)}
       </Chip>
+      {provider && <Chip as="span" data-testid="home-run-provider">{label}</Chip>}
       <Chip as="span" data-testid="home-permission">
         {permissionTitle(project.permissionMode)}
       </Chip>
@@ -145,6 +133,7 @@ export function HomeAskBox({
   return (
     // data-paste-scope: an image pasted anywhere on Home (focus on a card's button, or nowhere) joins the box's draft.
     <div className="hp-ask" data-testid={testId} data-gate={gate.kind} data-reason={gate.kind === 'configure' ? gate.reason : undefined} aria-busy={busy || undefined} onKeyDownCapture={dropRepeatedPress}>
+      {blocked && !unavailable && <Banner tone="info">{blocked} {retry && <Button variant="link" size="sm" onClick={retry}>Retry</Button>}</Banner>}
       {gate.kind === 'configure' && (
         <Banner tone="warning" testId="home-start-refusal">
           {gate.text}
@@ -180,6 +169,7 @@ export function HomeAskBox({
         hint={`Enter or ${mod} + Enter`}
         describedBy={noteId}
         handoff={!startsNow}
+        sendBlocked={blocked}
         pasteAnywhere
         onSubmit={onSubmit}
         settings={

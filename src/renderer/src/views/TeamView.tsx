@@ -32,6 +32,7 @@ import { useConfirm } from '../components/ui/ConfirmDialog'
 import { ContextMenu, useContextMenu, type MenuEntry } from '../components/ui/ContextMenu'
 import { RoleNode, type RoleFlowNode } from '../components/RoleNode'
 import RoleInspector from '../components/RoleInspector'
+import { useProjectRunProvider } from '../lib/useProjectRunProvider'
 import { layoutCanvas } from '../lib/layout'
 import { legacyFitPadding } from '../lib/canvasFit'
 import { CanvasBackdrop } from '../components/canvas/CanvasBackdrop'
@@ -179,6 +180,9 @@ function storeNotice(n: ImportNotice, at: number): TeamNotice {
 const TEAM_FIT_PADDING = legacyFitPadding(0.3)
 
 export default function TeamView({ project }: { project: Project }): ReactElement {
+  const routing = useProjectRunProvider(project)
+  const runProvider = routing.provider
+  const runRoles = useMemo(() => new Map(routing.project.roles.map((role) => [role.id, role])), [routing.project.roles])
   // Re-fit when the chart's box changes size (window, sidebar, the dock, the Team files card or the assistant bar), as the
   // live view does. `frameRef` is the chart region (`.team-canvas`).
   const frameRef = useRef<HTMLDivElement>(null)
@@ -382,6 +386,7 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
   const root = project.roles.find((r) => r.reportsTo === null)
   const engagement = projectKindOf(project) === 'engagement'
   const selectedRole = project.roles.find((r) => r.id === selectedRoleId)
+  const previewRole = runProvider && selectedRole ? runRoles.get(selectedRole.id) : undefined
 
   // Agent files in the folder that the chart has not taken in: re-read when the project or its import state changes.
   useEffect(() => {
@@ -461,6 +466,7 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
     () =>
       project.roles.map((role) => {
         const capabilities = capabilityCounts(project, role)
+        const runRole = runProvider ? runRoles.get(role.id) : undefined
         return {
           id: role.id,
           type: 'role',
@@ -474,6 +480,7 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
           // The chip counts the direct reports this role may actually delegate to, not every report.
           data: {
             role,
+            ...(runProvider && runRole ? { runModel: { role: runRole, provider: runProvider } } : {}),
             delegateCount: role.canSpawn ? project.roles.filter((r) => r.reportsTo === role.id && role.spawnable.includes(r.id)).length : 0,
             capabilities,
             team: true,
@@ -482,7 +489,7 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
           }
         }
       }),
-    [project, selectedRoleId, nodeDims.dims, arrival.arrivedKey, layoutDir]
+    [project, runProvider, runRoles, selectedRoleId, nodeDims.dims, arrival.arrivedKey, layoutDir]
   )
 
   const edges: Edge[] = useMemo(
@@ -1198,6 +1205,7 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
             <RoleInspector
               project={project}
               role={selectedRole}
+              runModel={runProvider && previewRole ? { project: routing.project, role: previewRole, provider: runProvider } : undefined}
               onReportsToChanged={(id, before) => postReparented(before, storedRoles(project.id, project.roles), id)}
               onSettleError={(text) => post({ key: 'error:rename', kind: 'error', text, testId: 'team-rename-note', dismissible: true })}
               onDuplicate={panelActions.onDuplicate}

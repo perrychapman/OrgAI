@@ -355,6 +355,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     mcpAssistModel: migrateModelDefault(modelRef(r.mcpAssistModel, d.mcpAssistModel), 'builtin'),
     skillAssistModel: migrateModelDefault(modelRef(r.skillAssistModel, d.skillAssistModel ?? 'deep'), 'builtin'),
     quickRunModel: modelRef(r.quickRunModel, d.quickRunModel ?? 'everyday'),
+    ...(isKnownConnection(view, r.projectRunProvider) ? { projectRunProvider: r.projectRunProvider } : {}),
     // The connection is authoritative; the legacy field mirrors it (see reconcileAnthropicAuth).
     providerAuth: { ...connections.anthropic.auth },
     connections,

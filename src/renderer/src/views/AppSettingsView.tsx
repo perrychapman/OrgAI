@@ -285,7 +285,7 @@ export default function AppSettingsView(): ReactElement {
       )}
       {pane === 'connections' && (
         <>
-          <ConnectionsPanel />
+          <ConnectionsPanel runProvider={info.projectRunProvider} onRunProviderChange={(projectRunProvider) => saveNow({ projectRunProvider })} />
           <SettingsRowsCard id={APP_SETTINGS_SECTIONS.costs} title="Costs">
             <SettingRow
               id="community-prices-row"

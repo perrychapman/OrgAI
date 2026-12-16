@@ -8,7 +8,7 @@
 //   1 defaults   2 pick model / effort / permission / goal then Start   3 a start refusal keeps the draft
 //   4 widening on the start page   5 mid-run narrowing   6 mid-run widening, confirm and cancel
 //   7 ended run: saved for the next message   8 mock markers   9 keyboard pass   V sizes x themes
-import { check, cleanup, finish, launch, log, makeFixtureRepo, openProject, projectTab, removeFixture, setReduceMotion, sleep, t, until } from './lib.mjs'
+import { check, cleanup, finish, launch, log, makeFixtureRepo, openAppSettings, openProject, openTeam, projectTab, removeFixture, setReduceMotion, sleep, t, until } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const NAME = 'E2E run start (orgai test)'
@@ -1412,6 +1412,87 @@ try {
     await page.locator('.new-run .composer textarea').fill('')
     await stopAll()
     await reopen()
+  })
+  await section('provider for new runs', async () => {
+    const providers = async () => {
+      await openAppSettings(page)
+      await page.getByRole('tab', { name: 'AI providers', exact: true }).click()
+      return page.getByRole('combobox', { name: 'Provider for new runs' })
+    }
+    const choose = async (id) => {
+      const select = await providers()
+      await select.focus()
+      await select.selectOption(id)
+      check(!!(await until(() => page.evaluate(async (expected) => ((await window.orgai.settings.get()).projectRunProvider ?? '') === expected, id), 10_000)), 'run provider selection is saved', id)
+      check(await select.evaluate((el) => document.activeElement === el), 'provider selection keeps keyboard focus after saving')
+    }
+    const startOn = async (id, override) => {
+      await reopen()
+      if (override) {
+        await page.locator(T('new-run-provider')).waitFor()
+        await page.locator(T('run-model-change')).press('Enter')
+        const picker = page.locator(T('run-model-picker'))
+        await picker.waitFor({ state: 'visible' })
+        await page.keyboard.press('Escape')
+        await picker.waitFor({ state: 'hidden' })
+      }
+      const before = (await runsOf()).length
+      await page.locator('.new-run .composer textarea').fill(`${IDLE_MARK} provider selection`)
+      await page.locator('.new-run .composer .btn.primary').click()
+      const run = await newestRunAfter(before)
+      check(run?.connection === id && run?.projectRunProvider === override, 'manual run starts on the chosen provider', JSON.stringify(run?.connection))
+      if (run) await page.evaluate((runId) => window.orgai.runs.stop(runId), run.id)
+      return run ? (await getRun(run.id))?.summary ?? run : run
+    }
+
+    await choose('anthropic')
+    await openProject(page, NAME)
+    await openTeam(page)
+    const rootId = project.roles.find((r) => r.reportsTo === null).id
+    const originalModel = await page.evaluate(async ({ projectId, rootId }) => (await window.orgai.projects.list()).find((p) => p.id === projectId)?.roles.find((r) => r.id === rootId)?.model, { projectId: project.id, rootId })
+    const rootNode = page.locator(`.react-flow__node[data-id="${rootId}"]`)
+    await rootNode.click()
+    await page.getByRole('tablist', { name: 'Role settings' }).getByRole('tab', { name: 'Model' }).click()
+    check(/Anthropic for new team runs/.test(await page.locator(T('role-runs-on-root')).innerText()), 'the existing Runs on row shows the active provider')
+    check((await rootNode.locator(T('role-model-chip')).getAttribute('data-connection')) === 'anthropic', 'the chart model chip uses the projected provider')
+    for (const control of ['role-model-tiers', 'role-model', 'role-exact-model', 'role-effort', 'role-staffing-fold']) {
+      check(await page.locator(T(control)).isVisible(), `${control} stays visible with an app provider selected`)
+    }
+    const fastTier = page.locator(T('role-model-tier-fast'))
+    await fastTier.click()
+    const effort = page.locator(T('role-effort'))
+    if (await effort.evaluate((element) => element.tagName === 'SELECT')) await effort.selectOption('low')
+    else await effort.getByRole('radio', { name: 'low', exact: true }).check()
+    const fastModel = await page.evaluate(async () => (await window.orgai.connections.list()).find((entry) => entry.connection.id === 'anthropic').connection.tierModels.fast)
+    const providerPickSaved = await until(() => page.evaluate(async ({ projectId, rootId, fastModel }) => {
+      const p = (await window.orgai.projects.list()).find((item) => item.id === projectId)
+      const model = p?.runProviderModels?.find((item) => item.roleId === rootId && item.connection === 'anthropic')
+      return model?.model === fastModel && model?.tier === 'fast' && model?.effort === 'low'
+    }, { projectId: project.id, rootId, fastModel }), 10_000)
+    check(!!providerPickSaved, 'the original controls save tier and effort for the active provider')
+
+    const oldRun = await startOn('anthropic', 'anthropic')
+    check(oldRun?.modelSelection?.model === fastModel, 'the next run uses the tier set through the Team panel', JSON.stringify(oldRun?.modelSelection))
+    await choose(gatewayA)
+    if (oldRun) {
+      await openProject(page, NAME)
+      await projectTab(page, 'Live').click()
+      await page.locator(`#run-tab-${oldRun.id}`).click()
+      const notice = page.locator(T('run-provider-scope'))
+      check(/This run uses Anthropic\. New team runs use Start gateway/.test(await notice.innerText()), 'an older run shows its provider and the new team provider')
+      const before = (await runsOf()).length
+      await notice.getByRole('button', { name: 'New team run on Start gateway' }).click()
+      await page.locator('.new-run').waitFor()
+      check((await runsOf()).length === before, 'the provider shortcut opens a draft without starting a run')
+    }
+    await startOn(gatewayA, gatewayA)
+    await choose('')
+    await startOn(gatewayA, undefined)
+    const saved = await page.evaluate(async (id) => (await window.orgai.projects.list()).find((p) => p.id === id), project.id)
+    check(saved?.provider.connection === gatewayA, 'the project kept its saved provider')
+    check(!!originalModel && saved?.roles.find((role) => role.id === rootId)?.model === originalModel, 'the provider edit kept the saved project model')
+    const connected = await page.evaluate(async () => (await window.orgai.connections.list()).filter((c) => c.status.state === 'connected').map((c) => c.connection.id))
+    check(connected.includes('anthropic') && connected.includes(gatewayA), 'both providers stayed connected')
   })
 } catch (error) {
   check(false, 'run-start script completes', error.stack || String(error))

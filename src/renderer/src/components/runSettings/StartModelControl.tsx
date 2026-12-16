@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react'
 import { useCallback, useState } from 'react'
+import type { ConnectionId } from '@shared/types'
 import { Button } from '../ui/Button'
 import { Selector } from '../ui/Selector'
 import { connectionLabel } from '../../lib/connectionLabel'
@@ -19,6 +20,7 @@ export function StartModelControl({
   defaultModel,
   ask,
   mockProject,
+  connection,
   onChange
 }: {
   picked: RunModel | null
@@ -26,11 +28,17 @@ export function StartModelControl({
   ask: boolean
   /** A mock project runs every model on the mock adapter. */
   mockProject: boolean
+  connection?: ConnectionId
   onChange: (next: RunModel | null) => void
 }): ReactElement {
   const attrs = useTriggerAttrs({ 'data-default': picked ? 'false' : 'true' })
   const [open, setOpen] = useState(false)
-  const catalog = useModelCatalog(open)
+  const allModels = useModelCatalog(open)
+  const catalog = connection ? {
+    ...allModels,
+    connections: allModels.connections.filter((item) => item.connection.id === connection),
+    models: allModels.models.filter((model) => model.connection === connection)
+  } : allModels
   const [query, setQuery] = useState('')
   const shown = picked ?? defaultModel
   const shownText = shown ? `${shown.label} · ${connectionLabel(shown.connection)}` : 'Project default'

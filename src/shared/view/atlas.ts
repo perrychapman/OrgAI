@@ -1410,6 +1410,11 @@ export const APP_SETTING_DOCS: Readonly<Record<keyof AppSettings, AtlasSettingDo
     surface: 'app-settings-connections',
     control: 'main'
   },
+  projectRunProvider: {
+    summary: 'Provider for new Team and Ask runs started from projects and engagements. Use project settings to follow the saved team routing.',
+    surface: 'app-settings-connections',
+    control: 'user'
+  },
   defaultConnectionChosen: {
     summary: 'Whether you picked the default connection yourself; false means OrgAI picks it automatically.',
     surface: 'app-settings-connections',
@@ -1537,6 +1542,11 @@ export const PROJECT_SETTING_DOCS: Readonly<Record<keyof Project, AtlasSettingDo
   provider: {
     summary: 'Which connection and models the project runs on.',
     surface: 'project-settings-connection',
+    control: 'user'
+  },
+  runProviderModels: {
+    summary: 'Model and effort choices for roles when new runs use the provider selected in App settings.',
+    surface: 'project-team',
     control: 'user'
   },
   permissionMode: {

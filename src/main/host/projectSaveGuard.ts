@@ -1,5 +1,5 @@
 import type { AppSettings, Project, Role } from '@shared/types'
-import { effectiveSubagentLimits } from '@shared/defaults'
+import { effectiveSubagentLimits, isKnownConnection } from '@shared/defaults'
 import { cleanProjectLimits, cleanRoleLimits } from '../store/projects'
 import { normalizeSpendWarnPercent } from '../store/settings'
 
@@ -152,7 +152,8 @@ export function removeCarriedMessage(fields: readonly string[]): string {
 
 /**
  * App settings only the desktop window may change: openAtLogin (registers the app with the OS), closeBehavior and
- * keepAwakeDuringRuns (change how the host stays alive) and spendWarnPercent (the spend warning). settings:set from a
+ * keepAwakeDuringRuns (change how the host stays alive), spendWarnPercent (the spend warning) and projectRunProvider
+ * (the account or proxy used for manual desktop work runs). settings:set from a
  * socket client or the in-process CLI is the whole settings object, so this compares the merged result with the stored
  * settings (normalized the way SettingsStore does, so a junk value counts as "off") and names every field it would
  * change, in either direction. The other overhaul fields (playSound, the notify flags, dateFormat) are display
@@ -164,6 +165,8 @@ export function desktopOnlySettingChanges(stored: AppSettings, incoming: AppSett
   if ((incoming.closeBehavior === 'keepRunning') !== (stored.closeBehavior === 'keepRunning')) refused.push('closeBehavior')
   if ((incoming.keepAwakeDuringRuns === true) !== (stored.keepAwakeDuringRuns === true)) refused.push('keepAwakeDuringRuns')
   if (normalizeSpendWarnPercent(incoming.spendWarnPercent) !== normalizeSpendWarnPercent(stored.spendWarnPercent)) refused.push('spendWarnPercent')
+  const provider = isKnownConnection(incoming, incoming.projectRunProvider) ? incoming.projectRunProvider : undefined
+  if (provider !== stored.projectRunProvider) refused.push('projectRunProvider')
   return refused
 }
 

@@ -70,7 +70,12 @@ function effectiveModel(project: Project, role: Role): string | undefined {
  * the most effort it may use, plus the notes that explain a setting that has no effect. Options come from
  * `roleStaffingControls` unchanged; saves through updateRoles like the model picker beside it.
  */
-export default function RoleStaffingControls({ project, role }: { project: Project; role: Role }): ReactElement {
+export default function RoleStaffingControls({ project, role, savedRole = role, onMaxEffortChange }: {
+  project: Project
+  role: Role
+  savedRole?: Role
+  onMaxEffortChange?: (effort: Effort | '') => void
+}): ReactElement {
   const updateRoles = useAppStore((s) => s.updateRoles)
   const connection = roleConnection(role, project)
   const catalog = useAppStore((s) => s.models[connection])
@@ -112,7 +117,7 @@ export default function RoleStaffingControls({ project, role }: { project: Proje
                 How the model is chosen
               </label>
             </span>
-            <select id={id('mode')} className="select" data-testid="role-staffing-mode" value={c.mode} onChange={(e) => write(withStaffingMode(role, e.target.value as StaffingModeChoice))}>
+            <select id={id('mode')} className="select" data-testid="role-staffing-mode" value={c.mode} onChange={(e) => write(withStaffingMode(savedRole, e.target.value as StaffingModeChoice))}>
               {c.modeOptions.map((o) => (
                 <option key={o.value} value={o.value}>
                   {o.label}
@@ -128,7 +133,7 @@ export default function RoleStaffingControls({ project, role }: { project: Proje
                     Cheapest model it may use
                   </label>
                 </span>
-                <select id={id('min-tier')} className="select" data-testid="role-staffing-min-tier" value={c.minTier} onChange={(e) => write(withMinTier(role, e.target.value as ModelTier | ''))}>
+                <select id={id('min-tier')} className="select" data-testid="role-staffing-min-tier" value={c.minTier} onChange={(e) => write(withMinTier(savedRole, e.target.value as ModelTier | ''))}>
                   {c.minTierOptions.map((o) => (
                     <option key={o.value} value={o.value}>
                       {o.label}
@@ -142,7 +147,11 @@ export default function RoleStaffingControls({ project, role }: { project: Proje
                     Most effort it may use
                   </label>
                 </span>
-                <select id={id('max-effort')} className="select" data-testid="role-staffing-max-effort" value={c.maxEffort} onChange={(e) => write(withMaxEffort(role, e.target.value as Effort | ''))}>
+                <select id={id('max-effort')} className="select" data-testid="role-staffing-max-effort" value={c.maxEffort} onChange={(e) => {
+                  const effort = e.target.value as Effort | ''
+                  if (onMaxEffortChange) onMaxEffortChange(effort)
+                  else write(withMaxEffort(role, effort))
+                }}>
                   {c.maxEffortOptions.map((o) => (
                     <option key={o.value} value={o.value}>
                       {o.label}

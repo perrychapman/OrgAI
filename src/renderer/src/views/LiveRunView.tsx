@@ -22,6 +22,9 @@ import type { FactoryAgentInput } from '../lib/factory/types'
 import { factoryAgent } from '../lib/factory/agentView'
 import { officeAgentView } from '../lib/office/agentView'
 import { runRoleColor } from '../lib/runRoster'
+import { connectionLabel } from '../lib/connectionLabel'
+import { useProjectRunProvider } from '../lib/useProjectRunProvider'
+import { openNewRunWith } from '../components/home/startRun'
 import { withOfficeDepartments } from '../lib/office/departments'
 import { CanvasViewMenu } from '../components/canvas/CanvasViewMenu'
 import { planToolbar, type ToolbarInput, type ToolbarPlan } from '../lib/canvasToolbar'
@@ -217,6 +220,11 @@ const ciLabels = {
 
 function RunView({ project, runId }: { project: Project; runId: string }): ReactElement {
   const run = useAppStore((s) => s.runs[runId])
+  const teamRun = run.summary.kind === 'work' && !run.summary.quick && run.summary.team !== 'single'
+  const routing = useProjectRunProvider(project)
+  const newRunProvider = routing.provider
+  const runConnection = run.summary.connection
+  const newRunOnAnotherProvider = teamRun && newRunProvider && runConnection && newRunProvider !== runConnection
   const selectedAgentId = useAppStore((s) => s.selectedAgentId)
   // Arriving from the Usage page in a window under 1100 px: the side panel opens wide so agent names are not clipped.
   const usageReturnRun = useAppStore((s) => s.usageReturn?.runId ?? null)
@@ -2021,6 +2029,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               primaryLabel={primaryLabel}
               // Quiet icons left of Send (owner, 2026-12-13); Send is an arrow, but "Start" names an action that spends and stays text.
               iconSend={sendMode !== 'new'}
+              sendBlocked={sendMode === 'new' ? routing.blocked : undefined}
               actions={<RunActions runId={runId} onSaveAsProject={() => setSavingAsProject(true)} />}
               placeholder={placeholder}
               focusToken={composerFocusToken}
@@ -2033,6 +2042,17 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                     </div>
                   )}
                   {session && <div className="composer-notice">Viewing {subject?.name}. Messages go to {rootAgent?.name ?? 'the lead'}.</div>}
+                  {sendMode === 'new' && routing.blocked && (
+                    <div className="composer-notice">{routing.blocked} {routing.retry && <Button variant="link" size="sm" onClick={routing.retry}>Retry</Button>}</div>
+                  )}
+                  {newRunOnAnotherProvider && (
+                    <div className="composer-notice" data-testid="run-provider-scope">
+                      This run uses {connectionLabel(runConnection)}. New team runs use {connectionLabel(newRunProvider)}.{' '}
+                      <Button variant="link" size="sm" onClick={() => openNewRunWith(project.id, '', 'team')}>
+                        New team run on {connectionLabel(newRunProvider)}
+                      </Button>
+                    </div>
+                  )}
                   {endedCopy?.notice && (
                     <div className="composer-notice cut" data-testid="composer-cut-notice">
                       {endedCopy.notice}
@@ -2055,7 +2075,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                 selectAgent(rootAgent?.id ?? 'root')
                 if (sendMode === 'reply') await sendMessage(text, images)
                 else if (sendMode === 'continue') await continueRun(runId, text, images)
-                else await startRun(text, images ? { images } : undefined)
+                else await startRun(text, { images, ...routing.preview })
               }}
               onFail={(err) => {
                 const message = err instanceof Error ? err.message : ''

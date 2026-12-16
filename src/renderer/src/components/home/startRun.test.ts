@@ -47,6 +47,12 @@ describe('startRunWithDefaults (Project.md 5.1)', () => {
     const opts = calls[0]![1] as Record<string, unknown>
     for (const key of ['modelSelection', 'effort', 'permissionMode', 'excludeRoleIds', 'maxBudgetUsd', 'planning', 'goal', 'scaffold']) expect(opts).not.toHaveProperty(key)
   })
+  it('passes the displayed provider as a precondition for an Ask run', async () => {
+    const start = vi.fn(async () => undefined)
+    const preview = { expectedRunProvider: 'openai', expectedProjectConnection: 'anthropic' } as const
+    await startRunWithDefaults('p1', 'Check', undefined, { ask: true, start, preview })
+    expect(start).toHaveBeenCalledWith('Check', { ...preview, team: 'single' })
+  })
   it('One assistant mode asks for a single-assistant run and nothing else', async () => {
     const start = vi.fn(async () => undefined)
     await startRunWithDefaults('p1', 'What changed?', undefined, { ask: true, start })

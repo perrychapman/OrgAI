@@ -279,6 +279,7 @@ SDK event mapping and hook mechanics only. Only the Adapter Engineer edits claud
   Family/discovery tests verify exact ids and absent invented values; live AWS behavior remains unverified.
 
 ConnectionService covers:
+- The desktop AI providers pane lets users choose a connected provider, including a proxy, for new manual Team and Ask runs in projects and engagements. The Team Model tab stores per-provider model and effort choices in `Project.runProviderModels`. After team files refresh, `projectForRunProvider` applies these choices and tier mappings to a run-local copy. Continuations retain `RunSummary.projectRunProvider`. Clearing the selection restores project routing. Team files and credentials stay unchanged.
 
 - probes and status, the OpenAI ChatGPT login (browser or device code) through Codex, and the LiteLLM key
 - model discovery (Anthropic: the Claude adapter's listModels = SDK supportedModels() after init, no prompt; LiteLLM /v1/models and /model/info; Codex model/list with isDefault as ProviderModel.recommended), with the catalog and per-connection refreshedAt persisted to models.json (LiteLLM entries keep /model/info prices as ProviderModel.price). The anthropic catalog is the discovered list plus any builtin alias it omitted; OpenAI placeholders are only the cold-start fallback. Untrusted lists are capped (ids <= 200 printable chars, text <= 300, counts capped)

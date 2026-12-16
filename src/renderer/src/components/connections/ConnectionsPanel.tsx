@@ -1,16 +1,18 @@
 import type { CSSProperties, ReactElement } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ConnectionInfo, ProxyConnection } from '@shared/types'
+import type { ConnectionId, ConnectionInfo, ProxyConnection } from '@shared/types'
 import { PROXIES_MAX, isProxyConnection, isVirtualProjectId } from '@shared/types'
 import { projectConnection } from '@shared/defaults'
 import { useAppStore } from '../../store/useAppStore'
 import { Avatar, avatarInitials } from '../ui/Avatar'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
+import { Select } from '../ui/Select'
+import { SettingRow, settingDescId } from '../ui/SettingRow'
 import { Status } from '../ui/Status'
 import { Tile } from '../ui/Tile'
 import RemapNotices from '../RemapNotices'
-import { SettingsTiles } from '../settingsFrame/SettingsBlocks'
+import { SettingsRowsCard, SettingsTiles } from '../settingsFrame/SettingsBlocks'
 import { APP_SETTINGS_SECTIONS } from '../../lib/settingsTarget'
 import { cleanIpcError } from '../../lib/ipcError'
 import { checkLines } from '../../lib/proxyChecks'
@@ -29,7 +31,10 @@ const nameOf = (c: ConnectionInfo): string => (isProxyConnection(c.connection) ?
  * and Settings), and a pop-up per provider that holds every setting the old cards held. The pane keeps one polite live
  * region, the proxy tests in flight and the ChatGPT sign-in, so closing a pop-up loses neither.
  */
-export default function ConnectionsPanel(): ReactElement {
+export default function ConnectionsPanel({ runProvider, onRunProviderChange }: {
+  runProvider: ConnectionId | undefined
+  onRunProviderChange: (provider: ConnectionId | undefined) => Promise<void>
+}): ReactElement {
   const connections = useAppStore((s) => s.connections)
   const error = useAppStore((s) => s.connectionsError)
   const load = useAppStore((s) => s.loadConnections)
@@ -40,6 +45,7 @@ export default function ConnectionsPanel(): ReactElement {
   const usageByConnection = useAppStore((s) => s.usageByConnection)
   const login = useAppStore((s) => s.login)
   const [busy, setBusy] = useState(false)
+  const savingRunProvider = useRef(false)
   /** The pane's one polite live region; pop-ups announce through ConnectionsAnnounceContext. */
   const [live, setLive] = useState('')
   const announce = useCallback((message: string) => {
@@ -176,6 +182,21 @@ export default function ConnectionsPanel(): ReactElement {
   }
 
   const proxies = (connections ?? []).filter((c) => isProxyConnection(c.connection))
+  const selected = connections?.find((c) => c.connection.id === runProvider)
+  const saveRunProvider = async (value: string): Promise<void> => {
+    const next = connections?.find((c) => c.connection.id === value)
+    if (value && next?.status.state !== 'connected') return
+    if (savingRunProvider.current) return
+    savingRunProvider.current = true
+    try {
+      await onRunProviderChange(next?.connection.id)
+      announce(next ? `New project and engagement runs use ${providerName(next)}.` : 'New runs use each project’s provider settings.')
+    } catch (e) {
+      announce(cleanIpcError(e))
+    } finally {
+      savingRunProvider.current = false
+    }
+  }
   const atMax = proxies.length >= PROXIES_MAX
   const none = connections && connections.every((c) => c.status.state !== 'connected')
 
@@ -215,6 +236,32 @@ export default function ConnectionsPanel(): ReactElement {
         <ConnectionsAnnounceContext.Provider value={announce}>
           <ProvidersPaneContext.Provider value={pane}>
             {none && <Banner tone="neutral">No connection yet. Connect one to run projects.</Banner>}
+            <SettingsRowsCard id="appsettings-project-run-provider" title="Projects and engagements">
+              <SettingRow
+                id="project-run-provider"
+                title="Provider for new runs"
+                description="Applies to Team and Ask runs you start from a project or engagement."
+                width="select"
+                hint={selected && selected.status.state !== 'connected' ? `Connect ${providerName(selected)} below or choose another provider.` : undefined}
+                control={
+                  <Select
+                    label="Provider for new runs"
+                    describedBy={settingDescId('project-run-provider')}
+                    testId="project-run-provider"
+                    value={runProvider ?? ''}
+                    options={[
+                      { value: '', label: 'Use project settings' },
+                      ...connections.map((c) => ({
+                        value: c.connection.id,
+                        label: `${providerName(c)}${c.status.state === 'connected' ? '' : ' (disconnected)'}`,
+                        disabled: c.status.state !== 'connected' && c.connection.id !== runProvider
+                      }))
+                    ]}
+                    onChange={(value) => void saveRunProvider(value)}
+                  />
+                }
+              />
+            </SettingsRowsCard>
             <div ref={cardRef}>
               <SettingsTiles
                 id="appsettings-providers-card"

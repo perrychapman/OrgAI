@@ -11,7 +11,7 @@ import { storeSyncFor, type StoreSync } from './shared/storeSync'
 import type { RunDigest, RunDigester } from './runDigest'
 import { mapTranscriptImages, validClip } from '../runtime/transcriptMedia'
 import { sanitizeImages } from '../runtime/attachments'
-import { MAX_AUTO_CONTINUES_LIMIT, isSafeId } from '@shared/defaults'
+import { MAX_AUTO_CONTINUES_LIMIT, isConnectionId, isSafeId } from '@shared/defaults'
 import { DEFAULT_HEADLESS_DECISION_POLICY, EXEC_OUTCOMES, OUTPUT_COLOR_RE, QUICK_PROJECT_ID, isEffort, isPermissionMode, isStaffingGoal, isVirtualProjectId } from '@shared/types'
 import type {
   ExecOutcome,
@@ -179,6 +179,7 @@ export function normalizeCrashedRunSummary(input: RunSummary, now: number = Date
   const r: RunSummary = { ...input }
   if (typeof r.conversationBudgetUsd !== 'number' || !Number.isFinite(r.conversationBudgetUsd) || r.conversationBudgetUsd <= 0) delete r.conversationBudgetUsd
   if (r.modelAdapter !== 'claude' && r.modelAdapter !== 'codex' && r.modelAdapter !== 'mock') delete r.modelAdapter
+  if (!isConnectionId(r.projectRunProvider)) delete r.projectRunProvider
   // Schedules (untrusted file): a schedule id and a one-line name of at most 80 characters, both or neither.
   // eslint-disable-next-line no-control-regex
   if (typeof r.scheduleId !== 'string' || !/^sch_[0-9a-f]{4,64}$/.test(r.scheduleId) || typeof r.scheduleName !== 'string' || r.scheduleName.length > 80 || /[\u0000-\u001f\u007f]/.test(r.scheduleName)) {

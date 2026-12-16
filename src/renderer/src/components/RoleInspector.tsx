@@ -2,7 +2,8 @@ import { useViewMotion } from '../lib/useViewMotion'
 import type { KeyboardEvent, ReactElement } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { Copy, Eye, MoreHorizontal, MoveRight, Trash2, Undo2, X } from 'lucide-react'
-import type { Project, Role } from '@shared/types'
+import type { ConnectionId, Project, Role, RunProviderModel } from '@shared/types'
+import { runProviderModelId } from '@shared/projectRunProvider'
 import RoleModelPicker, { RoleTierChoice } from './RoleModelPicker'
 import RoleCapabilities from './team/RoleCapabilities'
 import RoleStaffingControls, { RoleConcurrency } from './team/RoleStaffingControls'
@@ -33,6 +34,8 @@ const SEEDED_DESCRIPTION = 'Describe when a manager should delegate to this role
 interface Props {
   project: Project
   role: Role
+  /** The model and connection for a new run through the app's selected provider. */
+  runModel?: { project: Project; role: Role; provider: ConnectionId }
   /**
    * Reports to changed in this panel. `before` is the team just before the change; the view shows "{Role} now reports to
    * {Manager}." with Undo in the notice row.
@@ -88,7 +91,7 @@ function Trow({ label, hint, htmlFor, labelId, control, testId }: { label: strin
  * mcp:* calls. Nothing here starts a run; a tier, effort or staffing change only changes later spend, and only by the
  * user's own choice.
  */
-export default function RoleInspector({ project, role, onReportsToChanged, onSettleError, onDuplicate, onMove, onRemove, onEscape, onAskAssistant, onAddReport, undo }: Props): ReactElement {
+export default function RoleInspector({ project, role, runModel, onReportsToChanged, onSettleError, onDuplicate, onMove, onRemove, onEscape, onAskAssistant, onAddReport, undo }: Props): ReactElement {
   const updateRoles = useAppStore((s) => s.updateRoles)
   const replaceProject = useAppStore((s) => s.replaceProject)
   const saveStatus = useAppStore((s) => s.saveStatus)
@@ -424,7 +427,7 @@ export default function RoleInspector({ project, role, onReportsToChanged, onSet
         </TabPanel>
 
         <TabPanel idPrefix="role-tabs" id="model" value={tab} className="role-pane">
-          <ModelSection key={role.id} project={project} role={role} headingId={id('model-title')} onChange={patch} />
+          <ModelSection key={role.id} project={project} role={role} runModel={runModel} headingId={id('model-title')} onChange={patch} />
         </TabPanel>
 
         <TabPanel idPrefix="role-tabs" id="access" value={tab} className="role-pane">
@@ -522,19 +525,43 @@ function MenuItem({ icon, label, danger, reason, testId, onSelect }: { icon: typ
  * The Model tab: the tier cards, the sentence naming the resolved model and connection, then the rows (Model with
  * Inherit, Exact model, Runs on, Effort), How many at once and the Staffing details disclosure.
  */
-function ModelSection({ project, role, headingId, onChange }: { project: Project; role: Role; headingId: string; onChange: (p: Partial<Role>) => void }): ReactElement {
+function ModelSection({ project, role, runModel, headingId, onChange }: { project: Project; role: Role; runModel?: Props['runModel']; headingId: string; onChange: (p: Partial<Role>) => void }): ReactElement {
+  const modelProject = runModel?.project ?? project
+  const modelRole = runModel?.role ?? role
+  const provider = runModel?.provider
+  const updateRunModel = (patch: RunProviderModel): void => {
+    if (!provider) return
+    const store = useAppStore.getState()
+    const current = store.projects.find((p) => p.id === project.id)
+    if (!current?.roles.some((r) => r.id === role.id)) return
+    const id = runProviderModelId(role.id, provider)
+    const models = current.runProviderModels ?? []
+    const previous = models.find((entry) => entry.id === id)
+    const next = { id, roleId: role.id, connection: provider, ...previous, ...patch }
+    store.updateProject({ ...current, runProviderModels: previous ? models.map((entry) => entry.id === id ? next : entry) : [...models, next] })
+  }
+  const setModel = (choice: Pick<Role, 'model' | 'tier'>): void => {
+    if (provider) updateRunModel(choice)
+    else onChange(choice)
+  }
   return (
     <>
       <section className="role-group" aria-labelledby={headingId} data-testid="role-section-model">
         <h3 className="ui-sect-h" id={headingId}>
           How strong a model
         </h3>
-        <RoleTierChoice project={project} role={role} />
-        <RoleModelSentence project={project} role={role} />
+        <RoleTierChoice project={modelProject} role={modelRole} onModelChange={setModel} />
+        <RoleModelSentence project={modelProject} role={modelRole} />
       </section>
       <section className="role-group" aria-label="Model details">
         <div className="role-rows">
-          <RoleModelPicker project={project} role={role} />
+          <RoleModelPicker
+            project={modelProject}
+            role={modelRole}
+            appProvider={!!provider}
+            onModelChange={setModel}
+            onEffortChange={(effort) => provider ? updateRunModel({ effort: effort ?? null }) : onChange({ effort })}
+          />
           {ROLE_CONCURRENCY_SUPPORTED && (
             <div data-testid="role-section-count">
               <RoleConcurrency role={role} onChange={onChange} />
@@ -544,7 +571,7 @@ function ModelSection({ project, role, headingId, onChange }: { project: Project
         <details className="ui-det role-det" data-testid="role-staffing-fold">
           <summary>Staffing details</summary>
           <div className="role-det-body">
-            <RoleStaffingControls project={project} role={role} />
+            <RoleStaffingControls project={modelProject} role={modelRole} savedRole={role} onMaxEffortChange={provider ? (effort) => updateRunModel({ maxEffort: effort || null }) : undefined} />
           </div>
         </details>
       </section>
