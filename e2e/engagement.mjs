@@ -341,12 +341,8 @@ try {
 
     await openProject(page, AUDIT)
     await startRun(`Edit the client brief [mock:reference-edit] ${tag}`)
-    // The refusal is on the report's transcript: let the finished report's group open, then select its node.
-    await page.locator('[data-testid=done-group]').first().waitFor({ timeout: 15_000 }).catch(() => {})
-    await page.locator('[data-testid=done-group]').first().click().catch(() => {})
-    await sleep(400)
-    await page.locator('.live-dock, aside').getByText('specialist-1', { exact: true }).first().click().catch(() => {})
-    await sleep(400)
+    // One finished report stays on the chart. Select it to read its own transcript.
+    await page.locator('.react-flow__node[data-id="mock-reference-report"] .agent-node.state-done').click({ timeout: 15_000 })
     const refused = await page.getByText(/Refused: .* is in a reference folder \(read only\)/).first().waitFor({ state: 'attached', timeout: 15_000 }).then(() => true).catch(() => false)
     check(refused, `${tag}: an edit under a reference folder leaves a "Refused:" harness row`)
     check((await page.locator(CARD).count()) === 0, `${tag}: the edit refusal raises no card`)
