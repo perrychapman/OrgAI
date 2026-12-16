@@ -8,6 +8,7 @@ import { ArrowUp, CircleHelp, Paperclip, Square } from 'lucide-react'
 import { Button } from './ui/Button'
 import { IconButton } from './ui/IconButton'
 import { Popover } from './ui/Popover'
+import { useFrameAnnounce } from './layout/frameAnnounce'
 import { Banner } from './ui/Banner'
 import { Icon } from './ui/Icon'
 import { cleanIpcError } from '../lib/ipcError'
@@ -174,6 +175,10 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
   const labelId = useId()
   const hintId = useId()
   const reasonId = useId()
+  const announce = useFrameAnnounce()
+  useEffect(() => {
+    if (sendBlocked) announce?.(sendBlocked)
+  }, [announce, sendBlocked])
   const sendRef = useRef<HTMLSpanElement>(null)
   const Label = labelAs ?? 'span'
   const canSend = !sendBlocked && (handoff || text.trim().length > 0 || images.length > 0) && !busy
@@ -410,7 +415,7 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
             ref={ref}
             className="textarea"
             aria-label={fieldLabel ?? fieldPlaceholder}
-            aria-describedby={describedBy ? `${labelId} ${hintId} ${describedBy}` : `${labelId} ${hintId}`}
+            aria-describedby={[labelId, hintId, describedBy, sendBlocked && reasonId].filter(Boolean).join(' ')}
             value={text}
             onChange={(e) => setDraft(draftKey, { text: e.target.value, images })}
             data-testid={fieldTestId}
