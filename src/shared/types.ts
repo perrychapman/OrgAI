@@ -4066,7 +4066,15 @@ export interface DelegationLedgerState {
   receipts: DelegationReceipt[]
 }
 
+export interface CiWatchStatus {
+  repo: string
+  runId: number
+  sha: string
+  state: 'watching' | 'queued' | 'running' | 'retrying' | 'stopped' | 'unknown' | 'success' | 'failure' | 'cancelled' | 'skipped' | 'timed_out' | 'action_required' | 'neutral' | 'stale' | 'startup_failure'
+}
+
 export interface RunRecord {
+  ciWatch?: CiWatchStatus
   /** Required-delegation ledger, persisted with the run. */
   delegation?: DelegationLedgerState
   summary: RunSummary
@@ -4563,6 +4571,7 @@ export type RunEvent =
   | { type: 'usage.status'; runId: string; usage: UsageStatus }
   /** The orchestrator's plan changed (plan tools, or the harness counting an automatic continue). */
   | { type: 'plan.updated'; runId: string; plan: RunPlan }
+  | { type: 'run.ci'; runId: string; watch: CiWatchStatus }
   /** The run's staffing changed (RuntimeContext.updateStaffing); carries the whole RunStaffing, like plan.updated. */
   | { type: 'staffing.updated'; runId: string; staffing: RunStaffing }
   /** One agent messaged another (SendMessage). Live only; the sender's transcript carries a persisted copy. */
