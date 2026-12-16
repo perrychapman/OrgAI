@@ -2143,6 +2143,9 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   overflow: visible;
 }
 /* An expanded proposal in a compact conversation: the box under it folds to one line (the field kept). */
+.live-split:has(.live-decisions[data-compact='true'] .decision-card.kind-proposal[data-expanded='true']) .live-composer-region .composer[data-form='compact'] {
+  padding-block: var(--space-0h);
+}
 .live-split:has(.live-decisions[data-compact='true'] .decision-card.kind-proposal[data-expanded='true']) .live-composer-region :is(.composer-mode, .composer-hint) {
   display: none;
 }
