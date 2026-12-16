@@ -109,22 +109,17 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-/* One line until the field takes focus, then three: the card grows only while the person writes. */
+/* Drafts follow their content, including wrapped lines. */
 .mark-draft .textarea {
   grid-column: 1;
   grid-row: 2;
   min-width: 0;
-  height: var(--control-md);
+  field-sizing: content;
   min-height: var(--control-md);
-  max-height: 96px;
   padding: 5px 9px;
   resize: none;
-  overflow-y: hidden;
-}
-.mark-draft .textarea:focus,
-.mark-draft .textarea:not(:placeholder-shown) {
-  height: 64px;
-  overflow-y: auto;
+  overflow: hidden;
+  scrollbar-width: none;
 }
 .mark-draft .mark-draft-discard {
   grid-column: 2;
@@ -317,17 +312,12 @@
 .ask-team-row .textarea {
   flex: 1 1 0;
   min-width: 0;
-  height: var(--control-md);
+  field-sizing: content;
   min-height: var(--control-md);
-  max-height: 96px;
   padding: 5px 9px;
   resize: none;
-  overflow-y: hidden;
-}
-.ask-team-row .textarea:focus,
-.ask-team-row .textarea:not(:placeholder-shown) {
-  height: 64px;
-  overflow-y: auto;
+  overflow: hidden;
+  scrollbar-width: none;
 }
 .ask-team-action {
   flex: none;

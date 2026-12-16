@@ -126,31 +126,68 @@
   outline: none;
 }
 
-/* Short windows, compact form: Attach, the field and Send share one line again so the box stays low and the canvas keeps its
-   room (this was run.css's short-window rule; the foot row is a sibling of the field now, so a grid does it). */
-@media (max-height: 760px) {
-  .composer.ui-composer[data-form='compact'] > .composer-field {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-auto-flow: row dense;
-    align-items: center;
-    column-gap: var(--space-1);
-    row-gap: var(--space-1);
-  }
-  .composer.ui-composer[data-form='compact'] > .composer-field > * {
-    grid-column: 1 / -1;
-  }
-  .composer.ui-composer[data-form='compact'] > .composer-field > .composer-row {
-    grid-column: 2;
-  }
-  .composer.ui-composer[data-form='compact'] > .composer-field > .composer-foot.composer-actions {
-    display: contents;
-  }
-  .composer.ui-composer[data-form='compact'] .composer-foot > :first-child {
-    grid-column: 1;
-  }
-  .composer.ui-composer[data-form='compact'] .composer-foot > :is(.composer-send, .composer-trail) {
-    grid-column: 3;
-    margin-inline-start: 0;
-  }
+/* All message boxes keep a full-width writing area at every window height. */
+.composer.ui-composer .composer-row {
+  position: relative;
+  overflow: clip;
+}
+.composer.ui-composer .composer-row :is(textarea, .composer-measure) {
+  /* Keep the measurement and field on the same metrics as the kit composer, even mid-transition. */
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 22px;
+  max-height: none;
+  scrollbar-width: none;
+  padding: var(--space-1) var(--space-1h);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 0;
+}
+.composer.ui-composer .composer-measure {
+  min-height: 0;
+  position: absolute;
+  inset: 0 0 auto;
+  visibility: hidden;
+  pointer-events: none;
+  overflow: hidden;
+}
+.composer.ui-composer .composer-row textarea {
+  height: var(--draft-height, 34px);
+  overflow-y: hidden;
+  transition: height var(--dur-base) var(--ease-out);
+}
+.composer.ui-composer[data-form='compact'] .composer-row :is(textarea, .composer-measure) {
+  min-height: 34px;
+}
+.composer.ui-composer[data-form='compact'] .composer-foot {
+  column-gap: var(--space-1);
+}
+.composer[data-form='compact'] .composer-foot > .composer-mode {
+  flex: 1 1 0;
+  flex-wrap: nowrap;
+  gap: var(--space-1);
+}
+.composer[data-form='compact'] .composer-mode-label {
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-regular);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.composer[data-form='compact'] .composer-hint {
+  flex: none;
+  margin: 0;
+  cursor: help;
+}
+.composer[data-form='compact'] .composer-hint-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+.composer.ui-composer .composer-notices:empty {
+  display: none;
+}
+.composer.ui-composer .composer-notices {
+  padding-inline: var(--space-1h);
 }

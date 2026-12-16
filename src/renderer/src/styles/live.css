@@ -1946,7 +1946,8 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 .live-composer-region {
   min-width: 0;
   min-height: 0;
-  max-height: 45vh;
+  max-height: 65vh;
+  scrollbar-width: none;
   overflow-y: auto;
   overflow-x: hidden; /* rows inside shrink themselves; the box never grows a sideways scrollbar */
   background: var(--glass-strong);
@@ -1954,6 +1955,14 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   backdrop-filter: var(--glass-blur);
   border: 1px solid var(--glass-line);
   border-radius: var(--radius-lg);
+}
+.live-composer-region .composer-notices:has(> .composer-ci:only-child) {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-block: var(--space-1);
+  background: var(--surface-1);
+  border-radius: var(--radius-sm);
 }
 .live-composer-region > .composer {
   background: none;
@@ -1980,8 +1989,12 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 .live-composer-bar {
   min-width: 0;
   margin: 0 var(--space-3);
-  padding: 10px 0 var(--space-2);
+  padding: var(--space-1) 0 var(--space-2);
   border-top: 1px solid var(--border-subtle);
+}
+.live-composer-bar .ui-sel:not([data-tone], [aria-expanded='true'], :hover, :focus-visible) {
+  background: transparent;
+  border-color: transparent;
 }
 .live-composer-bar:empty {
   display: none;
@@ -2133,9 +2146,8 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 .live-split:has(.live-decisions[data-compact='true'] .decision-card.kind-proposal[data-expanded='true']) .live-composer-region :is(.composer-mode, .composer-hint) {
   display: none;
 }
-.live-split:has(.live-decisions[data-compact='true']) .live-composer-region .composer-row textarea {
-  min-height: 32px;
-  max-height: 32px;
+.live-split:has(.live-decisions[data-compact='true']) .live-composer-region {
+  max-height: 35vh;
 }
 
 /* A long card body is its own scroller inside the stream, so the card's answer row stays close under it (the stream never

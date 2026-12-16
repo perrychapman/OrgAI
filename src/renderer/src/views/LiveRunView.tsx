@@ -2028,7 +2028,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               notices={
                 <>
                   {ci && (
-                    <div className="composer-notice info" data-testid="ci-watch" title={ci.repo + ' · ' + ci.sha}>
+                    <div className="composer-notice info composer-ci" data-testid="ci-watch" title={ci.repo + ' · ' + ci.sha}>
                       CI · {ciStatus} · #{ci.runId} · {ci.sha.slice(0, 7)}
                     </div>
                   )}

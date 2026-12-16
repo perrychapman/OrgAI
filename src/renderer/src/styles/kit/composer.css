@@ -292,6 +292,29 @@ html[data-resizing] .resize-handle::after {
   font-size: var(--text-body);
   line-height: var(--text-body-lh);
 }
+/* Standalone prompts grow in their surrounding page or panel. The shared Composer
+   animates its own measured height, and document/configuration editors stay resizable. */
+textarea.ui-askbar-input,
+:is(.sched-ask, .todos-ask-box) textarea,
+textarea.agent-focus-textarea,
+:is(.decision-card, .architect-fields, .revise-field, .output-note-form) textarea.textarea,
+textarea#mcp-assist-text {
+  field-sizing: content;
+  min-width: 0;
+  height: auto;
+  max-height: none;
+  resize: none;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  scrollbar-width: none;
+}
+textarea.ui-askbar-input {
+  min-height: 32px;
+  padding-block: var(--space-1h);
+}
+textarea.agent-focus-textarea {
+  min-height: calc(2lh + var(--space-1));
+}
 .ui-askbar-input::placeholder {
   color: var(--text-tertiary);
 }

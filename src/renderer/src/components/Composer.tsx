@@ -36,6 +36,38 @@ export function holdEnterAfterHandoff(): void {
   enterHeldUntil = performance.now() + HANDOFF_ENTER_HOLD_MS
 }
 
+/** Measure wrapping without shrinking the focused textarea or disturbing selection and scroll. */
+function DraftMeasure({ text }: { text: string }): ReactElement {
+  const mirror = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const node = mirror.current
+    const row = node?.parentElement
+    if (!node || !row) return
+    const observer = new ResizeObserver(([entry]) => {
+      const height = entry.borderBoxSize[0]?.blockSize
+      if (height) row.style.setProperty('--draft-height', Math.ceil(height) + 'px')
+    })
+    observer.observe(node, { box: 'border-box' })
+    const field = row.querySelector('textarea')
+    const container = row.closest<HTMLElement>('.live-composer-region, .chat-live-box, .chat-box-col')
+    if (!field || !container) return () => observer.disconnect()
+    // A paste can add more than a window of text in a frame. Follow the end only while
+    // editing there, never while reading back or selecting text earlier in the draft.
+    const follow = new ResizeObserver(() => {
+      if (field === document.activeElement && field.selectionStart === field.value.length && field.value) {
+        container.scrollTop = container.scrollHeight
+      }
+    })
+    follow.observe(field)
+    return () => {
+      observer.disconnect()
+      follow.disconnect()
+    }
+  }, [])
+  // Count the blank line after Shift+Enter.
+  return <div className="textarea composer-measure" aria-hidden="true" ref={mirror}>{text + '\u200b'}</div>
+}
+
 interface Props {
   /** Key of the draft in the store: a run's chain key (one draft per conversation), or newRunDraftKey(projectId). */
   draftKey: string
@@ -122,6 +154,7 @@ export interface ComposerSendApi {
  * `draftKey`, so a half-typed task survives switching tabs, runs and projects and never lands in the wrong run.
  */
 export default function Composer({ draftKey, modeLabel, primaryLabel, placeholder, modeSwitch, settings, form = 'page', stop, primaryVariant = 'primary', notices, describedBy, autoFocus, focusToken, onSubmit, onFail, side, sendInSide, handoff, hint, labelAs, testId, fieldTestId, primaryTestId, pasteAnywhere, fieldLabel, actions, iconSend }: Props): ReactElement {
+  const compact = form === 'compact'
   // The keyboard hint row already says Enter and Shift+Enter, so the placeholder never repeats it.
   const fieldPlaceholder = placeholder
   const draft = useAppStore((s) => s.composerDrafts[draftKey])
@@ -261,6 +294,19 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
     }
   }
 
+  const mode = (
+    <div className="composer-mode">
+      <Label className="composer-mode-label" id={labelId} title={compact ? modeLabel : undefined}>
+        {modeLabel}
+      </Label>
+      {modeSwitch}
+      <span className="composer-hint" id={hintId} title={compact ? hint ?? HINT : undefined}>
+        <Icon icon={CircleHelp} size="xs" />
+        <HintText hint={hint ?? HINT} />
+      </span>
+    </div>
+  )
+
   const sendButton = (
     <span
       ref={sendRef}
@@ -323,16 +369,7 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
       }}
     >
       <div className="composer-field">
-        <div className="composer-mode">
-          <Label className="composer-mode-label" id={labelId}>
-            {modeLabel}
-          </Label>
-          {modeSwitch}
-          <span className="composer-hint" id={hintId}>
-            <Icon icon={CircleHelp} size="xs" />
-            <HintText hint={hint ?? HINT} />
-          </span>
-        </div>
+        {!compact && mode}
         {notices && <div className={`composer-notices${noticesAbsentBefore.current ? ' motion-enter' : ''}`}>{notices}</div>}
         {notice && (
           <Banner tone={notice.tone} testId="composer-error" onDismiss={() => setNotice(null)}>
@@ -358,6 +395,7 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
               if (files.length > 0) void addImages(files)
             }}
           />
+          <DraftMeasure text={text} />
           <textarea
             ref={ref}
             className="textarea"
@@ -381,11 +419,12 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
               }
             }}
             placeholder={fieldPlaceholder}
-            rows={2}
+            rows={compact ? 1 : 2}
           />
         </div>
         <div className="composer-foot composer-actions">
           <IconButton icon={Paperclip} label="Attach images" size="sm" onClick={() => fileRef.current?.click()} />
+          {compact && mode}
           {settings && <div className="composer-foot-settings">{settings}</div>}
           {!(side && sendInSide) && (trailed ? <div className="composer-trail"><div className="composer-trail-actions">{actions}</div>{sendButton}</div> : sendButton)}
         </div>

@@ -13,7 +13,7 @@ export function shouldSubmitAsk(e: { key: string; repeat: boolean; shiftKey?: bo
 }
 
 /**
- * The one-line ask box (Team assistant, To-dos, Schedules): a sparkle, a borderless field and an optional trailing
+ * The Team assistant ask box: a sparkle, a growing field and an optional trailing
  * `action` (a Send button). The box, not the field, shows the focus border (the field has no outline of its own).
  * Enter submits once per press; `busy` keeps the text and blocks a second submit while the answer is coming.
  */
@@ -41,16 +41,16 @@ export function AskBar({
   testId?: string
   inputTestId?: string
 }): ReactElement {
-  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>): void => {
-    if (e.key === 'Enter') e.preventDefault()
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) e.preventDefault()
     if (shouldSubmitAsk({ key: e.key, repeat: e.repeat, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing }, { value, disabled, busy })) onSubmit()
   }
   return (
     <div className="ui-askbox" data-testid={testId}>
       <div className="ui-askbar">
         <Icon icon={Sparkles} size="md" />
-        <input
-          type="text"
+        <textarea
+          rows={1}
           className="ui-askbar-input"
           value={value}
           placeholder={placeholder}

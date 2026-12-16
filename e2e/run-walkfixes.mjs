@@ -291,6 +291,50 @@ try {
   console.log(`NOTE M3 variant: ${variantYours ? 'your message was the newest thing' : 'an agent line was newer'}`)
   await shot('interrupted')
 
+  // A growing Live reply keeps the transcript on screen, then slides back to its single-line height.
+  await setSize(1200, 760)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await setReduceMotion(page, 'off')
+  await ta.fill('')
+  const height = () => ta.evaluate(el => el.clientHeight)
+  const baseHeight = await height()
+  await ta.fill('Summarize the changes in this build. '.repeat(5))
+  await sleep(400)
+  check(await ta.evaluate((el, base) => el.clientHeight > base && el.scrollHeight <= el.clientHeight + 1, baseHeight),
+    'Wrapped text grows the field without premature scrolling')
+  await ta.fill('A line of a longer message.\n'.repeat(40))
+  await sleep(400)
+  check(await ta.evaluate(el => el.scrollHeight <= el.clientHeight + 1 && getComputedStyle(el).scrollbarWidth === 'none' &&
+    getComputedStyle(el.closest('.live-composer-region')).scrollbarWidth === 'none'),
+    'A long draft fits its field and the message area exposes no scrollbar')
+  check(await ta.evaluate(el => {
+    const area = el.closest('.live-composer-region')
+    return area.scrollTop + area.clientHeight >= area.scrollHeight - 2 &&
+      area.querySelector('.composer-send').getBoundingClientRect().bottom <= area.getBoundingClientRect().bottom
+  }), 'A long paste keeps the last line and Send in view')
+  await ta.fill('One')
+  await sleep(400)
+  await ta.press('Shift+Enter')
+  await ta.press('Shift+Enter')
+  await ta.pressSequentially('Two')
+  await sleep(400)
+  check((await height()) > baseHeight && (await ta.inputValue()) === 'One\n\nTwo', 'Shift+Enter grows the reply without sending')
+  await ta.evaluate(el => {
+    el.addEventListener('transitionrun', event => {
+      if (event.propertyName === 'height' && !el.value) el.dataset.collapsedAfterSend = 'true'
+    })
+  })
+  await ta.press('Enter')
+  await sleep(500)
+  check(await ta.evaluate((el, base) => !el.value && el.clientHeight === base && el.dataset.collapsedAfterSend === 'true', baseHeight),
+    'Enter sends and animates the collapse to default height')
+  await setReduceMotion(page, 'on')
+  await ta.fill('First\nSecond\nThird')
+  await sleep(150)
+  check(await ta.evaluate((el, base) => el.clientHeight > base && parseFloat(getComputedStyle(el).transitionDuration) < 0.001, baseHeight),
+    'Reduced motion resizes without a visible transition')
+  await ta.fill('')
+
   finish('run-walkfixes')
 } catch (e) {
   check(false, 'run-walkfixes ran without throwing', e.stack ?? String(e))

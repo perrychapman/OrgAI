@@ -479,6 +479,13 @@ try {
     await setTheme('dark')
     // Sending from another stage tab brings the conversation back, so the reply is seen.
     const liveField = page.locator('.chat-live-box .composer textarea')
+    const shortHeight = await liveField.evaluate(el => el.clientHeight)
+    await liveField.fill('A longer message in Chat.\n'.repeat(8))
+    await sleep(450)
+    check(await liveField.evaluate((el, h) => el.clientHeight > h && el.scrollHeight <= el.clientHeight + 1 &&
+      getComputedStyle(el).scrollbarWidth === 'none', shortHeight), 'Chat expands the entire draft without an internal scrollbar')
+    await liveField.fill('')
+    await sleep(400)
     await page.locator('[data-testid=run-stage-tabs] [data-testid=side-tab-usage]').click()
     await liveField.fill('One more short sentence, please.')
     await liveField.press('Enter')

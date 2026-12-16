@@ -31,6 +31,12 @@
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 /* One centred reading column, 780 px at most, shared by the middle and the box so neither moves when the middle swaps. */
+.chat-page .chat-box-col {
+  max-height: 65vh;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding: var(--space-1);
+}
 .chat-col {
   width: 100%;
   max-width: 780px;
@@ -146,6 +152,9 @@
 }
 .chat-box-col {
   gap: var(--space-2);
+}
+.chat-box-col > .composer {
+  flex-shrink: 0;
 }
 .chat-try {
   display: flex;
@@ -335,7 +344,8 @@
   flex: none;
   margin-top: var(--space-2);
   min-width: 0;
-  max-height: 45vh;
+  max-height: 60vh;
+  scrollbar-width: none;
   overflow-y: auto;
   overflow-x: hidden;
   background: var(--glass-strong);
