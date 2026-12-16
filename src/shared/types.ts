@@ -703,6 +703,20 @@ export function isProjectKind(v: unknown): v is ProjectKind {
   return typeof v === 'string' && (PROJECT_KINDS as readonly string[]).includes(v)
 }
 
+/** A role's model settings for an explicit provider on new desktop runs. */
+export interface RunProviderModel {
+  model?: ModelRef
+  tier?: ModelTier
+  effort?: Effort | null
+  maxEffort?: Effort | null
+}
+
+export interface RunProviderRoleModel extends RunProviderModel {
+  id: string
+  roleId: string
+  connection: ConnectionId
+}
+
 export interface Project {
   id: string
   name: string
@@ -749,6 +763,8 @@ export interface Project {
   /** Free text describing the project and the kind of work done in it. Feeds the AI drafter. */
   brief: string
   provider: ProviderConfig
+  /** Per-role settings for the app's explicit run provider. The saved team chart supplies defaults. */
+  runProviderModels?: RunProviderRoleModel[]
   permissionMode: PermissionMode
   /** Hard spend cap per run in USD. undefined = no cap. */
   maxBudgetUsd?: number
@@ -2130,6 +2146,8 @@ export interface NormalizedAppearanceSettings extends AppearanceSettings {
 
 /** Global defaults applied to new projects, plus app-wide auth. Persisted as settings.json in the data dir. */
 export interface AppSettings {
+  /** Provider selected in the desktop for new project and engagement runs. Absent means use each team's setup. */
+  projectRunProvider?: ConnectionId
   /** Global pause of Schedules (kill switch): while true nothing fires and due slots are recorded as skipped. */
   schedulesPaused?: boolean
   /** The person's own name, for the Dashboard greeting only. Absent = none. Normalised by cleanDisplayName. Never sent to a model. */
@@ -3716,6 +3734,8 @@ export interface SwitchRunModelResult {
 export interface RunSummary {
   /** Desktop runs:list only. Main owns the bounded history, scoped to this run. */
   answeredDecisions?: AnsweredDecision[]
+  /** The provider routing chosen for the whole run. Continuations keep it even after the app setting changes. */
+  projectRunProvider?: ConnectionId
   /**
    * Set by an orgai host that shares its data folder with other orgai sessions (never stored): this run is live in
    * another session, the process named here. It can be read from this session, about as fresh as its last save, and
