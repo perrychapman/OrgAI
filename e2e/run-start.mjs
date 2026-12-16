@@ -1428,7 +1428,14 @@ try {
     }
     const startOn = async (id, override) => {
       await reopen()
-      if (override) await page.locator(T('new-run-provider')).waitFor()
+      if (override) {
+        await page.locator(T('new-run-provider')).waitFor()
+        await page.locator(T('run-model-change')).press('Enter')
+        const picker = page.locator(T('run-model-picker'))
+        await picker.waitFor({ state: 'visible' })
+        await page.keyboard.press('Escape')
+        await picker.waitFor({ state: 'hidden' })
+      }
       const before = (await runsOf()).length
       await page.locator('.new-run .composer textarea').fill(`${IDLE_MARK} provider selection`)
       await page.locator('.new-run .composer .btn.primary').click()
