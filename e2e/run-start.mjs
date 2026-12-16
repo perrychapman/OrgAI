@@ -1163,6 +1163,11 @@ try {
     await page.evaluate(() => localStorage.setItem('orgai.sidebar', 'expanded'))
     v = await openRunWindow(run, [1024, 640])
     await v.locator(LIVE_ROW).waitFor({ state: 'visible', timeout: t(10_000) })
+    // The settings row can be visible one layout pass before the expanded sidebar moves the dock.
+    await until(async () => {
+      const layout = await info(v)
+      return layout.dock === 'rail' && layout.frame?.w >= 480
+    }, 5000)
     const narrow = await info(v)
     check(narrow.bodyW < 900 && narrow.dock === 'rail', '11 a run view under 900 px with no saved choice is the rail layout', JSON.stringify(narrow))
     expectShown(narrow, 'run window with the sidebar expanded')
@@ -1445,7 +1450,16 @@ try {
       return run ? (await getRun(run.id))?.summary ?? run : run
     }
 
-    await choose('anthropic')
+    // A logged-out desktop still exercises the full switch on a second connected mock gateway.
+    const alternate = await page.evaluate(async () => {
+      const api = window.orgai.connections
+      if ((await api.list()).some((item) => item.connection.id === 'anthropic' && item.status.state === 'connected')) return 'anthropic'
+      const { connection } = await api.createProxy({ name: 'Test gateway', kind: 'litellm', anthropicBaseUrl: 'https://mock-proxy.example.com', apiKey: 'mock-key' })
+      await api.connect(connection.id)
+      return connection.id
+    })
+    const alternateName = alternate === 'anthropic' ? 'Anthropic' : 'Test gateway'
+    await choose(alternate)
     await openProject(page, NAME)
     await openTeam(page)
     const rootId = project.roles.find((r) => r.reportsTo === null).id
@@ -1453,8 +1467,8 @@ try {
     const rootNode = page.locator(`.react-flow__node[data-id="${rootId}"]`)
     await rootNode.click()
     await page.getByRole('tablist', { name: 'Role settings' }).getByRole('tab', { name: 'Model' }).click()
-    check(/Anthropic for new team runs/.test(await page.locator(T('role-runs-on-root')).innerText()), 'the existing Runs on row shows the active provider')
-    check((await rootNode.locator(T('role-model-chip')).getAttribute('data-connection')) === 'anthropic', 'the chart model chip uses the projected provider')
+    check((await page.locator(T('role-runs-on-root')).innerText()).includes(`${alternateName} for new team runs`), 'the existing Runs on row shows the active provider')
+    check((await rootNode.locator(T('role-model-chip')).getAttribute('data-connection')) === alternate, 'the chart model chip uses the projected provider')
     for (const control of ['role-model-tiers', 'role-model', 'role-exact-model', 'role-effort', 'role-staffing-fold']) {
       check(await page.locator(T(control)).isVisible(), `${control} stays visible with an app provider selected`)
     }
@@ -1463,15 +1477,15 @@ try {
     const effort = page.locator(T('role-effort'))
     if (await effort.evaluate((element) => element.tagName === 'SELECT')) await effort.selectOption('low')
     else await effort.getByRole('radio', { name: 'low', exact: true }).check()
-    const fastModel = await page.evaluate(async () => (await window.orgai.connections.list()).find((entry) => entry.connection.id === 'anthropic').connection.tierModels.fast)
-    const providerPickSaved = await until(() => page.evaluate(async ({ projectId, rootId, fastModel }) => {
+    const fastModel = await page.evaluate(async (id) => (await window.orgai.connections.list()).find((entry) => entry.connection.id === id).connection.tierModels.fast, alternate)
+    const providerPickSaved = await until(() => page.evaluate(async ({ projectId, rootId, fastModel, alternate }) => {
       const p = (await window.orgai.projects.list()).find((item) => item.id === projectId)
-      const model = p?.runProviderModels?.find((item) => item.roleId === rootId && item.connection === 'anthropic')
+      const model = p?.runProviderModels?.find((item) => item.roleId === rootId && item.connection === alternate)
       return model?.model === fastModel && model?.tier === 'fast' && model?.effort === 'low'
-    }, { projectId: project.id, rootId, fastModel }), 10_000)
+    }, { projectId: project.id, rootId, fastModel, alternate }), 10_000)
     check(!!providerPickSaved, 'the original controls save tier and effort for the active provider')
 
-    const oldRun = await startOn('anthropic', 'anthropic')
+    const oldRun = await startOn(alternate, alternate)
     check(oldRun?.modelSelection?.model === fastModel, 'the next run uses the tier set through the Team panel', JSON.stringify(oldRun?.modelSelection))
     await choose(gatewayA)
     if (oldRun) {
@@ -1479,7 +1493,7 @@ try {
       await projectTab(page, 'Live').click()
       await page.locator(`#run-tab-${oldRun.id}`).click()
       const notice = page.locator(T('run-provider-scope'))
-      check(/This run uses Anthropic\. New team runs use Start gateway/.test(await notice.innerText()), 'an older run shows its provider and the new team provider')
+      check((await notice.innerText()).includes(`This run uses ${alternateName}. New team runs use Start gateway`), 'an older run shows its provider and the new team provider')
       const before = (await runsOf()).length
       await notice.getByRole('button', { name: 'New team run on Start gateway' }).click()
       await page.locator('.new-run').waitFor()
@@ -1492,7 +1506,7 @@ try {
     check(saved?.provider.connection === gatewayA, 'the project kept its saved provider')
     check(!!originalModel && saved?.roles.find((role) => role.id === rootId)?.model === originalModel, 'the provider edit kept the saved project model')
     const connected = await page.evaluate(async () => (await window.orgai.connections.list()).filter((c) => c.status.state === 'connected').map((c) => c.connection.id))
-    check(connected.includes('anthropic') && connected.includes(gatewayA), 'both providers stayed connected')
+    check(connected.includes(alternate) && connected.includes(gatewayA), 'both providers stayed connected')
   })
 } catch (error) {
   check(false, 'run-start script completes', error.stack || String(error))
