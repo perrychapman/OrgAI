@@ -16,7 +16,9 @@
 
 OrgAI is a desktop app and a standalone terminal workspace for Claude and Codex. Give a project a team, define who can delegate to whom, and send one task to the lead. As specialists join, the live chart shows who is working, what they were asked to do, and where they need your input.
 
-![Atlas pilot run with the lead and three specialists on the live canvas](docs/media/live.png)
+![A task is typed into New run. The lead delegates to three specialists, delivers files and requests permission to run tests.](docs/media/start-run.gif)
+
+[View the live chart as a still image](docs/media/live.png)
 
 *The Atlas walkthrough uses the packaged Windows x64 app at v0.2.0. Welcome, Team and New run show a fresh, signed-out profile. The working sessions use scripted agents and example files so you can see a populated project without exposing private work.*
 
@@ -73,7 +75,9 @@ When you open an unfamiliar repository, review its agent settings and tool confi
 
 With Architect setup enabled, you can review the proposed architecture, team and project settings separately. Request changes on a proposal to refine it in the same conversation. Approved architecture goes into `.orgai/ARCHITECTURE.md` so later runs can refer to it. You can also skip AI setup and start with a template.
 
-![Team editor showing an Orchestrator with Implementer, Reviewer and Researcher roles alongside the tools and skills catalog](docs/media/team.png)
+![Selecting the Orchestrator, Implementer and Reviewer in turn to inspect each role in the Team editor](docs/media/edit-team.gif)
+
+[View the team chart and tools catalog as a still image](docs/media/team.png)
 
 The **Team** tab describes who *can* work on the project. The **Live** tab shows who *is* working on this particular task. In the editor, select a role to change its instructions, responsibilities, model, effort, tools and delegation rights. Save team files in the repository to share the setup with collaborators.
 
@@ -103,15 +107,19 @@ In the Atlas run above, the lead is waiting for permission to run `npm test`. Th
 
 ### Three views of the same team
 
+Open the presentation menu at the top of the canvas to switch views during a run. The same agents, plan and pending approval stay in place.
+
+![Switching from Org chart to Pocket Office, fitting the building on screen, then opening Factory Floor and returning to the chart](docs/media/switch-views.gif)
+
 **Org chart** draws the reporting structure. Follow the lines to see who delegated each task, search for an agent, or fold finished branches when the team gets large.
 
 **Pocket Office** places agents at desks in a pixel-art building. Filter by working or waiting, select a person to read their conversation, and use the message log to follow handoffs between rooms.
 
-![Pocket Office showing the Atlas team and a message from the lead asking the reviewer to verify a failure case](docs/media/pocket-office.png)
+[View the Pocket Office screenshot](docs/media/pocket-office.png)
 
 **Factory Floor** shows workers at stations, the main checkout, and a board tracking the plan. Select a worker to inspect its activity. Both scene views have a **Pause motion** control.
 
-![Factory Floor showing three working agents, one waiting for approval and one completed plan step](docs/media/factory-floor.png)
+[View the Factory Floor screenshot](docs/media/factory-floor.png)
 
 ### Change direction without losing the conversation
 
@@ -127,7 +135,9 @@ Open **History** to revisit a run after restarting the app. The saved record inc
 
 A permission card shows the proposed action and the effect of each choice. In the example below, **Allow once** covers this invocation of `npm test`. **Allow for session** lasts until the session ends. **Always allow in this project** saves the displayed rule for future runs. Check the rule’s scope before saving it.
 
-![Needs you showing the proposed npm test command and its approval options](docs/media/decisions.png)
+![Opening Needs you from Home, reviewing the npm test request, choosing Allow once and returning to the running task on Home](docs/media/review-request.gif)
+
+[Read the approval options in a still image](docs/media/decisions.png)
 
 | Permission choice | What to expect |
 | --- | --- |
@@ -159,7 +169,9 @@ Agents can produce Word documents, Excel workbooks, PowerPoint decks, diagrams, 
 
 The project’s **Files** tab brings deliverables from different runs together. Search by title or role, filter by kind or run, and open a preview. In the Atlas document you can check the launch criteria and schedule before sending the plan to anyone.
 
-![Files showing a Word preview of the Atlas pilot rollout, with Preview, Versions and Notes tabs](docs/media/files.png)
+![Opening Files and selecting the pilot budget workbook, request-flow diagram and Word rollout plan in sequence](docs/media/browse-files.gif)
+
+[Read the rollout document in a still image](docs/media/files.png)
 
 1. Select a passage, cell or region in a supported preview and leave a note explaining what needs to change.
 2. Choose **Ask the team to revise** and describe the outcome you want. For example, the pilot might need a rollback owner for each launch criterion.
