@@ -1,4 +1,4 @@
-import type { ImageAttachment } from '@shared/types'
+import type { ImageAttachment, StartRunInput } from '@shared/types'
 import { isVirtualProjectId } from '@shared/types'
 import { setupPending } from '@shared/setup'
 import { newRunDraftKey, useAppStore } from '../../store/useAppStore'
@@ -37,7 +37,8 @@ export function isStarting(projectId: string): boolean {
 }
 
 /** The one start call: the store's `startRun`, the same path New run uses, so every main-side check applies. */
-export type StartRunCall = (prompt: string, opts: { images?: ImageAttachment[]; team?: 'single' }) => Promise<void>
+type Preview = Pick<StartRunInput, 'expectedRunProvider' | 'expectedProjectConnection'>
+export type StartRunCall = (prompt: string, opts: Preview & { images?: ImageAttachment[]; team?: 'single' }) => Promise<void>
 
 /** Thrown when a start is refused before it reaches main (the draft comes back, the sentence is shown in the box). */
 export class StartRefused extends Error {}
@@ -46,7 +47,7 @@ export class StartRefused extends Error {}
  * Start run on a project home (app redesign Project.md section 5.1; the owner's decision in SPEC.md section 9): starts a
  * live run at once with the project's own saved defaults and opens Live.
  *
- * - It passes the text, the images and, for an engagement's One assistant mode, `team: 'single'`, and nothing else: no
+ * - It passes the text, the images and, for an engagement's One assistant mode, `team: 'single'`, and routing preconditions only. No
  *   model, effort, permission mode, excluded roles, run limit, planning or goal. Main then applies the project's own
  *   settings (the chips beside the box), so a start from here can never ask for more than the project allows: not a
  *   wider permission mode, not a larger per-run limit (main caps the run at `Project.maxBudgetUsd`), not a pricier model.
@@ -66,7 +67,7 @@ export async function startRunWithDefaults(
   projectId: string,
   text: string,
   images: ImageAttachment[] | undefined,
-  opts: { ask?: boolean; start?: StartRunCall } = {}
+  opts: { ask?: boolean; start?: StartRunCall; preview?: Preview } = {}
 ): Promise<string | undefined> {
   const prompt = text.trim()
   if (!prompt) throw new StartRefused('Type what the team should do first.')
@@ -87,7 +88,7 @@ export async function startRunWithDefaults(
       newRunDraftKey(projectId),
       async (t: string, imgs: ImageAttachment[] | undefined) => {
         const before = useAppStore.getState().activeRunByProject[projectId]
-        await start(t, { ...(imgs && imgs.length > 0 ? { images: imgs } : {}), ...(opts.ask ? { team: 'single' as const } : {}) })
+        await start(t, { ...opts.preview, ...(imgs && imgs.length > 0 ? { images: imgs } : {}), ...(opts.ask ? { team: 'single' as const } : {}) })
         const shown = useAppStore.getState().activeRunByProject[projectId]
         runId = shown !== before ? shown : undefined
         return runId

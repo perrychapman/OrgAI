@@ -62,7 +62,7 @@ import PermissionCard from '../components/PermissionCard'
 import { focusIsFree, keysAreHeld, typingElsewhere, whenKeysReleased } from '../components/DecisionCard'
 import DecisionTray, { type DecisionItem } from '../components/DecisionTray'
 import { oneLine, permissionTitle, proposalKindLabel } from '../lib/decisionTitle'
-import { projectKindOf, showThinkingOn } from '@shared/defaults'
+import { projectConnection, projectKindOf, showThinkingOn } from '@shared/defaults'
 import { defaultDecisionIndex } from '../lib/needsYou'
 import RunActions, { RunDetailsActions } from '../components/RunActions'
 import SaveAsProjectDialog from '../components/assistants/SaveAsProjectDialog'
@@ -208,9 +208,10 @@ export default function LiveRunView({ project }: { project: Project }): ReactEle
 function RunView({ project, runId }: { project: Project; runId: string }): ReactElement {
   const run = useAppStore((s) => s.runs[runId])
   const teamRun = run.summary.kind === 'work' && !run.summary.quick && run.summary.team !== 'single'
-  const newRunProvider = useDesktopRunSettings(teamRun)?.projectRunProvider
+  const runSettings = useDesktopRunSettings()
+  const newRunProvider = runSettings?.projectRunProvider
   const runConnection = run.summary.connection
-  const newRunOnAnotherProvider = newRunProvider && runConnection && newRunProvider !== runConnection
+  const newRunOnAnotherProvider = teamRun && newRunProvider && runConnection && newRunProvider !== runConnection
   const selectedAgentId = useAppStore((s) => s.selectedAgentId)
   // Arriving from the Usage page in a window under 1100 px: the side panel opens wide so agent names are not clipped.
   const usageReturnRun = useAppStore((s) => s.usageReturn?.runId ?? null)
@@ -2011,6 +2012,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               primaryLabel={primaryLabel}
               // Quiet icons left of Send (owner, 2026-12-13); Send is an arrow, but "Start" names an action that spends and stays text.
               iconSend={sendMode !== 'new'}
+              sendBlocked={sendMode === 'new' && !runSettings ? 'Waiting for provider settings.' : undefined}
               actions={<RunActions runId={runId} onSaveAsProject={() => setSavingAsProject(true)} />}
               placeholder={placeholder}
               focusToken={composerFocusToken}
@@ -2048,7 +2050,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                 selectAgent(rootAgent?.id ?? 'root')
                 if (sendMode === 'reply') await sendMessage(text, images)
                 else if (sendMode === 'continue') await continueRun(runId, text, images)
-                else await startRun(text, images ? { images } : undefined)
+                else await startRun(text, { images, expectedRunProvider: newRunProvider ?? null, expectedProjectConnection: projectConnection(project) })
               }}
               onFail={(err) => {
                 const message = err instanceof Error ? err.message : ''

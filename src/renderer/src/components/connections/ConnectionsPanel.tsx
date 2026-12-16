@@ -45,7 +45,7 @@ export default function ConnectionsPanel({ runProvider, onRunProviderChange }: {
   const usageByConnection = useAppStore((s) => s.usageByConnection)
   const login = useAppStore((s) => s.login)
   const [busy, setBusy] = useState(false)
-  const [savingRunProvider, setSavingRunProvider] = useState(false)
+  const savingRunProvider = useRef(false)
   /** The pane's one polite live region; pop-ups announce through ConnectionsAnnounceContext. */
   const [live, setLive] = useState('')
   const announce = useCallback((message: string) => {
@@ -186,14 +186,15 @@ export default function ConnectionsPanel({ runProvider, onRunProviderChange }: {
   const saveRunProvider = async (value: string): Promise<void> => {
     const next = connections?.find((c) => c.connection.id === value)
     if (value && next?.status.state !== 'connected') return
-    setSavingRunProvider(true)
+    if (savingRunProvider.current) return
+    savingRunProvider.current = true
     try {
       await onRunProviderChange(next?.connection.id)
       announce(next ? `New project and engagement runs use ${providerName(next)}.` : 'New runs use each project’s provider settings.')
     } catch (e) {
       announce(cleanIpcError(e))
     } finally {
-      setSavingRunProvider(false)
+      savingRunProvider.current = false
     }
   }
   const atMax = proxies.length >= PROXIES_MAX
@@ -248,7 +249,6 @@ export default function ConnectionsPanel({ runProvider, onRunProviderChange }: {
                     describedBy={settingDescId('project-run-provider')}
                     testId="project-run-provider"
                     value={runProvider ?? ''}
-                    disabled={savingRunProvider}
                     options={[
                       { value: '', label: 'Use project settings' },
                       ...connections.map((c) => ({

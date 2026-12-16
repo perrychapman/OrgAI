@@ -74,7 +74,7 @@ export function HomeAskBox({
   after?: ReactNode
 }): ReactElement {
   const noteId = useId()
-  const { project: runProject, provider, label, unavailable, connections, catalog, tierModels, quickRunModel } = useProjectRunProvider(project)
+  const { preview, blocked, project: runProject, provider, label, unavailable, connections, catalog, tierModels, quickRunModel } = useProjectRunProvider(project)
   const selectedId = useAppStore((s) => s.selectedProjectId)
   const [busy, setBusy] = useState(false)
   const virtual = isVirtualProjectId(project.id)
@@ -106,7 +106,7 @@ export function HomeAskBox({
     // Synchronous up to the start call: the to-do link of the draft is taken before anything awaits (linkedStart).
     setBusy(true)
     try {
-      await startRunWithDefaults(project.id, text, images, { ask })
+      await startRunWithDefaults(project.id, text, images, { ask, preview })
     } finally {
       setBusy(false)
     }
@@ -133,6 +133,7 @@ export function HomeAskBox({
   return (
     // data-paste-scope: an image pasted anywhere on Home (focus on a card's button, or nowhere) joins the box's draft.
     <div className="hp-ask" data-testid={testId} data-gate={gate.kind} data-reason={gate.kind === 'configure' ? gate.reason : undefined} aria-busy={busy || undefined} onKeyDownCapture={dropRepeatedPress}>
+      {blocked && !unavailable && <Banner tone="info">{blocked}</Banner>}
       {gate.kind === 'configure' && (
         <Banner tone="warning" testId="home-start-refusal">
           {gate.text}
@@ -168,6 +169,7 @@ export function HomeAskBox({
         hint={`Enter or ${mod} + Enter`}
         describedBy={noteId}
         handoff={!startsNow}
+        sendBlocked={blocked}
         pasteAnywhere
         onSubmit={onSubmit}
         settings={

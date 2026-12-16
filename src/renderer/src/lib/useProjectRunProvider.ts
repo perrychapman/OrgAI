@@ -60,5 +60,7 @@ export function useProjectRunProvider(project: Project) {
   const askModelAvailable = !askSetting || settingTier(askSetting) || catalog?.some((m) => m.id === askSetting) ||
     Object.values(tierModels ?? {}).includes(askSetting) || (connection === 'anthropic' && modelFamily(askSetting) === 'claude')
   const quickRunModel = provider && !askModelAvailable ? 'everyday' : askSetting
-  return { project: runProject, provider, label, unavailable, connections, catalog, tierModels, quickRunModel }
+  const preview = { expectedRunProvider: provider ?? null, expectedProjectConnection: projectConnection(project) }
+  const blocked = !virtual && !settings ? 'Waiting for provider settings. Reopen this page if they do not load.' : unavailable ?? undefined
+  return { preview, blocked, project: runProject, provider, label, unavailable, connections, catalog, tierModels, quickRunModel }
 }

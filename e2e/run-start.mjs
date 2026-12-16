@@ -1421,8 +1421,10 @@ try {
     }
     const choose = async (id) => {
       const select = await providers()
+      await select.focus()
       await select.selectOption(id)
       check(!!(await until(() => page.evaluate(async (expected) => ((await window.orgai.settings.get()).projectRunProvider ?? '') === expected, id), 10_000)), 'run provider selection is saved', id)
+      check(await select.evaluate((el) => document.activeElement === el), 'provider selection keeps keyboard focus after saving')
     }
     const startOn = async (id, override) => {
       await reopen()

@@ -87,7 +87,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
   const liveSetup = useMemo(() => [...others].reverse().find((o) => o.kind === 'setup'), [others])
   const indexes = useRunIndexes()
   const virtual = isVirtualProjectId(project.id)
-  const { project: runProject, provider: runProvider, label: providerLabel, unavailable, connections, catalog, tierModels, quickRunModel } = useProjectRunProvider(project)
+  const { preview, blocked, project: runProject, provider: runProvider, label: providerLabel, unavailable, connections, catalog, tierModels, quickRunModel } = useProjectRunProvider(project)
   const startRefusalText = useMemo(
     () => (virtual || setupPending(project) ? null : projectStartRefusal(runProject, connections, catalog ?? [])),
     [virtual, project, runProject, connections, catalog]
@@ -196,7 +196,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
   const scaffold = async (): Promise<void> => {
     setBusy(true)
     try {
-      await startRun(SCAFFOLD_PROMPT, { scaffold: true })
+      await startRun(SCAFFOLD_PROMPT, { ...preview, scaffold: true })
     } finally {
       setBusy(false)
     }
@@ -268,6 +268,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
 
         <McpAuthNotice project={project} />
         <FolderTrustNotice project={project} />
+        {blocked && !runProvider && <Banner tone="info">{blocked}</Banner>}
         {runProvider && (
           <Banner tone={unavailable ? 'warning' : 'info'} testId="new-run-provider" actions={providerSettings}>
             {unavailable ?? `This run uses ${providerLabel} from AI provider settings.`}
@@ -283,6 +284,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
         <div className={wide ? 'nr-task motion-enter-lg' : 'nr-task'}>
           <Composer
             form="banner"
+            sendBlocked={blocked}
             settings={
               canChooseMode ? (
                 <RunSettingsRow surface="start">
@@ -403,6 +405,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
               // The run this start opened (startRun shows it); unchanged means nothing started, so no to-do is linked.
               const shownBefore = useAppStore.getState().activeRunByProject[project.id]
               await startRun(text, {
+                ...preview,
                 ...(images ? { images } : {}),
                 ...(ask ? { team: 'single' as const } : {}),
                 ...(sendGoal ? { goal: sendGoal } : {}),
@@ -446,7 +449,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
             title="Scaffold the project"
             testId="new-run-scaffold"
             action={
-              <Button variant="primary" loading={busy} onClick={() => void scaffold()}>
+              <Button variant="primary" loading={busy} disabled={!!blocked} onClick={() => void scaffold()}>
                 {busy ? 'Starting…' : 'Scaffold the project'}
               </Button>
             }

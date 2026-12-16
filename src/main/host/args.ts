@@ -1232,6 +1232,8 @@ export function startRunArgs(input: unknown): StartRunInput & { evolveWindowRuns
   return {
     projectId: input.projectId,
     prompt: text,
+    ...(input.expectedRunProvider !== undefined ? { expectedRunProvider: input.expectedRunProvider === null ? null : connectionIdArg(input.expectedRunProvider) } : {}),
+    ...(input.expectedProjectConnection !== undefined ? { expectedProjectConnection: connectionIdArg(input.expectedProjectConnection) } : {}),
     ...(input.scaffold === true ? { scaffold: true } : {}),
     ...(images ? { images } : {}),
     ...(input.team === 'single' ? { team: 'single' as const } : {}),

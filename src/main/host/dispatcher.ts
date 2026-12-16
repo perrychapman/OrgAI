@@ -752,6 +752,13 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
     }
     const storedSettings = settings.get()
     const projectRunProvider = ctx.surface === 'desktop' ? storedSettings.projectRunProvider : undefined
+    // A preview is a precondition only. Never let a request override the stored route.
+    if (ctx.surface === 'desktop' && (
+      (input.expectedRunProvider ?? undefined) !== projectRunProvider ||
+      (!projectRunProvider && input.expectedProjectConnection !== undefined && input.expectedProjectConnection !== projectConnection(project))
+    )) {
+      throw new HostRpcFailure('bad_request', 'The run provider changed. Check the provider shown and try again.')
+    }
     if (projectRunProvider && project.provider.id !== 'mock' && !connections.isUsable(projectRunProvider)) {
       throw new Error(`Connect ${connectionName(projectRunProvider, storedSettings)} in Settings > AI providers, or choose Use project settings for new runs.`)
     }
