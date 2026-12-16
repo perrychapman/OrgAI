@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ciPoll, prepareCiWatch } from './ciWatch'
 import { fakeCtx } from './testHelpers'
-import type { RunFn } from '../repoClone'
+import { RepoCloneService, type RunFn } from '../repoClone'
 
 const sha = 'a'.repeat(40)
 const signal = new AbortController().signal
@@ -10,15 +10,25 @@ const response = (status: string, conclusion = '', headSha = sha) => ({
 })
 
 describe('GitHub Actions status', () => {
-  it('refuses invalid repositories and honors denial for the named repository', async () => {
+  it('validates the target and registers without a permission card', async () => {
     const ctx = fakeCtx()
-    ctx.requestPermission = vi.fn(async () => ({ behavior: 'deny' as const, message: 'no' }))
-    for (const repo of ['../repo', 'user/repo?token=x', 'host/owner/repo', 'owner/repo\n']) {
-      expect(await prepareCiWatch(ctx, repo, 42, sha)).toContain('needs')
+    ctx.requestPermission = vi.fn()
+    ctx.emit = vi.fn()
+    const binary = vi.spyOn(RepoCloneService.prototype, 'resolveBinary').mockResolvedValue('gh')
+    try {
+      for (const repo of ['../repo', 'user/repo?token=x', 'host/owner/repo', 'owner/repo\n']) {
+        expect(await prepareCiWatch(ctx, repo, 42, sha)).toContain('needs')
+      }
+      expect(binary).not.toHaveBeenCalled()
+      const poll = await prepareCiWatch(ctx, 'owner/repo', 42, sha)
+      if (typeof poll === 'string') throw Error(poll)
+      expect(ctx.requestPermission).not.toHaveBeenCalled()
+      for (const state of ['watching', 'running', 'running', 'success', 'stopped'] as const) poll.report(state)
+      expect(ctx.emit).toHaveBeenCalledTimes(3)
+      expect(ctx.emit).toHaveBeenLastCalledWith({ type: 'run.ci', runId: ctx.run.id, watch: { repo: 'owner/repo', runId: 42, sha, state: 'success' } })
+    } finally {
+      binary.mockRestore()
     }
-    expect(ctx.requestPermission).not.toHaveBeenCalled()
-    expect(await prepareCiWatch(ctx, 'owner/repo', 42, sha)).toContain('declined')
-    expect(ctx.requestPermission).toHaveBeenCalledWith(expect.objectContaining({ input: { repo: 'owner/repo', runId: 42, sha } }))
   })
 
   it.each([undefined, ''])('retries a completed response with conclusion %s', async (conclusion) => {

@@ -5197,6 +5197,9 @@ export class RunManager {
       case 'log':
         r.logs.push({ at: Date.now(), level: e.level, message: e.message })
         break
+      case 'run.ci':
+        r.ciWatch = e.watch
+        break
       case 'plan.updated':
         r.plan = e.plan
         break
