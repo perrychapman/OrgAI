@@ -504,8 +504,11 @@ try {
     const actual = await page.evaluate(() => [window.innerWidth, window.innerHeight, document.documentElement.dataset.theme])
     check(actual[0] === w && actual[1] === h && actual[2] === theme, `${label} renders at ${w}x${h} ${theme}`, actual.join(' '))
   }
+  // The macOS title bar leaves a 652px content minimum. Exercise the exact
+  // renderer viewport even when the native window cannot shrink that far.
+  const viewport = await page.context().newCDPSession(page)
   for (const [w, h] of sizes) {
-    await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size), [w, h])
+    await viewport.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 0, mobile: false })
     for (const theme of ['dark', 'light']) {
       await setProxyTheme(theme)
       const name = `OpenAI only ${w} ${theme}`
@@ -565,6 +568,8 @@ try {
       await page.waitForSelector('[data-testid=providers-card]', { timeout: 10000 })
     }
   }
+  await viewport.send('Emulation.clearDeviceMetricsOverride')
+  await viewport.detach()
   await setProxyTheme(originalTheme)
 
   // Keyboard: Enter opens the dialog with focus in Name, Esc closes it and focus returns to Add proxy.

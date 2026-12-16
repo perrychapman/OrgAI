@@ -209,7 +209,7 @@ try {
 
   // M1 while wf-1 works: the footer says what choosing does, and a refusal says why.
   await page.locator(T('run-effort-change')).click()
-  await page.locator(T('run-effort-picker')).waitFor({ timeout: t(5000) })
+  await page.locator(`${T('run-effort-picker')} .ui-pop-foot`).waitFor({ state: 'visible', timeout: t(5000) })
   const footer = ((await page.locator(`${T('run-effort-picker')} .ui-pop-foot`).innerText()) || '').replace(/\s+/g, ' ')
   check(/Reports are still working\. A change is refused until they finish/.test(footer), 'M1 the effort footer says a change is refused while reports work', footer)
   check(!/interrupts the current reply/.test(footer), 'M1 the footer no longer promises an interrupt it will refuse')

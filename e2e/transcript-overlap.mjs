@@ -148,6 +148,9 @@ export async function checkTranscriptOverlap({ app, page, shot, script }) {
   if (script) {
     const list = page.locator('.live-dock .live-stream')
     await list.getByText('History complete', { exact: true }).waitFor({ timeout: 30000 })
+    // Local previews release their bytes offscreen. Center the Markdown row
+    // between the adjacent attachment and output before checking the images.
+    await list.locator('[data-testid=local-media]').nth(1).evaluate(el => el.scrollIntoView({ block: 'center' }))
     await list.locator('[data-testid=local-media] img').nth(2).waitFor({ state: 'attached' })
     await page.waitForFunction(() => {
       const images = document.querySelectorAll('.live-dock .live-stream [data-testid=local-media] img')

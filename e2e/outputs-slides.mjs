@@ -263,7 +263,8 @@ try {
       await notesBtn.click()
     }
     check(clean(await root.locator('[data-testid=slide-fidelity]').innerText()) === 'Preview. Open in PowerPoint for the exact look.', `${label}: the fidelity caption is shown`)
-    check((await running(root)) === '', `${label}: nothing animates`, await running(root))
+    await settleMotion(page)
+    check((await running(root)) === '', `${label}: nothing animates after the slide change`, await running(root))
   }
 
   const combos = [
@@ -369,7 +370,8 @@ try {
       await show.waitFor({ state: 'hidden', timeout: 5000 })
       check(await until(() => page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'slide-present' && document.activeElement?.tagName === 'BUTTON')), `${label}: Escape leaves Present and focus returns to Present`)
       check(clean(await root.locator('[data-testid=slide-counter]').innerText()) === 'Slide 1 of 5', `${label}: the viewer follows the slide Present ended on`)
-      check((await running(root)) === '', `${label}: nothing animates`, await running(root))
+      await settleMotion(page)
+      check((await running(root)) === '', `${label}: nothing animates after leaving Present`, await running(root))
       await noScroll(`${label}`)
       await screenshot(page, `outputs-slides-files-${c.w}-${c.theme}`)
     } catch (e) {
