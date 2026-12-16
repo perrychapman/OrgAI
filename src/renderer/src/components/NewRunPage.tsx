@@ -87,7 +87,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
   const liveSetup = useMemo(() => [...others].reverse().find((o) => o.kind === 'setup'), [others])
   const indexes = useRunIndexes()
   const virtual = isVirtualProjectId(project.id)
-  const { preview, blocked, project: runProject, provider: runProvider, label: providerLabel, unavailable, connections, catalog, tierModels, quickRunModel } = useProjectRunProvider(project)
+  const { preview, blocked, retry, project: runProject, provider: runProvider, label: providerLabel, unavailable, connections, catalog, tierModels, quickRunModel } = useProjectRunProvider(project)
   const startRefusalText = useMemo(
     () => (virtual || setupPending(project) ? null : projectStartRefusal(runProject, connections, catalog ?? [])),
     [virtual, project, runProject, connections, catalog]
@@ -268,7 +268,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
 
         <McpAuthNotice project={project} />
         <FolderTrustNotice project={project} />
-        {blocked && !runProvider && <Banner tone="info">{blocked}</Banner>}
+        {blocked && !unavailable && <Banner tone="info">{blocked} {retry && <Button variant="link" size="sm" onClick={retry}>Retry</Button>}</Banner>}
         {runProvider && (
           <Banner tone={unavailable ? 'warning' : 'info'} testId="new-run-provider" actions={providerSettings}>
             {unavailable ?? `This run uses ${providerLabel} from AI provider settings.`}

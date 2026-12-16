@@ -2593,8 +2593,8 @@ export class RunManager {
       summary.title = first.length > RUN_TITLE_MAX_CHARS ? `${first.slice(0, RUN_TITLE_MAX_CHARS - 1).trimEnd()}…` : first
     } else if (kind === 'work' && !summary.title && prompt.trim() && prompt.trim() !== RESUME_TEXT.trim()) {
       const titleModel = this.options.fastModel?.(project, choice)
-      if (!projectRunProvider || choice.adapter === 'mock' || (!periodCap && budget === undefined) ||
-        (titleModel && this.projectedModelIsPriced(titleModel, choice, connection))) {
+      // Advisory completions are outside run usage. Do not spend beyond a projected run's cap.
+      if (!projectRunProvider || choice.adapter === 'mock' || (!periodCap && budget === undefined)) {
         active.titleTask = this.titleRun(active, adapter, {
           prompt,
           cwd: project.path,

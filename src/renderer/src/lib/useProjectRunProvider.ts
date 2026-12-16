@@ -5,10 +5,12 @@ import { isVirtualProjectId, type AppSettings, type Project } from '@shared/type
 import { useAppStore } from '../store/useAppStore'
 import { connectionLabel } from './connectionLabel'
 
-export function useDesktopRunSettings(enabled = true) {
+function useDesktopRunSettings(enabled: boolean, attempt: number) {
+  const [failed, setFailed] = useState(false)
   const [settings, setSettings] = useState<Pick<AppSettings, 'projectRunProvider' | 'quickRunModel' | 'providerAuth' | 'proxies'>>()
   useEffect(() => {
     if (!enabled) return
+    setFailed(false)
     let pending = true
     const off = window.orgai.onSettingsChanged((next) => {
       pending = false
@@ -16,13 +18,15 @@ export function useDesktopRunSettings(enabled = true) {
     })
     void window.orgai.settings.get().then((next) => {
       if (pending) setSettings(next)
-    }, () => undefined)
+    }, () => {
+      if (pending) setFailed(true)
+    })
     return () => {
       pending = false
       off()
     }
-  }, [enabled])
-  return enabled ? settings : undefined
+  }, [enabled, attempt])
+  return { settings: enabled ? settings : undefined, failed: enabled && failed && !settings }
 }
 
 /** Project the selected provider the same way when previewing or starting a manual run. */
@@ -32,10 +36,13 @@ export function useProjectRunProvider(project: Project) {
   const loadModels = useAppStore((s) => s.loadModels)
   const allModels = useAppStore((s) => s.models)
   const virtual = isVirtualProjectId(project.id)
-  const settings = useDesktopRunSettings(!virtual)
+  const [attempt, setAttempt] = useState(0)
+  const { settings, failed } = useDesktopRunSettings(!virtual, attempt)
   const provider = settings?.projectRunProvider
   const connection = provider ?? projectConnection(project)
   const catalog = allModels[connection]
+  const connectionsError = useAppStore((s) => s.connectionsError)
+  const modelsError = useAppStore((s) => s.modelsError[connection])
   const info = connections?.find((c) => c.connection.id === connection)
   const tierModels = info?.connection.tierModels
   useEffect(() => {
@@ -61,6 +68,16 @@ export function useProjectRunProvider(project: Project) {
     Object.values(tierModels ?? {}).includes(askSetting) || (connection === 'anthropic' && modelFamily(askSetting) === 'claude')
   const quickRunModel = provider && !askModelAvailable ? 'everyday' : askSetting
   const preview = { expectedRunProvider: provider ?? null, expectedProjectConnection: projectConnection(project) }
-  const blocked = !virtual && !settings ? 'Waiting for provider settings. Reopen this page if they do not load.' : unavailable ?? undefined
-  return { preview, blocked, project: runProject, provider, label, unavailable, connections, catalog, tierModels, quickRunModel }
+  const needsCatalog = !!provider && project.provider.id !== 'mock'
+  const loadFailed = failed || (needsCatalog && ((!connections && connectionsError) || (!catalog && modelsError)))
+  const retry = loadFailed ? () => {
+    if (failed) setAttempt((n) => n + 1)
+    else {
+      if (!connections) void loadConnections()
+      if (!catalog) void loadModels(connection)
+    }
+  } : undefined
+  const blocked = unavailable ?? (loadFailed ? 'Could not load provider settings.'
+    : (!virtual && !settings) || (needsCatalog && (!connections || !catalog)) ? 'Loading provider settings…' : undefined)
+  return { preview, blocked, retry, project: runProject, provider, label, unavailable, connections, catalog, tierModels, quickRunModel }
 }

@@ -23,7 +23,7 @@ import { factoryAgent } from '../lib/factory/agentView'
 import { officeAgentView } from '../lib/office/agentView'
 import { runRoleColor } from '../lib/runRoster'
 import { connectionLabel } from '../lib/connectionLabel'
-import { useDesktopRunSettings } from '../lib/useProjectRunProvider'
+import { useProjectRunProvider } from '../lib/useProjectRunProvider'
 import { openNewRunWith } from '../components/home/startRun'
 import { withOfficeDepartments } from '../lib/office/departments'
 import { CanvasViewMenu } from '../components/canvas/CanvasViewMenu'
@@ -62,7 +62,7 @@ import PermissionCard from '../components/PermissionCard'
 import { focusIsFree, keysAreHeld, typingElsewhere, whenKeysReleased } from '../components/DecisionCard'
 import DecisionTray, { type DecisionItem } from '../components/DecisionTray'
 import { oneLine, permissionTitle, proposalKindLabel } from '../lib/decisionTitle'
-import { projectConnection, projectKindOf, showThinkingOn } from '@shared/defaults'
+import { projectKindOf, showThinkingOn } from '@shared/defaults'
 import { defaultDecisionIndex } from '../lib/needsYou'
 import RunActions, { RunDetailsActions } from '../components/RunActions'
 import SaveAsProjectDialog from '../components/assistants/SaveAsProjectDialog'
@@ -208,8 +208,8 @@ export default function LiveRunView({ project }: { project: Project }): ReactEle
 function RunView({ project, runId }: { project: Project; runId: string }): ReactElement {
   const run = useAppStore((s) => s.runs[runId])
   const teamRun = run.summary.kind === 'work' && !run.summary.quick && run.summary.team !== 'single'
-  const runSettings = useDesktopRunSettings()
-  const newRunProvider = runSettings?.projectRunProvider
+  const routing = useProjectRunProvider(project)
+  const newRunProvider = routing.provider
   const runConnection = run.summary.connection
   const newRunOnAnotherProvider = teamRun && newRunProvider && runConnection && newRunProvider !== runConnection
   const selectedAgentId = useAppStore((s) => s.selectedAgentId)
@@ -2012,7 +2012,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               primaryLabel={primaryLabel}
               // Quiet icons left of Send (owner, 2026-12-13); Send is an arrow, but "Start" names an action that spends and stays text.
               iconSend={sendMode !== 'new'}
-              sendBlocked={sendMode === 'new' && !runSettings ? 'Waiting for provider settings.' : undefined}
+              sendBlocked={sendMode === 'new' ? routing.blocked : undefined}
               actions={<RunActions runId={runId} onSaveAsProject={() => setSavingAsProject(true)} />}
               placeholder={placeholder}
               focusToken={composerFocusToken}
@@ -2020,6 +2020,9 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
               notices={
                 <>
                   {session && <div className="composer-notice">Viewing {subject?.name}. Messages go to {rootAgent?.name ?? 'the lead'}.</div>}
+                  {sendMode === 'new' && routing.blocked && (
+                    <div className="composer-notice">{routing.blocked} {routing.retry && <Button variant="link" size="sm" onClick={routing.retry}>Retry</Button>}</div>
+                  )}
                   {newRunOnAnotherProvider && (
                     <div className="composer-notice" data-testid="run-provider-scope">
                       This run uses {connectionLabel(runConnection)}. New team runs use {connectionLabel(newRunProvider)}.{' '}
@@ -2050,7 +2053,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                 selectAgent(rootAgent?.id ?? 'root')
                 if (sendMode === 'reply') await sendMessage(text, images)
                 else if (sendMode === 'continue') await continueRun(runId, text, images)
-                else await startRun(text, { images, expectedRunProvider: newRunProvider ?? null, expectedProjectConnection: projectConnection(project) })
+                else await startRun(text, { images, ...routing.preview })
               }}
               onFail={(err) => {
                 const message = err instanceof Error ? err.message : ''

@@ -74,7 +74,7 @@ export function HomeAskBox({
   after?: ReactNode
 }): ReactElement {
   const noteId = useId()
-  const { preview, blocked, project: runProject, provider, label, unavailable, connections, catalog, tierModels, quickRunModel } = useProjectRunProvider(project)
+  const { preview, blocked, retry, project: runProject, provider, label, unavailable, connections, catalog, tierModels, quickRunModel } = useProjectRunProvider(project)
   const selectedId = useAppStore((s) => s.selectedProjectId)
   const [busy, setBusy] = useState(false)
   const virtual = isVirtualProjectId(project.id)
@@ -133,7 +133,7 @@ export function HomeAskBox({
   return (
     // data-paste-scope: an image pasted anywhere on Home (focus on a card's button, or nowhere) joins the box's draft.
     <div className="hp-ask" data-testid={testId} data-gate={gate.kind} data-reason={gate.kind === 'configure' ? gate.reason : undefined} aria-busy={busy || undefined} onKeyDownCapture={dropRepeatedPress}>
-      {blocked && !unavailable && <Banner tone="info">{blocked}</Banner>}
+      {blocked && !unavailable && <Banner tone="info">{blocked} {retry && <Button variant="link" size="sm" onClick={retry}>Retry</Button>}</Banner>}
       {gate.kind === 'configure' && (
         <Banner tone="warning" testId="home-start-refusal">
           {gate.text}

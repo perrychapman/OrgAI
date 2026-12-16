@@ -252,7 +252,7 @@ describe('project run provider continuation and caps', () => {
     expect(title).not.toHaveBeenCalled()
   })
 
-  it('checks the projected bridged report price and skips an unpriced title on a priced retry', async () => {
+  it('checks the projected bridged report price and skips even a priced title under a cap', async () => {
     const p = proxyLead('claude-sonnet-4-5', { maxBudgetUsd: 10 })
     p.roles.push(role({ id: 'r-eng', slug: 'engineer', model: 'inherit', reportsTo: 'r-lead' }))
     p.runProviderModels!.push({
@@ -264,7 +264,7 @@ describe('project run provider continuation and caps', () => {
     let pricing: RunConnection['pricing']
     const { m, store } = setup(p, claude, codex, {
       ...projectedOptions,
-      fastModel: () => 'unpriced-title-model',
+      fastModel: () => 'claude-sonnet-4-5',
       resolveRoleConnection: (_project, route) => ({ ...route, pricing })
     })
     const input = { project: p, prompt: 'Go', projectRunProvider: proxy.id }
