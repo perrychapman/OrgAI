@@ -151,7 +151,8 @@ export async function checkTranscriptOverlap({ app, page, shot, script }) {
     // Local previews release their bytes offscreen. Center the Markdown row
     // between the adjacent attachment and output before checking the images.
     await list.locator('[data-testid=local-media]').nth(1).evaluate(el => el.scrollIntoView({ block: 'center' }))
-    await list.locator('[data-testid=local-media] img').nth(2).waitFor({ state: 'attached' })
+    // Windows checks the open file handle in a subprocess with a 60s timeout.
+    await list.locator('[data-testid=local-media] img').nth(2).waitFor({ state: 'attached', timeout: process.platform === 'win32' ? 70000 : 15000 })
     await page.waitForFunction(() => {
       const images = document.querySelectorAll('.live-dock .live-stream [data-testid=local-media] img')
       return images.length >= 3 && Array.from(images).slice(0, 3).every(img => img.naturalWidth > 0)

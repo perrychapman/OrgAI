@@ -540,9 +540,22 @@ try {
     // A menu option is chosen (the menu closes), then the second click of that double click lands on the line.
     await page.locator(T('run-effort-change')).click()
     await page.locator(T('run-effort-picker')).waitFor({ state: 'visible' })
+    // Deliver both second clicks immediately after the native close event.
+    // Separate Playwright round trips can exceed the double-click interval on CI.
+    await page.evaluate(() => {
+      const onClose = (event) => {
+        if (event.newState !== 'closed' || !event.target.closest('[data-testid=run-effort-picker]')) return
+        document.removeEventListener('toggle', onClose, true)
+        const team = [...document.querySelectorAll('[data-testid=new-run-mode] label')].find(el => el.textContent.includes('Team'))
+        for (const el of [team, document.querySelector('[data-testid=new-run-start]')]) {
+          el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 2 }))
+        }
+        document.documentElement.dataset.strayClicksSent = 'true'
+      }
+      document.addEventListener('toggle', onClose, true)
+    })
     await page.locator(`${T('run-effort-picker')} [role=option]`).nth(1).click()
-    await page.locator('[data-testid=new-run-mode] label', { hasText: 'Team' }).dispatchEvent('click', { detail: 2 })
-    await page.locator(T('new-run-start')).dispatchEvent('click', { detail: 2 })
+    await page.waitForFunction(() => document.documentElement.dataset.strayClicksSent === 'true', null, { timeout: t(5000) })
     await sleep(700)
     check((await modeIs()) === 'Ask one assistant', 'S the second click of a double click on a menu option does not flip Team / Ask')
     check((await runsOf()).length === before && (await page.locator('.composer textarea').inputValue()) === draft, 'S nor does it press Start: nothing starts and the draft stays')
