@@ -79,8 +79,11 @@ try {
   await draft.fill('')
   await page.getByRole('button', { name: /^Hide run panel/ }).click()
   await page.locator(T('dock-show')).waitFor()
-  await sendCi('failure')
-  await page.locator(T('tray-announce')).filter({ hasText: 'Failed · owner/repo #42' }).waitFor({ state: 'attached', timeout: t(5000) })
+  for (const [state, label] of [['retrying', 'Retrying'], ['running', 'Running'], ['failure', 'Failed']]) {
+    await sendCi(state)
+    await page.locator(T('tray-announce')).filter({ hasText: new RegExp(label + ' · owner/repo #42 · aaaaaaa$') })
+      .waitFor({ state: 'attached', timeout: t(5000) })
+  }
   check(!(await draft.isVisible()), 'CI announced through the frame with the dock hidden')
   await page.locator(T('dock-show')).click()
   await draft.waitFor()

@@ -79,7 +79,7 @@ import ProposalCard from '../components/ProposalCard'
 import QuestionCard from '../components/QuestionCard'
 import RuleRequestCard from '../components/RuleRequestCard'
 import MergeReviewCard from '../components/MergeReviewCard'
-import { FrameProvider, useAnnounceOnce } from '../components/layout/frameAnnounce'
+import { FrameProvider, useFrameAnnounce } from '../components/layout/frameAnnounce'
 import { LiveDock, type DockReport } from '../components/live/LiveDock'
 import { DECISIONS_COMPACT_BELOW, DECISIONS_COMPACT_MARGIN, dockStateOf } from '../lib/liveDock'
 import { stoppedAtLimit } from '../lib/runHold'
@@ -202,8 +202,9 @@ export default function LiveRunView({ project }: { project: Project }): ReactEle
   )
 }
 
-function CiAnnouncement({ runId, text }: { runId: string; text: string }): null {
-  useAnnounceOnce('ci-' + runId, text)
+function CiAnnouncement({ text }: { text: string }): null {
+  const announce = useFrameAnnounce()
+  useEffect(() => { announce?.(text) }, [announce, text])
   return null
 }
 
@@ -1682,7 +1683,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
 
   return (
     <FrameProvider announcement={arrival} compact={compactDecisions}>
-    {ci && <CiAnnouncement runId={runId} text={`CI · ${ciStatus} · ${ci.repo} #${ci.runId} · ${ci.sha.slice(0, 7)}`} />}
+    {ci && <CiAnnouncement key={runId} text={`CI · ${ciStatus} · ${ci.repo} #${ci.runId} · ${ci.sha.slice(0, 7)}`} />}
     <div className="live-view" data-kind={projectKindOf(project) === 'engagement' ? 'engagement' : undefined}>
       {setupDone && (
         <Banner
