@@ -16,7 +16,10 @@ import {
   runNamesOf,
   type KnowledgeItem
 } from '../../lib/knowledge'
-import { knowledgeReadLines } from '../../lib/knowledgeRun'
+import { collapseKnowledgeWrites, knowledgeReadLines, type KnowledgeRow } from '../../lib/knowledgeRun'
+import { useShallow } from 'zustand/react/shallow'
+import { agentLabel } from '../../lib/agentTree'
+import { relativeTime } from '../../lib/runChains'
 import {
   givenText,
   isRunWindow,
@@ -31,7 +34,7 @@ import {
 import { cleanIpcError } from '../../lib/ipcError'
 import { EMPTY_RUN_KNOWLEDGE, useAppStore, useProjectSummaries, useRunIndexes, type RunKnowledgeUi } from '../../store/useAppStore'
 import { Badge } from '../ui/Badge'
-import { Button } from '../ui/Button'
+import { Button, buttonClass } from '../ui/Button'
 import { Input } from '../ui/Input'
 import { useRovingFocus } from '../connectors/useRovingFocus'
 import { KindMark } from './KindMark'
@@ -86,6 +89,21 @@ export default function RunKnowledge({ runId, projectId }: { runId: string; proj
   const readLinesKey = useAppStore((s) => chainIds.flatMap((id) => knowledgeReadLines(s.runs[id]?.transcript ?? [])).join('\u0001'))
   const indexes = useRunIndexes()
   const names = useMemo(() => runNamesOf(summaries), [summaries])
+  // "Recorded by this run": every knowledge write row of the chain's sessions, newest first, with who wrote it and when.
+  const members = useAppStore(useShallow((s) => chainIds.map((id) => s.runs[id])))
+  const recorded = useMemo(() => {
+    const out: { key: string; at: number; who: string; row: KnowledgeRow }[] = []
+    for (const m of members) {
+      if (!m) continue
+      const byId = new Map(m.transcript.map((e) => [e.id, e]))
+      for (const [id, row] of collapseKnowledgeWrites(m.transcript).rows) {
+        const e = byId.get(id)
+        const a = e ? m.agents[e.agentId] : undefined
+        out.push({ key: `${m.summary.id}/${id}`, at: e?.at ?? 0, who: a ? agentLabel(a) : '', row })
+      }
+    }
+    return out.sort((x, y) => y.at - x.at)
+  }, [members])
   const inWindow = isRunWindow()
 
   // ---- data: one fetch in flight, a push while it runs asks for one more ----
@@ -329,7 +347,7 @@ export default function RunKnowledge({ runId, projectId }: { runId: string; proj
                   {related.map((r) => {
                     const word = keyWords(r.edge.relation)
                     const link = r.other ? (
-                      <button type="button" className="link-btn" data-return-id={r.other.id} data-testid="run-knowledge-related-link" onClick={() => open(r.other!.id)}>
+                      <button type="button" className={buttonClass('link', 'sm')} data-return-id={r.other.id} data-testid="run-knowledge-related-link" onClick={() => open(r.other!.id)}>
                         {plain(r.other.name)}
                       </button>
                     ) : (
@@ -483,6 +501,39 @@ export default function RunKnowledge({ runId, projectId }: { runId: string; proj
                 Nothing recalled yet.
               </p>
             )}
+          </section>
+        )}
+        {!query && recorded.length > 0 && (
+          // RunTabs.md E, N1: what this run's agents wrote, from the transcript's knowledge write rows (never invented).
+          <section className="run-knowledge-section" data-testid="run-knowledge-recorded" aria-labelledby={`rk-recorded-${key}`}>
+            <h3 id={`rk-recorded-${key}`}>
+              Recorded by this run <span className="live-group-count">{recorded.length} {recorded.length === 1 ? 'item' : 'items'}</span>
+            </h3>
+            <ul className="live-rows">
+              {recorded.map((r) => (
+                <li key={r.key} className="live-row" data-testid="run-knowledge-recorded-row">
+                  <span className="live-row-main">
+                    <span className="live-row-title">{plain(r.row.text)}</span>
+                    <span className="live-row-meta">{[r.who, relativeTime(r.at, Date.now())].filter(Boolean).join(' · ')}</span>
+                  </span>
+                  {r.row.focus && (
+                    <button
+                      type="button"
+                      className={buttonClass('link', 'sm', 'live-row-end')}
+                      data-testid="run-knowledge-recorded-open"
+                      aria-label={`Open ${r.row.name || 'this item'} in Knowledge`}
+                      onClick={() => {
+                        const focus = r.row.focus!
+                        if (inWindow) useAppStore.getState().openRunKnowledge(runId, focus)
+                        else useAppStore.getState().openKnowledgeItem({ projectId, ...focus })
+                      }}
+                    >
+                      Open
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
           </section>
         )}
         <p className="run-knowledge-free" data-testid="run-knowledge-free">

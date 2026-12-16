@@ -3,7 +3,7 @@ const { app, page } = await launch()
 const start = async (t) => { const ta = page.locator('.composer textarea'); await ta.fill(t); await page.locator('.composer .btn.primary').click() }
 await theme(page, 'dark')
 await size(app, page, 1024, 640)
-await page.locator('.sidebar [data-testid=nav-project][data-name="Notes API"]').click()
+await page.locator('#sidebar [data-testid=nav-project][data-name="Notes API"]').click()
 await page.getByRole('tab', { name: 'Live', exact: true }).click()
 setScript(three); await start('Add rate limiting to the API'); await sleep(6000)
 for (const [w, h] of [[1024, 640], [1424, 881], [1600, 1000]]) {

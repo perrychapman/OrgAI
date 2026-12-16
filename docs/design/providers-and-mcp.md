@@ -1,5 +1,7 @@
 # Providers, model remap and MCP: UI spec
 
+> Screen note (app redesign, built 2026-12): AI providers shows a tile per provider and each opens a pop-up; Tools and services is a tile gallery. Where this document names controls, panes or layout of that screen, `docs/agent-notes/renderer.md` "App redesign (built 2026-12)" and `docs/design/app-design-system/impl/P14.md` say what is built; the behaviour rules here still hold.
+
 Status: proposal for the UI Engineers. Extends `spec.md` (sections 2.3, 2.5, 2.7, 3, 4); where this file is silent, `spec.md` and its adaptation of the frontend-design skill apply (dense tool, restraint, no hero sections).
 
 Rules that apply to every screen below:

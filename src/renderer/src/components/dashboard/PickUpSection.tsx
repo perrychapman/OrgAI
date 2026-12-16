@@ -1,16 +1,15 @@
 import type { CSSProperties, ReactElement } from 'react'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { History } from 'lucide-react'
+import { useMemo, useRef, useState } from 'react'
 import { isVirtualProjectId, type Project, type RunSummary } from '@shared/types'
 import { projectKindOf } from '@shared/defaults'
 import { useShallow } from 'zustand/react/shallow'
 import { pendingDecisionCount, useAppStore, type RunState } from '../../store/useAppStore'
 import { Cost } from '../ui/Cost'
-import { AttentionRows, useArrivalSettle, useAttentionList, useRowExits, rowMotionProps, type RowMotion } from './AttentionSection'
+import { AttentionRows, PAGE_HEADING, useArrivalSettle, useAttentionList, useRowExits, rowMotionProps, type RowMotion } from './AttentionSection'
 import { DashSection, useDashboard } from './DashboardContext'
-import { RunMark, markOfTone } from './RunMark'
+import { buttonClass } from '../ui/Button'
 import { useAllSummaries, useNow } from './useDashboardData'
-import { RESUME_MAX } from './dashCaps'
+import { RESUME_MAX, listCap } from './dashCaps'
 import { costView, runCostInput } from '../../lib/cost'
 import { readLastSeen } from '../../lib/dashboard'
 import { locationLabel } from '../../lib/assistants'
@@ -22,10 +21,6 @@ import { NOT_PRICED, endedSinceLastVisit, isUnpricedRun, pickUpAction, pickUpRow
 
 type Row = ResumeRow<RunSummary>
 
-/** From this page width Pick up lists six rows before "Show more"; under it four. */
-export const PICKUP_WIDE_PX = 1280
-const CAP_NARROW = 4
-const CAP_WIDE = 6
 
 /**
  * What a row reads of the live run behind it, as one string so the store selector can be shallow-compared: open decisions,
@@ -58,7 +53,7 @@ function settleFocus(): void {
     requestAnimationFrame(() => {
       const active = document.activeElement
       if (active && active !== document.body) return
-      const h = document.querySelector<HTMLElement>('main .topbar h1')
+      const h = document.querySelector<HTMLElement>(PAGE_HEADING)
       if (!h) return
       h.tabIndex = -1
       h.focus({ preventScroll: true })
@@ -66,34 +61,17 @@ function settleFocus(): void {
   )
 }
 
-/** The width of the Dashboard page the section sits in, kept current by a ResizeObserver (0 until measured). */
-function usePageWidth(sectionRef: { current: HTMLElement | null }, ready: boolean): number {
-  const [width, setWidth] = useState(0)
-  useEffect(() => {
-    const page = sectionRef.current?.closest<HTMLElement>('.dash-page')
-    if (!page) return undefined
-    const measure = (): void => setWidth(page.clientWidth)
-    measure()
-    if (typeof ResizeObserver === 'undefined') return undefined
-    const ro = new ResizeObserver(measure)
-    ro.observe(page)
-    return () => ro.disconnect()
-    // The section mounts once it has rows; `ready` re-runs the lookup when it first can.
-  }, [sectionRef, ready])
-  return width
-}
-
 /**
- * Pick up (section id `pickup`, docs/design/dashboard-usage-redesign dashboard.md): the paused and recently ended runs
- * that can be continued, newest first, as one unboxed list (it replaces the separate Paused and Recently ended lists and
- * the tile grid of Pick up where you left off). Each row leads with a state mark and its fixed status word, then the
- * title, when it ended or when it resumes, the project, the cost only when something was spent and the stop reason when
- * one is known; it ends with one small button, Continue or Open, named with the run's title. A run that ended after the
- * last visit carries a marker. Four rows (six from a 1280 px page), then "Show N more". `lastSeen` is the time the person
+ * Pick up (section id `pickup`, app redesign pages/Main.md "Lists"): the paused and recently ended runs that can be
+ * continued, newest first, as kit rows in a card. Each row is the title, then a meta line with the status word, when it
+ * ended or when it resumes, the project, the cost only when something was spent (unknown reads Not priced) and the stop
+ * reason when one is known; it ends with one small button, Continue or Open, named with the run's title. A run that ended
+ * after the last visit carries a dot. Three rows while the three list cards share a row (four, six in the wider
+ * steps under it), then "Show N more" in the card's footer, which expands the list (History is the archive). `lastSeen` is the time the person
  * last left the Dashboard (DashboardView passes `useLastSeen().lastSeen`); without it the stored value is read once.
  */
 export function PickUpSection({ lastSeen }: { lastSeen?: number }): ReactElement | null {
-  const { layout, announce, arriving, still } = useDashboard()
+  const { layout, announce, arriving, still, caps } = useDashboard()
   const summaries = useAllSummaries()
   const now = useNow()
   const projects = useAppStore((s) => s.projects)
@@ -135,8 +113,7 @@ export function PickUpSection({ lastSeen }: { lastSeen?: number }): ReactElement
   const liveFacts = useAppStore(useShallow((s) => rows.map((r) => liveFactsOf(r.run ? s.runs[r.run.id] : undefined))))
   const factsOf = useMemo(() => new Map(rows.map((r, i) => [r.key, liveFacts[i] ?? ''])), [rows, liveFacts])
 
-  const pageWidth = usePageWidth(sectionRef, rows.length > 0)
-  const cap = pageWidth >= PICKUP_WIDE_PX ? CAP_WIDE : CAP_NARROW
+  const cap = listCap(caps, 'resume')
   const model = useAttentionList<Row>({ items: rows, cap, itemKey: (r) => r.key, arrive: settled, exits, headingRef, sectionRef })
 
   const open = (projectId: string, runId: string): void => {
@@ -177,7 +154,7 @@ export function PickUpSection({ lastSeen }: { lastSeen?: number }): ReactElement
     const cost = runCostInput(run)
     // The stop reason when known: why it failed or closed, the pause reason; else a status note ("Ended when OrgAI closed").
     const reason = row.detail || (view.note && view.note !== view.word ? view.note : '')
-    const motionProps = rowMotionProps(motion, 'dash-pick-row')
+    const motionProps = rowMotionProps(motion, 'ui-row hp-li-row')
     const arrivingClass = arriving && !still && !motion.arrived && !motion.leaving ? ' motion-enter' : ''
     const style = motionProps.style ?? (arrivingClass ? ({ '--i': index } as CSSProperties) : undefined)
     const sinceVisit = endedSinceLastVisit(row)
@@ -198,47 +175,49 @@ export function PickUpSection({ lastSeen }: { lastSeen?: number }): ReactElement
       >
         <button
           type="button"
-          className="dash-pick-main"
+          className="hp-row-btn"
           data-row-main=""
           data-testid="dash-resume-main"
           title={reason ? `${name}. ${reason}` : name}
           onClick={() => open(run.projectId, run.id)}
         >
-          <span className="dash-pick-state" data-tone={view.tone}>
-            <RunMark state={markOfTone(view.tone)} />
-            <span className="dash-pick-word">{view.word}</span>
-          </span>
-          <span className="dash-pick-text">
-            <span className="dash-pick-title" title={name}>
+          <span className="ui-row-main">
+            <span className="ui-row-title" title={name}>
               {sinceVisit && (
-                <span className="dash-pick-new" data-testid="dash-resume-new" title="Ended since you were last here">
+                <span className="hp-new-dot" data-testid="dash-resume-new" title="Ended since you were last here">
                   <span className="sr-only">Since your last visit: </span>
                 </span>
               )}
               {name}
             </span>
-            <span className="dash-pick-sub">
-              <span className="dash-clip" title={caption}>
-                {caption}
-              </span>
-              {showsRunCost(cost) && <Cost value={cost} compact className="dash-num dash-pick-cost" />}
+            <span className="ui-row-meta hp-pick-meta" data-tone={view.tone} title={[view.word, caption, reason].filter(Boolean).join(' · ')}>
+              {/* The status word first (the board's "stopped", "was waiting on you"), then where and when, the cost only
+                  when something was spent (unknown reads Not priced, never $0) and the stop reason when one is known. */}
+              <span className="hp-pick-word">{view.word}</span>
+              {' · '}
+              {caption}
+              {showsRunCost(cost) && (
+                <>
+                  {' · '}
+                  <Cost value={cost} compact className="hp-mono" />
+                </>
+              )}
               {isUnpricedRun(cost) && (
-                <span className="cost cost-unknown dash-pick-cost" data-testid="dash-resume-unpriced" title={costView(cost).title}>
-                  {NOT_PRICED}
-                </span>
+                <>
+                  {' · '}
+                  <span className="cost cost-unknown" data-testid="dash-resume-unpriced" title={costView(cost).title}>
+                    {NOT_PRICED}
+                  </span>
+                </>
               )}
-              {reason && (
-                <span className="dash-clip dash-pick-reason" title={reason}>
-                  {reason}
-                </span>
-              )}
+              {reason && <> · {reason}</>}
             </span>
           </span>
         </button>
-        <span className="dash-pick-foot">
+        <span className="ui-row-end">
           <button
             type="button"
-            className="btn sm"
+            className={buttonClass('secondary', 'sm')}
             data-testid="dash-resume-action"
             data-action={action}
             aria-label={resumeActionName(action, { runName: name })}
@@ -253,8 +232,8 @@ export function PickUpSection({ lastSeen }: { lastSeen?: number }): ReactElement
 
   let order = 0
   return (
-    <DashSection id="pickup" testId="dash-resume" icon={History} empty={rows.length === 0} count={rows.length} sectionRef={sectionRef} headingRef={headingRef}>
-      <AttentionRows model={model} renderItem={(row, motion) => renderRow(row, motion, order++)} moreTestId="dash-resume-more" className="dash-pick-list" />
+    <DashSection id="pickup" testId="dash-resume" list empty={rows.length === 0} count={rows.length} sectionRef={sectionRef} headingRef={headingRef}>
+      <AttentionRows model={model} renderItem={(row, motion) => renderRow(row, motion, order++)} moreTestId="dash-resume-more" />
     </DashSection>
   )
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { OutputKind } from '@shared/types'
 import { canOpenOutput, canReviseFallback, externalAppName, isEditableKind } from './outputs'
-import { hasPreviewKind, menuLeadActions, overlayOwnsEscape, primaryAction, toolbarControlCount, type EscapeTarget, type PrimaryInput } from './outputToolbar'
+import { hasPreviewKind, headButtons, menuLeadActions, overlayOwnsEscape, primaryAction, toolbarControlCount, type EscapeTarget, type PrimaryInput } from './outputToolbar'
 
 function escapeTarget(attrs: Record<string, string>, inOverlay = false): EscapeTarget {
   return { closest: () => (inOverlay ? {} : null), getAttribute: (n) => attrs[n] ?? null }
@@ -33,8 +33,8 @@ function forKind(kind: OutputKind, over: Partial<PrimaryInput> = {}): PrimaryInp
 }
 
 describe('hasPreviewKind', () => {
-  it('is false for pdf and other only', () => {
-    expect(hasPreviewKind('pdf')).toBe(false)
+  it('is false for other only', () => {
+    expect(hasPreviewKind('pdf')).toBe(true)
     expect(hasPreviewKind('other')).toBe(false)
     for (const k of ['docx', 'xlsx', 'pptx', 'mermaid', 'markdown', 'text', 'csv', 'json', 'svg', 'image'] as const) expect(hasPreviewKind(k)).toBe(true)
   })
@@ -103,5 +103,19 @@ describe('toolbarControlCount', () => {
     expect(toolbarControlCount({ primary: 'edit', notes: true, larger: true })).toBe(4)
     expect(toolbarControlCount({ primary: 'open', notes: false, larger: false })).toBe(2)
     expect(toolbarControlCount({ primary: null, notes: false, larger: false })).toBe(1)
+  })
+})
+
+describe('headButtons (Files page header)', () => {
+  it('shows Edit, Revise and Open together when each applies', () => {
+    expect(headButtons(base)).toEqual({ edit: true, editExternal: false, revise: true, open: true })
+  })
+  it('shows Edit in the Office app instead of Edit on a current Office file', () => {
+    expect(headButtons({ ...base, kind: 'docx', canEdit: false, external: 'Word' })).toEqual({ edit: false, editExternal: true, revise: true, open: true })
+    expect(headButtons({ ...base, kind: 'docx', canEdit: false, external: 'Word', isCurrent: false })).toEqual({ edit: false, editExternal: false, revise: true, open: true })
+  })
+  it('drops Open and Edit in for a missing file and everything while editing', () => {
+    expect(headButtons({ ...base, missing: true, canEdit: false, external: 'Word' })).toEqual({ edit: false, editExternal: false, revise: true, open: false })
+    expect(headButtons({ ...base, editing: true })).toEqual({ edit: false, editExternal: false, revise: false, open: false })
   })
 })

@@ -1,5 +1,7 @@
 # Run header: implementation notes
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 Boards: Run, RunLight, Scale, Engagement. Code: `RunTabs`, `RunMeta`, `RunActions`, `FinishedList`, `DoneGroupNode`,
 `styles/run-tabs.css` (strip, tabs, actions) and `styles/run-header.css` (chips, fold menu, finished list).
 
@@ -34,8 +36,11 @@ transcript's own header with plain-word names. Baseline walk: `docs/design/ux-re
 H3, M1 to M4 folded in below).
 
 **Reference surface.** The plan strip (`canvas-chrome.css .plan-strip`): `--glass`, `--glass-line`, `--radius-lg`, the
-glass blur, inset by the footer's `--space-1h` / `--space-3`. The drawer uses the same tokens and inset, plus `--elev-1` so
-it separates from a busy chart. (The Factory Floor's controls are a second floating surface but use `--glass-strong` and
+glass blur, `--elev-1`, inset by `--space-1h` / `--space-3`. The drawer uses the same tokens and inset so
+it separates from a busy chart. The strip now floats too (2026-12-10): `FrameFloat` puts it in the stage's grid cell, bottom
+aligned, with no footer band; 'over' the org chart (the output pane and React Flow's bottom panels clear it), 'above' a
+scene (the stage ends above it, so Pocket Office's log and zoom and the Factory Floor's controls stay reachable). Its
+height is measured into `--plan-strip-h`; CSS in `canvas-drawer.css` "Plan strip"; checked in `e2e/canvas-drawer.mjs`. (The Factory Floor's controls are a second floating surface but use `--glass-strong` and
 `--elev-2`; the plan strip is the one the user pointed at.)
 
 **What the drawer holds**, left to right: the collapse toggle; the run status (dot and word, never folds); while the dock

@@ -1,5 +1,7 @@
 # Run view: implementation notes
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 What `views/LiveRunView.tsx` now mounts from the overhaul boards (Run, Scale, RunHold, Agent, Engagement), what differs
 from the boards, and how it was checked.
 

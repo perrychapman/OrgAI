@@ -1,12 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { KnowledgeFact, KnowledgeNode } from '@shared/types'
 import type { KnowledgeItem } from './knowledge'
-import { groupItems, itemsOf } from './knowledge'
+import { itemsOf } from './knowledge'
 import {
   EMPTY_BATCH,
-  GROUP_TITLE_PX,
   RECORDED_ANNOUNCE_MS,
-  ROW_PLAIN_PX,
   ROW_PX,
   addRecorded,
   aliasesText,
@@ -16,7 +14,7 @@ import {
   entryOffsets,
   eventItemIds,
   factInputs,
-  flattenGroups,
+  flatEntries,
   flushRecorded,
   hiddenNewIds,
   isOwnEvent,
@@ -57,56 +55,61 @@ const gone = node('kn_g', 'person', 'Gone Person', { retired: true })
 const items = (): KnowledgeItem[] => itemsOf({ nodes: [acme, jane, joe] }, [])
 
 describe('flat list and windowing', () => {
-  it('flattens groups into titles and rows with fixed heights', () => {
-    const entries = flattenGroups(groupItems(items()))
-    expect(entries.map((e) => e.type)).toEqual(['title', 'row', 'row', 'title', 'row'])
-    expect(entries[0]).toMatchObject({ type: 'title', kind: 'person', label: 'People', count: 2 })
-    expect(entryHeight(entries[0])).toBe(GROUP_TITLE_PX)
-    expect(entryHeight(entries[1])).toBe(ROW_PLAIN_PX)
-    expect(entryHeight(entries[4])).toBe(ROW_PX)
+  it('lists the items as rows of one fixed height, in the given order', () => {
+    const entries = flatEntries(items())
+    expect(entries.map((e) => e.type)).toEqual(['row', 'row', 'row'])
+    expect(entries.map((e) => e.item.id)).toEqual(['kn_a', 'kn_j', 'kn_joe'])
+    expect(entries.every((e) => entryHeight(e) === ROW_PX)).toBe(true)
     const { offsets, total } = entryOffsets(entries)
-    expect(offsets).toEqual([0, 32, 76, 120, 152])
-    expect(total).toBe(208)
+    expect(offsets).toEqual([0, 53, 106])
+    expect(total).toBe(159)
+    // A measured row (a larger text size) replaces the default height.
+    expect(entryOffsets(entries, 60)).toEqual({ offsets: [0, 60, 120], total: 180 })
+    expect(entryHeight(entries[0], 0)).toBe(ROW_PX)
   })
 
   it('renders everything at or under the threshold and windows past it', () => {
-    const small = flattenGroups(groupItems(items()))
-    expect(windowRange(small, 0, 100)).toEqual({ start: 0, end: 5, topPad: 0, bottomPad: 0 })
+    const small = flatEntries(items())
+    expect(windowRange(small, 0, 100)).toEqual({ start: 0, end: 3, topPad: 0, bottomPad: 0 })
     const many = itemsOf({ nodes: Array.from({ length: 150 }, (_, i) => node(`kn_${i}`, 'person', `P${String(i).padStart(3, '0')}`)) }, [])
-    const entries = flattenGroups(groupItems(many))
-    const r = windowRange(entries, 44 * 50, 440, 20)
-    // Title at 0 (32 px), row k at 32 + 44k: the first row whose bottom passes 2200 is k = 49 (index 50), so the
-    // slice starts 20 rows earlier at index 30 and the top spacer covers the title plus 29 rows.
+    const entries = flatEntries(many)
+    const r = windowRange(entries, ROW_PX * 50, 440, 20)
+    // Row k at ROW_PX * k: the first row whose bottom passes 50 rows is k = 50, so the slice starts 20 rows earlier at 30.
     expect(r.start).toBe(30)
     expect(r.end).toBeGreaterThan(60)
     expect(r.end).toBeLessThan(entries.length)
-    expect(r.topPad).toBe(32 + 44 * 29)
+    expect(r.topPad).toBe(ROW_PX * 30)
     const { total } = entryOffsets(entries)
-    expect(r.topPad + (r.end - r.start) * 44 + r.bottomPad).toBe(total)
+    expect(r.topPad + (r.end - r.start) * ROW_PX + r.bottomPad).toBe(total)
     const last = windowRange(entries, 10_000, 440, 20)
     expect(last.end).toBe(entries.length)
     expect(last.bottomPad).toBe(0)
+    // With a measured row height the spacers follow it.
+    const tall = windowRange(entries, 60 * 50, 440, 20, 60)
+    expect(tall.start).toBe(30)
+    expect(tall.topPad).toBe(60 * 30)
+    expect(tall.topPad + (tall.end - tall.start) * 60 + tall.bottomPad).toBe(150 * 60)
   })
 
-  it('scrollTopFor moves as little as needed and keeps a group title above the first row', () => {
-    const entries = flattenGroups(groupItems(items()))
-    expect(scrollTopFor(entries, 1, 0, 100)).toBe(0)
-    expect(scrollTopFor(entries, 4, 0, 100)).toBe(152 + 56 - 100)
-    expect(scrollTopFor(entries, 4, 150, 100)).toBe(150)
-    expect(scrollTopFor(entries, 4, 160, 100)).toBe(120)
-    expect(scrollTopFor(entries, 1, 60, 100)).toBe(0)
+  it('scrollTopFor moves as little as needed', () => {
+    const entries = flatEntries(items())
+    expect(scrollTopFor(entries, 0, 0, 100)).toBe(0)
+    expect(scrollTopFor(entries, 2, 0, 100)).toBe(2 * ROW_PX + ROW_PX - 100)
+    expect(scrollTopFor(entries, 2, 0, 100, 60)).toBe(180 - 100)
+    expect(scrollTopFor(entries, 2, 60, 100)).toBe(60)
+    expect(scrollTopFor(entries, 0, 30, 100)).toBe(0)
     expect(scrollTopFor(entries, 9, 60, 100)).toBe(60)
   })
 
-  it('steps over titles and finds the edges', () => {
-    const entries = flattenGroups(groupItems(items()))
-    expect(rowIndexOf(entries, 'kn_a')).toBe(4)
+  it('steps rows and finds the edges', () => {
+    const entries = flatEntries(items())
+    expect(rowIndexOf(entries, 'kn_joe')).toBe(2)
     expect(rowIndexOf(entries, null)).toBe(-1)
-    expect(stepRow(entries, 2, 1)).toBe(4)
-    expect(stepRow(entries, 4, 1)).toBe(-1)
-    expect(stepRow(entries, 1, -1)).toBe(-1)
-    expect(edgeRow(entries, 'first')).toBe(1)
-    expect(edgeRow(entries, 'last')).toBe(4)
+    expect(stepRow(entries, 0, 1)).toBe(1)
+    expect(stepRow(entries, 2, 1)).toBe(-1)
+    expect(stepRow(entries, 0, -1)).toBe(-1)
+    expect(edgeRow(entries, 'first')).toBe(0)
+    expect(edgeRow(entries, 'last')).toBe(2)
     expect(edgeRow([], 'first')).toBe(-1)
   })
 })

@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react'
 import { useId } from 'react'
-import { useAnnounceOnce, useFrameAnnounce } from '../layout/CanvasFrame'
+import { useAnnounceOnce, useFrameAnnounce } from '../layout/frameAnnounce'
 import { Check, Minus, Pencil, Plus, TriangleAlert } from 'lucide-react'
 import type { McpServerSpec, McpServersProposalPayload } from '@shared/types'
 import { clampLabel } from '../../lib/clampLabel'

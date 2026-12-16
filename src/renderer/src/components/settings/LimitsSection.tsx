@@ -1,23 +1,19 @@
-import type { ReactElement, ReactNode } from 'react'
+import type { ReactElement } from 'react'
 import { useEffect, useId, useState } from 'react'
 import type { Project, ProjectSpend } from '@shared/types'
-import { DEFAULT_KEEP_RUNS, PROJECT_MAX_AGENTS_PER_RUN_LIMIT } from '@shared/types'
-import { Switch } from '../ui/Switch'
 import { SegmentedControl } from '../ui/SegmentedControl'
-import { MAX_SUBAGENT_DEPTH_LIMIT, effectiveSubagentLimits, planGuardOf } from '@shared/defaults'
+import { planGuardOf } from '@shared/defaults'
 import { useAppStore } from '../../store/useAppStore'
 import { projectMetering } from '../../lib/limits'
 import { SETTINGS_COPY, planGuardLine } from '../../lib/settingsCopy'
+import { requestAppSettingsSection } from '../../lib/settingsTarget'
+import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
 import { SettingRow, settingDescId } from '../ui/SettingRow'
 import { Select } from '../ui/Select'
-import { ClampedNumber } from './ClampedNumber'
-import { SettingsAdvanced } from './SettingsAdvanced'
-import { SettingsCard } from './SettingsCard'
-import { StaffingSettings } from './StaffingSettings'
+import { SettingsRowsCard } from '../settingsFrame/SettingsBlocks'
 import { MonthSpend } from '../limits/MonthSpend'
 import { reachedText, spentText } from '../limits/limitCopy'
-import { SettingsGroup, SettingsSection } from './SettingsSection'
 
 /** planGuardOf modes: Automatic (unset) engages on a plan with a weekly window or a warning status. */
 const PLAN_GUARD_OPTIONS = [
@@ -26,12 +22,13 @@ const PLAN_GUARD_OPTIONS = [
   { value: 'off', label: 'Off' }
 ]
 
-/** Concurrency choices; a saved value outside the list is added. */
-const CONCURRENCY_CHOICES = [1, 2, 4, 8, 12, 16, 24, 32]
+/** The Limits card's longer explanation (behind "Learn more"; SPEC 6f: one line of hint per row). */
+export const LIMITS_LEAD =
+  'Limits use estimated API prices. Day and month limits count every run and schedule in this project, and new runs do not start once one is reached. Blank or 0: no limit. A run with an unknown price cannot be checked, so it does not start while a limit is set, and a live one is stopped. On a plan the per-run cap is a safety cap, not money billed.'
 
 /**
  * A dollar amount typed freely and saved on blur or Enter (so "0.5" can be typed): empty, zero or not a number = no
- * limit (undefined).
+ * limit (undefined). Nothing is saved while typing.
  */
 function UsdInput({ id, label, describedBy, testId, value, onCommit }: { id: string; label: string; describedBy: string; testId: string; value: number | undefined; onCommit: (v: number | undefined) => void }): ReactElement {
   const [draft, setDraft] = useState<string | null>(null)
@@ -69,49 +66,11 @@ function UsdInput({ id, label, describedBy, testId, value, onCommit }: { id: str
 }
 
 /**
- * "Most agents in one run" (Project.maxAgentsPerRun): off = no total cap. Main counts per run session, so a continued
- * run starts a fresh count; the copy says so.
+ * "Warn me at" (AppSettings.spendWarnPercent) applies to every project, so the design moves it to App settings > General >
+ * Spending (stream P13, section 'appsettings-section-spending'). Until that card is on dev this pane keeps the row, so
+ * the setting is never unreachable (Reviewer H1). When P13 lands, set this to true: the row goes and the link shows.
  */
-function AgentsPerRunRow({ project, patch, rowId }: { project: Project; patch: (p: Partial<Project>) => void; rowId: string }): ReactElement {
-  const on = project.maxAgentsPerRun !== undefined
-  return (
-    <>
-      <SettingRow
-        id={rowId}
-        title="Limit how many agents one run starts"
-        description="Continuing an ended run starts a new count."
-        control={
-          <Switch
-            checked={on}
-            label="Limit how many agents one run starts"
-            testId="agents-per-run-switch"
-            describedBy={settingDescId(rowId)}
-            onChange={(v) => patch({ maxAgentsPerRun: v ? 20 : undefined })}
-          />
-        }
-      />
-      {on && (
-        <SettingRow
-          id={`${rowId}-n`}
-          title="Most agents in one run"
-          description={`From 1 to ${PROJECT_MAX_AGENTS_PER_RUN_LIMIT}.`}
-          width="number"
-          control={
-            <ClampedNumber
-              id={`${rowId}-input`}
-              label="Most agents in one run"
-              describedBy={settingDescId(`${rowId}-n`)}
-              min={1}
-              max={PROJECT_MAX_AGENTS_PER_RUN_LIMIT}
-              value={project.maxAgentsPerRun ?? 20}
-              onCommit={(n) => patch({ maxAgentsPerRun: n })}
-            />
-          }
-        />
-      )}
-    </>
-  )
-}
+export const WARN_ME_AT_IN_APP_SETTINGS = true
 
 const WARN_OPTIONS = [
   { value: 'off', label: 'Off' },
@@ -121,8 +80,8 @@ const WARN_OPTIONS = [
 ]
 
 /**
- * "Warn me at" (AppSettings.spendWarnPercent, app-wide): read and written through settings directly, since this pane
- * belongs to a project. One notice per run and limit once spending reaches the share.
+ * "Warn me at" (app-wide): read and written through settings directly, since this pane belongs to a project. One notice
+ * per run and limit once spending reaches the share. Desktop-only in main (desktopOnlySettingChanges).
  */
 function SpendWarnRow(): ReactElement {
   const [value, setValue] = useState<number | null | undefined>(undefined)
@@ -174,25 +133,26 @@ function SpendWarnRow(): ReactElement {
   )
 }
 
-/** Limits pane (config-review spec 4.3): a cost cap on metered projects or the plan guard line on a plan; the rest is Advanced. */
+/** App settings > General > Spending, where "Warn me at" lives (App settings stream P13). */
+const APP_SPENDING_SECTION = 'appsettings-section-spending'
+
+/**
+ * Spending limits pane (ProjectSettings.md 3.4): this month's spend with the monthly meter, the limits a person sets
+ * (per run, day, month, what happens at a cap), and on a subscription plan the plan guard. Raising or clearing a cap
+ * is allowed here because this is the desktop window; main refuses it from any other surface (projectSaveGuard.ts).
+ * "Warn me at" applies to every project: it moves to App settings and this pane links there once that card is on dev
+ * (WARN_ME_AT_IN_APP_SETTINGS); until then the row stays in the Limits card.
+ */
 export function LimitsSection({ project, patch }: { project: Project; patch: (p: Partial<Project>) => void }): ReactElement {
   const uid = useId()
   const connections = useAppStore((s) => s.connections)
+  const setView = useAppStore((s) => s.setView)
   const metering = projectMetering(project, connections)
   const metered = metering === 'metered'
   const copy = SETTINGS_COPY
   const row = (name: string): string => `${uid}-${name}-row`
   const desc = (name: string): string => settingDescId(row(name))
   const leadId = `${uid}-period-limits-lead`
-
-  const limits = effectiveSubagentLimits(project)
-  const auto = effectiveSubagentLimits({ roles: project.roles })
-  const depthOptions = [
-    { value: 'auto', label: `Automatic (${auto.depth} from the chart)` },
-    ...Array.from({ length: MAX_SUBAGENT_DEPTH_LIMIT }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }))
-  ]
-  const concurrencyValues = limits.explicit.concurrency && !CONCURRENCY_CHOICES.includes(limits.concurrency) ? [...CONCURRENCY_CHOICES, limits.concurrency].sort((a, b) => a - b) : CONCURRENCY_CHOICES
-  const concurrencyOptions = [{ value: 'auto', label: `Automatic (${auto.concurrency})` }, ...concurrencyValues.map((n) => ({ value: String(n), label: String(n) }))]
 
   const [spend, setSpend] = useState<ProjectSpend | null>(null)
   const [spendFailed, setSpendFailed] = useState(false)
@@ -209,210 +169,142 @@ export function LimitsSection({ project, patch }: { project: Project; patch: (p:
     }
   }, [project.id, project.maxDailyUsd, project.maxMonthlyUsd])
 
-  const costRow = (
-    <SettingRow
-      id={row('cost')}
-      title={copy.costCap.label}
-      description="Pauses a run session at this estimated cost. Unknown price also stops it. Blank or 0: no cap. On a plan it is a safety cap, not money billed."
-      width="number"
-      control={<UsdInput id={`${uid}-cost`} label={copy.costCap.label} describedBy={`${desc('cost')} ${leadId}`} testId="limit-run-input" value={project.maxBudgetUsd} onCommit={(v) => patch({ maxBudgetUsd: v })} />}
-    />
-  )
-
-  const planRows: ReactNode = metered ? null : (
-    <>
-      <SettingRow
-        id={row('guard')}
-        title={copy.planGuard.label}
-        description={copy.planGuard.description}
-        width="select"
-        control={
-          <Select
-            label={copy.planGuard.label}
-            describedBy={desc('guard')}
-            value={planGuardOf(project)}
-            options={PLAN_GUARD_OPTIONS}
-            onChange={(v) => {
-              // Automatic clears both the field and its legacy mirror (reconcileNearLimitProject keeps them unset).
-              const value = v === 'on' ? true : v === 'off' ? false : undefined
-              patch({ preferEverydayNearLimit: value, preferSonnetNearLimit: value })
-            }}
-          />
-        }
-      />
-      <SettingRow
-        id={row('share')}
-        title={copy.windowShare.label}
-        description={copy.windowShare.description}
-        width="number"
-        control={
-          <Input
-            id={`${uid}-share`}
-            aria-label={copy.windowShare.label}
-            aria-describedby={desc('share')}
-            type="number"
-            min={1}
-            max={100}
-            placeholder="Off"
-            value={project.maxWindowShare ?? ''}
-            onChange={(e) => {
-              const v = Number(e)
-              patch({ maxWindowShare: e && Number.isFinite(v) && v > 0 ? Math.min(100, v) : undefined })
-            }}
-          />
-        }
-      />
-    </>
-  )
-
-  // The limits a person sets, all at rest (Limits board): per run, per day and month, what happens at a cap and the
-  // app-wide warning. RunManager enforces them (spendGuard.ts); on a plan sign-in the spend is an estimate, not a bill.
+  // RunManager enforces these (spendGuard.ts); on a plan sign-in the spend is an estimate, not a bill.
   const mode = project.onSpendLimit === 'stop' ? 'stop' : 'pause'
-  const limitsCard = (
-    <SettingsCard>
-      {costRow}
-      {(
-        [
-          ['maxDailyUsd', 'One day', 'day'],
-          ['maxMonthlyUsd', 'One month', 'month']
-        ] as const
-      ).map(([key, title, word]) => (
+  return (
+    <>
+      <MonthSpend project={project} month={spend?.month} />
+
+      <SettingsRowsCard
+        id="settings-section-period-limits"
+        title="Limits"
+        testId="period-limits-section"
+        action={<span className="settings-head-note">estimated prices</span>}
+      >
         <SettingRow
-          key={key}
-          id={row(key)}
-          title={title}
-          description={`${spentText(spend?.[word], spendFailed)} ${reachedText(spend?.[word], project[key], word, mode)}`.trim()}
+          id={row('cost')}
+          title={copy.costCap.label}
+          description="Blank or 0: no cap. An unknown price also stops the run."
           width="number"
+          control={<UsdInput id={`${uid}-cost`} label={copy.costCap.label} describedBy={`${desc('cost')} ${leadId}`} testId="limit-run-input" value={project.maxBudgetUsd} onCommit={(v) => patch({ maxBudgetUsd: v })} />}
+        />
+        {(
+          [
+            ['maxDailyUsd', 'One day', 'day'],
+            ['maxMonthlyUsd', 'One month', 'month']
+          ] as const
+        ).map(([key, title, word]) => (
+          <SettingRow
+            key={key}
+            id={row(key)}
+            title={title}
+            description={`${spentText(spend?.[word], spendFailed)} ${reachedText(spend?.[word], project[key], word, mode)}`.trim()}
+            width="number"
+            control={
+              <UsdInput
+                id={`${uid}-${key}`}
+                label={`Spending limit for ${title.toLowerCase()}`}
+                describedBy={`${desc(key)} ${leadId}`}
+                testId={`limit-${word}-input`}
+                value={project[key]}
+                onCommit={(v) => patch({ [key]: v })}
+              />
+            }
+          />
+        ))}
+        <SettingRow
+          id={row('reached')}
+          title="When a limit is reached"
+          description="A paused run waits until the period resets or you raise the limit."
+          width="select"
           control={
-            <UsdInput
-              id={`${uid}-${key}`}
-              label={`Spending limit for ${title.toLowerCase()}`}
-              describedBy={`${desc(key)} ${leadId}`}
-              testId={`limit-${word}-input`}
-              value={project[key]}
-              onCommit={(v) => patch({ [key]: v })}
+            <SegmentedControl
+              label="When a limit is reached"
+              value={project.onSpendLimit ?? 'pause'}
+              options={[
+                { value: 'pause', label: 'Pause and ask me' },
+                { value: 'stop', label: 'Stop the run' }
+              ]}
+              onChange={(onSpendLimit) => patch({ onSpendLimit })}
             />
           }
         />
-      ))}
-      <SettingRow
-        title="When a limit is reached"
-        description="A paused run waits until the period resets or you raise the limit."
-        width="select"
-        control={
-          <SegmentedControl
-            label="When a limit is reached"
-            value={project.onSpendLimit ?? 'pause'}
-            options={[
-              { value: 'pause', label: 'Pause and ask me' },
-              { value: 'stop', label: 'Stop the run' }
-            ]}
-            onChange={(onSpendLimit) => patch({ onSpendLimit })}
-          />
-        }
-      />
-      <SpendWarnRow />
-    </SettingsCard>
-  )
-
-  return (
-    <>
-      <SettingsSection id="settings-section-limits" title="Spending limits">
-        <MonthSpend project={project} />
-        {metering === 'subscription' && (
-          <p className="perm-plan-line" data-testid="plan-guard-line">
-            {planGuardLine(planGuardOf(project), project.maxWindowShare)}
+        {!WARN_ME_AT_IN_APP_SETTINGS && <SpendWarnRow />}
+        <details className="setting-row-more settings-learn-more" data-testid="limits-learn-more">
+          <summary>Learn more</summary>
+          <p id={leadId} className="setting-row-more-body">
+            {LIMITS_LEAD}
           </p>
-        )}
-      </SettingsSection>
+        </details>
+      </SettingsRowsCard>
 
-      <SettingsSection
-        id="settings-section-period-limits"
-        title="Limits"
-        leadId={leadId}
-        description="Limits use estimated API prices. Day and month limits count every run and schedule in this project, and new runs do not start once one is reached. Blank or 0: no limit. A run with an unknown price cannot be checked, so it does not start while a limit is set, and a live one is stopped."
-        testId="period-limits-section"
-      >
-        {limitsCard}
-      </SettingsSection>
-
-      <SettingsSection id="settings-section-run-size" title="How big a run can get">
-        <SettingsCard>
+      {!metered && (
+        <SettingsRowsCard id="settings-section-plan-guard" title="Plan guard" testId="plan-guard-section">
           <SettingRow
-            id={row('depth')}
-            title={copy.maxSubagentDepth.label}
-            description={copy.maxSubagentDepth.description}
+            id={row('guard')}
+            title={copy.planGuard.label}
+            description="Uses the everyday tier past 80% of the weekly window."
             width="select"
             control={
               <Select
-                id={`${uid}-depth`}
-                label={copy.maxSubagentDepth.label}
-                describedBy={desc('depth')}
-                value={limits.explicit.depth ? String(limits.depth) : 'auto'}
-                options={depthOptions}
-                onChange={(v) => patch({ maxSubagentDepth: v === 'auto' ? undefined : Number(v) })}
+                label={copy.planGuard.label}
+                describedBy={desc('guard')}
+                value={planGuardOf(project)}
+                options={PLAN_GUARD_OPTIONS}
+                onChange={(v) => {
+                  // Automatic clears both the field and its legacy mirror (reconcileNearLimitProject keeps them unset).
+                  const value = v === 'on' ? true : v === 'off' ? false : undefined
+                  patch({ preferEverydayNearLimit: value, preferSonnetNearLimit: value })
+                }}
               />
             }
           />
           <SettingRow
-            id={row('conc')}
-            title={copy.maxConcurrentSubagents.label}
-            description={copy.maxConcurrentSubagents.description}
-            width="select"
+            id={row('share')}
+            title={copy.windowShare.label}
+            description={copy.windowShare.description}
+            width="number"
             control={
-              <Select
-                id={`${uid}-conc`}
-                label={copy.maxConcurrentSubagents.label}
-                describedBy={desc('conc')}
-                value={limits.explicit.concurrency ? String(limits.concurrency) : 'auto'}
-                options={concurrencyOptions}
-                onChange={(v) => patch({ maxConcurrentSubagents: v === 'auto' ? undefined : Number(v) })}
+              <Input
+                id={`${uid}-share`}
+                aria-label={copy.windowShare.label}
+                aria-describedby={desc('share')}
+                type="number"
+                min={1}
+                max={100}
+                placeholder="Off"
+                value={project.maxWindowShare ?? ''}
+                onChange={(e) => {
+                  const v = Number(e)
+                  patch({ maxWindowShare: e && Number.isFinite(v) && v > 0 ? Math.min(100, v) : undefined })
+                }}
               />
             }
           />
-          <AgentsPerRunRow project={project} patch={patch} rowId={row('agents')} />
-          <SettingRow
-            id={row('stronger')}
-            title="Ask before using a more capable model"
-            description="Applies when a retry of a failed agent would use a stronger model than its role. You are asked first."
-            control={
-              <Switch
-                checked={project.askBeforeStrongerModel === true}
-                label="Ask before using a more capable model"
-                testId="ask-stronger-switch"
-                describedBy={desc('stronger')}
-                onChange={(v) => patch({ askBeforeStrongerModel: v ? true : undefined })}
-              />
-            }
-          />
-        </SettingsCard>
-      </SettingsSection>
+          {metering === 'subscription' && (
+            <p className="settings-block-hint" data-testid="plan-guard-line">
+              {planGuardLine(planGuardOf(project), project.maxWindowShare)}
+            </p>
+          )}
+        </SettingsRowsCard>
+      )}
 
-      <SettingsAdvanced paneKey="project-limits">
-        <StaffingSettings project={project} patch={patch} />
-        <SettingsGroup title="Plan guard and cleanup">
-          <SettingsCard>
-            {planRows}
-            <SettingRow
-              id={row('keep')}
-              title={copy.keepRuns.label}
-              description={copy.keepRuns.description}
-              width="number"
-              control={
-                <ClampedNumber
-                  id={`${uid}-keep`}
-                  label={copy.keepRuns.label}
-                  describedBy={desc('keep')}
-                  min={1}
-                  max={5000}
-                  value={project.keepRuns ?? DEFAULT_KEEP_RUNS}
-                  onCommit={(n) => patch({ keepRuns: n })}
-                />
-              }
-            />
-          </SettingsCard>
-        </SettingsGroup>
-      </SettingsAdvanced>
+      {WARN_ME_AT_IN_APP_SETTINGS && (
+      <p className="settings-pane-foot" data-testid="spend-warn-link-line">
+        “Warn me at” applies to every project, so it lives in app settings.{' '}
+        <Button
+          variant="link"
+          size="sm"
+          testId="spend-warn-link"
+          onClick={() => {
+            requestAppSettingsSection(APP_SPENDING_SECTION)
+            setView('appSettings')
+          }}
+        >
+          App settings
+        </Button>
+      </p>
+      )}
     </>
   )
 }

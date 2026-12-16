@@ -1,0 +1,295 @@
+/* Status, people, marks (FOUNDATIONS 2.4): status word and dot, avatar, activity icon, conditional tag, cost. */
+
+/* Cost: tabular figures; unknown reads as quiet text, never as a number. */
+.cost {
+  font-variant-numeric: tabular-nums;
+}
+.cost-unknown,
+.cost-none {
+  color: var(--text-tertiary);
+}
+
+/* ---------- Status word and dot (Status.tsx) ----------
+   The dot's pulse and breathe come from the `.motion-pulse` / `.motion-breathe` classes on the element, so Pause motion
+   and both reduced-motion switches (motion.css) stop them. The word always travels with the dot: never colour alone. */
+.ui-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1h);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  font-weight: var(--weight-regular);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.ui-status.is-working {
+  color: var(--working-text);
+}
+.ui-status.is-needs {
+  color: var(--warning-text);
+}
+.ui-status.is-done {
+  color: var(--success-text);
+}
+.ui-status.is-failed {
+  color: var(--danger-text);
+}
+.ui-status.is-idle,
+.ui-status.is-paused,
+.ui-status.is-stopped {
+  color: var(--text-tertiary);
+}
+.ui-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+.ui-dot.is-sm {
+  width: 6px;
+  height: 6px;
+}
+.ui-dot.is-working {
+  background: var(--working);
+  box-shadow: 0 0 0 3px var(--working-soft);
+}
+.ui-dot.is-sm.is-working {
+  box-shadow: 0 0 0 2px var(--working-soft);
+}
+.ui-dot.is-needs {
+  background: var(--warning);
+  border-radius: 2px;
+}
+.ui-dot.is-done {
+  background: var(--success);
+}
+.ui-dot.is-failed {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--danger);
+}
+/* Paused: a hollow tertiary ring, so it differs from idle without a hue. */
+.ui-dot.is-paused {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--text-tertiary);
+}
+.ui-dot.is-stopped {
+  border-radius: 2px;
+}
+
+/* ---------- Avatar (Avatar.tsx): initials on a tint of the hue; a project is the solid hue. ---------- */
+.ui-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: var(--radius-md);
+  background: color-mix(in oklab, var(--hue, var(--accent)) 26%, var(--surface-2));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--hue, var(--accent)) 60%, transparent);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: var(--weight-semibold);
+}
+.ui-avatar.is-project {
+  background: var(--hue);
+  color: var(--project-ink);
+  box-shadow: none;
+}
+.ui-avatar[data-size='36'] {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+.ui-avatar[data-size='24'] {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  font-size: 10px;
+}
+.ui-avatar[data-size='22'] {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+  font-size: 9px;
+}
+.ui-avatar[data-size='20'] {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-sm);
+  font-size: 9px;
+}
+.ui-avatar[data-size='18'] {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-sm);
+  font-size: 8px;
+}
+.ui-avatar[data-size='16'] {
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  font-size: 0;
+}
+/* A finished agent fades toward grey; the initials stay readable. */
+.ui-avatar.is-done {
+  filter: saturate(0.35);
+}
+
+/* ---------- Activity icon (ActivityIcon.tsx): a 20 px tile tinted with the acting agent's hue. ---------- */
+.ui-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklab, var(--hue, var(--accent)) 24%, var(--surface-2));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--hue, var(--accent)) 60%, transparent);
+  color: var(--text-primary);
+}
+.ui-ico.is-failed {
+  box-shadow: inset 0 0 0 1px var(--danger);
+}
+.ui-ico.is-bare {
+  width: 14px;
+  height: 16px;
+  background: none;
+  box-shadow: none;
+  border-radius: 0;
+  color: inherit;
+}
+
+/* ---------- Role avatars (the chart node, the role panel, decision and diff cards: `.avatar`) ----------
+   Moved here from editor.css and roleEditor.css with Avatar. The node and inspector fills keep 50 percent of the role
+   colour and shade the rest, so their white initials stay above 4.5:1 on every ROLE_COLORS entry and on pure white
+   (lib/roleAvatarContrast.test.ts measures this percentage and the 26 percent tint of .ui-avatar). */
+.role-node .avatar {
+  background: color-mix(in oklab, var(--role) 24%, var(--canvas-node-bg));
+  color: var(--canvas-node-text);
+}
+.role-node[data-style='card'] .avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-md);
+  background: color-mix(in oklab, var(--role) 50%, var(--role-shade, #000));
+  color: var(--text-on-accent);
+  box-shadow: none;
+  font-size: var(--text-caption);
+}
+.role-node[data-style='compact'] .avatar {
+  width: 28px;
+  height: 28px;
+}
+.avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-full);
+  /* Role identity is the initials plus a tint, never a saturated fill (ui-review-2.md C.4). */
+  --avatar-ring: 50%;
+  background: color-mix(in oklab, var(--role) 24%, var(--surface-2));
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--role) var(--avatar-ring), transparent);
+  display: grid;
+  place-items: center;
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  flex: none;
+  letter-spacing: 0.3px;
+}
+:root[data-theme='light'] .avatar {
+  --avatar-ring: 60%;
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme='system'] .avatar {
+    --avatar-ring: 60%;
+  }
+}
+.avatar.sm {
+  width: 26px;
+  height: 26px;
+  font-size: var(--text-caption);
+}
+.avatar.xs {
+  width: 14px;
+  height: 14px;
+}
+.ri-avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--space-10);
+  height: var(--space-10);
+  border-radius: var(--radius-lg);
+  /* Same recipe as the chart's avatar: white initials stay above 4.5:1 on any role colour. */
+  background: color-mix(in oklab, var(--role) 50%, var(--role-shade, #000));
+  color: var(--text-on-accent);
+  font-size: var(--text-title-sm);
+  font-weight: var(--weight-semibold);
+}
+.rd-name .avatar {
+  flex: none;
+}
+
+/* ---------- Progress steps (ProgressSteps.tsx) ---------- */
+.ui-psteps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ui-psteps.is-col {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1h);
+}
+.ui-pstep {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-tertiary);
+}
+.ui-pstep-mark {
+  position: relative;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--border-strong);
+}
+.ui-pstep.is-now {
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+.ui-pstep.is-now .ui-pstep-mark {
+  box-shadow: inset 0 0 0 1.5px var(--working);
+  background: radial-gradient(circle, var(--working) 0 4px, transparent 5px);
+}
+.ui-pstep.is-done {
+  color: var(--text-secondary);
+}
+.ui-pstep.is-done .ui-pstep-mark {
+  box-shadow: none;
+  background: var(--success);
+}
+.ui-pstep.is-done .ui-pstep-mark::after {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 2.5px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--surface-0);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.ui-pstep.is-off .ui-pstep-mark {
+  background: linear-gradient(var(--text-tertiary), var(--text-tertiary)) center / 6px 1.5px no-repeat;
+}

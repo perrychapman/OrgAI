@@ -1,105 +1,136 @@
-import type { ReactElement } from 'react'
-import { Button } from '../ui/Button'
+import type { MouseEvent as ReactMouseEvent, ReactElement } from 'react'
+import { useRef } from 'react'
+import { Avatar, avatarInitials } from '../ui/Avatar'
 import { oneLine } from '../../lib/decisionTitle'
 import { showHidden } from '../../lib/hiddenChars'
-import { relativeAgo, rowName, type InboxItem } from '../../lib/inbox'
+import { previewText, relativeAgo, rowName, rowPressAllowed, senderOf, spokenAge, type InboxItem } from '../../lib/inbox'
+import { useArrival } from '../../lib/useArrival'
 
-function Row({ item, selected, now, onSelect }: { item: InboxItem; selected: boolean; now: number; onSelect: (id: string) => void }): ReactElement {
+/** Row state classes (Inbox.md section 3): waiting, unread, answered, failed. Colour is never the only signal: the tag says it too. */
+function rowClass(item: InboxItem, selected: boolean, arrived: boolean, read: boolean): string {
+  return [
+    'inbox-msg',
+    selected ? 'is-selected' : '',
+    item.group === 'waiting' ? 'is-answer' : '',
+    item.group === 'finished' && !read ? 'is-unread' : '',
+    item.group === 'answered' ? 'is-done' : '',
+    item.kind === 'failed' ? 'is-stopped' : '',
+    arrived ? 'motion-enter motion-ring' : ''
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
+function tagText(item: InboxItem): string {
+  if (item.group === 'answered') return `✓ ${item.answer?.text ?? 'Answered'}`
+  return item.kindLabel
+}
+
+function Row({
+  item,
+  preview,
+  hue,
+  selected,
+  arrived,
+  read,
+  now,
+  onPress
+}: {
+  item: InboxItem
+  preview: string
+  hue?: string
+  selected: boolean
+  arrived: boolean
+  read: boolean
+  now: number
+  onPress: (id: string, e: ReactMouseEvent<HTMLButtonElement>) => void
+}): ReactElement {
   const when = relativeAgo(item.at, now)
+  const name =
+    item.group === 'answered'
+      ? `Answered ${spokenAge(when)}: ${item.title}, ${item.who}, ${item.projectName}. ${item.answer?.text ?? ''}${item.answer?.by ? `. ${item.answer.by}` : ''}`
+      : `${rowName(item, when)}${item.group === 'finished' && !read ? ', unread' : ''}`
   return (
-    <li>
-      <button
-        type="button"
-        className="inbox-row"
-        data-testid="inbox-row"
-        data-id={item.id}
-        data-kind={item.kind}
-        data-group={item.group}
-        aria-current={selected ? 'true' : undefined}
-        tabIndex={selected ? 0 : -1}
-        aria-label={rowName(item, when)}
-        onClick={() => onSelect(item.id)}
-      >
-        <span className={item.group === 'waiting' ? 'inbox-dot waiting motion-breathe' : item.kind === 'failed' ? 'inbox-dot failed' : 'inbox-dot done'} aria-hidden="true" />
-        <span className="inbox-row-text">
-          <span className="inbox-row-title">{oneLine(showHidden(item.title), 200)}</span>
-          <span className="inbox-row-sub">
-            {oneLine(showHidden(item.who), 120)} · {oneLine(showHidden(item.projectName), 80)}
-          </span>
+    <button
+      type="button"
+      className={rowClass(item, selected, arrived, read)}
+      data-testid="inbox-row"
+      data-id={item.id}
+      data-kind={item.kind}
+      data-group={item.group}
+      aria-current={selected ? 'true' : undefined}
+      tabIndex={selected ? 0 : -1}
+      aria-label={name}
+      onClick={(e) => onPress(item.id, e)}
+    >
+      <span className={item.group === 'waiting' ? 'inbox-msg-mark motion-breathe' : 'inbox-msg-mark'} aria-hidden="true" />
+      <Avatar initials={avatarInitials(senderOf(item)) || '·'} hue={hue} done={item.group === 'answered'} />
+      <span className="inbox-msg-b" aria-hidden="true">
+        <span className="inbox-msg-top">
+          <b>{oneLine(showHidden(senderOf(item)), 80)}</b>
+          <span>{oneLine(showHidden(item.projectName), 80)}</span>
+          <time>{when}</time>
         </span>
-        <span className="inbox-row-meta" aria-hidden="true">
-          <span className="inbox-row-when">{when}</span>
-          <span className="inbox-row-kind">{item.kindLabel}</span>
+        <span className="inbox-msg-sub">{oneLine(showHidden(item.title), 200)}</span>
+        <span className="inbox-msg-pre">
+          <span>{oneLine(showHidden(preview), 200)}</span>
+          <span className="inbox-msg-tag">{oneLine(showHidden(tagText(item)), 80)}</span>
         </span>
-      </button>
-    </li>
+      </span>
+    </button>
   )
 }
 
 /**
- * The left pane: glass sections, one row per item, one Tab stop (the selected row; arrows, J and K move it, the view
- * handles the keys). `waiting` and `finished` are already filtered.
+ * The message list (Inbox.md section 3): one button per item, one Tab stop (the selected row; arrows, J and K move it, the
+ * view handles the keys). Rows only select, never answer. A press that lands while the list has just changed order is
+ * ignored (`rowPressAllowed`): the row under the pointer may not be the one the user aimed at.
  */
 export default function InboxList({
-  waiting,
-  finished,
-  saysNothingWaiting,
+  items,
+  previews,
+  hues,
+  readIds,
   selectedId,
   now,
-  onSelect,
-  onMarkAllRead
+  scope,
+  movedAt,
+  onSelect
 }: {
-  waiting: readonly InboxItem[]
-  finished: readonly InboxItem[]
-  /** Draw the Waiting section with "Nothing is waiting on you." when it is empty (only while no chip hides waiting items). */
-  saysNothingWaiting: boolean
+  items: readonly InboxItem[]
+  previews: ReadonlyMap<string, string>
+  hues: ReadonlyMap<string, string>
+  /** Finished runs opened on this page: read, still listed. */
+  readIds: ReadonlySet<string>
   selectedId: string | null
   now: number
+  /** The filter and search key: switching never animates the restored list. */
+  scope: string
+  /** When the shown order last changed (epoch ms), for the press guard. */
+  movedAt: number
   onSelect: (id: string) => void
-  onMarkAllRead: () => void
 }): ReactElement {
+  const isNew = useArrival(
+    items.filter((i) => i.group === 'waiting').map((i) => i.id),
+    scope,
+    { maxPerBatch: 3 }
+  )
+  const downAt = useRef<number | null>(null)
+  const onPointerDown = (): void => {
+    downAt.current = Date.now()
+  }
+  const onPress = (id: string, e: ReactMouseEvent<HTMLButtonElement>): void => {
+    // A keyboard "click" (detail 0) is never held back; only a pointer press on a list that just moved.
+    if (e.detail > 0 && !rowPressAllowed(downAt.current, movedAt)) return
+    onSelect(id)
+  }
   return (
-    <section className="inbox-list" aria-label="Inbox items" data-testid="inbox-list">
-      {(waiting.length > 0 || (saysNothingWaiting && finished.length > 0)) && (
-        <div className="glass inbox-section" data-testid="inbox-section-waiting" data-empty={waiting.length === 0 ? '' : undefined}>
-          <h2 className="inbox-section-title waiting">Waiting on you</h2>
-          {waiting.length > 0 ? (
-            <ul className="inbox-rows">
-              {waiting.map((it) => (
-                <Row key={it.id} item={it} selected={it.id === selectedId} now={now} onSelect={onSelect} />
-              ))}
-            </ul>
-          ) : (
-            <p className="inbox-section-empty">Nothing is waiting on you.</p>
-          )}
+    <div className="inbox-msgs" role="list" data-testid="inbox-list" onPointerDownCapture={onPointerDown}>
+      {items.map((it) => (
+        <div role="listitem" key={it.id} className="inbox-msg-li">
+          <Row item={it} preview={previews.get(it.id) ?? previewText(it)} hue={hues.get(it.id)} selected={it.id === selectedId} arrived={isNew(it.id)} read={readIds.has(it.id)} now={now} onPress={onPress} />
         </div>
-      )}
-      {finished.length > 0 && (
-        <div className="glass inbox-section" data-testid="inbox-section-finished">
-          <div className="inbox-section-head">
-            <h2 className="inbox-section-title">Finished since you last looked</h2>
-            <Button variant="ghost" size="sm" testId="inbox-mark-read" onClick={onMarkAllRead}>
-              Mark all read
-            </Button>
-          </div>
-          <ul className="inbox-rows">
-            {finished.map((it) => (
-              <Row key={it.id} item={it} selected={it.id === selectedId} now={now} onSelect={onSelect} />
-            ))}
-          </ul>
-        </div>
-      )}
-      <p className="inbox-keys" data-testid="inbox-keys">
-        <span>
-          <kbd className="kbd-hint">J</kbd> <kbd className="kbd-hint">K</kbd> move
-        </span>
-        <span>
-          <kbd className="kbd-hint">Enter</kbd> go to the main action
-        </span>
-        <span>
-          <kbd className="kbd-hint">Esc</kbd> back to the list
-        </span>
-      </p>
-    </section>
+      ))}
+    </div>
   )
 }

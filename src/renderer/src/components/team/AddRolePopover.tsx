@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Plus } from 'lucide-react'
 import type { Role } from '@shared/types'
 import { Banner } from '../ui/Banner'
-import { Button } from '../ui/Button'
+import { Button, buttonClass } from '../ui/Button'
 import { Icon } from '../ui/Icon'
 import { Input } from '../ui/Input'
 import { Popover } from '../ui/Popover'
@@ -54,7 +54,7 @@ export default function AddRolePopover(props: AddRolePopoverProps): ReactElement
       className="add-role-popover"
       testId="add-role-popover"
       triggerTestId="team-add-role"
-      triggerClassName="btn primary sm team-header-btn"
+      triggerClassName={buttonClass('primary', 'sm')}
       onOpenChange={(open) => {
         if (open) setOpening((n) => n + 1)
       }}

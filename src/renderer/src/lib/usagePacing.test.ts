@@ -8,9 +8,7 @@ import {
   elapsedFraction,
   pacingModel,
   periodBounds,
-  previousAtPoint,
-  type PacingInput,
-  type PacingRun
+  type PacingInput
 } from './usagePacing'
 
 const DAY = 86_400_000
@@ -59,33 +57,6 @@ describe('periodBounds', () => {
     expect(periodBounds({ kind: 'last-month' }, now)).toEqual({ since: local(2026, 10, 1), end: local(2026, 11, 1) })
     expect(periodBounds({ kind: 'months', from: '2026-09', to: '2026-11' }, now)).toEqual({ since: local(2026, 9, 1), end: local(2026, 12, 1) })
     expect(periodBounds({ kind: 'months', from: '2026-08', to: '2026-09' }, now)).toEqual({ since: local(2026, 8, 1), end: local(2026, 10, 1) })
-  })
-})
-
-describe('previousAtPoint', () => {
-  const runs: PacingRun[] = [
-    { startedAt: 1 * DAY, usd: 2, exact: true },
-    { startedAt: 4 * DAY, usd: 3, exact: true },
-    { startedAt: 8 * DAY, usd: 5, exact: true }
-  ]
-  const prev = { since: 0, until: 10 * DAY }
-  it('counts runs that started before the same elapsed time', () => {
-    expect(previousAtPoint(runs, prev, 5 * DAY, false)).toEqual({ usd: 5, exact: true })
-    expect(previousAtPoint(runs, prev, 0, false)).toEqual({ usd: 0, exact: true })
-  })
-  it('a period that is over compares with the whole previous period', () => {
-    expect(previousAtPoint(runs, prev, 5 * DAY, true).usd).toBe(10)
-  })
-  it('caps at the previous period when it was shorter (30 days after 31)', () => {
-    expect(previousAtPoint(runs, { since: 0, until: 9 * DAY }, 20 * DAY, false).usd).toBe(10)
-    expect(previousAtPoint(runs, { since: 0, until: 8 * DAY }, 20 * DAY, false).usd).toBe(5)
-  })
-  it('an unpriced or partly priced run makes the figure "at least"', () => {
-    expect(previousAtPoint([...runs, { startedAt: 2 * DAY, usd: null, exact: false }], prev, 5 * DAY, false)).toEqual({ usd: 5, exact: false })
-    expect(previousAtPoint([{ startedAt: 2 * DAY, usd: 1, exact: false }], prev, 5 * DAY, false)).toEqual({ usd: 1, exact: false })
-  })
-  it('ignores runs outside the previous period', () => {
-    expect(previousAtPoint([{ startedAt: -DAY, usd: 9, exact: true }, { startedAt: 12 * DAY, usd: 9, exact: true }], prev, 5 * DAY, true).usd).toBe(0)
   })
 })
 
@@ -249,13 +220,5 @@ describe('pacingModel across month lengths', () => {
     // 20 days into a 30-day month (an hour of DST drift is allowed for).
     expect(m.fraction).toBeCloseTo(20 / 30, 2)
     expect(m.projectedUsd).toBeCloseTo(31.5, 0)
-    const oct = { since: local(2026, 10, 1), until: local(2026, 11, 1) }
-    const at = previousAtPoint(
-      [{ startedAt: local(2026, 10, 20), usd: 5, exact: true }, { startedAt: local(2026, 10, 25), usd: 7, exact: true }],
-      oct,
-      now - b.since,
-      false
-    )
-    expect(at.usd).toBe(5)
   })
 })

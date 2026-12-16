@@ -3,16 +3,18 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Link2, Unlink } from 'lucide-react'
 import type { EngagementNote, KnowledgeNode } from '@shared/types'
 import { KNOWLEDGE_NODE_NOTES_MAX } from '@shared/types'
+import { NOTE_KIND } from '../../lib/knowledge'
 import { noteCandidates } from '../../lib/knowledgeList'
 import { focusLaterUnlessMoved } from '../../lib/laterFocus'
 import { Button } from '../ui/Button'
 import { IconButton } from '../ui/IconButton'
 import { Input } from '../ui/Input'
+import { KindMark } from './KindMark'
 
 /**
- * The Notes section of a node's detail (docs/design/knowledge.md section 3): the linked context notes as links that
- * open the note in the pane, Unlink per row, and "Link a note" (a title search with a listbox). Hidden when the
- * engagement has no notes to link.
+ * The Notes section of a node's details (pages/Knowledge.md section 3, "Not designed: keep"): the linked context notes
+ * as kit rows whose title opens the note in the card, Unlink per row, and "Link a note" in the section head (a title
+ * search with a listbox). Hidden when the engagement has no notes to link. Titles are text.
  */
 export function KnowledgeNotesLinks({
   node,
@@ -64,26 +66,47 @@ export function KnowledgeNotesLinks({
   const listId = `${uid}-list`
   const full = linked.length >= KNOWLEDGE_NODE_NOTES_MAX
   return (
-    <section ref={sectionRef} className="knowledge-section" aria-labelledby={`${uid}-h`} data-testid="knowledge-notes">
-      <h3 id={`${uid}-h`} className="knowledge-section-title">
-        Notes <span className="knowledge-group-n">{linked.length}</span>
-      </h3>
-      {linked.length === 0 && !picking && <p className="panel-note">No linked notes.</p>}
-      <ul className="knowledge-note-list">
-        {linked.map((id) => {
-          const n = byId.get(id)
-          const title = n?.title ?? '(removed note)'
-          return (
-            <li key={id} className="knowledge-note-row" data-testid="knowledge-note-row" data-id={id}>
-              <button type="button" className="link-btn knowledge-note-link" data-testid="knowledge-note-link" disabled={!n} onClick={() => onOpenNote(id)}>
-                {title}
-              </button>
-              <IconButton icon={Unlink} size="sm" label={`Unlink the note ${title}`} testId="knowledge-note-unlink" onClick={() => void save(linked.filter((x) => x !== id), `Unlinked the note ${title}.`).then(focusLinkAdd)} />
-            </li>
-          )
-        })}
-      </ul>
-      {picking ? (
+    <section ref={sectionRef} className="ui-sect knowledge-sect" aria-labelledby={`${uid}-h`} data-testid="knowledge-notes">
+      <div className="ui-line">
+        <h3 id={`${uid}-h`} className="ui-sect-h">
+          Notes
+        </h3>
+        <span className="ui-count">{linked.length}</span>
+        {!picking && (
+          <span className="knowledge-sect-act">
+            <Button size="sm" variant="ghost" icon={Link2} testId="knowledge-note-link-add" disabled={full} onClick={() => setPicking(true)}>
+              Link a note
+            </Button>
+          </span>
+        )}
+      </div>
+      {full && !picking && <p className="knowledge-quiet">{KNOWLEDGE_NODE_NOTES_MAX} notes is the most an item can link.</p>}
+      {linked.length === 0 && !picking && <p className="knowledge-quiet">No linked notes.</p>}
+      {linked.length > 0 && (
+        <ul className="ui-list is-flush knowledge-links">
+          {linked.map((id) => {
+            const n = byId.get(id)
+            const title = n?.title ?? '(removed note)'
+            return (
+              <li key={id} className="ui-row" data-testid="knowledge-note-row" data-id={id}>
+                <span className="ui-row-lead">
+                  <KindMark kind={NOTE_KIND} />
+                </span>
+                <span className="ui-row-main">
+                  <button type="button" className="ui-row-title knowledge-row-link" data-testid="knowledge-note-link" disabled={!n} title={title} onClick={() => onOpenNote(id)}>
+                    {title}
+                  </button>
+                  <span className="ui-row-meta">Note</span>
+                </span>
+                <span className="ui-row-end">
+                  <IconButton icon={Unlink} size="sm" label={`Unlink the note ${title}`} testId="knowledge-note-unlink" onClick={() => void save(linked.filter((x) => x !== id), `Unlinked the note ${title}.`).then(focusLinkAdd)} />
+                </span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {picking && (
         <div className="field">
           <label htmlFor={`${uid}-q`}>Note title</label>
           <Input
@@ -133,13 +156,6 @@ export function KnowledgeNotesLinks({
           ) : (
             <span className="hint">No other note matches.</span>
           )}
-        </div>
-      ) : (
-        <div className="knowledge-section-actions">
-          <Button size="sm" icon={Link2} testId="knowledge-note-link-add" disabled={full} onClick={() => setPicking(true)}>
-            Link a note
-          </Button>
-          {full && <span className="knowledge-quiet">{KNOWLEDGE_NODE_NOTES_MAX} notes is the most an item can link.</span>}
         </div>
       )}
       {error && (

@@ -1,33 +1,43 @@
 import type { ReactElement } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, Plus, Search } from 'lucide-react'
+import { ArrowLeft, Plus, Sparkles } from 'lucide-react'
+import { HARNESS_PROJECT_ID } from '@shared/types'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
-import { Icon } from '../ui/Icon'
-import { Input } from '../ui/Input'
-import { SettingsSection } from '../settings/SettingsSection'
+import { Card } from '../ui/Card'
+import { Chip } from '../ui/Chip'
+import { EmptyState } from '../ui/EmptyState'
+import { SearchField } from '../ui/SearchField'
 import { CATEGORY_GROUP_THRESHOLD, CATEGORY_LABELS, categoriesPresent, gallerySections, matchesFilter, serviceCount } from '../../lib/connectors'
 import type { GalleryFilter } from '../../lib/connectors'
 import { clearTeamOrigin, peekTeamOrigin, takeConnectorTarget, type TeamOrigin } from '../../lib/settingsTarget'
 import { scrollWithin } from '../../lib/scrollWithin'
+import { useAssistantRunsOn } from '../../lib/assistantModels'
 import { connectorPresetsApi, isCustomConnector, type UserConnectorDef } from '../../lib/mcpScope'
 import { useAppStore } from '../../store/useAppStore'
+import { usePaneAction } from '../settings/paneActions'
 import { ConnectorTile } from './ConnectorTile'
-import { ConnectorDetail } from './ConnectorDetail'
 import ConnectorDialog from './ConnectorDialog'
 import PresetForm from './PresetForm'
 import { useConnectors } from './useConnectors'
 import { useRovingFocus } from './useRovingFocus'
 import { focusAfterUnlessMoved } from '../../lib/laterFocus'
 
-/** Scroll to the Custom servers section below the gallery and put focus on its first button. */
+/** DOM id of the Services card (the "Add a service" action scrolls here). */
+export const SERVICES_SECTION_ID = 'appsettings-section-connectors'
+
+/** Scroll to the "Your own tools" card below and put focus on its first button. */
 function goToCustomServers(): void {
   const section = document.getElementById('appsettings-section-mcp-library')
   scrollWithin(section, 'start')
   section?.querySelector<HTMLElement>('[data-testid=mcp-library-add-manual]')?.focus()
 }
 
-/** App settings > Connectors: the curated services, connected ones first, easy sign-in next, then by category. */
+/**
+ * App settings > Tools and services > Services (Settings.md P3.2): the curated services as tiles, connected ones first,
+ * easy sign-in next, then by category; search and filter chips in the card's top row; "Ask the Tools helper" in the head
+ * with its cost line. A tile's button opens the connect dialog, which also says what the team can do with the service.
+ */
 export function ConnectorGallery(): ReactElement {
   const { connectors, error, refresh } = useConnectors()
   const [query, setQuery] = useState('')
@@ -53,15 +63,18 @@ export function ConnectorGallery(): ReactElement {
     { id: 'easy', label: 'Easy sign-in', count: connectors?.filter((c) => matchesFilter(c, 'easy')).length },
     ...categories.map((c) => ({ id: c.category as GalleryFilter, label: CATEGORY_LABELS[c.category], count: c.count }))
   ]
+  const assistModel = useAssistantRunsOn('mcpAssistModel').label
+  const assistRun = useAppStore((s) =>
+    Object.values(s.runs).find(
+      (r) => r.summary.projectId === HARNESS_PROJECT_ID && r.summary.kind === 'mcp-assist' && ['starting', 'running', 'idle'].includes(r.summary.status)
+    )
+  )
 
-  // The service the detail panel describes (Tools board): the tile last focused or clicked; else the first one shown.
-  const [selected, setSelected] = useState<string | null>(null)
-  const visible = sections.flatMap((s) => s.items)
-  const shown = visible.find((c) => c.connector.id === selected) ?? visible[0]
-  const pickFrom = (target: EventTarget): void => {
-    const id = (target as HTMLElement).closest?.<HTMLElement>('[data-testid=connector-tile]')?.dataset.connector
-    if (id && id !== selected) setSelected(id)
-  }
+  // "Add a service" in the context row: bring the search into view and put focus there.
+  usePaneAction('service-add', () => {
+    scrollWithin(document.getElementById(SERVICES_SECTION_ID), 'start')
+    document.querySelector<HTMLElement>('[data-testid=connector-search]')?.focus({ preventScroll: true })
+  })
 
   const [pending, setPending] = useState<string | null>(() => takeConnectorTarget())
   const [announce, setAnnounce] = useState('')
@@ -107,7 +120,6 @@ export function ConnectorGallery(): ReactElement {
   const reveal = useCallback((id: string): boolean => {
     const el = sectionsRef.current?.querySelector<HTMLElement>(`[data-testid=connector-tile][data-connector="${id}"]`)
     if (!el) return false
-    setSelected(id)
     const reduce = document.documentElement.getAttribute('data-reduce-motion') === 'on' || window.matchMedia('(prefers-reduced-motion: reduce)').matches
     el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' })
     el.querySelector<HTMLElement>('[data-testid=connector-action]')?.focus({ preventScroll: true })
@@ -138,15 +150,34 @@ export function ConnectorGallery(): ReactElement {
   }, [pending, connectors, query, filter, easy, reveal])
 
   return (
-    <SettingsSection
-      id="appsettings-section-connectors"
-      title="Services"
-      description="Sign-in stays on this computer."
-      testId="connectors-section"
-    >
-      <div className="connectors-body">
+    <div id={SERVICES_SECTION_ID} className="settings-block" data-testid="connectors-section">
+      <Card
+        title="Services"
+        action={
+          <Button
+            variant="link"
+            icon={Sparkles}
+            testId="mcp-library-assist"
+            title={`Uses the Tools helper model (${assistModel}); counts toward your usage`}
+            onClick={() => void useAppStore.getState().openAssistant('harness', { fresh: true })}
+          >
+            Ask the Tools helper
+          </Button>
+        }
+      >
+        <p className="settings-block-hint">
+          Sign-in stays on this computer. <span data-testid="mcp-library-assist-cost">The Tools helper sets a tool up with you. It runs on {assistModel} and counts toward your usage.</span>
+        </p>
+        {assistRun && (
+          <p className="settings-block-hint" data-testid="mcp-library-assist-banner">
+            The Tools helper is setting up your tools.{' '}
+            <Button variant="link" onClick={() => void useAppStore.getState().openAssistant('harness')}>
+              Open the Tools helper
+            </Button>
+          </p>
+        )}
         {origin && originOk && (
-          <div className="connectors-back">
+          <div>
             <Button variant="ghost" size="sm" icon={ArrowLeft} testId="back-to-team" onClick={backToTeam}>
               Back to Team
             </Button>
@@ -168,26 +199,20 @@ export function ConnectorGallery(): ReactElement {
             {error}
           </Banner>
         ) : connectors === null ? (
-          <ul className="connector-grid" aria-busy="true" aria-label="Loading services">
+          <ul className="ui-auto connector-grid" aria-busy="true" aria-label="Loading services">
             {[0, 1, 2, 3, 4, 5].map((i) => (
-              <li key={i} className="connector-tile">
-                <div className="skeleton connector-sk" />
-              </li>
+              <li key={i} className="skeleton connector-sk" />
             ))}
           </ul>
         ) : (
           <>
-            <div className="connector-search">
-              <span className="connector-search-icon">
-                <Icon icon={Search} size="sm" />
-              </span>
-              <Input
-                type="search"
+            <div className="settings-list-tools">
+              <SearchField
                 value={query}
                 onChange={setQuery}
+                label="Search services"
                 placeholder="Search by name or what it does"
-                aria-label="Search services"
-                data-testid="connector-search"
+                testId="connector-search"
                 onKeyDown={(e) => {
                   if (e.key === 'ArrowDown' && total > 0) {
                     e.preventDefault()
@@ -195,17 +220,13 @@ export function ConnectorGallery(): ReactElement {
                   }
                 }}
               />
-            </div>
-            <div className="connector-filterbar">
-              <div ref={chipsRef} className="connector-chips" role="group" aria-label="Filter services" onKeyDown={chipRoving.onKeyDown} onFocus={chipRoving.onFocus}>
+              <div ref={chipsRef} className="settings-chips" role="group" aria-label="Filter services" onKeyDown={chipRoving.onKeyDown} onFocus={chipRoving.onFocus}>
                 {chips.map((c) => (
-                  <button
+                  <Chip
                     key={c.id}
-                    type="button"
-                    className="connector-chip"
                     data-testid="connector-filter"
-                    data-filter={c.id}
-                    aria-pressed={c.id === 'easy' ? easy : c.id === 'all' ? filter === 'all' && !easy : filter === c.id}
+                    selected={c.id === 'easy' ? easy : c.id === 'all' ? filter === 'all' && !easy : filter === c.id}
+                    count={c.count}
                     onClick={() => {
                       // Easy sign-in is a toggle that combines with a category; All resets both.
                       if (c.id === 'easy') setEasy((v) => !v)
@@ -214,104 +235,94 @@ export function ConnectorGallery(): ReactElement {
                         if (c.id === 'all') setEasy(false)
                       }
                     }}
+                    className={`connector-filter-${c.id}`}
                   >
                     {c.label}
-                    {c.count !== undefined && <span className="connector-chip-n"> {c.count}</span>}
-                  </button>
+                  </Chip>
                 ))}
               </div>
-              <p className="connector-count muted" role="status" aria-live="polite" data-testid="connector-results-count">
+              <p className="settings-block-hint connector-count" role="status" aria-live="polite" data-testid="connector-results-count">
                 {serviceCount(total)}
               </p>
             </div>
-            <div className="settings-gallery connectors-gallery">
-            <div className="settings-gallery-main">
             {total === 0 ? (
-              <div className="connector-empty" data-testid="connector-empty">
-                <strong>{query.trim() ? `No service matches "${query.trim()}"` : 'No services here'}</strong>
-                <p className="muted">Try another name, or add a server yourself.</p>
-                <div className="connector-empty-actions">
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      setQuery('')
-                      setFilter('all')
-                      setEasy(false)
-                    }}
-                  >
-                    Clear search
-                  </Button>
-                  <Button size="sm" icon={Plus} testId="connector-empty-custom" onClick={goToCustomServers}>
-                    Add a custom server
-                  </Button>
-                </div>
-              </div>
+              <EmptyState
+                inline
+                testId="connector-empty"
+                title={query.trim() ? `No service matches "${query.trim()}".` : 'No services here.'}
+                description="Try another name, or add a server yourself."
+                actions={
+                  <>
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setQuery('')
+                        setFilter('all')
+                        setEasy(false)
+                      }}
+                    >
+                      Clear search
+                    </Button>
+                    <Button size="sm" icon={Plus} testId="connector-empty-custom" onClick={goToCustomServers}>
+                      Add a custom server
+                    </Button>
+                  </>
+                }
+              />
             ) : (
-              <div
-                ref={sectionsRef}
-                className="connector-sections"
-                onKeyDown={roving.onKeyDown}
-                onFocus={(e) => {
-                  roving.onFocus()
-                  pickFrom(e.target)
-                }}
-                onClick={(e) => pickFrom(e.target)}
-              >
+              <div ref={sectionsRef} className="connector-sections" onKeyDown={roving.onKeyDown} onFocus={roving.onFocus}>
                 {sections.map((s) => (
                   <section key={s.key} className="connector-group" aria-label={s.title ?? 'Services'} data-testid="connector-group" data-group={s.key}>
                     {s.title && !(easy && s.key === 'easy') && (
-                      <h4 className="connector-group-title">
-                        {s.title} <span className="muted connector-group-n">{s.items.length}</span>
-                      </h4>
+                      <h3 className="ui-group connector-group-title">
+                        {s.title} <span className="ui-count">{s.items.length}</span>
+                      </h3>
                     )}
-                    <ul className="connector-grid">
+                    <ul className="ui-auto connector-grid">
                       {s.items.map((info) => (
-                        <ConnectorTile key={info.connector.id} info={info} easeInTitle={(s.key === 'token' || s.key === 'ownApp') && !!s.title} selected={info.connector.id === shown?.connector.id} onOpen={() => setOpenId(info.connector.id)} />
+                        <ConnectorTile key={info.connector.id} info={info} easeInTitle={(s.key === 'token' || s.key === 'ownApp') && !!s.title} onOpen={() => setOpenId(info.connector.id)} />
                       ))}
                     </ul>
                   </section>
                 ))}
               </div>
             )}
-            </div>
-            {shown && <ConnectorDetail info={shown} onOpen={() => setOpenId(shown.connector.id)} />}
-            </div>
           </>
         )}
-        {open && (
-          <ConnectorDialog
-            info={open}
-            onClose={() => setOpenId(null)}
-            onEditPreset={
-              connectorPresetsApi()
-                ? (preset) => {
-                    setOpenId(null)
-                    setEditing({ id: preset.id, preset })
-                  }
-                : undefined
-            }
-          />
-        )}
-        {editing && (
-          <PresetForm
-            key={editing.id}
-            preset={editing.preset}
-            added={!!connectors?.find((c) => c.connector.id === editing.id)?.library}
-            takenIds={(connectors ?? []).map((c) => c.connector.id)}
-            takenNames={(connectors ?? []).filter(isCustomConnector).map((c) => c.connector.name)}
-            onClose={() => {
-              const id = editing.id
-              setEditing(null)
-              // The dialog gave up focus when it closed; put it back on the tile's button.
-              focusAfterUnlessMoved(() => sectionsRef.current?.querySelector<HTMLElement>(`[data-testid=connector-tile][data-connector="${id}"] [data-testid=connector-action]`), 60)
-            }}
-            onSaved={(def) => {
-              setAnnounce(`Saved ${def.name}`)
-              refresh()
-            }}
-          />
-        )}
-      </div>
-    </SettingsSection>
+      </Card>
+      {open && (
+        <ConnectorDialog
+          info={open}
+          onClose={() => setOpenId(null)}
+          onEditPreset={
+            connectorPresetsApi()
+              ? (preset) => {
+                  setOpenId(null)
+                  setEditing({ id: preset.id, preset })
+                }
+              : undefined
+          }
+        />
+      )}
+      {editing && (
+        <PresetForm
+          key={editing.id}
+          preset={editing.preset}
+          added={!!connectors?.find((c) => c.connector.id === editing.id)?.library}
+          takenIds={(connectors ?? []).map((c) => c.connector.id)}
+          takenNames={(connectors ?? []).filter(isCustomConnector).map((c) => c.connector.name)}
+          onClose={() => {
+            const id = editing.id
+            setEditing(null)
+            // The dialog gave up focus when it closed; put it back on the tile's button.
+            focusAfterUnlessMoved(() => sectionsRef.current?.querySelector<HTMLElement>(`[data-testid=connector-tile][data-connector="${id}"] [data-testid=connector-action]`), 60)
+          }}
+          onSaved={(def) => {
+            setAnnounce(`Saved ${def.name}`)
+            refresh()
+          }}
+        />
+      )}
+    </div>
   )
 }

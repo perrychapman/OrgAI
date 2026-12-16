@@ -174,6 +174,8 @@ describe('describeTool', () => {
   it('names a to-do change without ever showing its id', () => {
     const h = { harness: true }
     expect(describeTool('todo_list', { action: 'add', title: ' Call\nSam ' }, h)).toBe('Adding "Call Sam" to your to-dos…')
+    expect(describeTool('todo_list', { action: 'propose', title: ' Check\nexport ', id: 'todo_x' }, h)).toBe('Suggesting "Check export" for your to-dos…')
+    expect(describeTool('todo_list', { action: 'propose' }, h)).toBe('Suggesting a to-do…')
     expect(describeTool('todo_list', { action: 'complete', id: 'todo_ab03a53e77b3786b' }, h)).toBe('Completing a to-do…')
     expect(describeTool('todo_list', { action: 'reopen', id: 'todo_ab03a53e77b3786b' }, h)).toBe('Reopening a to-do…')
     expect(describeTool('todo_list', { action: 'update', id: 'todo_x', title: 'New' }, h)).toBe('Updating "New"…')

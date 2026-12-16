@@ -7,11 +7,14 @@ import {
   SCHEDULE_BUDGET_MAX_USD,
   SCHEDULE_NAME_MAX_CHARS,
   SCHEDULE_PERMISSION_MODES,
-  SCHEDULE_PROMPT_MAX_CHARS
+  SCHEDULE_PROMPT_MAX_CHARS,
+  SCHEDULE_USES_MAX
 } from './types'
 import type { PermissionMode, ScheduleTiming } from './types'
 import {
+  cleanLibraryLabel,
   cleanScheduleInput,
+  sanitizeScheduleUses,
   compileScheduleTiming,
   describeScheduleTiming,
   nextScheduleRun,
@@ -467,7 +470,39 @@ describe('cleanScheduleInput', () => {
   })
 
   it('result is structured-clone safe', () => {
-    const r = ok({ budgetUsd: 1, modelSelection: { model: 'm', connection: 'c' } })
+    const r = ok({ budgetUsd: 1, modelSelection: { model: 'm', connection: 'c' }, uses: [{ kind: 'skill', libraryId: 'lib_1' }] })
     expect(structuredClone(r)).toEqual(r)
+  })
+
+  it('uses: unique skill / mcp items by safe id, null clears, junk is refused with a sentence', () => {
+    const uses = [{ kind: 'skill', libraryId: 'lib_s-1' }, { kind: 'mcp', libraryId: 'lib_s-1', extra: 1 }, { kind: 'skill', libraryId: 'lib_s-1' }]
+    const r = ok({ uses })
+    expect(r.ok && r.value.uses).toEqual([{ kind: 'skill', libraryId: 'lib_s-1' }, { kind: 'mcp', libraryId: 'lib_s-1' }])
+    expect(ok({ uses: [] }).ok && (ok({ uses: [] }) as { value: { uses: unknown } }).value.uses).toEqual([])
+    const cleared = ok({ uses: null })
+    expect(cleared.ok && cleared.value.uses).toBeNull()
+    expect(ok({}).ok && 'uses' in (ok({}) as { value: object }).value).toBe(false)
+    for (const bad of ['lib', {}, [null], [{ kind: 'file', libraryId: 'a' }], [{ kind: 'skill' }], [{ kind: 'skill', libraryId: '' }], [{ kind: 'skill', libraryId: 'a b' }], [{ kind: 'skill', libraryId: 'a​b' }], [{ kind: 'skill', libraryId: 'x'.repeat(129) }], [{ kind: 'skill', libraryId: 5 }]]) {
+      expect(problem({ uses: bad })).toMatch(/skills and tools|skill or tool/)
+    }
+    expect(problem({ uses: Array.from({ length: SCHEDULE_USES_MAX + 1 }, (_, i) => ({ kind: 'skill', libraryId: `l${i}` })) })).toBe(`A schedule can use at most ${SCHEDULE_USES_MAX} skills and tools.`)
+    expect(ok({ uses: Array.from({ length: SCHEDULE_USES_MAX }, (_, i) => ({ kind: 'skill', libraryId: `l${i}` })) }).ok).toBe(true)
+    expect(ok({ uses: [{ kind: 'skill', libraryId: 'x'.repeat(128) }] }).ok).toBe(true)
+  })
+})
+
+describe('library helpers', () => {
+  it('cleanLibraryLabel: one plain line, no hidden characters, look-alike brackets and quotes, at most 80', () => {
+    expect(cleanLibraryLabel('  Daily\nreview\t "x" <b>  ')).toBe("Daily review 'x' ‹b›")
+    expect(cleanLibraryLabel('a‮b​c\u0007d')).toBe('abc d')
+    expect(cleanLibraryLabel('é'.repeat(200))).toHaveLength(80)
+    expect(cleanLibraryLabel(undefined)).toBe('')
+    expect(cleanLibraryLabel(5)).toBe('')
+  })
+
+  it('sanitizeScheduleUses keeps valid unique items up to the maximum and never throws', () => {
+    expect(sanitizeScheduleUses('x')).toEqual([])
+    expect(sanitizeScheduleUses([null, { kind: 'skill', libraryId: 'a' }, { kind: 'skill', libraryId: 'a' }, { kind: 'zzz', libraryId: 'b' }])).toEqual([{ kind: 'skill', libraryId: 'a' }])
+    expect(sanitizeScheduleUses(Array.from({ length: 40 }, (_, i) => ({ kind: 'mcp', libraryId: `m${i}` })))).toHaveLength(SCHEDULE_USES_MAX)
   })
 })

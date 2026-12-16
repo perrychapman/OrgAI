@@ -33,6 +33,8 @@ const setAppearance = async (patch, canvas = {}) => {
       const info = await window.orgai.settings.get()
       const { dataDir: _d, appVersion: _v, ...s } = info
       const a = s.appearance
+      // The minimap is on until the person chooses (lib/canvas.ts minimapWanted): a test that sets it stands for that choice.
+      if (typeof c.minimap === 'boolean') localStorage.setItem('orgai.minimapChosen', '1')
       await window.orgai.settings.set({ ...s, appearance: { ...a, ...p, canvas: { ...a.canvas, ...c } } })
     },
     [patch, canvas]
@@ -133,12 +135,6 @@ try {
       await page.getByRole('tab', { name: 'Appearance', exact: true }).click()
       const section = page.locator('[data-testid=canvas-section]')
       await section.waitFor({ timeout: 10_000 })
-      const order = await page.evaluate(() => {
-        const s = document.querySelector('[data-testid=canvas-section]')
-        const adv = document.querySelector('[data-testid=settings-advanced]')
-        return !!s && (!adv || !!(s.compareDocumentPosition(adv) & Node.DOCUMENT_POSITION_FOLLOWING))
-      })
-      check(order, `Appearance shows the Canvas section before any Advanced settings at ${w}x${h} ${theme}`)
       check((await section.locator('[data-testid=canvas-preview] .react-flow').count()) === 1, `the preview draws a canvas at ${w}x${h} ${theme}`)
       check(
         (await section.locator('[data-preset=default][aria-checked=true]').count()) === 1 && (await section.locator('[data-preset=custom]').count()) === 0,
@@ -283,7 +279,7 @@ try {
   }
   if ((await fold.getAttribute('aria-checked')) === 'true') await fold.click()
   await sleep(800)
-  const STAGE = '.run-body .frame-stage'
+  const STAGE = '.live-split .live-stage'
   const ids = Object.keys(await flowBoxes(STAGE))
   check(ids.length === 4, 'the deep-tree run shows four agents with Hide finished off', ids.join(','))
   const rootId = ids.find((id) => id !== 'mock-lead' && !id.startsWith('mock-lead-report')) ?? 'root'
@@ -313,8 +309,8 @@ try {
       const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(c)
       return m ? (0.2126 * +m[1] + 0.7152 * +m[2] + 0.0722 * +m[3]) / 255 : -1
     }
-    const name = document.querySelector('.run-body .agent-node .name')
-    const bar = document.querySelector('.run-body .frame-toolbar') ?? document.querySelector('.run-body .canvas-frame')
+    const name = document.querySelector('.live-split .agent-node :is(.node-name, .name)')
+    const bar = document.querySelector('.live-split [data-testid=canvas-drawer]') ?? document.querySelector('.live-split .live-canvas')
     return { text: name ? getComputedStyle(name).color : '', bar: bar ? lum(getComputedStyle(bar).backgroundColor) : -1, barBg: bar ? getComputedStyle(bar).backgroundColor : '' }
   })
   check(term.text === 'rgb(182, 242, 198)', 'Terminal in light: node text is the phosphor colour', term.text)
@@ -338,7 +334,7 @@ try {
   check((await page.locator(`${STAGE} .react-flow[data-layout=left-right]`).count()) === 1, 'the Live canvas carries data-layout=left-right')
   // The reporting line leaves the root from its right side (handles follow the layout).
   const edgeStart = await page.evaluate((root) => {
-    const p = document.querySelector(`.run-body .react-flow__edge[data-id^="e-${root}-"] path.react-flow__edge-path`) ?? document.querySelector(`.run-body [data-testid^="rf__edge-e-${root}-"] path`)
+    const p = document.querySelector(`.live-split .react-flow__edge[data-id^="e-${root}-"] path.react-flow__edge-path`) ?? document.querySelector(`.live-split [data-testid^="rf__edge-e-${root}-"] path`)
     const m = p && /M\s*(-?[\d.]+)[ ,](-?[\d.]+)/.exec(p.getAttribute('d') ?? '')
     return m ? { x: +m[1], y: +m[2] } : null
   }, rootId)
@@ -400,12 +396,12 @@ try {
   let mm = await minimapCounts(STAGE)
   check(mm.nodes === 4 && mm.mini === mm.nodes, 'Live minimap draws one shape per canvas node', JSON.stringify(mm))
   const sizes = await page.evaluate(() => {
-    const m = document.querySelector('.run-body .react-flow__minimap')?.getBoundingClientRect()
-    const s = document.querySelector('.run-body .frame-stage')?.getBoundingClientRect()
+    const m = document.querySelector('.live-split .react-flow__minimap')?.getBoundingClientRect()
+    const s = document.querySelector('.live-split .live-stage')?.getBoundingClientRect()
     return m && s ? { mh: m.height, sh: s.height, mw: m.width, sw: s.width } : null
   })
   check(!!sizes && sizes.mh <= 0.34 * sizes.sh + 1, 'at 1024x640 the minimap is at most about a third of the stage height', JSON.stringify(sizes))
-  const miniBox = await page.locator('.run-body .react-flow__minimap').boundingBox()
+  const miniBox = await page.locator('.live-split .react-flow__minimap').boundingBox()
   // The legend is a section of the toolbar's View menu: the menu opens collapsed (a short panel above the minimap) and the legend
   // opens inside it. Whatever the menu covers is drawn above the minimap, never under it.
   const viewPanel = await openViewMenu(page)
@@ -504,7 +500,7 @@ try {
   // ---------- The toolbar "Canvas style" popover ----------
   await setCanvas({ pattern: 'dots', tint: true, edges: 'curved', layout: 'top-down', nodeStyle: 'card' })
   // The View button (test id canvas-style-button) opens the one popover: view options, then the Canvas style row, which opens the presets.
-  const styleBtn = page.locator('.run-body [data-testid=canvas-style-button]')
+  const styleBtn = page.locator('.live-split [data-testid=canvas-style-button]')
   const pop = await openViewMenu(page)
   await sleep(300)
   check((await pop.locator('[data-testid=canvas-presentation]').count()) === 0, 'the style popover no longer holds the presentation chooser (the Theme menu does)')
@@ -519,18 +515,22 @@ try {
   await sleep(600)
   check((await html('data-canvas-pattern')) === 'blueprint', 'an arrow in the popover applies Blueprint')
   check(await pop.isVisible(), 'the popover stays open after a pick')
-  const said = await page.locator('.run-body [data-testid=tray-announce]').innerText().catch(() => '')
+  const said = await page.locator('.live-panel [data-testid=tray-announce]').innerText().catch(() => '')
   check(/Canvas style: Blueprint\./.test(said), 'the pick is announced through the frame', said)
   await shot('live-style-popover')
   await page.keyboard.press('Escape')
   await sleep(300)
   check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'canvas-style-button'), 'Escape closes the popover and returns focus to the button')
   // ---------- The toolbar "Theme" menu (canvas chrome): the presentation chooser ----------
-  const themeTrigger = page.locator('.run-body [data-testid=canvas-theme-trigger]')
+  const themeTrigger = page.locator('.live-split [data-testid=canvas-theme-trigger]')
   {
     const menu = page.locator('[data-testid=canvas-theme-menu]')
     check((await themeTrigger.getAttribute('aria-haspopup')) === 'menu' && (await themeTrigger.getAttribute('aria-expanded')) === 'false', 'the Theme button is a menu button, closed')
-    check((await themeTrigger.innerText()).trim() === 'Org chart' && (await themeTrigger.getAttribute('aria-label')) === 'Canvas theme: Org chart', 'the scene button shows the current scene (Org chart) and its name says what it is')
+    // P12: in a narrow canvas the drawer plan (lib/canvasToolbar.ts) shows the scene as its swatch only; the name stays in
+    // the button's accessible name and its title.
+    const themeText = (await themeTrigger.innerText()).trim()
+    const themeCompact = (await themeTrigger.locator('.canvas-theme-current').count()) === 0
+    check((themeCompact ? themeText === '' : themeText === 'Org chart') && (await themeTrigger.getAttribute('aria-label')) === 'Canvas theme: Org chart', 'the scene button shows the current scene (Org chart, or its swatch in a narrow canvas) and its name says what it is', JSON.stringify({ themeText, themeCompact }))
     await themeTrigger.click()
     await menu.waitFor({ timeout: 5000 })
     await sleep(400)
@@ -564,7 +564,7 @@ try {
     check((await html('data-canvas-presentation')) === 'pocket-office', 'Enter on Pocket Office applies it')
     check((await themeTrigger.innerText()).trim() === 'Pocket Office' && (await themeTrigger.getAttribute('aria-label')) === 'Canvas theme: Pocket Office', 'the scene button now names Pocket Office')
     check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'canvas-theme-trigger'), 'a pick returns focus to the Theme button')
-    const themeSaid = await page.locator('.run-body [data-testid=tray-announce]').innerText().catch(() => '')
+    const themeSaid = await page.locator('.live-panel [data-testid=tray-announce]').innerText().catch(() => '')
     check(/Canvas theme: Pocket Office\./.test(themeSaid), 'the pick is announced through the frame', themeSaid)
     await themeTrigger.click()
     await menu.waitFor({ timeout: 5000 })
@@ -616,8 +616,8 @@ try {
   if (await msgEdge.count()) {
     const m = await page.evaluate(() => {
       const path = (el) => el?.querySelector('path.react-flow__edge-path')
-      const msg = path(document.querySelector('.run-body .react-flow__edge.msg-edge'))
-      const live = path(document.querySelector('.run-body .react-flow__edge.animated:not(.msg-edge)'))
+      const msg = path(document.querySelector('.live-split .react-flow__edge.msg-edge'))
+      const live = path(document.querySelector('.live-split .react-flow__edge.edge-live:not(.msg-edge)'))
       const svg = msg?.closest('svg')
       return {
         msgDash: msg ? getComputedStyle(msg).strokeDasharray : null,
@@ -634,13 +634,54 @@ try {
     await shot('live-message-edge')
   } else check(false, 'the mock message shows as a message edge')
   await endSession(page)
+
+  // Keep the same tree mounted while the lead goes from five working reports to one.
+  const workers = Array.from({ length: 5 }, (_, i) => `worker-${i + 1}`)
+  fs.writeFileSync(scriptFile, JSON.stringify({
+    delayMs: 150,
+    work: [
+      { type: 'spawn', id: 'lead', name: 'lead', description: 'Coordinate the reports' },
+      ...workers.map((id) => ({ type: 'spawn', id, name: id, parent: 'lead', description: id })),
+      { type: 'wait', ms: 2500 },
+      ...workers.slice(0, 4).map((id) => ({ type: 'finish', id, result: 'Done.' })),
+      { type: 'wait', ms: 12000 },
+      { type: 'finish', id: workers[4], result: 'Done.' },
+      { type: 'finish', id: 'lead', result: 'All done.' }
+    ]
+  }))
+  await openProject(page, NAME)
+  await projectTab(page, 'Live').click()
+  await page.keyboard.press('Control+t')
+  await page.locator('.new-run').waitFor({ timeout: 5000 })
+  await page.locator('.composer textarea').fill('Chart density check')
+  await page.locator('.composer .btn.primary').click()
+  await page.locator(`${STAGE} .agent-node[data-volume=report]`).nth(4).waitFor({ timeout: 15000 })
+  const lastWorker = page.locator(`${STAGE} .react-flow__node[data-id="worker-5"]`)
+  await lastWorker.focus()
+  await shot('org-chart-busy')
+  await page.waitForFunction(({ stage, ids }) => {
+    const chart = document.querySelector(stage)
+    return chart && !chart.querySelector('.agent-node[data-volume]') && ids.every((id, i) =>
+      chart.querySelector(`.react-flow__node[data-id="${id}"] .agent-node.${i === 4 ? 'is-working' : 'state-done'}`))
+  }, { stage: STAGE, ids: workers }, { timeout: 10000 })
+  check(await lastWorker.evaluate((n) => n === document.activeElement), 'the working report keeps focus when full cards return')
+  await sleep(600)
+  await shot('org-chart-mostly-finished')
+  if ((await fold.getAttribute('aria-checked')) !== 'true') await fold.click()
+  await page.locator(`${STAGE} [data-testid=done-group]`).first().waitFor({ timeout: 10000 })
+  await sleep(800)
+  check(await lastWorker.locator('.agent-node.is-working:not([data-volume])').count() === 1,
+    'the remaining report keeps its full card with finished reports folded')
+  await shot('org-chart-folded')
+  await fold.click()
+  await endSession(page)
   fs.writeFileSync(scriptFile, JSON.stringify({ delayMs: 300 }))
 
   // ---------- Team editor ----------
   await openProject(page, NAME)
   await setCanvas({ pattern: 'dots', tint: true, edges: 'curved', layout: 'top-down', nodeStyle: 'card', minimap: true })
   await openTeam(page)
-  const TEAM = '.editor .frame-stage'
+  const TEAM = '.team-page .team-canvas'
   await page.locator(`${TEAM} .react-flow__node`).first().waitFor({ timeout: 10_000 })
   await sleep(600)
   for (const pattern of ['grid', 'circuit', 'none']) {
@@ -648,17 +689,17 @@ try {
     const drawn = await page.locator(`${TEAM} [data-testid=canvas-backdrop]`).getAttribute('data-pattern').catch(() => null)
     check(drawn === pattern, `the Team editor follows the ${pattern} backdrop`, String(drawn))
   }
-  const teamBg = await page.evaluate(() => getComputedStyle(document.querySelector('.editor .frame-stage')).backgroundColor)
+  const teamBg = await page.evaluate(() => getComputedStyle(document.querySelector('.team-page .team-canvas')).backgroundColor)
   check(!/rgba\(0, 0, 0, 0\)/.test(teamBg), 'the Team stage paints a backdrop colour', teamBg)
   mm = await minimapCounts(TEAM)
   check(mm.nodes > 1 && mm.mini === mm.nodes, 'Team minimap draws one shape per role', JSON.stringify(mm))
-  const teamMini = await page.locator('.editor .react-flow__minimap').boundingBox()
+  const teamMini = await page.locator('.team-page .react-flow__minimap').boundingBox()
   const teamStage = await page.locator(TEAM).boundingBox()
   check(!!teamMini && !!teamStage && teamMini.height <= 0.34 * teamStage.height + 1, 'at 1024x640 the Team minimap is at most about a third of the stage height', JSON.stringify({ teamMini, teamStage }))
   // Team tab overhaul (docs/design/team-tab-overhaul.md 0.1, 1.1, 4.4): the Team editor no longer follows the app-wide
   // Canvas style (Canvas style button, edge style, node style, presentation) and has no Canvas style button. Its look is
   // fixed: card nodes, the Default style's curved reporting lines, and the Team's own layout direction.
-  check((await page.locator('.editor [data-testid=canvas-style-button]').count()) === 0, 'the Team tab has no Canvas style button')
+  check((await page.locator('.team-page [data-testid=canvas-style-button]').count()) === 0, 'the Team tab has no Canvas style button')
   const pathKinds = async () => page.locator(`${TEAM} .react-flow__edge path.react-flow__edge-path`).evaluateAll((ps) => ps.map((p) => (/[CQ]/.test(p.getAttribute('d') ?? '') ? 'curve' : 'line')))
   const teamHandles = async (kind) => page.locator(`${TEAM} .react-flow__node .react-flow__handle.${kind}`).evaluateAll((hs) => hs.map((h) => (h.className.match(/react-flow__handle-(top|bottom|left|right)/) ?? [])[1]))
   const teamLook = async () => page.locator(`${TEAM} .role-node`).evaluateAll((els) => els.map((e) => ({ s: e.getAttribute('data-style'), w: e.offsetWidth, h: e.offsetHeight })))
@@ -672,7 +713,7 @@ try {
     await setCanvas(canvas)
     await sleep(600)
     const look = await teamLook()
-    check(look.length > 1 && look.every((r) => r.s === 'card' && Math.abs(r.w - 220) <= 1), `Team role nodes stay cards when the app look is ${label}`, JSON.stringify(look))
+    check(look.length > 1 && look.every((r) => r.s === 'card' && Math.abs(r.w - 224) <= 1), `Team role nodes stay cards when the app look is ${label}`, JSON.stringify(look))
     const kinds = await pathKinds()
     check(kinds.length > 0 && kinds.every((k) => k === 'curve'), `Team reporting lines stay the Default style's curves when the app look is ${label}`, JSON.stringify(kinds))
     const sources = await teamHandles('source')

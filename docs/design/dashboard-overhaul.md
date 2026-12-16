@@ -1,5 +1,7 @@
 # Dashboard overhaul: a personal home (pass 3)
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 Status: spec, decided, to be built as written. It supersedes `dashboard-2.md` sections 2-4, 6-9 and 12-16 for the layout, copy
 and test ids named here; the rules of dashboard-2.md sections 5 (Needs you rows and inline answers), 6.4-6.8 (band rows,
 data and performance), 10.3-10.4 (tile signals, project queue) and 11 (data rules) stand unless this file says otherwise.

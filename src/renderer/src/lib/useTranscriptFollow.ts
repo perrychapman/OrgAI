@@ -22,6 +22,8 @@ export interface TranscriptFollowOptions {
   /** Changes when content arrives at the end (a row, streamed text). Never changes for rows prepended above. */
   contentKey: string
   reducedMotion: boolean
+  /** The displayed window has newer rows outside it. */
+  history?: boolean
 }
 
 export interface TranscriptFollow {
@@ -122,6 +124,10 @@ export function useTranscriptFollow(opts: TranscriptFollowOptions): TranscriptFo
   const reset = useCallback((): void => {
     const st = s.current
     stopGlide()
+    if (o.current.history) {
+      setFollowing(false)
+      return
+    }
     st.lastUserAt = -Infinity
     st.settleUntil = Date.now() + FOLLOW_SETTLE_MS
     setFollowing(true)
@@ -145,12 +151,20 @@ export function useTranscriptFollow(opts: TranscriptFollowOptions): TranscriptFo
   /** Content arrived (a row, streamed text): may resume a released list after the idle time. */
   const onContent = useCallback((): void => {
     const st = s.current
+    if (o.current.history) return
     const el = st.el
     if (!el || el.clientHeight === 0) return
     const d = followDecision({ following: st.following, now: Date.now(), lastUserAt: st.lastUserAt, reducedMotion: o.current.reducedMotion, delta: distanceFromEnd(el), viewportHeight: el.clientHeight })
     if (d.following !== st.following) setFollowing(d.following)
     if (d.move !== 'none') toEnd(Date.now() < st.settleUntil ? 'instant' : d.move)
   }, [setFollowing, toEnd])
+
+  useLayoutEffect(() => {
+    if (opts.history) {
+      stopGlide()
+      setFollowing(false)
+    }
+  }, [opts.history, setFollowing, stopGlide])
 
   // Attach to the scroller: listeners, and a size observer that pins layout growth while following and notices the list being shown.
   useLayoutEffect(() => {
@@ -215,7 +229,7 @@ export function useTranscriptFollow(opts: TranscriptFollowOptions): TranscriptFo
       if (user) st.lastUserAt = now
       const next = nextFollowing({ following: st.following, user, prevTop: st.lastTop, top, distance: distanceFromEnd(el) })
       st.lastTop = top
-      if (next !== st.following) setFollowing(next)
+      if (!o.current.history && next !== st.following) setFollowing(next)
     }
     el.addEventListener('wheel', onWheel, { passive: true })
     el.addEventListener('touchstart', onTouchStart, { passive: true })

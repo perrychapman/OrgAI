@@ -1,5 +1,7 @@
 # Motion system
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 Status: spec, 2026-11-07. Inputs: `outputs/motion-research.md` (researcher), `docs/design/ux-review-motion-pre.md`
 (inventory from CSS reading, nothing walked by eye), `styles/tokens.css`, the reduced-motion rule in `styles/global.css`.
 Scope: the whole renderer except the Outputs tab (`outputs*.css`, `components/outputs/*`, owned by another run).

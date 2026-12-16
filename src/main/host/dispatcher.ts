@@ -79,7 +79,6 @@ import type {
   ProjectCreateInput,
   ProjectPathCheck,
   ProjectRemoveResult,
-  ProviderConnection,
   ProviderModel,
   QuickRunPromoteResult,
   RemapModelsInput,
@@ -206,6 +205,7 @@ import {
   evolveRollbackArgs,
   evolveAfterRunArgs,
   connectionSecretArgs,
+  connectionUpdateArgs,
   proxyCreateArgs,
   proxyIdArg,
   connectorArgs,
@@ -239,7 +239,7 @@ import { COMMIT_LEASED_CHANNELS, LIFECYCLE_CHANNELS, drainingFailure, runLeased 
 import { secretsConfirmDeleteArgs, secretsInitArgs, secretsResetArgs, secretsStatusArgs, secretsUndeleteArgs } from './secretsArgs'
 import { HostRpcFailure, channelEntry, gateRequest, type GateFn, type StoresSecretHostView } from './registry'
 import { registerOutputsHandlers } from './outputsHandlers'
-import type { HostActivityTrackerApi, HostDispatchEnv, HostServices, InvokeContext, RpcInvokeContext } from './types'
+import type { DesktopHooks, HostActivityTrackerApi, HostDispatchEnv, HostServices, InvokeContext, RpcInvokeContext } from './types'
 
 /** One request handler: the call context, then the positional arguments (what ipcRenderer.invoke passed). */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -433,6 +433,28 @@ function widenGuard(ctx: InvokeContext): ((stored: Project, next: Project) => vo
     const refused = desktopOnlyProjectChanges(stored, next)
     if (refused.length) throw new HostRpcFailure('scope_denied', desktopOnlyProjectMessage(refused))
   }
+}
+
+/**
+ * Per-run root choices (model, effort, permission mode) of runs:start and, from F5 A1, of runs:startQuick, mcp:startAssist
+ * and skills:startAssist: the desktop's, and the in-process CLI / TUI's with 'configure' (the user's own process); a socket
+ * client that sends one is refused (fail closed), never ignored. They can raise spend (model, effort) or widen what the run
+ * may do (permission mode). `chosen` names the fields sent. Exported for tests.
+ */
+export function checkStartChoiceSurface(ctx: Pick<InvokeContext, 'surface' | 'grantedScopes'>, chosen: readonly string[]): void {
+  if (!chosen.length) return
+  if (ctx.surface !== 'desktop' && ctx.surface !== 'inproc') throw new HostRpcFailure('bad_request', `These run options are available in the desktop app and the terminal UI only: ${chosen.join(', ')}.`)
+  if (ctx.surface === 'inproc' && !ctx.grantedScopes?.includes('configure')) throw new HostRpcFailure('scope_denied', `Choosing ${chosen.join(', ')} for a run needs the configure scope.`)
+}
+
+/** The StartUserChoice of a Chat or helper start (F5 A1), with the names of the fields sent. */
+function startChoiceOf(c: { modelSelection?: StartUserChoice['modelSelection']; effort?: StartUserChoice['effort']; permissionMode?: StartUserChoice['permissionMode'] } | undefined): { choice: StartUserChoice; chosen: string[] } {
+  const choice: StartUserChoice = {
+    ...(c?.modelSelection ? { modelSelection: c.modelSelection } : {}),
+    ...(c?.effort ? { effort: c.effort } : {}),
+    ...(c?.permissionMode ? { permissionMode: c.permissionMode } : {})
+  }
+  return { choice, chosen: Object.keys(choice) }
 }
 
 function refuseSocketDecision(ctx: InvokeContext, what: string): void {
@@ -715,16 +737,9 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
     if (!project) throw new Error('Project not found')
     const o = checkRunOverrides(ctx, project, input.overrides)
     // Per-run root choices are the desktop's alone: any other surface that sends one is refused (fail closed), never ignored.
-    const choice: StartUserChoice = {
-      ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
-      ...(input.effort ? { effort: input.effort } : {}),
-      ...(input.permissionMode ? { permissionMode: input.permissionMode } : {})
-    }
-    const chosen = Object.keys(choice)
-    // The desktop and the in-process CLI / TUI (surface 'inproc': the user's own process) may choose them; a socket client may not.
-    if (chosen.length && ctx.surface !== 'desktop' && ctx.surface !== 'inproc') throw new HostRpcFailure('bad_request', `These run options are available in the desktop app and the terminal UI only: ${chosen.join(', ')}.`)
-    // They can raise spend (model, effort) or widen what the run may do (permission mode): in-process, 'configure' only.
-    if (chosen.length && ctx.surface === 'inproc' && !ctx.grantedScopes?.includes('configure')) throw new HostRpcFailure('scope_denied', `Choosing ${chosen.join(', ')} for a run needs the configure scope.`)
+    const { choice, chosen } = startChoiceOf(input)
+    // The desktop and the in-process CLI / TUI with 'configure' may choose them; a socket client may not.
+    checkStartChoiceSurface(ctx, chosen)
     // UI overhaul start choices (roles left out, a per-run spending limit) are the desktop window's alone: the socket, the
     // terminal UI and every other client are refused, never ignored (a limit that silently did not apply would look kept).
     const overhaul = [...(input.excludeRoleIds !== undefined ? ['excludeRoleIds'] : []), ...(input.maxBudgetUsd !== undefined ? ['maxBudgetUsd'] : []), ...(input.planning !== undefined ? ['planning'] : [])]
@@ -735,9 +750,22 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
       if (ctx.surface !== 'desktop' && ctx.surface !== 'inproc') throw new HostRpcFailure('scope_denied', 'Evolving the team is the user\'s own decision, made in the OrgAI window or the terminal.')
       if (ctx.surface === 'inproc' && !ctx.grantedScopes?.includes('configure')) throw new HostRpcFailure('scope_denied', 'Evolving the team after a run needs the configure scope.')
     }
+    const storedSettings = settings.get()
+    const projectRunProvider = ctx.surface === 'desktop' ? storedSettings.projectRunProvider : undefined
+    // A preview is a precondition only. Never let a request override the stored route.
+    if (ctx.surface === 'desktop' && (
+      (input.expectedRunProvider ?? undefined) !== projectRunProvider ||
+      (!projectRunProvider && input.expectedProjectConnection !== undefined && input.expectedProjectConnection !== projectConnection(project))
+    )) {
+      throw new HostRpcFailure('bad_request', 'The run provider changed. Check the provider shown and try again.')
+    }
+    if (projectRunProvider && project.provider.id !== 'mock' && !connections.isUsable(projectRunProvider)) {
+      throw new Error(`Connect ${connectionName(projectRunProvider, storedSettings)} in Settings > AI providers, or choose Use project settings for new runs.`)
+    }
     return runs.start({
       project,
       prompt: input.prompt,
+      ...(projectRunProvider ? { projectRunProvider } : {}),
       scaffold: input.scaffold,
       images: input.images,
       ...(input.team === 'single' ? { team: 'single' as const } : {}),
@@ -753,6 +781,8 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
   // Overrides (socket / inproc only) are checked against the quick project the run will see, inside QuickRunService.start.
   handle(IPC.runsStartQuick, (ctx, raw: unknown): Promise<RunSummary> => {
     const input = quickArgs.start(raw)
+    // F5 A1: model, effort and permission mode as runs:start takes them (RunManager checks the values before a run exists).
+    checkStartChoiceSurface(ctx, startChoiceOf(input).chosen)
     if (ctx.surface === 'desktop') delete input.overrides
     if (!input.overrides) return quick.start(input)
     const overrides = input.overrides
@@ -760,11 +790,14 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
   })
   handle(IPC.runsPromoteQuick, (_e, input: unknown): QuickRunPromoteResult => quick.promote(quickArgs.promote(input)))
   // Skill assistant: library scope on the virtual skills project, project scope on a stored project.
-  handle(IPC.skillsStartAssist, async (_e, input: unknown): Promise<RunSummary> => {
+  handle(IPC.skillsStartAssist, async (ctx, input: unknown): Promise<RunSummary> => {
     const target = skillAssistArgs(input, (id) => !!projects.get(id))
+    // F5 A1: model and effort (a permission mode was refused by skillAssistArgs).
+    const { choice, chosen } = startChoiceOf(target.choice)
+    checkStartChoiceSurface(ctx, chosen)
     const project = target.library ? skillsProject(connections.effectiveSettings(), settings.dataDir, { mock }) : projects.get(target.projectId)
     if (!project) throw new Error('Project not found')
-    return runs.start({ project, kind: 'skill-assist', prompt: skillAssistPrompt(project, target.instruction) })
+    return runs.start({ project, kind: 'skill-assist', prompt: skillAssistPrompt(project, target.instruction), ...(chosen.length ? { userChoice: choice } : {}) })
   })
 
   handle(IPC.setupStart, async (_e, input: SetupStartInput) => {
@@ -853,7 +886,7 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
   })
   handle(IPC.runsInterrupt, (_e, runId: string) => runs.interrupt(runId))
   handle(IPC.runsStop, (_e, runId: string) => runs.stop(runId))
-  handle(IPC.runsList, (_e, projectId: string) => runs.list(projectId))
+  handle(IPC.runsList, (ctx, projectId: string) => ctx.surface === 'desktop' && services.desktopRunList ? services.desktopRunList(projectId) : runs.list(projectId))
   handle(IPC.runsListLive, (): RunSummary[] => runs.liveRuns())
   handle(IPC.runsPendingCards, (_e, runId: unknown): PendingCards => {
     if (!isValidId(runId)) throw new Error('Invalid run id')
@@ -989,7 +1022,7 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
   )
 
   registerConnectionIpc(handle, projects, connections)
-  registerMcpIpc(handle, runs, mcp, projectOrHarness, (id) => projects.get(id), { quick, settings, effectiveSettings: () => connections.effectiveSettings(), mock }, projects)
+  registerMcpIpc(handle, runs, mcp, projectOrHarness, (id) => projects.get(id), { quick, settings, effectiveSettings: () => connections.effectiveSettings(), mock }, projects, desktop)
   registerSkillIpc(handle, skills, skillEvaluation, runs, (id) => projects.get(id))
   registerCapabilityIpc(handle, capabilities)
   if (teamFiles) registerTeamFilesIpc(handle, teamFiles)
@@ -1355,11 +1388,8 @@ function registerConnectionIpc(handle: Register, projects: ProjectStore, connect
     return connections.setDefault(raw as ConnectionId | null)
   })
   handle(IPC.connectionsList, (): Promise<ConnectionInfo[]> => connections.list())
-  handle(IPC.connectionsUpdate, (_e, connection: ProviderConnection): Promise<ConnectionInfo> => {
-    if (!connection || typeof connection !== 'object') throw new Error('Unknown connection')
-    connectionIdArg(connection.id)
-    return connections.update(connection)
-  })
+  handle(IPC.connectionsUpdate, (_e, connection: unknown): Promise<ConnectionInfo> =>
+    connections.update(connectionUpdateArgs(connection), { requireExpectedRoute: true }))
   handle(IPC.connectionsSetSecret, (_e, input: unknown): Promise<ConnectionInfo> => connections.setSecret(connectionSecretArgs(input)))
   handle(IPC.connectionsCreateProxy, (_e, input: unknown): Promise<ConnectionInfo> => connections.createProxy(proxyCreateArgs(input)))
   handle(IPC.connectionsRemoveProxy, (_e, id: unknown): Promise<ProxyRemoveResult> => connections.removeProxy(proxyIdArg(id)))
@@ -1393,7 +1423,9 @@ function registerMcpIpc(
   getProject: (id: string) => Project | null,
   assist: { quick: QuickRunService; settings: SettingsStore; effectiveSettings: () => AppSettings; mock: boolean },
   /** ProjectStore's rename bookkeeping (renamedSlugGrants); optional so fakes without it keep working. */
-  projects?: Partial<Pick<ProjectStore, 'renamedAwaySlugs' | 'forgetRenamedServer'>>
+  projects?: Partial<Pick<ProjectStore, 'renamedAwaySlugs' | 'forgetRenamedServer'>>,
+  /** The desktop shell's hooks; deviceSignIn sends a device sign-in's code to the calling window. */
+  desktop?: Pick<DesktopHooks, 'deviceSignIn' | 'watchDeviceSignIn'>
 ): void {
   handle(IPC.mcpList, (_e, projectId: string): McpServerInfo[] => mcp.list(projectId))
   /** Attach liveRuns (the user's own surfaces only, non-empty only) to an MCP mutation result. */
@@ -1454,14 +1486,18 @@ function registerMcpIpc(
   // whose projectId is HARNESS_PROJECT_ID as library scope.
   // allowBuild (library scope only, literal true): the session works in its own scratch dir under <data>/quick, with
   // permission mode 'default' (harnessProject), and the run records it as buildWorkspace.
-  handle(IPC.mcpStartAssist, async (_e, input: McpAssistInput): Promise<RunSummary> => {
-    const { library, projectId, instruction, allowBuild } = mcpAssistArgs(input)
+  handle(IPC.mcpStartAssist, async (ctx, input: McpAssistInput): Promise<RunSummary> => {
+    const { library, projectId, instruction, allowBuild, choice: asked } = mcpAssistArgs(input)
+    // F5 A1: model and effort (a permission mode was refused by mcpAssistArgs), checked before a scratch dir exists.
+    const { choice, chosen } = startChoiceOf(asked)
+    checkStartChoiceSurface(ctx, chosen)
+    const userChoice = chosen.length ? { userChoice: choice } : {}
     if (!library && isVirtualProjectId(projectId)) throw new Error('Project not found')
     if (allowBuild) {
       const workspace = createScratchDir(assist.settings.dataDir)
       try {
         const project = buildHarnessProject(assist.effectiveSettings(), assist.settings.dataDir, { mock: assist.mock, allowBuild: true, workspace })
-        return await runs.start({ project, kind: 'mcp-assist', prompt: assistPrompt(project, instruction), buildWorkspace: workspace })
+        return await runs.start({ project, kind: 'mcp-assist', prompt: assistPrompt(project, instruction), buildWorkspace: workspace, ...userChoice })
       } catch (e) {
         assist.quick.removeScratch(workspace)
         throw e
@@ -1469,7 +1505,7 @@ function registerMcpIpc(
     }
     const project = projectOrHarness(projectId)
     if (!project) throw new Error('Project not found')
-    return runs.start({ project, kind: 'mcp-assist', prompt: assistPrompt(project, instruction) })
+    return runs.start({ project, kind: 'mcp-assist', prompt: assistPrompt(project, instruction), ...userChoice })
   })
   handle(IPC.mcpLinkLibrary, (ctx, input: McpLinkLibraryInput): McpMutationResult | Promise<McpMutationResult> => {
     const step = oneStep((): SavedStep<McpMutationResult> => {
@@ -1486,7 +1522,23 @@ function registerMcpIpc(
   })
   handle(IPC.mcpPromote, (_e, input: { projectId: string; serverId: string }): McpMutationResult => mcp.promote(input))
   // Resolves when the browser flow ends (or fails, as state 'error'); client id and secret are write-only.
-  handle(IPC.mcpAuthorize, (_e, input: McpAuthorizeInput): Promise<McpAuthStatus> => mcp.authorize(input))
+  // A device sign-in's code goes only to the surface that called: the calling window (mcp:deviceSignIn, desktop hook),
+  // or a terminal call with announceUrl (the socket server routes that announcement to the calling socket alone). Any
+  // other caller gets no code: McpService refuses the device sign-in ('surfaceRefused').
+  handle(IPC.mcpAuthorize, (ctx, input: McpAuthorizeInput): Promise<McpAuthStatus> => {
+    if (ctx.surface === 'desktop') {
+      const senderId = ctx.senderId
+      const send = desktop?.deviceSignIn
+      const watch = desktop?.watchDeviceSignIn
+      return mcp.authorize(
+        input,
+        send && typeof senderId === 'number'
+          ? { onDeviceCode: (u) => send(senderId, u), ...(watch ? { watchSink: (cancel: () => void) => watch(senderId, cancel) } : {}) }
+          : {}
+      )
+    }
+    return mcp.authorize(input, { announceDevice: true })
+  })
   handle(IPC.mcpCancelAuthorize, (_e, target: McpAuthTarget): void => mcp.cancelAuthorize(target))
   handle(IPC.mcpRevokeAuth, (_e, target: McpAuthTarget): McpAuthStatus => mcp.revokeAuth(target))
   handle(IPC.mcpLibraryList, (): McpLibraryInfo[] => mcp.libraryList())

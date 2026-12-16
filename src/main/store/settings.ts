@@ -13,7 +13,8 @@ import type {
   OpenAIAuth,
   ProviderAuth,
   ProviderConnections,
-  ProxyConnection
+  ProxyConnection,
+  ProxyRoute
 } from '@shared/types'
 import { DATE_FORMAT_SETTINGS, CANVAS_EDGE_STYLES, CANVAS_LAYOUTS, CANVAS_NODE_STYLES, CANVAS_PATTERNS, CANVAS_PRESENTATIONS, CANVAS_SCENE_PALETTES, PROXIES_MAX, PROXY_KINDS, THEME_MODES, isModelTier, isPermissionMode, isProxyConnectionId } from '@shared/types'
 import { cleanDisplayName } from '@shared/displayName'
@@ -354,6 +355,7 @@ export function normalizeSettings(raw: Partial<AppSettings> | null | undefined):
     mcpAssistModel: migrateModelDefault(modelRef(r.mcpAssistModel, d.mcpAssistModel), 'builtin'),
     skillAssistModel: migrateModelDefault(modelRef(r.skillAssistModel, d.skillAssistModel ?? 'deep'), 'builtin'),
     quickRunModel: modelRef(r.quickRunModel, d.quickRunModel ?? 'everyday'),
+    ...(isKnownConnection(view, r.projectRunProvider) ? { projectRunProvider: r.projectRunProvider } : {}),
     // The connection is authoritative; the legacy field mirrors it (see reconcileAnthropicAuth).
     providerAuth: { ...connections.anthropic.auth },
     connections,
@@ -482,7 +484,29 @@ export class SettingsStore {
 
   get(): AppSettings {
     this.fresh()
-    return structuredClone(this.settings)
+    return this.readView()
+  }
+
+  /** Current destination fields for a credential check, including checks during construction of a read view. */
+  proxyRoute(id: string): (ProxyRoute & { id: string }) | undefined {
+    this.fresh()
+    const proxy = this.settings.proxies.find((entry) => entry.id === id)
+    if (!proxy) return undefined
+    const { anthropicBaseUrl, openaiBaseUrl, modelsUrl } = proxy
+    return { id, anthropicBaseUrl, openaiBaseUrl, modelsUrl }
+  }
+
+  private proxyReadView?: (proxy: ProxyConnection) => ProxyConnection
+
+  /** Project saved proxy tiers onto a safe read view without rewriting settings on startup. */
+  setProxyReadView(view: (proxy: ProxyConnection) => ProxyConnection): void {
+    this.proxyReadView = view
+  }
+
+  private readView(): AppSettings {
+    const settings = structuredClone(this.settings)
+    if (this.proxyReadView) settings.proxies = settings.proxies.map(this.proxyReadView)
+    return settings
   }
 
   /**
@@ -515,7 +539,7 @@ export class SettingsStore {
   }
 
   private notify(): AppSettings {
-    const saved = structuredClone(this.settings)
+    const saved = this.readView()
     for (const listener of this.listeners) {
       try {
         listener(saved)

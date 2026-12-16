@@ -57,11 +57,14 @@ async function startChecks(tag, full) {
   check(/Org change session started/.test(notice), `the tabs notice says the session started at ${tag}`, notice)
   await page.waitForFunction(() => !!document.activeElement?.closest('.composer'), null, { timeout: 5000 }).catch(() => {})
   check(await page.evaluate(() => !!document.activeElement?.closest('.composer') || document.activeElement?.tagName === 'TEXTAREA'), `focus is in the composer at ${tag}`)
+  // P12: the kind is a row of the context row's Run details popover.
+  await page.locator('[data-testid=run-details]').click().catch(() => {})
   check(/Org change session/.test(await page.locator('[data-testid=run-meta-kind]').innerText().catch(() => '')), `RunMeta names the kind at ${tag}`)
-  const card = page.locator('.frame-tray .decision-card').first()
+  await page.keyboard.press('Escape')
+  const card = page.locator('[data-testid=decisions] .decision-card').first()
   await card.waitFor({ timeout: 25_000 }).catch(() => {})
   check((await card.count()) === 1, `the Architect's card shows in the Live tray at ${tag}`)
-  const chrome = await page.locator('.sidebar, .run-tabs-notice, .run-tablist, [data-testid=dashboard]').allInnerTexts()
+  const chrome = await page.locator('#sidebar, .run-tabs-notice, .run-tablist, [data-testid=dashboard]').allInnerTexts()
   check(!chrome.some((t) => /\bR\?/.test(t)), `no "R?" in the sidebar or run strip at ${tag}`)
   if (!full) return
   await shot(`live-${tag}`)
@@ -76,22 +79,22 @@ async function fullFlow(w, h, theme) {
   const runId = await selectedTab().evaluate((el) => el.closest('.run-tab-wrap')?.getAttribute('data-run'))
 
   // Sidebar row (full sidebar only).
-  const row = page.locator(`.sidebar [data-testid=nav-run][data-kind=org-change]`)
+  const row = page.locator(`#sidebar [data-testid=nav-run][data-kind=org-change]`)
   if (wide) {
     await row.first().waitFor({ timeout: 10_000 }).catch(() => {})
     check((await row.count()) >= 1, `the sidebar lists the org change session at ${tag}`)
-    check((await row.first().locator('.nav-run-title').innerText()).includes(TITLE), 'the sidebar row carries the display title')
+    check((await row.first().locator('.ui-sub-title').innerText()).includes(TITLE), 'the sidebar row carries the display title')
     check((await row.first().locator('[data-testid=nav-run-kind-mark]').count()) === 1, 'the sidebar row has the kind mark')
   } else {
-    check((await page.locator('.sidebar [data-testid=nav-run]').count()) === 0, `the rail shows no run list at ${tag}`)
+    check((await page.locator('#sidebar [data-testid=nav-run]').count()) === 0, `the rail shows no run list at ${tag}`)
   }
 
   // Dashboard: rows carry the title and never "R?".
   // Home (data-testid nav-home) after the shell overhaul; the old Dashboard / Projects entry before it.
   await page
     .locator('[data-testid=nav-home]')
-    .or(page.locator('.sidebar .nav-item', { hasText: /^\s*(Home|Dashboard|Projects)\s*$/ }))
-    .or(page.locator('.sidebar [aria-label="Home"], .sidebar [aria-label="Dashboard"]'))
+    .or(page.locator('#sidebar .ui-nav-item', { hasText: /^\s*(Home|Dashboard|Projects)\s*$/ }))
+    .or(page.locator('#sidebar [aria-label="Home"], #sidebar [aria-label="Dashboard"]'))
     .first()
     .click()
   await page.waitForSelector('[data-testid=dashboard]', { timeout: 10_000 })
@@ -120,7 +123,7 @@ async function fullFlow(w, h, theme) {
   check((await page.locator('[data-testid=architect-open]').count()) === 0, `the tray has no Design tab at ${tag}`)
   const pointer = tray.locator('[data-testid=org-change-pointer]')
   await pointer.waitFor({ timeout: 10_000 }).catch(() => {})
-  check((await tray.getAttribute('data-mode')) === 'recommend' && (await pointer.isVisible()), `the pointer shows while the tray is on Recommend at ${tag}`)
+  check(await pointer.isVisible(), `the pointer shows in the Team assistant bar at ${tag}`)
   const ptxt = await pointer.innerText()
   check(ptxt.includes(TITLE) && /is open/.test(ptxt), `the Team tray shows the pointer at ${tag}`, ptxt.replace(/\s+/g, ' '))
   check(!/\bR\?/.test(ptxt), 'the pointer has no "R?"')
@@ -151,8 +154,8 @@ async function fullFlow(w, h, theme) {
   const pill = page.locator('[data-testid=topbar-needs-you]')
   await pill.waitFor({ timeout: 10_000 })
   await pill.click()
-  await page.locator('.frame-tray .decision-card').first().waitFor({ timeout: 10_000 }).catch(() => {})
-  check((await page.locator('[data-testid=tab-live]').getAttribute('aria-selected')) === 'true' && (await page.locator('.frame-tray .decision-card').count()) >= 1, `the Needs-you pill lands on the card in Live at ${tag}`)
+  await page.locator('[data-testid=decisions] .decision-card').first().waitFor({ timeout: 10_000 }).catch(() => {})
+  check((await page.locator('[data-testid=tab-live]').getAttribute('aria-selected')) === 'true' && (await page.locator('[data-testid=decisions] .decision-card').count()) >= 1, `the Needs-you pill lands on the card in Live at ${tag}`)
 
   // End the session and check History.
   await endSession(page)
@@ -201,10 +204,10 @@ try {
 
   // Relaunch: a session waiting on its card when OrgAI quits comes back as "Ended when OrgAI closed".
   await startFromTeam('Add a QA lead.', 'relaunch')
-  await page.locator('.frame-tray .decision-card').first().waitFor({ timeout: 25_000 })
+  await page.locator('[data-testid=decisions] .decision-card').first().waitFor({ timeout: 25_000 })
   const cutTitle = 'Org chart: add a qa lead'
   ;({ app, page, shot } = await relaunch(app, { shotPrefix: 'org-change-relaunch' }))
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
   await page.locator('[data-testid=tab-live]').click()
   const cut = page.locator('.run-tablist [role="tab"]', { hasText: /Org chart: add a qa lead/i }).first()

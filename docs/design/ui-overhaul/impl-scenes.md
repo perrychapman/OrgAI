@@ -1,5 +1,7 @@
 # UI overhaul: scenes (Pocket Office and Factory floor), implementation notes
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 Lead: ov-scenes, 2026-11-22. Boards: `project/Office.dc.html`, `project/Factory.dc.html`. Scope: the DOM chrome around
 the real scenes (pixel sprites, three.js floor). The boards draw both scenes with plain shapes at 16 agents (README
 "Loose ends"); those drawings were not copied. Scene logic, cues, fallback rules and the "no import between Pocket

@@ -1,7 +1,7 @@
 import type { ReactElement, ReactNode } from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Check, MessageSquare, Plug } from 'lucide-react'
-import type { ConnectionId, PermissionMode, ProjectKind } from '@shared/types'
+import type { PermissionMode, ProjectKind } from '@shared/types'
 import { DEFAULT_APP_SETTINGS } from '@shared/defaults'
 import { openNewChat, useAppStore } from '../../store/useAppStore'
 import { connectionLabel } from '../../lib/connectionLabel'
@@ -13,7 +13,7 @@ import {
   STAGE_TITLES,
   WORK_OPTIONS,
   askChoiceFor,
-  connectOptions,
+  welcomeContinueLabel,
   nextStage,
   prevStage,
   readWelcomeDone,
@@ -23,6 +23,7 @@ import {
 } from '../../lib/welcome'
 import { Button } from '../ui/Button'
 import { Icon } from '../ui/Icon'
+import ConnectionsPanel from '../connections/ConnectionsPanel'
 import { NewProjectForm } from './NewProjectForm'
 import '../../styles/onboarding.css'
 
@@ -34,9 +35,12 @@ const OPTIONS: { value: Start; title: string; text: string }[] = [
 ]
 
 /** Where the setup was when the user left Home (e.g. to sign in); kept for this window only. */
-let resumeAt: { stage: WelcomeStage; work: WorkKind; connection: ConnectionId | null; ask: PermissionMode | null } | null = null
+let resumeAt: { stage: WelcomeStage; work: WorkKind; ask: PermissionMode | null } | null = null
 
-type ConnectState = { label: string; ready: boolean; detail: string }
+/** The last New project request this screen acted on (module level: a request is answered once, also across remounts). */
+let consumedRequest = 0
+
+type ConnectState ={ label: string; ready: boolean; detail: string }
 
 /** The real default connection, for the start stage's side card. */
 function useConnectState(): ConnectState {
@@ -106,26 +110,22 @@ function Choice({
 
 /**
  * First launch, no projects (ui-overhaul Welcome board). Three setup steps, then the start choice:
- * 1 Connect: the real connections; picking a connected one makes it the default (connections:setDefault), an unconnected
- *   one offers Sign in (App settings: Connections, which opens the browser).
+ * 1 Connect: the same provider dialogs and default controls as Settings, without leaving setup.
  * 2 What first: code, not-code or Chat; it preselects the New project kind (or opens Chat).
  * 3 How much to ask: the app's default permission mode for new projects (settings:set defaultPermissionMode).
  * Then the start choice (Start a project / Chat now) with the inline New project form, as before. "Skip setup" goes
  * straight there. Finishing or skipping is remembered (lib/welcome WELCOME_DONE_KEY).
  */
-export function FirstLaunch({ mockAvailable }: { mockAvailable: boolean }): ReactElement {
+export function FirstLaunch({ mockAvailable, onAnnounce }: { mockAvailable: boolean; onAnnounce?: (text: string) => void }): ReactElement {
   const setView = useAppStore((s) => s.setView)
   const connections = useAppStore((s) => s.connections)
   const loadConnections = useAppStore((s) => s.loadConnections)
-  const defaultConnection = useAppStore((s) => s.defaultConnection)
-  const setDefaultConnection = useAppStore((s) => s.setDefaultConnection)
   const mock = useAppStore((s) => s.appInfo?.mockAdapter ?? false)
   const uid = useId()
   const connect = useConnectState()
 
   const [stage, setStage] = useState<WelcomeStage>(() => resumeAt?.stage ?? (readWelcomeDone() ? 'start' : 1))
   const [work, setWork] = useState<WorkKind>(() => resumeAt?.work ?? 'code')
-  const [chosenConnection, setChosenConnection] = useState<ConnectionId | null>(() => resumeAt?.connection ?? null)
   const [ask, setAsk] = useState<PermissionMode | null>(() => resumeAt?.ask ?? null)
   const [start, setStart] = useState<Start>('project')
   /** The kind the inline New project form currently has (null until chosen), for the side card's wording. */
@@ -136,8 +136,8 @@ export function FirstLaunch({ mockAvailable }: { mockAvailable: boolean }): Reac
   const moved = useRef(false)
 
   useEffect(() => {
-    if (!connections) void loadConnections()
-  }, [connections, loadConnections])
+    if (!connections && stage === 'start') void loadConnections()
+  }, [connections, loadConnections, stage])
   // Step 3 preselects the saved default when it is one of the three offered modes.
   useEffect(() => {
     if (stage !== 3 || ask !== null) return
@@ -153,8 +153,8 @@ export function FirstLaunch({ mockAvailable }: { mockAvailable: boolean }): Reac
   }, [stage, ask])
   // Keep the place while the user is elsewhere (signing in), for this window only.
   useEffect(() => {
-    resumeAt = stage === 'start' ? null : { stage, work, connection: chosenConnection, ask }
-  }, [stage, work, chosenConnection, ask])
+    resumeAt = stage === 'start' ? null : { stage, work, ask }
+  }, [stage, work, ask])
   // After Next / Back, focus the new step's heading (never on mount: Home owns the first focus).
   // Leaving setup (Skip or the last Continue) lands on the checked start radio, so focus never drops to the page.
   useEffect(() => {
@@ -163,11 +163,41 @@ export function FirstLaunch({ mockAvailable }: { mockAvailable: boolean }): Reac
     else headingRef.current?.focus()
   }, [stage])
   const startRef = useRef<HTMLFieldSetElement>(null)
+  const formBoxRef = useRef<HTMLDivElement>(null)
+  // The sidebar's + (and the palette / menu "New project") ask for the form. Here the form is the page, so the press leaves the
+  // setup steps (like Skip setup), shows the form on the asked kind and moves the cursor into it, saying so once.
+  const request = useAppStore((s) => s.newProjectRequest)
+  const requestedKind = useAppStore((s) => s.newProjectKind)
+  const [focusSeq, setFocusSeq] = useState(0)
+  const askedKind = useRef<ProjectKind | null>(null)
+  useEffect(() => {
+    if (request <= consumedRequest) return
+    consumedRequest = request
+    askedKind.current = requestedKind
+    if (stage !== 'start') {
+      writeWelcomeDone()
+      setStage('start')
+    }
+    setStart('project')
+    setFocusSeq((n) => n + 1)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [request])
+  useEffect(() => {
+    if (focusSeq === 0 || stage !== 'start') return undefined
+    const kind = askedKind.current
+    // A frame later: the form applies the asked kind (and a hidden panel is shown) in this same commit.
+    const raf = requestAnimationFrame(() => {
+      const radios = formBoxRef.current?.querySelectorAll<HTMLInputElement>('[data-testid=project-kind] input[type=radio]')
+      const target = Array.from(radios ?? []).find((r) => (kind ? r.value === kind : r.checked)) ?? radios?.[0]
+      if (!target || target.disabled) return
+      target.focus()
+      onAnnounce?.(kind === 'code' ? 'Code project chosen. Fill in the form below.' : kind === 'engagement' ? 'Engagement chosen. Fill in the form below.' : 'New project form. Choose what the project is for.')
+    })
+    return () => cancelAnimationFrame(raf)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusSeq, stage])
   /** Set once the user picked or confirmed a kind of work on step 2; Skip before that leaves the form's own kind alone. */
   const workChosen = useRef(resumeAt?.stage === 3)
-
-  const options = connectOptions(connections, defaultConnection)
-  const picked = options.find((o) => o.id === (chosenConnection ?? options[0]?.id)) ?? null
 
   const go = (to: WelcomeStage): void => {
     moved.current = true
@@ -186,7 +216,6 @@ export function FirstLaunch({ mockAvailable }: { mockAvailable: boolean }): Reac
     setError(null)
     setBusy(true)
     try {
-      if (stage === 1 && picked && picked.connected && picked.id !== defaultConnection) await setDefaultConnection(picked.id)
       if (stage === 3 && ask) {
         const s = await window.orgai.settings.get()
         if (s.defaultPermissionMode !== ask) await useAppStore.getState().trackSave(() => window.orgai.settings.set({ ...s, defaultPermissionMode: ask }))
@@ -212,18 +241,11 @@ export function FirstLaunch({ mockAvailable }: { mockAvailable: boolean }): Reac
     const steps = ([1, 2, 3] as const).filter((n) => n !== 3 || work !== 'chat')
     let body: ReactNode
     if (stage === 1) {
-      body = mock ? (
-        <p className="welcome-note" data-testid="welcome-mock-note">
-          Mock adapter on: scripted runs, no sign-in, no tokens spent.
-        </p>
-      ) : options.length === 0 ? (
-        <p className="welcome-note">Reading your connections…</p>
-      ) : (
-        <div className="welcome-options" role="radiogroup" aria-labelledby={`${uid}-h`}>
-          {options.map((o) => (
-            <Choice key={o.id} name={`${uid}-conn`} value={o.id} checked={picked?.id === o.id} onPick={() => setChosenConnection(o.id)} title={o.name} text={o.sub} badge={o.connected ? 'Connected' : undefined} />
-          ))}
-        </div>
+      body = (
+        <>
+          {mock && <p className="welcome-note" data-testid="welcome-mock-note">Mock adapter on. Scripted runs need no sign-in.</p>}
+          <ConnectionsPanel welcome />
+        </>
       )
     } else if (stage === 2) {
       body = (
@@ -245,8 +267,8 @@ export function FirstLaunch({ mockAvailable }: { mockAvailable: boolean }): Reac
         </div>
       )
     }
-    const needsSignIn = stage === 1 && !mock && !!picked && !picked.connected
-    const nextLabel = stage === 3 || (stage === 2 && work === 'chat') ? (work === 'chat' ? 'Open Chat' : 'Open OrgAI') : 'Continue'
+    const nextLabel = stage === 1 ? welcomeContinueLabel(connections, mock)
+      : stage === 3 ? 'Open OrgAI' : work === 'chat' ? 'Open Chat' : 'Continue'
     return (
       <div className="dash-first welcome welcome-setup" data-testid="welcome-setup" data-stage={stage}>
         <div className="welcome-main">
@@ -286,20 +308,9 @@ export function FirstLaunch({ mockAvailable }: { mockAvailable: boolean }): Reac
               </Button>
             )}
             <span className="welcome-actions-note">Changeable later in Settings</span>
-            {needsSignIn && (
-              <Button testId="welcome-continue-anyway" variant="ghost" onClick={() => void next()}>
-                Continue without it
-              </Button>
-            )}
-            {needsSignIn ? (
-              <Button variant="primary" icon={Plug} testId="welcome-sign-in" onClick={() => openConnections(setView)}>
-                Sign in
-              </Button>
-            ) : (
-              <Button variant="primary" loading={busy} testId="welcome-next" onClick={() => void next()}>
-                {nextLabel}
-              </Button>
-            )}
+            <Button variant="primary" loading={busy} testId="welcome-next" onClick={() => void next()}>
+              {nextLabel}
+            </Button>
           </div>
         </div>
         <aside className="welcome-aside" aria-label="What you are setting up">
@@ -338,7 +349,7 @@ export function FirstLaunch({ mockAvailable }: { mockAvailable: boolean }): Reac
             ))}
           </div>
         </fieldset>
-        <div className="dash-first-panel" hidden={start !== 'project'}>
+        <div className="dash-first-panel" hidden={start !== 'project'} ref={formBoxRef}>
           <NewProjectForm mockAvailable={mockAvailable} variant="inline" autoFocus={false} onKindChange={setFormKind} />
         </div>
         {start === 'chat' && (

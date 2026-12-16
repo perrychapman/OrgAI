@@ -11,7 +11,8 @@ import { openToolsAndServices } from './openToolsAndServices'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
 import { CopyButton } from '../ui/CopyButton'
-import { SettingsSection } from '../settings/SettingsSection'
+import { SettingRow, settingDescId } from '../ui/SettingRow'
+import { SettingsRowsCard } from '../settingsFrame/SettingsBlocks'
 import KitExportDialog from './KitExportDialog'
 import KitImportDialog from './KitImportDialog'
 import '../../styles/kit.css'
@@ -64,37 +65,58 @@ export default function KitSection(): ReactElement | null {
   const openConnectors = (): void => openToolsAndServices()
 
   return (
-    <SettingsSection
+    <>
+    <SettingsRowsCard
       id="appsettings-section-kit"
       title="Practice kit"
-      description="Skills, custom servers, presets and templates in one file. Secret values and sign-ins never go in it."
+      hint="Skills, custom servers, presets and templates in one file. Secret values and sign-ins never go in it."
       testId="kit-section"
-      actions={
-        <>
-          <Button icon={Upload} testId="kit-export" onClick={() => { setSaved(null); setRefusal(null); setExporting(true) }}>
-            Export a kit...
-          </Button>
-          <Button icon={Download} loading={picking} testId="kit-import" onClick={() => void startImport()}>
-            Import a kit...
-          </Button>
-        </>
-      }
     >
-      {last && (
-        <p className="kit-last muted" data-testid="kit-last">
-          {kitLastLine(last)}
-        </p>
+      <SettingRow
+        id="kit-export-row"
+        title="Export your kit"
+        description="Templates, skills, presets and your own tools in one file."
+        control={
+          <Button size="sm" icon={Upload} testId="kit-export" ariaDescribedBy={settingDescId('kit-export-row')} onClick={() => { setSaved(null); setRefusal(null); setExporting(true) }}>
+            Export...
+          </Button>
+        }
+      />
+      <SettingRow
+        id="kit-import-row"
+        title="Import a kit"
+        description="What it holds is shown before anything is added."
+        control={
+          <Button size="sm" icon={Download} loading={picking} testId="kit-import" ariaDescribedBy={settingDescId('kit-import-row')} onClick={() => void startImport()}>
+            Import...
+          </Button>
+        }
+      />
+      {(last || refusal) && (
+        <div className="stack-2">
+          {last && (
+            <p className="settings-block-hint" data-testid="kit-last">
+              {kitLastLine(last)}
+            </p>
+          )}
+          {refusal && (
+            <p className="field-error" role="alert" data-testid="kit-refusal">
+              {refusal}
+            </p>
+          )}
+        </div>
       )}
-      <div className="kit-status" role="status" aria-live="polite" data-testid="kit-status">
+      {/* Always mounted so what it says is announced; an empty region takes no room in the card (settings.css). */}
+      <div className="settings-rows-live stack-2" role="status" aria-live="polite" data-testid="kit-status">
         {notice && <p className="sr-only">{importedLine(importedCount(notice))}</p>}
         {saved && (
           <>
-            <p className="kit-saved">
+            <p className="settings-inline-value">
               <span>Saved the kit to {clampLabel(showHidden(saved.path), 200)}.</span>
               <CopyButton text={saved.path} label="Copy the kit's path" />
             </p>
             {saved.notes.length > 0 && (
-              <ul className="kit-left-out muted" aria-label="Left out of the kit">
+              <ul className="settings-plain-list" aria-label="Left out of the kit">
                 {saved.notes.map((n, i) => (
                   <li key={i}>{clampLabel(showHidden(n), 240)}</li>
                 ))}
@@ -103,12 +125,8 @@ export default function KitSection(): ReactElement | null {
           </>
         )}
       </div>
-      {refusal && (
-        <p className="field-error" role="alert" data-testid="kit-refusal">
-          {refusal}
-        </p>
-      )}
       {notice && <ImportNotice result={notice} onOpenConnectors={openConnectors} onDismiss={() => setNotice(null)} />}
+    </SettingsRowsCard>
       {exporting && (
         <KitExportDialog
           onClose={() => setExporting(false)}
@@ -131,7 +149,7 @@ export default function KitSection(): ReactElement | null {
           }}
         />
       )}
-    </SettingsSection>
+    </>
   )
 }
 

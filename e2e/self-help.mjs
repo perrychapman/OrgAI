@@ -74,8 +74,10 @@ async function askFromMenu(tag) {
 async function startChat(prompt) {
   await startField().fill(prompt)
   await startField().press('Enter')
-  await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: t(20_000) }).catch(() => {})
+  await page.locator('[data-testid=chat-thread]').waitFor({ timeout: t(20_000) }).catch(() => {})
 }
+/** The id of the Chat run on screen (Chat opens a conversation in place: P4's chat-thread carries data-run). */
+const shownChatRun = () => page.locator('[data-testid=chat-thread]').first().getAttribute('data-run').catch(() => null)
 
 /** Push an AppNavigateEvent from main exactly as DesktopHooks.navigate does (channel 'app:navigate'). */
 const pushNavigate = (event) =>
@@ -88,7 +90,7 @@ const pushNavigate = (event) =>
  * main's push is simulated. App settings > Appearance, a project's Settings > Limits, a menu path, an unknown project.
  */
 async function pushedNavigation(tag, project) {
-  const runId = await page.locator('.run-tab-wrap[data-run]').first().getAttribute('data-run').catch(() => null)
+  const runId = await shownChatRun()
   check(!!runId, `a Chat run is on screen to ask ${tag}`)
   if (!runId) return
   await pushNavigate({ surfaceId: 'app-settings-general-appearance', runId, agentLabel: 'Assistant' })
@@ -114,7 +116,7 @@ async function pushedNavigation(tag, project) {
   await page.waitForFunction(() => document.activeElement instanceof HTMLTextAreaElement && !!document.activeElement.closest('.composer'), null, { timeout: t(5000) }).catch(() => {})
   check(!(await visible('[data-testid=app-navigate-banner]')), `Back to chat clears the banner ${tag}`)
   check(await page.evaluate(() => document.activeElement instanceof HTMLTextAreaElement && !!document.activeElement.closest('.composer')), `Back to chat focuses the composer ${tag}`)
-  check((await page.locator(`.run-tab-wrap[data-run="${runId}"] .run-tab[aria-selected=true]`).count()) === 1, `Back to chat shows the run that asked ${tag}`)
+  check((await page.locator(`[data-testid=chat-thread][data-run="${runId}"]`).count()) === 1, `Back to chat shows the run that asked ${tag}`)
 
   if (project) {
     await sleep(2100)
@@ -137,6 +139,29 @@ async function pushedNavigation(tag, project) {
   await page.locator('[data-testid=app-navigate-banner]').waitFor({ timeout: t(5000) }).catch(() => {})
   check((await text('[data-testid=app-navigate-text]')) === 'Assistant pointed you to Help in the menu bar.', `a menu place only names the menu path ${tag}`)
   await page.locator('[data-testid=app-navigate-banner]').getByRole('button', { name: 'Dismiss notice' }).click()
+}
+
+/**
+ * Six-pane project settings (app redesign A8): the open_in_app places for the Connection and Team assistant sections
+ * (and the Models pane) land on the Models and Runs panes. Main's push is simulated; needs a Chat run on screen.
+ */
+async function projectPaneNavigation(tag, project) {
+  const runId = await shownChatRun()
+  check(!!runId && !!project, `a Chat run is on screen to ask about project panes ${tag}`)
+  if (!runId || !project) return
+  for (const [surfaceId, pane, crumb, anchor] of [
+    ['project-settings-connection', 'Models', 'Models › Connection', '#settings-section-connection'],
+    ['project-settings-team-assistant', 'Runs', 'Runs › Team assistant', '[data-testid=team-assistant-select]'],
+    ['project-settings-models', 'Models', 'Models', '#settings-section-connection']
+  ]) {
+    await sleep(2100)
+    await pushNavigate({ surfaceId, projectId: project.id, runId, agentLabel: 'Assistant' })
+    await page.waitForFunction((c) => document.querySelector('[data-testid=app-navigate-text]')?.textContent?.includes(c), crumb, { timeout: t(10_000) }).catch(() => {})
+    const said = await text('[data-testid=app-navigate-text]')
+    check(said === `Assistant opened ${NAME} › Settings › ${crumb} for you.`, `${surfaceId} names its new place ${tag}`, said)
+    check((await page.getByRole('tab', { name: pane, exact: true }).getAttribute('aria-selected')) === 'true', `${surfaceId} opens the ${pane} pane ${tag}`)
+    check(await visible(anchor), `${surfaceId} shows its section on the ${pane} pane ${tag}`)
+  }
 }
 
 try {
@@ -164,13 +189,14 @@ try {
     // ---- entry points ----
     await askFromMenu(`${tag} dark`)
     const chips = await page.locator('[data-testid=chat-example]').evaluateAll((els) => els.map((e) => e.getAttribute('data-example')))
-    check(chips.length === 3 && chips.includes('theme'), `the Chat start page shows three example chips ${tag}`, chips.join(','))
-    check(await visible('.chat-examples-hint'), `the start page hint names what Chat can answer ${tag}`)
-    // Keyboard: the theme chip by Tab order and Enter.
-    await focusChip('theme')
+    check(chips.length === 3 && chips.includes('schedules'), `the Chat new-chat screen shows three suggestion chips, one about OrgAI itself ${tag}`, chips.join(','))
+    check((await page.locator('[data-testid=assistant-start-quick] [role=group][aria-label=Suggestions] [data-testid=chat-example]').count()) === 3, `the chips sit in a group named Suggestions ${tag}`)
+    // Keyboard: the OrgAI question chip by Enter; it replaces the seed, fills the box and never sends.
+    await focusChip('schedules')
     await page.keyboard.press('Enter')
     await sleep(150)
-    check((await startField().inputValue()) === 'Where do I change the theme?', `Enter on a chip fills the instruction ${tag}`)
+    check((await startField().inputValue()) === 'How do schedules work?', `Enter on a chip fills the instruction ${tag}`)
+    check((await page.locator('[data-testid=chat-thread]').count()) === 0, `a chip never sends ${tag}`)
     check((await activeTestId()) !== 'chat-example', `focus moves to the field after a chip ${tag}`)
     check(await noPageScroll(), `the Chat start page does not scroll the page ${tag}`)
     await shot(`start-${w}x${h}-dark`)
@@ -200,16 +226,16 @@ try {
       return !!a && !!document.getElementById('main-content')?.contains(a) && /^H[1-4]$/.test(a.tagName)
     })
     check(focusOk, `focus lands on the destination heading, not on an action ${tag}`, await activeTestId())
-    await page.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Colour mode', null, { timeout: t(3000) }).catch(() => {})
+    await page.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Colour', null, { timeout: t(3000) }).catch(() => {})
     const headingText = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? '')
-    check(headingText === 'Colour mode', `focus lands on the Appearance pane's first section heading (Colour mode), not the pane title ${tag}`, headingText)
+    check(headingText === 'Colour', `focus lands on the Appearance pane's first card heading (Colour), not the pane title ${tag}`, headingText)
     // The asking run has a card open by now: the banner says so and Back reads "Back to chat to decide".
     await page.waitForFunction(() => /A change is waiting for you in the chat\./.test(document.querySelector('[data-testid=app-navigate-banner]')?.textContent ?? ''), null, { timeout: t(15_000) }).catch(() => {})
     check(/A change is waiting for you in the chat\./.test(await text('[data-testid=app-navigate-banner]')), `the banner says a change is waiting ${tag}`, await text('[data-testid=app-navigate-banner]'))
     check((await text('[data-testid=app-navigate-back]')) === 'Back to chat to decide', `Back reads "Back to chat to decide" ${tag}`, await text('[data-testid=app-navigate-back]'))
     await page.keyboard.press('Tab')
     check((await activeTestId()) === 'app-navigate-back', `Tab from the heading reaches Back to chat ${tag}`, await activeTestId())
-    await page.locator('[data-testid=appearance-section] .settings-section-title').focus()
+    await page.locator('[data-testid=appearance-section] .ui-card-h > h2').focus()
     check(await noPageScroll(), `App settings with the banner does not scroll the page ${tag}`)
     await shot(`banner-${w}x${h}-dark`)
 
@@ -220,7 +246,7 @@ try {
     check(!(await visible('[data-testid=app-navigate-banner]')), `Back to chat clears the banner ${tag}`)
     await page.waitForFunction(() => document.activeElement instanceof HTMLTextAreaElement && !!document.activeElement.closest('.composer'), null, { timeout: t(5000) }).catch(() => {})
     check(await page.evaluate(() => document.activeElement instanceof HTMLTextAreaElement && !!document.activeElement.closest('.composer')), `Back to chat focuses the composer ${tag}`)
-    check((await page.locator('.run-tab[aria-selected=true]').count()) === 1, `Back to chat shows the run ${tag}`)
+    check((await page.locator('[data-testid=chat-thread]').count()) === 1, `Back to chat shows the run ${tag}`)
 
     // The App settings card: Setting / Now / New, the theme row, Apply and Decline in view.
     const card = page.locator('article.decision-card', { has: page.locator('[data-testid=appsettings-proposal]') }).first()
@@ -264,6 +290,7 @@ try {
     check(!(await visible('[data-testid=app-navigate-banner]')), `Dismiss removes the banner ${tag}`)
     await page.locator('[data-testid=nav-assistant][data-id=quick]').click()
     check(await waitText('The theme is already light.'), `with nothing to change the assistant says so ${tag}`)
+    await projectPaneNavigation(tag, project)
 
     // ---- [mock:self-config-project]: a $5 cap on the first project ----
     await menu('new-chat')

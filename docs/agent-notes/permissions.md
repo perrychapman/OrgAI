@@ -9,12 +9,78 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
   - Allowed folders: `Project.allowedDirectories` (max 20, 1,024 chars each) are extra folders agents may read and
     edit like the project. ProjectStore drops on save and at boot (`cleanAllowedDirectories`, silent, logged at
     debug): relative, roots, UNC/device, the data dir either way, and through `runtime/allowedDirectories.ts`
-    `allowedDirectoryRisk` the project or inside it, a folder containing it, home or above, and home config /
-    credential / autorun folders (`HOME_CONFIG_DIRS` in permissionRules.ts: .ssh, .claude, .codex, .config,
-    AppData/Roaming, .local/bin, Documents/PowerShell, browser profiles ...). projects:save returns the cleaned list.
-    RunManager `resolveAllowedDirectories` repeats the rules at run start on real paths (both spellings of home and
-    project) and warns per missing or dropped folder. Claude: `Options.additionalDirectories`; Codex:
-    `sandbox_workspace_write.writable_roots`; never on trust-restricted runs.
+    `allowedDirectoryRisk` (permissionRules.ts `isSafeSavedDirectory`) the project or inside it, a folder containing
+    it, home or above, and a folder INSIDE a home config / credential / autorun folder (`SAVED_HOME_CONFIG_DIRS`: .ssh,
+    .aws, .claude, .codex, .config, AppData/Roaming, .local/bin, .cargo/bin, Documents/PowerShell, browser profiles
+    ...). RunManager `resolveAllowedDirectories` repeats the rules at run start on real paths (both spellings of home
+    and project) and warns per missing or dropped folder; repoClone's destination check uses the same rule. Claude:
+    `Options.additionalDirectories`; Codex: `sandbox_workspace_write.writable_roots`; never on trust-restricted runs.
+    projects:save returns the cleaned list.
+  - Two folder rules (folder offer second re-review N4, 2026-12-10). What the USER enters by hand (Settings > Allowed
+    folders or reference folders, `orgai permissions folders add`) is judged only by the rule above, exactly the rule
+    from before folder offers (identical to `git show 19a1eb67:src/main/runtime/allowedDirectories.ts`): a saved
+    `~/Documents`, `~/OneDrive`, `C:\Program Files\X`, `C:\tools` or `~/.oh-my-zsh/x` stays saved and in force, and
+    reference folders are untouched (the first fix round had briefly dropped such folders at boot; that is undone).
+    What a permission CARD offers, shows in addDirectories, grants for the session or saves for the project goes
+    through the strict card rule (next bullets) BEFORE anything reaches the store: RunManager's `allowDirectories`
+    (every adapter's "Always allow in this project", and folder offers) refuses a failing folder with the run log line
+    "Not saved for this project: <folder> is not a folder agents may be given from a permission card." and saves
+    nothing for it. Checked by `allowedDirectories.test.ts` "review N4" (the saved rule keeps those folders, the card
+    rule refuses them) and `runManagerFolderOffer.test.ts` "N4" (a saved `~/Documents` and a reference folder survive
+    `cleanAllowedDirectories` / `cleanReferenceDirectories` and `resolveAllowedDirectories`; `allowDirectories([~/Documents])`
+    returns [] and never calls the save).
+  - The card folder rule (permissionRules.ts `isOfferableDirectory`, lexical apart from reading PATH): everything the
+    saved rule refuses, plus (each checked in `folderOffer.test.ts` "second re-review N1-N3 / N6" unless noted)
+    - a control, line-break, zero-width, bidi or other hidden character (sanitize.ts `hiddenCharIn`); `permissionTargetOf`
+      returns null for such a path, so it never reaches a card or a terminal confirm line (N6);
+    - on win32 a segment ending in a dot or a space, or holding `~` followed by a digit (8.3 short name): another spelling
+      of some folder (N1);
+    - a folder inside OR containing a `HOME_CONFIG_DIRS` entry (the saved list plus AppData/Local/Programs, ~/bin,
+      scoop, .volta, .nvm, .pyenv, .rbenv, .rustup, .dotnet/tools, .gem, OneDrive/Documents/(Windows)PowerShell), so
+      `~/Documents`, `~/Library`, `~/AppData/Local`, `~/AppData` are never offered (review H1; `folderOffer.test.ts`
+      "review H1 / M3");
+    - system folders inside or containing (win32 `Windows`, `Program Files`, `Program Files (x86)`, `ProgramData` on any
+      drive; POSIX `/usr`, `/bin`, `/sbin`, `/lib*`, `/etc`, `/boot`, `/dev`, `/proc`, `/sys`, `/snap`, `/opt/homebrew`,
+      `/opt/local`, `/System`, `/Library`, `/Applications`, `/private/etc`) (review M3);
+    - a folder AT or INSIDE a `Documents/PowerShell` or `Documents/WindowsPowerShell` at any depth (a regex; it does not
+      match a folder that only contains one);
+    - a direct child of home named `OneDrive` or `OneDrive - <org>` (case folded), and its `Documents` (N2); a deeper
+      folder such as `...\OneDrive - Contoso\Documents\Clients\Acme` stays offerable;
+    - at or above a real Documents folder, or at or inside its `PowerShell` / `WindowsPowerShell` (N2). The folders come
+      from `RunManagerOptions.documentsDirs` (the constructor calls `setKnownDocumentsDirs`, read by every
+      `isOfferableDirectory` call without `SuggestOptions.documentsDirs`; bootstrap passes a resolver that runs once, at
+      the first card check, so boot spawns nothing, and a throw counts as no folders): the desktop passes Electron's
+      `app.getPath('documents')`; the CLI host resolves it in `host/documentsFolder.ts` (`<home>/Documents`, plus on
+      win32 the `User Shell Folders\Personal` value through `%SystemRoot%\System32\reg.exe query`, 2 s timeout, `%VARS%`
+      expanded, unknown variable left out; on linux `XDG_DOCUMENTS_DIR` or `~/.config/user-dirs.dirs`; fails soft).
+      Checked by `documentsFolder.test.ts` (test seams, no registry read) and the "N2: RunManagerOptions.documentsDirs"
+      test in `runManagerFolderOffer.test.ts`; the real Electron value and the real registry read are unverified here;
+    - inside or containing any `process.env.PATH` entry, read at each check (absolute entries only, quotes removed, roots
+      ignored, case folded on win32): `C:\Python312`, `C:\tools`, `C:\msys64\usr\bin`, `/opt/x/bin` and their parents
+      when on PATH (N3);
+    - inside any dot-folder directly under home (`~/.oh-my-zsh`, `~/.gradle`, `~/.ipython`, `~/.m2`, `~/.git-templates`,
+      `~/.vim`, `~/.emacs.d` ...), and so also home and above (N3).
+  - The card folder test (`allowedDirectories.ts isGrantableDirectory`, file system): `isOfferableDirectory` on the
+    typed folder, `isRealSpelling` (exists, and `realpathSync.native` spells it the same, case folded on win32 /
+    darwin: no junction, symlink, 8.3 or trailing-dot spelling), `isOfferableDirectory` on the real path, and the N2
+    backstop `holdsShellProfileFolder` (a direct child named `PowerShell`, `WindowsPowerShell` or `powershell`, any
+    entry kind; at most three lstat calls; any error but ENOENT / ENOTDIR counts as present). False on any error and when
+    `opts.platform` is not this process's platform. Used by RunManager for offers (`folderAccess.offerable` / grant),
+    for every card's addDirectories (`cleanCardFolders` in requestPermission, after the offer is decided against the
+    adapter's own folders; a suggestion left empty is dropped and `ruleLabels` rebuilt; no suggestion left means Allow
+    once only), again in decide() for an ordinary card's shown folders (`failingCardFolders`: a folder swapped for a link,
+    moved or deleted since the card narrows a session or project allow to `{ allow, once }`, run log "Could not allow
+    <folder>: ... This call was allowed once; nothing was saved.", `permission.resolved` with `scope: 'once'` and no
+    `savedToProject`), and in `allowDirectories` before the store; by Claude `allowWithScope` (`grantableSuggestions`,
+    with the card's own SuggestOptions; no options means no folder), Codex `ask` and the mock, for session and project
+    scope alike. A missing folder is never shown or granted (it cannot be checked). Checked by `allowedDirectories.test.ts`
+    "isGrantableDirectory" (junction, backstop, documentsDirs, PATH, win32 trailing dot / 8.3),
+    `runManagerFolderOffer.test.ts` "second re-review" (a junction to a protected folder, the protected folder itself and
+    a missing folder are stripped from an ordinary edit card while setMode stays; win32 `Documents.\PowerShell` and
+    `DOCUME~1\POWERS~1` cards; a folder swapped for a junction after the card narrows session and project allows to once
+    with nothing saved; an unchanged folder keeps `savedToProject`), and the adapters' "folder offer review N1" tests in
+    `claude.test.ts`, `codex.test.ts` and `mock.test.ts` (trailing dot and 8.3 on win32 only, junction to a folder
+    holding `PowerShell` neither granted for the session nor saved; a plain real folder still granted).
   - Matching (ruleMatch.ts): `prefix:*` = `prefix *`; a `cd` into the project, a worktree or an allowed folder is
     free (lexical; MSYS `/c/` only for bash; win32 names ending in dot or space refused). Refused: pipes, redirects,
     `$(`, backtick, `&`, newline, unquoted `( ) { }` / `@(` / `@{`, a word-initial `@` only on PowerShell, typographic
@@ -43,6 +109,108 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
     permissions:add / remove inputs are rebuilt (`permissionRuleArgs`, rule <= 1,000 chars).
   - Mock: `[mock:fatigue]` (compound cd + npm test, a sibling-folder edit with setMode + addDirectories, a repeat
     pre-approved after the session grant); in-project edits are pre-approved in acceptEdits only.
+  - Folder offers (2026-12-10; `PermissionRequest.folderOffer`, `FOLDER_OFFER_THRESHOLD` 3, `runtime/folderOffer.ts`):
+    - Suggestions (permissionRules.ts `permissionTargetOf` / `folderSuggestionFor`): an outside Read / Glob / Grep now
+      derives only `addDirectories [its folder]` when offerable, else nothing (allow once only); before, it derived a bare
+      `Read` / `Glob` / `Grep` rule (every call of that tool anywhere). A Grep `path` whose last segment looks like a file
+      name (`.ext`, 1-8 chars) offers its folder; a Glob without `path` uses the fixed leading part of an absolute pattern.
+      A shell call whose leading `cd <dir>` (else the provider's effective cwd) is outside the free folders gets
+      `addDirectories` beside its rules (or alone when no rule can be offered). Derived and provider folders pass the
+      card folder rule (`isOfferableDirectory`, above), so with the test home `~/Documents`, `~/Library` and
+      `~/AppData/Local` are never suggested (`folderOffer.test.ts` "folder suggestions", "review H1 / M3"); that pure
+      check is lexical, and RunManager's `cleanCardFolders` then removes any folder that fails `isGrantableDirectory`
+      on disk before the card is shown.
+    - RunManager (`offerFolder` in requestPermission): counts each request whose target (`permissionTargetOf` with no
+      cwd: absolute paths and a leading absolute `cd` only, since RunManager does not know an agent's own cwd) is outside
+      the project, the allowed folders and this run's session folders, at most 500 targets. When one offerable ancestor
+      (deepest first, the target's folder included) holds 3 or more, the request gets `folderOffer { folder, access,
+      asked }` and its addDirectories suggestions are replaced by exactly that folder (other suggestions stay;
+      `ruleLabels` rebuilt). No offer when the adapter sent no suggestions (the provider forbade a "don't ask again",
+      review M2), or when any addDirectories folder the adapter sent is not inside the offered folder lexically and by
+      real path (the adapter applies its own suggestions after the answer, so the card could otherwise save a folder it
+      never showed; review H1). A folder is offerable only when `isGrantableDirectory` passes (it exists and the file
+      system spells it exactly as typed, `isRealSpelling`, so a symlink, junction, 8.3 short name or trailing-dot
+      spelling is never shown on a card, second review M1; the climb moves on to its parent). Never with
+      `referenceFolder`, `autoModeDenial` or a `maxScope`, while `held` / `limitHold`, when the stored project lists 20
+      folders, and only where start() bound `folderAccess`: work runs (team or single) of a stored project, code or
+      engagement, with `saveProjectPermissions`, not exec (`overrides.execMode`), setup-like, Chat or trust-restricted.
+      An adapter's `folderOffer` is always deleted first.
+    - Answer (`settleFolderOffer` in decide, before the adapter's promise resolves): 'project' calls the run's
+      `allowDirectories([folder])`, 'session' adds the folder to a run-only list that `ctx.allowedDirectories()` returns
+      beside the project's folders (so every adapter's live free-folder checks, and Claude's `additionalDirectories` on a
+      restarted query, include it). Both first re-check the folder: `isGrantableDirectory` with the project, both spellings
+      of the data folder and the reference folders (the folder shown must be its own real spelling; the earlier
+      `samePath(canonical, dir)` check compared every spelling of both sides and so passed any link, second review M1),
+      then `resolveAllowedDirectories` must return exactly that folder (case-folded equal, again grantable): a
+      link or junction swapped in after the card was shown, a missing or moved folder fails. On failure the allow becomes
+      `{ allow, once }`, the run log says nothing was saved, `permission.resolved` carries `scope: 'once'` and no
+      `savedToProject`, and the failure counts as a decline (second review L3). `allowDirectories` now skips a folder
+      inside one already allowed, so the adapter's own narrower addDirectories (applied after) saves nothing more.
+    - Fatigue: an offer card answered with anything but a session or project allow (Allow once, Deny), or a grant that
+      fails at answer time, is a decline; after 2 declines that folder, folders inside it and folders containing it are
+      not offered again in the run.
+    - Live saves: a `projects:save` (desktop) or `orgai permissions folders add|remove` (terminal's own host, through the
+      same projects:save) whose request added or removed allowed folders (`hostChange.ts folderEditOf`: request vs stored
+      before, confirmed by the saved list) moves every live work run of the project at once, single-agent runs included:
+      the run's list takes exactly that edit (`setLive(..., 'folders')`), a removal also ends session folders under it
+      (typed and real spelling) and puts the folder (both spellings) on `RuntimeContext.revokedDirectories()`, a log line
+      "You changed the allowed folders (added ...; removed ...)." plus " Agents in this run can use the added folders
+      now." on an addition and, on a removal, " Agents now ask before reading or changing files in a removed folder;
+      shell commands the provider allows on its own may still reach it until its session restarts.", and
+      `run.liveChange` with `what` including 'folders'. Engagement projects behave the same (`foldersOn` is
+      `!restricted && !virtual`). A card grant (`allowDirectories`) likewise moves only the folders it named onto the
+      run, never other stored folders (review L4).
+    - Revoked folders (second review M2): a folder leaves `revokedDirectories()` when a save adds it (or a folder
+      containing it) back, or a session / project allow of a card whose addDirectories names it or a folder containing
+      it (decide(), `ActiveRun.unrevokeFolders`). Adapters judge a path with `allowedDirectories.ts revokedFolderOf(path,
+      revoked, keep)` (keep = project + `allowedDirectories()`, + `referenceDirectories()` for reads): a path is kept only
+      when its REAL spelling is inside a keep folder (either spelling of it), and revoked when either its typed or real
+      spelling is inside a revoked folder, so a junction inside the project pointing into a removed folder stays revoked
+      (second re-review N5; `allowedDirectories.test.ts` "review N5", a real junction): Codex (`matchOpts` freeDirs, so free `cd`, rule matching and `editPathsFree`) and the mock filter their own
+      session folders through `claudeLiveFolders.ts unrevokedDirs` at every check; Claude's PreToolUse returns 'ask'
+      ("OrgAI: <folder> was removed from the allowed folders, so this needs your approval.") for Read / Glob / Grep /
+      Edit / Write / MultiEdit / NotebookEdit under a revoked folder after every deny gate and before every allow path
+      (not in bypassPermissions), and canUseTool raises a card instead of auto-allowing. What still remains until the
+      provider session restarts: shell commands the Claude CLI allows on its own in a working folder it got at query
+      start or from a card (inferred, not checked live), and the Codex sandbox's `writable_roots`, built at app-server
+      start, so sandboxed shell writes and `apply_patch` there need no approval (from code); Codex has no read
+      approvals at all. Whether the CLI honours a hook 'ask' inside its own working folders is UNVERIFIED live.
+    - Mock `[mock:folder-offer]` (work runs, not quick): the root makes five calls in order, each awaiting its answer,
+      under S = `<dirname(project)>/<basename(project)>-shared`: Read `S/notes.md`, Read `S/plan.md`, Grep
+      `{ pattern: 'TODO', path: S }`, Edit `S/sub/todo.md`, Read `S/notes.md`, then says "Mock: the folder offer script is
+      done.". A call asks only when its target is outside the project, the live allowed folders and the mock's session
+      folders. Through RunManager: card 3 (Grep) carries `folderOffer { folder: S, access: 'read', asked: 3 }`; after a
+      session or project allow of it calls 4 and 5 raise no card; with Allow once everywhere cards 3 and 4 carry the offer
+      (card 4 `access: 'edit'`) and card 5 does not (two declines). Fake tool results; S must EXIST on disk for a grant to
+      take effect (e2e creates it), otherwise the grant fails closed to once; since second review M1 it must also exist
+      and be spelled as the file system spells it for card 3 to carry the offer at all (`e2e/lib.mjs` TMP is
+      realpath'd, so e2e projects are). Since the second re-review S must also pass the card folder rule: not inside or
+      containing a PATH entry of the app's environment and not inside a dot-folder directly under home (true for the
+      e2e temp folders on the usual runners; not checked against CI's PATH). `[mock:fatigue]`'s `sibling-notes` folder
+      is never created, so its edit card shows no folder (setMode only) and grants none.
+    - Adapters for a folder that joins `allowedDirectories()` mid-run (Adapter Engineer, `claudeLiveFolders.ts`): Claude's
+      PreToolUse hook (canUseTool as backstop) allows Read, Glob with a path and Grep with a path under such a folder in
+      every mode, and edits only when every mode the agent may run under maps to acceptEdits or an allowed bypass; only
+      folders not in the running query's `additionalDirectories` (those are the CLI's); real path, no link out, no
+      protected segment or file, never a reference or data folder. `cd` was already free (`matchOptionsFor` is live).
+      Codex: cds and accept-edits file approvals read the list live; `writable_roots` takes it at the next app-server
+      start; Codex has no read approvals. Mock: all free-folder checks read the list live.
+    - Checked by `folderOffer.test.ts` (targets, suggestions, count, fatigue, bound, `folderEditOf`, containing and
+      system folders on win32 / darwin / linux, the second re-review N1-N3 / N6 rules), `allowedDirectories.test.ts`
+      (the saved rule unchanged for typed-in folders, `isGrantableDirectory`, `revokedFolderOf` with a real junction),
+      `documentsFolder.test.ts`, `runManagerFolderOffer.test.ts` (offer on card 3 and 4, adapter value dropped, project and
+      session grants, gone folder narrowed to once, a junction never offered, a folder swapped for a junction refused at
+      answer time, failed grants count as declines, declines, cap, reference / auto-mode / Chat / exec, engagement, live
+      saves for code, engagement and single runs with the revoked list, the mock marker through the real MockAdapter;
+      its temp folder is realpath'd because CI temp folders may be 8.3 or /var spellings), `claudeLiveFolders.test.ts`,
+      the "live allowed folders" and "removed allowed folders" tests in `claude.test.ts`, two `codex.test.ts` tests and
+      the folder-offer block in `mock.test.ts`. Junction tests use `symlinkSync(target, link, 'junction')` (no privilege
+      on Windows; a symlink on POSIX). UNVERIFIED live: whether the Claude CLI asks canUseTool / honours a hook allow for a Read outside
+      its working folders, a hook allow against settings deny rules, a CLI `cd` into a non-working folder after the hook
+      allows it, Codex `apply_patch` outside `writable_roots` and sandboxed shell writes there before the next app-server
+      start; whether the Claude CLI itself ever adds a working folder from a session update other than the
+      addDirectories OrgAI returns. Electron's `app.getPath('documents')` and the CLI host's registry read were not run
+      against a real redirected profile. No live provider was run.
   - Permission card, project button: `PermissionCard.tsx` renders "Always allow in this project" only when `scopeCopy(...).project`
     exists (`showProjectButton`); it is absent when the answer would save nothing (a mode-only suggestion outside
     "Ask before risky actions", or only deny / malformed suggestions), and then no "saves nothing" sentence exists anywhere
@@ -302,3 +470,4 @@ Prompt fatigue (#14): allowed folders, rule matching, suggestions, and the permi
   `data-broad`, a no-rule line, `perm-settings-link` (window event `orgai:project-settings-section`); a request with `referenceFolder` reads `perm-location[data-kind=reference]` "Touches a reference folder (read only): <folder>" plus `perm-reference-effect`, offers only Allow once and Deny and never synthesizes rules (`referenceLocation` / `REFERENCE_EFFECT` in `lib/permissionCopy.ts`; e2e/engagement.mjs drives it with `[mock:reference-shell]` and `[mock:reference-edit]`), and the reference folder hint (`REFERENCE_FOLDERS_HINT`) says OrgAI refuses edits and asks before any command naming the folder, with no "never" promise; Settings >
   Permissions Allowed folders `allowed-folder-*` (inside the `permissions-summary` disclosure) (quiet notice for folders main dropped on save); rules panel grammar
   check and kind chips. Helpers `lib/permissionCopy.ts` (`referenceEffect(toolName)`: command wording for Bash / PowerShell, "This call reads..." for Read / Glob / Grep; `permissionOffer` is the pure guard that hides scope buttons, chips and the settings link under a `referenceFolder`), `lib/decisionTitle.ts`; `Button` takes `inert` (aria-disabled, focusable, swallows clicks, styled in controls.css) and `ariaDescribedBy`; e2e `e2e/permissions.mjs` (e2e:free).
+- Folder offer card (renderer; contract `PermissionRequest.folderOffer`, `FOLDER_OFFER_THRESHOLD`; spec `docs/design/permissions.md` "Folder offer"): `folderOfferOf(request)` in `shared/view/permissionCopy.ts` is the one guard (fails closed: ignored with `referenceFolder`, `autoModeDenial` or any `maxScope`, with a malformed or relative folder, or when no `addDirectories` suggestion names exactly that folder, compared by `pathKey`) and returns the folder as one visible line (hidden and bidi characters shown as `\uXXXX`, `shortFolder` cut from the middle); `folderOfferCopy` gives the words (always "read and change", "engagement" for an engagement-kind project, never read-only). PermissionCard shows `perm-folder-offer` (`perm-folder-path` with a `title`, `perm-folder-expand` to see the whole path, `perm-folder-effect`), keeps Allow once (`perm-allow-once`) as the primary, autofocused button (the brief asked for the folder action; the Reviewer blocked that: Enter must not be a lasting grant) and adds `perm-allow-folder` (scope project) and `perm-allow-folder-run` (session) beside it; the guard also fails closed unless every addDirectories directory of every suggestion is that one folder, and `extras` (a mode switch or rule beside it) keeps the effect sentence and the terminal question honest; the effect says "under the project's permission mode", never "without asking"; `perm-settings-link` reads "Allowed folders in settings" and opens `PROJECT_SETTINGS_SECTIONS.allowedFolders`. The offer is said once per request through the frame announcer (`useAnnounceOnce`). After a successful project answer the tray receipt (`decision-receipt[data-kind=folder]`) says the answer was given and links to Allowed folders (it cannot tell whether main saved or dropped the folder, and has no undo: removing it is a settings edit; a rule receipt from the same answer is not shown). Other suggestions beside the folder (a mode switch, a rule) keep their effect sentence on the card. The terminal UI (`cli/tui/decisions.ts`) uses the same helper: key `a` stays the two-step project answer, labelled "Allow this folder for the project", and its question names the folder. `NeedsInline` needed no change: a request outside the project is never answerable inline. Settings > Permissions > Allowed folders is the same component for code and engagement projects; it sits inside the closed "Rules and folders you allowed" disclosure, which the deep link opens, and nothing in it is disabled while a run is live (saving reaches the run through main, Runtime Lead's part). Checked by unit tests (`permissionCopy.test.ts` folder offer, `cli/tui/decisions.test.ts` folder offer card); typecheck clean; not walked in the running app (the `[mock:folder-offer]` e2e is the QA Engineer's after the merge). Not verified: card layout at both window sizes and both themes by eye.

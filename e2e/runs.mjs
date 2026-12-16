@@ -75,10 +75,10 @@ try {
   // lands while the window is still resizing can hit the rail's Expand button (which persists an explicit choice), so
   // wait for the full sidebar first.
   await page.waitForFunction(() => document.querySelector('.app')?.getAttribute('data-sidebar') === 'full', null, { timeout: t(15_000) }).catch(() => {})
-  const toggle = page.locator('.sidebar button.nav-chevron').first()
+  const toggle = page.locator('#sidebar button.ui-nav-toggle').first()
   if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
   await sleep(200)
-  check((await page.locator('.sidebar .nav-runs .nav-run').count()) === 2, 'sidebar project row lists its two open runs')
+  check((await page.locator('#sidebar .ui-subs [data-testid=nav-run]').count()) === 2, 'sidebar project row lists its two open runs')
   await shot('two-runs')
 
   // Hash deep link: a second window scoped to R1.
@@ -125,19 +125,19 @@ try {
     await sleep(700)
     const tm = await page.evaluate(() => {
       const r = (sel) => { const b = document.querySelector(sel)?.getBoundingClientRect(); return b && { l: b.left, r: b.right, t: b.top, b: b.bottom } }
-      const btn = document.querySelector('section.frame-tray .decision-footer .btn')?.getBoundingClientRect()
-      return { stage: r('.frame-stage'), tray: r('section.frame-tray'), frame: r('.canvas-frame'), compact: document.querySelector('section.frame-tray')?.getAttribute('data-compact'), ih: window.innerHeight, btnBottom: btn?.bottom, strip: r('[data-testid=run-strip]'), toolbar: r('.frame-toolbar'), topbar: r('main .topbar') }
+      const btn = document.querySelector('[data-testid=decisions] .decision-footer .btn')?.getBoundingClientRect()
+      return { stage: r('.live-stage'), tray: r('[data-testid=decisions]'), frame: r('.live-canvas'), compact: document.querySelector('[data-testid=decisions]')?.getAttribute('data-compact'), ih: window.innerHeight, btnBottom: btn?.bottom, strip: r('[data-testid=run-strip]'), toolbar: r('[data-testid=canvas-drawer]'), topbar: r('main .topbar') }
     })
-    check(!!tm.tray && !!tm.stage && tm.tray.t >= tm.stage.b - 0.5 && tm.tray.l <= tm.stage.l + 0.5, 'the tray sits under the stage at 1024x640', JSON.stringify(tm))
+    // P12 (Live.md N7): the decisions sit at the end of the conversation in the side panel, beside the canvas.
+    check(!!tm.tray && !!tm.stage && tm.tray.l >= tm.stage.r - 0.5, 'the decisions sit in the side panel beside the canvas at 1024x640', JSON.stringify(tm))
     check(!!tm.frame && !!tm.stage && (tm.stage.b - tm.stage.t) >= 0.55 * (tm.frame.b - tm.frame.t) - 1, 'the stage keeps at least 55 percent of the frame with the tray open', JSON.stringify(tm))
-    check(tm.compact === 'true', 'the tray is compact (data-compact) in a frame under 570 px high', String(tm.compact))
     check(tm.btnBottom === undefined || tm.btnBottom <= tm.ih + 0.5, 'the card action row is reachable inside the window at 1024x640', String(tm.btnBottom))
     log('chrome above the canvas at 1024x640 (px from window top to stage):', Math.round(tm.stage?.t ?? 0), 'stage', `${Math.round((tm.stage?.r ?? 0) - (tm.stage?.l ?? 0))}x${Math.round((tm.stage?.b ?? 0) - (tm.stage?.t ?? 0))}`)
     await shot('tray-1024x640')
     // The action row is fully inside the tray's visible box and clear of the card body text.
     const am = await page.evaluate(() => {
       const box = (el) => { const b = el.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom } }
-      const tray = document.querySelector('section.frame-tray')
+      const tray = document.querySelector('[data-testid=decisions]')
       const card = tray?.querySelector('article.decision-card')
       if (!tray || !card) return null
       const tb = box(tray)
@@ -187,12 +187,12 @@ try {
       // The side header stays pinned: overflow the transcript body, scroll it, and the tab must not move.
       const pin = await page.evaluate(async () => {
         const tab = document.querySelector('[data-testid=side-tab-transcript]')
-        const body = document.querySelector('.side-run > [role=tabpanel]')
+        const body = document.querySelector('.live-dock .live-stream')
         if (!tab || !body) return null
         for (let i = 0; i < 80; i++) {
           const p = document.createElement('p')
           p.textContent = 'filler line ' + i
-          body.insertBefore(p, body.lastElementChild)
+          body.querySelector('.conversation-newest')?.append(p)
         }
         const y0 = tab.getBoundingClientRect().top
         body.scrollTop = body.scrollHeight
@@ -213,7 +213,7 @@ try {
   check(permAfter < permBefore, 'the permission card disappears after End session (H4)', `${permBefore} -> ${permAfter}`)
   const mode = (await page.locator('.composer').innerText()).replace(/\s+/g, ' ')
   check(/Session ended/.test(mode) && !/Continuing this run/.test(mode), 'a finished run says Session ended', mode.slice(0, 120))
-  check((await page.locator('.composer .btn.primary').innerText()).trim() === 'Send', 'finished run primary action is Send')
+  check((await page.locator('.composer .composer-send button').getAttribute('aria-label')) === 'Send', 'finished run primary action is Send (an icon button named Send)')
   check((await page.locator('.composer').getByText('Continue this run', { exact: true }).count()) === 0, 'there is no "Continue this run" segment')
   check(((await page.locator('.composer textarea').getAttribute('placeholder')) ?? '').startsWith('Message the orchestrator'), 'the placeholder reads Message the orchestrator')
   await shot('finished-run')
@@ -221,7 +221,7 @@ try {
   // History tab lists both runs.
   await tabsBar().getByRole('tab', { name: 'History', exact: true }).click()
   await sleep(500)
-  const rows = await page.locator('.run-row').count()
+  const rows = await page.locator('[data-testid=history-row]').count()
   check(rows === 2, 'History tab lists both runs', String(rows))
   await shot('history')
   // The History board's scope switch: All runs (default) shows both finished runs; Running now is empty with a way back.
@@ -231,9 +231,9 @@ try {
   if (/Running now\s*·\s*0/.test(scopeText)) {
     await scopeBox.getByText('Running now', { exact: false }).click()
     await page.locator('[data-testid=history-scope-empty]').waitFor({ timeout: t(5000) })
-    check((await page.locator('.run-row').count()) === 0, 'Running now shows no rows when nothing is running')
+    check((await page.locator('[data-testid=history-row]').count()) === 0, 'Running now shows no rows when nothing is running')
     await page.locator('[data-testid=history-scope-clear]').click()
-    check((await page.locator('.run-row').count()) === 2, 'Show all runs brings both rows back')
+    check((await page.locator('[data-testid=history-row]').count()) === 2, 'Show all runs brings both rows back')
   }
   // The scope counts follow the filters: a search that matches nothing leaves both at 0, clearing it brings the 2 back.
   await page.locator('[data-testid=history-search]').fill('zzz-no-such-run')
@@ -251,7 +251,7 @@ try {
   // The row agent strip is loaded lazily and never draws an empty strip as an answer: each row shows a strip, a loading
   // or failed note, or nothing (no agents recorded).
   await sleep(800)
-  const stripStates = await page.evaluate(() => [...document.querySelectorAll('tr.run-row')].map((r) => ({ strip: !!r.querySelector('[data-testid=history-row-strip]'), note: !!r.querySelector('[data-testid=history-row-strip-loading],[data-testid=history-row-strip-failed]') })))
+  const stripStates = await page.evaluate(() => [...document.querySelectorAll('[data-testid=history-row]')].map((r) => ({ strip: !!r.querySelector('[data-testid=history-row-strip]'), note: !!r.querySelector('[data-testid=history-row-strip-loading],[data-testid=history-row-strip-failed]') })))
   check(stripStates.every((s) => !(s.strip && s.note)), 'a row never shows a strip and a loading note together', JSON.stringify(stripStates))
   const stripLabels = await page.locator('[data-testid=history-row-strip]').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')))
   check(stripLabels.every((l) => /^Final state of \d+ agents?/.test(l ?? '')), 'row agent strips are named with the final state in words', JSON.stringify(stripLabels))
@@ -262,12 +262,37 @@ try {
   check((await page.locator('[data-testid=history-detail-retry]').count()) === 0, 'no Try again on a finished run')
 
   // Keyboard path: a row's title button selects it, Open opens it on the Live tab (the mouse shortcuts are extras).
-  const titleBtns = page.locator('button.hb-main')
+  const titleBtns = page.locator('[data-testid=history-row-title]')
   await titleBtns.nth(1).focus()
   await page.keyboard.press('Enter')
   await sleep(300)
   check((await titleBtns.nth(1).getAttribute('aria-current')) === 'true' && (await page.locator('[data-testid=history-detail]').count()) === 1, 'Enter on a row title button selects that run (keyboard path)')
-  await page.locator('.run-row .run-open').nth(1).focus()
+  // Walk 5 M2: at 1024x640 the detail card is laid out under the list; a click on a row brings its heading into the
+  // window and leaves keyboard focus on the row's own button.
+  {
+    const size = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getContentSize())
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 640))
+    await page.waitForFunction(() => Math.abs(window.innerWidth - 1024) <= 1, null, { timeout: t(10_000) }).catch(() => {})
+    await sleep(600)
+    await page.evaluate(() => {
+      for (let p = document.querySelector('[data-testid=history-detail-title]')?.parentElement; p; p = p.parentElement) if (p.scrollTop > 0) p.scrollTop = 0
+    })
+    const beforeTop = await page.evaluate(() => Math.round(document.querySelector('[data-testid=history-detail-title]')?.getBoundingClientRect().top ?? -1))
+    await titleBtns.nth(0).click()
+    await sleep(600)
+    const hd = await page.evaluate(() => {
+      const h = document.querySelector('[data-testid=history-detail-title]')?.getBoundingClientRect()
+      return { top: Math.round(h?.top ?? -1), bottom: Math.round(h?.bottom ?? -1), vh: innerHeight, focusOnRow: document.activeElement?.getAttribute('data-testid') === 'history-row-title' }
+    })
+    hd.beforeTop = beforeTop
+    log('History detail heading at 1024x640 (px from the window top, before the click and after)', JSON.stringify(hd))
+    check(hd.top >= 0 && hd.bottom <= hd.vh && (hd.top < hd.beforeTop || hd.beforeTop <= hd.vh / 2), 'at 1024x640 a click on a History row brings the detail heading into the window (and up, when it sat in the lower half)', JSON.stringify(hd))
+    check(hd.focusOnRow, 'the click leaves focus on the row button (the scroll does not move it)', JSON.stringify(hd))
+    await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), size)
+    await page.waitForFunction((w) => Math.abs(window.innerWidth - w) <= 1, size[0], { timeout: t(10_000) }).catch(() => {})
+    await sleep(500)
+  }
+  await page.locator('[data-testid=history-row-open]').nth(1).focus()
   await page.keyboard.press('Enter')
   await page.locator('[data-testid=run-meta]').waitFor({ timeout: t(10_000) }).catch(() => {})
   check((await page.locator('[data-testid=run-meta]').count()) > 0 && (await page.locator('[data-testid=history]').count()) === 0, 'Enter on a row Open button opens the run on Live (keyboard path)')
@@ -279,7 +304,7 @@ try {
   const runCount = () => page.evaluate((id) => window.orgai.runs.list(id).then((r) => r.length), proj.id)
   const runsBefore = await runCount()
   const againNote = (await page.locator('[data-testid=history-again-note]').innerText()).replace(/\s+/g, ' ')
-  const detailTitle = (await page.locator('[data-testid=history-detail] .hb-detail-title').innerText()).replace(/\s+/g, ' ')
+  const detailTitle = (await page.locator('[data-testid=history-detail-title]').innerText()).replace(/\s+/g, ' ')
   const requestWord = /First concurrent task/.test(detailTitle) ? 'First concurrent task' : 'Second concurrent task'
   check(/Opens New run with the same request/.test(await page.locator('[data-testid=history-again-sub]').innerText()), 'Run it again says it opens New run with the same request', requestWord)
   check(/not carried over/.test(againNote) && /model/i.test(againNote) && /permission mode/.test(againNote), 'Run it again says what is not carried over', againNote.slice(-160))
@@ -377,7 +402,7 @@ try {
   // Put the run side panel in a known state (open or collapsed) whatever the width left it in.
   const setPanel = async (open) => {
     for (let i = 0; i < 3; i++) {
-      const isOpen = (await page.locator('.side-panel').first().getAttribute('data-collapsed')) === 'false'
+      const isOpen = (await page.locator('.live-dock').first().getAttribute('data-collapsed')) === 'false'
       if (isOpen === open) break
       if (open) await page.locator('[data-testid=dock-show]').click().catch(() => {})
       else await page.getByRole('button', { name: /^Hide run panel/ }).click().catch(() => {})
@@ -389,19 +414,20 @@ try {
     ls: Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('orgai.')).map((k) => [k, localStorage.getItem(k)])),
     dataSidebar: document.querySelector('.app')?.getAttribute('data-sidebar')
   }))
-  const panelToggle = () => page.locator('.side-panel').getByRole('button').first()
+  const panelToggle = () => page.locator('.live-dock').getByRole('button').first()
   const trayState = () => page.evaluate(() => {
     const box = (sel) => { const e = document.querySelector(sel); if (!e) return null; const b = e.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom } }
     const list = document.querySelector('.decision-list')
     const chips = [...document.querySelectorAll('.decision-chip')]
-    const card = document.querySelector('section.frame-tray article.decision-card')
-    const tray = box('section.frame-tray')
+    const card = document.querySelector('[data-testid=decisions] article.decision-card')
+    const tray = box('[data-testid=decisions]')
     const radios = card ? [...card.querySelectorAll('input[type=radio]')].map((r) => { const b = (r.closest('label') ?? r).getBoundingClientRect(); return { t: b.top, b: b.bottom } }) : []
     const body = card?.querySelector('.decision-body')?.getBoundingClientRect()
     const footer = card?.querySelector('.decision-footer')?.getBoundingClientRect()
     const submit = card?.querySelector('.decision-footer .btn.primary')?.getBoundingClientRect()
-    const end = [...document.querySelectorAll('.run-actions button')].find((b) => /End session/.test(b.getAttribute('aria-label') ?? ''))
-    const label = end?.querySelector('.run-act-label')?.getBoundingClientRect()
+    const end = [...document.querySelectorAll('.live-actions button')].find((b) => /End session/.test(b.getAttribute('aria-label') ?? ''))
+    const endBox = end?.getBoundingClientRect()
+    const inBox = !!end?.closest('.composer')
     return {
       kind: card?.getAttribute('data-kind'),
       chips: chips.length,
@@ -410,29 +436,43 @@ try {
       numbered: chips.length > 0 && getComputedStyle(chips[0].querySelector('.decision-chip-label')).display === 'none',
       overlap: chips.some((c, i) => i > 0 && c.getBoundingClientRect().left < chips[i - 1].getBoundingClientRect().right - 0.5),
       tray,
-      stage: box('.frame-stage'),
+      stage: box('.live-stage'),
       radios, body: body && { t: body.top, b: body.bottom }, footer: footer && { t: footer.top, b: footer.bottom },
-      radiosInside: radios.length >= 3 && tray && body && footer ? radios.every((r) => r.t >= Math.max(tray.t, body.top) - 0.5 && r.b <= Math.min(tray.b, body.bottom, footer.top) + 0.5) : false,
+      // P12 (Live.md N7): the card sits in a short side panel at 1024x640, so its head (the question) stays on screen and its
+      // body scrolls between the head and Submit: the first option shows, the body scrolls, and every option is inside its
+      // scroll range (the options are radios, so Tab and the arrow keys reach each one and focus scrolls it into view).
+      radiosInside: (() => {
+        const el = card?.querySelector('.decision-body')
+        const title = card?.querySelector('.decision-title')?.getBoundingClientRect()
+        if (radios.length < 3 || !tray || !body || !footer || !el || !title) return false
+        const inside = (r) => r.t >= Math.max(tray.t, body.top) - 0.5 && r.b <= Math.min(tray.b, body.bottom, footer.top) + 0.5
+        if (radios.every(inside)) return true
+        const scrolls = el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY) && [...card.querySelectorAll('input[type=radio]')].every((r) => !r.disabled)
+        const last = radios[radios.length - 1]
+        const reach = last.b - body.top + el.scrollTop <= el.scrollHeight + 0.5
+        return inside(radios[0]) && title.top >= tray.t - 0.5 && scrolls && reach
+      })(),
       submitInside: !!submit && !!tray && submit.bottom <= tray.b - 1 && submit.top >= tray.t,
-      endLabelW: label ? label.width : 0,
+      endBoxW: endBox && inBox ? endBox.width : 0,
       composerH: document.querySelector('.composer')?.getBoundingClientRect().height ?? 0
     }
   })
   await setSize(1024, 640)
   let ts = await trayState()
   check(ts.chips === 3 && ts.kind === 'question', 'three decisions open and the tray opens on the question (first open decision)', JSON.stringify(ts))
-  check(ts.radiosInside && ts.submitInside, 'the question options and Submit are visible inside the tray at 1024x640 (side panel closed)', JSON.stringify(ts))
+  check(ts.radiosInside && ts.submitInside, 'the question, its options (in view or in the card body\'s scroll range) and Submit are visible inside the decisions at 1024x640 (side panel closed)', JSON.stringify(ts))
   check(ts.overflow <= 0 && !ts.overlap && ts.tabbable === 1, 'decision chips do not overflow or overlap and are one Tab stop (1024)', JSON.stringify(ts))
-  check(ts.endLabelW > 20, 'End session keeps its text label at 1024', String(ts.endLabelW))
-  check(ts.composerH <= 100, 'the composer is at most 100 px tall', String(ts.composerH))
+  check(ts.endBoxW > 20, 'End session is an icon button in the message box at 1024', String(ts.endBoxW))
+  // P12: the box sits in the side panel's foot now (the stream above it scrolls); it stays low.
+  check(ts.composerH <= 120, 'the composer is at most 120 px tall', String(ts.composerH))
   await shot('three-decisions-1024')
   // Side panel open: a narrower tray (numbered chips), options still visible, End session still labelled.
   await setPanel(true)
   await sleep(100)
   ts = await trayState()
   check(ts.overflow <= 0 && !ts.overlap && ts.tabbable === 1, 'chips do not overflow or overlap with the side panel open at 1024', JSON.stringify(ts))
-  check(ts.radiosInside && ts.submitInside, 'the question options and Submit stay visible with the side panel open at 1024x640', JSON.stringify(ts))
-  check(ts.endLabelW > 20, 'End session keeps its text label with the side panel open at 1024', String(ts.endLabelW))
+  check(ts.radiosInside && ts.submitInside, 'the question, its options (in view or in the card body\'s scroll range) and Submit stay visible with the side panel open at 1024x640', JSON.stringify(ts))
+  check(ts.endBoxW > 20, 'End session is an icon button in the message box with the side panel open at 1024', String(ts.endBoxW))
   await shot('three-decisions-1024-panel')
   {
     const hint = await page.evaluate(() => {
@@ -452,11 +492,12 @@ try {
   {
     const handle = page.locator('[data-testid=side-panel-resize]').first()
     const geo = () => page.evaluate(() => ({
-      panel: Math.round(document.querySelector('.side-panel')?.getBoundingClientRect().width ?? 0),
-      stage: Math.round(document.querySelector('.frame-stage')?.getBoundingClientRect().width ?? 0),
-      gap: Math.round((document.querySelector('.side-panel')?.getBoundingClientRect().left ?? 0) - (document.querySelector('.run-body .react-flow')?.getBoundingClientRect().right ?? 0)),
-      composerInPanel: (() => { const c = document.querySelector('.run-body > .live-composer-region')?.getBoundingClientRect(); const p = document.querySelector('.side-panel')?.getBoundingClientRect(); return !!c && !!p && c.left >= p.left - 1 && c.top >= p.bottom - 1 })(),
-      sidebar: Math.round(document.querySelector('.sidebar')?.getBoundingClientRect().width ?? 0)
+      panel: Math.round(document.querySelector('.live-dock')?.getBoundingClientRect().width ?? 0),
+      stage: Math.round(document.querySelector('.live-stage')?.getBoundingClientRect().width ?? 0),
+      // P12: the canvas and the panel sit either side of the 16 px gutter that holds the resizer (Live.md 2); gap is measured past it.
+      gap: Math.round((document.querySelector('.live-dock')?.getBoundingClientRect().left ?? 0) - (document.querySelector('.live-canvas')?.getBoundingClientRect().right ?? 0)) - 16,
+      composerInPanel: (() => { const c = document.querySelector('.live-split > .live-composer-region')?.getBoundingClientRect(); const p = document.querySelector('.live-dock')?.getBoundingClientRect(); return !!c && !!p && c.left >= p.left - 1 && c.top >= p.bottom - 1 })(),
+      sidebar: Math.round(document.querySelector('#sidebar')?.getBoundingClientRect().width ?? 0)
     }))
     check((await page.locator('[data-testid=sidebar-resize]').count()) === 0 && (await geo()).sidebar <= 60, 'no sidebar resize handle while the sidebar is a rail (1024)', JSON.stringify({ explicitSidebarChoice: await page.evaluate(() => localStorage.getItem('orgai.sidebar')), ...(await geo()), ...(await envDiag()) }))
     const g0 = await geo()
@@ -500,7 +541,7 @@ try {
         check(g3.panel > 640, 'the panel can be dragged wider than 640 px in a large window', JSON.stringify(g3))
         check(Math.abs(g3.gap) <= 2 && g3.stage >= 279 && g3.composerInPanel, 'a wide panel: canvas meets it, keeps 280 px, composer sits under the panel content', JSON.stringify(g3))
         // The toolbar is now a floating drawer (its own scrollWidth reads 2 px over its clientWidth): it must stay inside the canvas frame.
-        const tb = await page.evaluate(() => { const t = document.querySelector('.frame-toolbar')?.getBoundingClientRect(); const f = document.querySelector('.frame-grid')?.getBoundingClientRect(); return t && f ? Math.max(0, t.right - f.right, f.left - t.left) : 0 })
+        const tb = await page.evaluate(() => { const t = document.querySelector('[data-testid=canvas-drawer]')?.getBoundingClientRect(); const f = document.querySelector('.live-canvas')?.getBoundingClientRect(); return t && f ? Math.max(0, t.right - f.right, f.left - t.left) : 0 })
         check(tb <= 1, 'the canvas toolbar does not overflow at a narrow canvas width', String(tb))
         await shot('side-panel-wide-1800')
         await handle.dblclick()
@@ -554,15 +595,22 @@ try {
   await page.keyboard.press('ArrowRight')
   const rovedTo = await page.evaluate(() => document.activeElement?.textContent ?? '')
   check(/^2/.test(rovedTo), 'ArrowRight moves focus to the next decision chip', rovedTo)
-  // 1424: labelled chips, no overflow, the tray stays under the stage when the panel collapses.
+  // 1424: labelled chips, no overflow; the decisions sit in the side panel (P12, Live.md N7). With the panel hidden a one-line
+  // "Needs you" under the canvas shows how many wait and takes the user to them.
   await setSize(1424, 881)
   ts = await trayState()
   check(ts.overflow <= 0 && !ts.overlap, 'chips do not overflow at 1424x881 (panel open)', JSON.stringify(ts))
-  check(!!ts.tray && !!ts.stage && ts.tray.t >= ts.stage.b - 0.5, 'the tray is under the stage at 1424 with the panel open', JSON.stringify(ts))
+  check(!!ts.tray && !!ts.stage && ts.tray.l >= ts.stage.r - 0.5, 'the decisions sit in the side panel beside the canvas at 1424', JSON.stringify(ts))
   await setPanel(false)
   await sleep(600)
-  ts = await trayState()
-  check(!!ts.tray && !!ts.stage && ts.tray.t >= ts.stage.b - 0.5, 'collapsing the side panel at 1424 keeps the tray under the stage', JSON.stringify(ts))
+  const bar = await page.evaluate(() => {
+    const b = document.querySelector('[data-testid=decisions-bar]')?.getBoundingClientRect()
+    const s = document.querySelector('.live-stage')?.getBoundingClientRect()
+    return b && s ? { t: b.top, sb: s.bottom, text: document.querySelector('[data-testid=decisions-bar]')?.textContent ?? '' } : null
+  })
+  check(!!bar && bar.t >= bar.sb - 0.5 && /Needs you · 3/.test(bar.text), 'with the side panel hidden a "Needs you · 3" line sits under the canvas', JSON.stringify(bar))
+  await setPanel(true)
+  await sleep(300)
   // Needs you counts decisions at every level (an older run may hold one more) and the list names the ask first.
   const needs = (await page.locator('[data-testid=needs-you-row]').innerText()).replace(/\s+/g, ' ')
   const needsN = Number(/Needs you · (\d+)/.exec(needs)?.[1] ?? 0)
@@ -578,64 +626,20 @@ try {
   check(navBadge === String(needsN), 'the project row badge counts decisions, like the Needs you row', `${navBadge} vs ${needsN}`)
   const navTip = (await page.locator('[data-testid=nav-project][data-name="' + NAME + '"]').getAttribute('title').catch(() => '')) ?? ''
   check(new RegExp(`${needsN} decisions · \\d+ runs?`).test(navTip), 'the project row subtitle reads "n decisions · m runs"', navTip)
-  // Open the Bash permission: the tray shows that card, not the default one.
+  // Open the Bash permission: the decisions show that card, not the default one.
   await items.filter({ hasText: 'Allow: Run npm test' }).first().click()
   await sleep(500)
-  const opened = await page.evaluate(() => document.querySelector('section.frame-tray article.decision-card')?.getAttribute('aria-label') ?? '')
+  const opened = await page.evaluate(() => document.querySelector('[data-testid=decisions] article.decision-card')?.getAttribute('aria-label') ?? '')
   check(/^Permission: Run npm test/.test(opened), 'clicking a Needs you item opens that decision', opened)
-  // Beside only in a frame of 1500 px or more.
+  // A wide window: the decisions stay in the panel beside the canvas (no tray column of their own any more).
   await setSize(2400, 1000)
   await sleep(300)
   ts = await trayState()
-  // The OS may clamp the window to the screen (a small CI display). Measure the frame we actually got; the docking rule
-  // needs a frame of 1500 x 560 or more, so with a smaller one the two docking checks are skipped, with the reason logged.
-  const got = await app.evaluate(({ BrowserWindow, screen }) => {
-    const w = BrowserWindow.getAllWindows()[0]
-    return { content: w.getContentSize(), workArea: screen.getPrimaryDisplay().workAreaSize }
-  })
-  const frameBox = await page.evaluate(() => {
-    const r = document.querySelector('.frame-grid')?.getBoundingClientRect()
-    return r ? { w: Math.round(r.width), h: Math.round(r.height) } : null
-  })
-  log('window after setSize(2400, 1000):', JSON.stringify({ ...got, frame: frameBox }))
-  const dockFits = !!frameBox && frameBox.w >= 1500 && frameBox.h >= 560
-  if (!dockFits) {
-    log(`SKIP tray docking checks at 2400: the window got a ${frameBox ? frameBox.w + 'x' + frameBox.h : 'unknown'} frame (content ${got.content.join('x')}, screen work area ${got.workArea.width}x${got.workArea.height}); docking needs 1500x560`)
-  } else {
-    check(!!ts.tray && !!ts.stage && ts.tray.l >= ts.stage.r - 0.5, 'the tray docks beside the stage in a frame of 1500 px or more', JSON.stringify(ts))
-  }
+  check(!!ts.tray && !!ts.stage && ts.tray.l >= ts.stage.r - 0.5, 'at 2400 the decisions stay in the side panel beside the canvas', JSON.stringify(ts))
   await shot('three-decisions-2400')
-  // Docked tray: the canvas pane meets the tray (no blank strip between them).
-  const dockGap = await page.evaluate(() => {
-    const pane = document.querySelector('.frame-stage .react-flow')?.getBoundingClientRect()
-    const tray = document.querySelector('section.frame-tray')?.getBoundingClientRect()
-    return pane && tray ? Math.round(tray.left - pane.right) : null
-  })
-  if (dockFits) check(dockGap !== null && Math.abs(dockGap) <= 2, 'with an open decision at 2400 the canvas pane meets the docked tray', String(dockGap))
   await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), prev3)
   await sleep(400)
   await endSession(page)
-  // Regression: a frame of 1500 x 560 or more with no open decision must not reserve a blank tray column. The pane
-  // meets the side panel (or the frame edge) and no frame-tray takes width.
-  await setSize(2400, 1000)
-  await setPanel(true)
-  await sleep(300)
-  const emptyTray = await page.evaluate(() => {
-    const pane = document.querySelector('.frame-stage .react-flow')?.getBoundingClientRect()
-    const panel = document.querySelector('.side-panel')?.getBoundingClientRect()
-    const frame = document.querySelector('.frame-grid')?.getBoundingClientRect()
-    const tray = document.querySelector('section.frame-tray')
-    const trayW = tray ? tray.getBoundingClientRect().width : 0
-    return {
-      frameW: frame ? Math.round(frame.width) : 0,
-      trayW: Math.round(trayW),
-      gap: pane && panel ? Math.round(panel.left - pane.right) : null
-    }
-  })
-  check(emptyTray.frameW >= 1500, 'the frame is 1500 px wide or more for the empty-tray check', JSON.stringify(emptyTray))
-  check(emptyTray.trayW === 0 && emptyTray.gap !== null && Math.abs(emptyTray.gap) <= 2, 'with no open decision at 2400 no blank tray column is reserved: the canvas pane meets the side panel', JSON.stringify(emptyTray))
-  await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), prev3)
-  await sleep(400)
 
   // AI run titles (mock adapter: the title is the first 4 words of the prompt, capitalised).
   fs.writeFileSync(scriptFile, JSON.stringify({ delayMs: 400 }))
@@ -663,30 +667,22 @@ try {
   const head = ((await page.locator('[data-testid=run-strip] .run-tab[aria-selected=true] .run-tab-title').first().innerText()) || '').replace(/\s+/g, ' ').trim()
   check(head === TITLE, 'the active run tab shows the title', head)
   check((await page.locator('.run-header').count()) === 0, 'the 44 px run header is gone (strip + toolbar)')
-  // The facts are the row's visible chips plus the ones folded into its "more" menu (RunMeta folds what does not fit; the
-  // agent count shows when there is room, and the status always shows).
-  const metaRow = ((await page.locator('[data-testid=run-meta]').innerText()) || '').toLowerCase()
-  const moreBtn = page.locator('[data-testid=run-meta-more]')
-  let metaFolded = ''
-  let moreName = ''
-  if (await moreBtn.isVisible().catch(() => false)) {
-    moreName = (await moreBtn.getAttribute('aria-label').catch(() => '')) ?? ''
-    await moreBtn.click()
-    // The panel element is always in the page but its content mounts a render after the toggle event: reading it at once
-    // returns '' (CI Windows 2026-12-04, run 47395245764: the output-pane toggle narrowed the line, the agent count folded).
-    await page.locator('[data-testid=run-meta-more-panel] .run-meta-more-list').waitFor({ timeout: t(5000) }).catch(() => {})
-    metaFolded = ((await page.locator('[data-testid=run-meta-more-panel]').innerText().catch(() => '')) || '').toLowerCase()
-    await page.keyboard.press('Escape')
-    await page.locator('[data-testid=run-meta-more-panel]').waitFor({ state: 'hidden', timeout: t(3000) }).catch(() => {})
-  }
+  // Owner 2026-12-13: the Run details popover (drawer button) opens with the sentence (status, run, step, time, cost), then
+  // every other fact as a row.
+  await page.locator('[data-testid=run-details]').click()
+  await page.locator('[data-testid=run-details-list]').waitFor({ timeout: t(5000) }).catch(() => {})
+  const metaRow = ((await page.locator('[data-testid=run-sentence]').innerText().catch(() => '')) || '').toLowerCase()
+  const metaFolded = ((await page.locator('[data-testid=run-details-panel]').innerText().catch(() => '')) || '').toLowerCase()
+  await page.keyboard.press('Escape')
+  await page.locator('[data-testid=run-details-list]').waitFor({ state: 'hidden', timeout: t(3000) }).catch(() => {})
   const metaText = `${metaRow} ${metaFolded}`
-  check(!metaText.includes('add tests') && /agent/.test(metaText) && metaRow.trim().length > 0, 'the metadata line shows facts (row plus its "more" menu), not the prompt', `${metaRow.replace(/\s+/g, ' ').slice(0, 80)} || ${moreName} || ${metaFolded.replace(/\s+/g, ' ').slice(0, 80)}`)
-  check((await page.locator('[data-testid=run-meta-status]').isVisible()) && (/^\d+ more details? about this run$/.test(moreName) || !moreName), 'the row keeps the status visible and names how many facts the "more" menu holds', moreName)
+  check(!metaText.includes('add tests') && /agent/.test(metaText) && metaRow.trim().length > 0, 'the status sentence and the Run details popover show facts, not the prompt', `${metaRow.replace(/\s+/g, ' ').slice(0, 80)} || ${metaFolded.replace(/\s+/g, ' ').slice(0, 80)}`)
+  check((await page.locator('[data-testid=run-meta-status]').count()) === 0 && (await page.locator('.run-tab[aria-selected=true]').getAttribute('aria-label').then((l) => /Idle|Running|Needs you|Ended|Finished|Stopped|Failed|Paused/i.test(l ?? ''))), 'no status chip once the popover is closed; the selected tab carries the status word in its name')
   await page.waitForFunction(() => document.querySelector('.app')?.getAttribute('data-sidebar') === 'full', null, { timeout: t(15_000) }).catch(() => {})
-  const sbToggle = page.locator('.sidebar button.nav-chevron').first()
+  const sbToggle = page.locator('#sidebar button.ui-nav-toggle').first()
   if ((await sbToggle.getAttribute('aria-expanded')) !== 'true') await sbToggle.click()
   await sleep(200)
-  const sbRow = (await page.locator('.sidebar .nav-runs .nav-run-title').allInnerTexts()).map((t) => t.trim())
+  const sbRow = (await page.locator('#sidebar .ui-subs .ui-sub-title').allInnerTexts()).map((t) => t.trim())
   check(sbRow.includes(TITLE), 'the sidebar row shows the title', sbRow.join(' | '))
   await shot('run-title')
 
@@ -875,7 +871,7 @@ try {
   // History lists the chain as one row (two sessions), named by its first turn, and one row per chain overall.
   const projectId = (await findProject(page, NAME)).id
   await tabsBar().getByRole('tab', { name: 'History', exact: true }).click()
-  const chainRow = page.locator('tr.run-row[data-sessions="2"]')
+  const chainRow = page.locator('[data-testid=history-row][data-sessions="2"]')
   await chainRow.first().waitFor({ timeout: t(10_000) })
   check((await chainRow.count()) === 1, 'History shows the continued chain as one row with data-sessions=2', String(await chainRow.count()))
   check(/Chain first turn/.test(await chainRow.first().innerText()), 'the chain row is named by its first turn')
@@ -896,7 +892,7 @@ try {
     }
     return new Set(rows.map((r) => find(r.id))).size
   }, projectId)
-  const historyRows = await page.locator('tr.run-row').count()
+  const historyRows = await page.locator('[data-testid=history-row]').count()
   check(historyRows === chainTotal, 'History has one row per chain', `${historyRows} rows, ${chainTotal} chains`)
   await shot('history-chain')
   await tabsBar().getByRole('tab', { name: 'Live', exact: true }).click()
@@ -915,8 +911,7 @@ try {
 
   // Run messaging switch persists through projects:save.
   await tabsBar().getByRole('tab', { name: 'Settings', exact: true }).click()
-  await page.getByRole('tab', { name: 'Permissions', exact: true }).click()
-  await page.locator('[data-testid=settings-advanced][data-pane=project-permissions] > summary').click()
+  await page.getByRole('tab', { name: 'Runs', exact: true }).click()
   const sw =page.getByRole('switch', { name: 'Let runs message each other' })
   await sw.waitFor({ timeout: t(10_000) })
   check((await sw.getAttribute('aria-checked')) === 'true', 'run messaging switch starts on')
@@ -925,11 +920,10 @@ try {
   check((await findProject(page, NAME)).runMessaging === false, 'switch saved runMessaging=false')
   log('sidebar choice writes this run:', JSON.stringify(await page.evaluate(() => window.__sidebarSets)))
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: t(30_000) })
+  await page.waitForSelector('#sidebar', { timeout: t(30_000) })
   await openProject(page, NAME)
   await tabsBar().getByRole('tab', { name: 'Settings', exact: true }).click()
-  await page.getByRole('tab', { name: 'Permissions', exact: true }).click()
-  check(await page.locator('details[data-testid=settings-advanced][data-pane=project-permissions]').evaluate((el) => el.open), 'the Advanced disclosure is still open after the reload')
+  await page.getByRole('tab', { name: 'Runs', exact: true }).click()
   const sw2 =page.getByRole('switch', { name: 'Let runs message each other' })
   await sw2.waitFor({ timeout: t(10_000) })
   check((await sw2.getAttribute('aria-checked')) === 'false', 'switch is still off after reload')
@@ -959,7 +953,7 @@ try {
   await page.locator('[data-testid=done-group]').first().waitFor({ timeout: t(10_000) }).catch(() => {})
   await sleep(800)
   const f1 = await foldShape()
-  check(f1.agents === 1 && f1.groups === 1 && f1.counts[0] === '3' && /3 done/.test(f1.text), 'a finished subtree folds into one "3 done" group under the root', JSON.stringify(f1))
+  check(f1.agents === 1 && f1.groups === 1 && f1.counts[0] === '3' && /\+ 3 finished/.test(f1.text), 'a finished subtree folds into one "+ 3 finished" group under the root', JSON.stringify(f1))
   check(f1.edges >= 1, 'the folded group has an edge to the root', String(f1.edges))
   // The Hide finished switch and its count are a row of the toolbar's View menu.
   await openViewMenu(page)
@@ -983,11 +977,8 @@ try {
   const focusAfter = await page.evaluate(() => document.activeElement?.closest('.react-flow__node')?.getAttribute('data-id') ?? document.activeElement?.tagName ?? '')
   check(focusAfter !== '' && focusAfter !== 'BODY' && !focusAfter.startsWith('group:'), 'focus moves to the agent the expanded group hung under', focusAfter)
   const f2 = await foldShape()
-  const leadBox = await nodeBox('.react-flow__node[data-id="mock-lead"]')
-  const leadGroupBox = await nodeBox('.react-flow__node[data-id="group:mock-lead"]')
-  check(f2.agents === 2 && f2.groups === 1 && f2.counts[0] === '2' && /2 done/.test(f2.text), 'expanding shows mock-lead with one "2 done" group', JSON.stringify(f2))
-  check(!!leadBox && !!leadGroupBox && leadGroupBox.y >= leadBox.y + leadBox.height - 1, 'the lead\'s group sits below the lead', JSON.stringify({ leadBox, leadGroupBox }))
-  check((await page.locator('[data-testid="rf__edge-e-mock-lead-group:mock-lead"]').count()) === 1, 'the lead\'s group has an edge from the lead')
+  // P12 (Live.md N4): only three or more finished under one lead fold, so the lead's two reports stay on the chart, quiet.
+  check(f2.agents === 4 && f2.groups === 0, 'expanding shows mock-lead and its two finished reports (two never fold)', JSON.stringify(f2))
   await shot('fold-expanded')
   // Fold back: Hide finished off shows all 4 agents; on again folds everything into the one root group.
   const foldSwitch = { click: async () => { await (await openViewMenu(page)).getByRole('switch', { name: 'Hide finished agents' }).click(); await page.keyboard.press('Escape') } }
@@ -1009,7 +1000,7 @@ try {
       const g = await page.evaluate(() => {
         const r = (sel) => document.querySelector(sel)?.getBoundingClientRect() ?? null
         const label = document.querySelector('[data-testid=done-group] .done-count')
-        return { stage: r('.frame-stage'), group: r('[data-testid=done-group]'), labelPx: label ? label.getBoundingClientRect().height : 0 }
+        return { stage: r('.live-stage'), group: r('[data-testid=done-group]'), labelPx: label ? label.getBoundingClientRect().height : 0 }
       })
       const inside = !!g.stage && !!g.group && g.group.top >= g.stage.top - 1 && g.group.bottom <= g.stage.bottom + 1 && g.group.left >= g.stage.left - 1 && g.group.right <= g.stage.right + 1
       check(inside && g.labelPx >= 12, `the folded group is inside the stage and readable at ${w}x${h} ${theme}`, JSON.stringify(g))
@@ -1081,7 +1072,7 @@ try {
     // Away to the Plan stage tab while rows keep arriving, then back: already at the end in the painted frame.
     await page.getByText('Paragraph 3.').first().waitFor({ timeout: t(30_000) })
     await page.locator('[data-testid=run-stage-tabs] [role=tab]').nth(1).click()
-    await page.waitForFunction(() => document.querySelectorAll('.run-stage-conversation .entry').length >= 12, null, { timeout: t(30_000) })
+    await page.waitForFunction(() => document.querySelectorAll('.live-tabs-conversation .entry').length >= 12, null, { timeout: t(30_000) })
     const backDist = await clickThenDist('run-tab-conversation')
     check(backDist !== null && backDist <= 2, 'returning to the Conversation stage tab lands on the newest message', String(backDist))
     await page.locator('.entry.streaming').first().waitFor({ timeout: t(30_000) })
@@ -1124,18 +1115,24 @@ try {
     check(await jumpGone(), '"Jump to latest" hides after use')
 
     // Ten quiet seconds: the next streamed text glides the list back (several frames), or jumps under reduced motion.
+    // The previous click left the pointer over the disappearing Jump button. Target the list again.
+    await page.locator(LIST).hover()
     await page.mouse.wheel(0, -400)
+    await page.locator('[data-testid=conversation-jump]').waitFor({ state: 'visible', timeout: t(3000) })
     await sleep(300)
     const t5 = await topOf()
     await shiftClock()
     const glide = await watchReturn()
+    check(glide[0] > 2, 'the glide starts away from the end')
     check(glide.at(-1) <= 2, 'after ten quiet seconds the next streamed text brings the list back to the end', `${t5} -> ${glide.slice(-3)}`)
     check(glide.length > 3, 'the return glides over several frames', String(glide.length))
     check(await jumpGone(), 'following resumed after the quiet spell')
     await restoreClock()
     await shot('follow')
     await page.evaluate(() => document.documentElement.setAttribute('data-reduce-motion', 'on'))
+    await page.locator(LIST).hover()
     await page.mouse.wheel(0, -400)
+    await page.locator('[data-testid=conversation-jump]').waitFor({ state: 'visible', timeout: t(3000) })
     await sleep(300)
     await shiftClock()
     const instant = await watchReturn()
@@ -1146,7 +1143,7 @@ try {
     // The side panel transcript (canvas layout, an agent selected) opens at the end and a scroll up holds there too.
     await page.locator('[data-testid=run-layout-toggle]').click()
     await page.locator('.react-flow__node').first().click()
-    const PANEL = '.side-run [role=tabpanel].transcript'
+    const PANEL = '.live-dock .live-stream'
     const panelDist = () => page.evaluate((sel) => { const el = document.querySelector(sel); return el ? Math.round(el.scrollHeight - el.scrollTop - el.clientHeight) : null }, PANEL)
     await page.locator(PANEL).waitFor({ timeout: t(10_000) })
     // The run is still streaming here (the panel's list grows by a line about every 150 ms), and the follow glides to a moving
@@ -1203,14 +1200,16 @@ try {
   // An assistant tab outlives its session: a Chat left live when OrgAI quits comes back as the viewed tab after the
   // relaunch (not the start page), survives leave-and-return, and Send continues it in the same tab (checked below).
   const chatRow = () => page.locator('[data-testid=nav-assistant][data-id=quick]')
-  const selectedChain = () => page.locator('.run-tablist .run-tab-wrap.selected').first().getAttribute('data-chain').catch(() => null)
+  // Chat is one screen (P4): the conversation opens in place and carries its chain and run, no run tabs.
+  const chatThread = () => page.locator('[data-testid=chat-thread]').first()
+  const selectedChain = () => chatThread().getAttribute('data-chain').catch(() => null)
   await chatRow().click()
   await page.locator('[data-testid=assistant-start-quick] .composer textarea').waitFor({ timeout: t(10_000) })
   await page.locator('[data-testid=assistant-start-quick] .composer textarea').fill('Chat that outlives its session')
   await page.locator('[data-testid=assistant-start-quick] .composer textarea').press('Enter')
-  await page.locator('.run-tablist .run-tab-wrap.selected').first().waitFor({ timeout: t(20_000) })
+  await chatThread().waitFor({ timeout: t(20_000) })
   const chatChain = await selectedChain()
-  check(!!chatChain, 'a Chat run tab opens', String(chatChain))
+  check(!!chatChain, 'a Chat conversation opens in place', String(chatChain))
   await openProject(page, NAME)
 
   // Closing OrgAI while a run is live: after relaunch the run reads Ended when OrgAI closed and Send continues it in the same tab.
@@ -1226,7 +1225,7 @@ try {
   const totalBeforeQuit = await settledTotal()
   check(tabsBeforeQuit.length > 0, 'open tabs are remembered before quitting', JSON.stringify(tabsBeforeQuit))
   ;({ app, page, shot } = await relaunch(app, { shotPrefix: 'runs-relaunch' }))
-  await page.waitForSelector('.sidebar', { timeout: t(30_000) })
+  await page.waitForSelector('#sidebar', { timeout: t(30_000) })
   await openProject(page, NAME)
   await tabsBar().getByRole('tab', { name: 'Live', exact: true }).click()
   const cut = page.locator('.run-tablist [role="tab"]', { hasText: 'Cut by quitting' }).first()
@@ -1242,7 +1241,7 @@ try {
   check(/Ended when OrgAI closed/.test((await cut.getAttribute('aria-label').catch(() => '')) + (await cut.innerText().catch(() => '')) + (await cut.getAttribute('title').catch(() => ''))), 'the tab reads Ended when OrgAI closed')
   // History reads the cut run the same way.
   await tabsBar().getByRole('tab', { name: 'History', exact: true }).click()
-  const cutRow = page.locator('tr.run-row', { hasText: 'Cut by quitting' }).first()
+  const cutRow = page.locator('[data-testid=history-row]', { hasText: 'Cut by quitting' }).first()
   await cutRow.waitFor({ timeout: t(10_000) })
   const cutRowText = (await cutRow.innerText()) + ' ' + (await cutRow.locator('[title]').evaluateAll((els) => els.map((e) => e.getAttribute('title') || '').join(' ')))
   check(/Ended when OrgAI closed/.test(cutRowText), 'the History row of the cut run reads Ended when OrgAI closed', cutRowText.replace(/\s+/g, ' ').slice(0, 300))
@@ -1263,19 +1262,19 @@ try {
   // The Chat cut by the relaunch: its tab is back and viewed (not the start page), it survives leave-and-return, and
   // Send continues it in the same tab.
   await chatRow().click()
-  await page.locator('.run-tablist .run-tab-wrap.selected').first().waitFor({ timeout: t(15_000) }).catch(() => {})
-  check((await selectedChain()) === chatChain, 'after a relaunch the Chat row shows the ended chat tab that was viewed', `${chatChain} -> ${await selectedChain()}`)
-  check((await page.locator('[data-testid=assistant-start-quick]').count()) === 0, 'the Chat row does not fall back to the start page for an ended chat')
-  const chatTabs = await settledTotal()
+  await chatThread().waitFor({ timeout: t(15_000) }).catch(() => {})
+  check((await selectedChain()) === chatChain, 'after a relaunch the Chat row shows the ended chat that was viewed', `${chatChain} -> ${await selectedChain()}`)
+  check((await page.locator('[data-testid=assistant-start-quick]').count()) === 0, 'the Chat row does not fall back to the greeting for an ended chat')
   await openProject(page, NAME)
   await chatRow().click()
   await sleep(800)
-  check((await selectedChain()) === chatChain, 'leave and return keeps the ended chat tab', `${chatChain} -> ${await selectedChain()}`)
-  const chatRunBefore = await selectedRun()
-  await page.locator('.composer textarea').first().fill('Pick the chat up')
-  await page.locator('.composer textarea').first().press('Enter')
-  const chatTabsAfter = await totalAfterContinue(chatRunBefore, chatTabs)
-  check((await selectedChain()) === chatChain && chatTabsAfter === chatTabs, 'Send from the restored ended chat continues in the same tab', `${chatChain} -> ${await selectedChain()}, ${chatTabs} -> ${chatTabsAfter}`)
+  check((await selectedChain()) === chatChain, 'leave and return keeps the ended chat', `${chatChain} -> ${await selectedChain()}`)
+  const chatRunBefore = await chatThread().getAttribute('data-run')
+  await page.locator('.chat-live-box .composer textarea').first().fill('Pick the chat up')
+  await page.locator('.chat-live-box .composer textarea').first().press('Enter')
+  // The conversation moves to the successor run (data-run changes) and stays one conversation (data-chain kept).
+  await page.waitForFunction((was) => document.querySelector('[data-testid=chat-thread]')?.getAttribute('data-run') !== was, chatRunBefore, { timeout: t(15_000) }).catch(() => {})
+  check((await selectedChain()) === chatChain && (await chatThread().getAttribute('data-run')) !== chatRunBefore && (await page.locator('[data-testid=chat-thread]').count()) === 1, 'Send from the restored ended chat continues the same conversation in place', `${chatChain} -> ${await selectedChain()}`)
   const chatDivider = page.locator('[data-testid=chain-divider]').first()
   await chatDivider.waitFor({ timeout: t(10_000) }).catch(() => {})
   check((await chatDivider.count()) === 1, 'the continued chat shows a continuation divider')
@@ -1338,7 +1337,7 @@ try {
   await heldCard.waitFor({ timeout: t(10_000) })
   const heldFocus = await page.evaluate(() => {
     const a = document.activeElement
-    return { tag: a?.tagName ?? '', onPrimary: !!a?.matches?.('.decision-footer .btn.primary'), inButton: !!a?.closest?.('button'), inTray: !!a?.closest?.('.frame-tray') }
+    return { tag: a?.tagName ?? '', onPrimary: !!a?.matches?.('.decision-footer .btn.primary'), inButton: !!a?.closest?.('button'), inTray: !!a?.closest?.('[data-testid=decisions]') }
   })
   check(!heldFocus.onPrimary && !heldFocus.inButton, 'a held Enter on the Needs-you jump: no button in the decision has focus while the key is down', JSON.stringify(heldFocus))
   check(heldFocus.inTray, 'a held Enter on the Needs-you jump: focus rests on the decisions tray so the user sees where they landed', JSON.stringify(heldFocus))

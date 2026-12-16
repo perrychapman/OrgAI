@@ -19,9 +19,13 @@ import type {
   CapabilityRecommendInput,
   CapabilityUndoInput,
   ConnectionId,
+  Effort,
+  PermissionMode,
   ConnectionSecretInput,
+  ConnectionUpdateInput,
   ProxyCreateInput,
   ProxyKind,
+  ProxyRoute,
   ConnectorAddInput,
   ConnectorPresetRemoveInput,
   ConnectorTokenInput,
@@ -91,6 +95,7 @@ import {
   OUTPUT_ID_RE,
   OUTPUT_NOTE_ID_RE,
   OUTPUT_NOTES_MAX,
+  OUTPUT_PREVIEW_PDF_PAGES_MAX,
   OUTPUT_EXPORT_IMAGE_MAX_BYTES,
   OUTPUT_EDIT_MAX_BYTES,
   PROPOSAL_NOTE_MAX_CHARS,
@@ -183,6 +188,8 @@ export const quickArgs = {
     // them on the desktop surface and checks the scope on the others.
     const overrides = runOverridesArgs(i.overrides)
     if (overrides) out.overrides = overrides
+    // F5 A1: the start choices; the dispatcher checks the surface, RunManager the values.
+    Object.assign(out, startChoiceArgs(i, true))
     return out
   },
   promote(input: unknown): QuickRunPromoteInput {
@@ -203,10 +210,15 @@ function instructionArg(v: unknown): string | undefined {
  * skills:startAssist input. Scope 'library' (explicit, or no projectId) runs on the virtual SKILLS_PROJECT_ID. Scope
  * 'project' needs a projectId that is a safe id, not virtual and a stored project (`isStored`). Exported for tests.
  */
-export function skillAssistArgs(input: unknown, isStored: (projectId: string) => boolean): { library: true; instruction?: string } | { library: false; projectId: string; instruction?: string } {
+export function skillAssistArgs(
+  input: unknown,
+  isStored: (projectId: string) => boolean
+): ({ library: true; instruction?: string } | { library: false; projectId: string; instruction?: string }) & { choice?: StartChoiceArgs } {
   const i = obj<Record<string, unknown>>(input)
   const instruction = instructionArg(i.instruction)
-  const base = instruction ? { instruction } : {}
+  // F5 A1: model and effort only (a permission mode is refused).
+  const choice = startChoiceArgs(i, false)
+  const base = { ...(instruction ? { instruction } : {}), ...(Object.keys(choice).length ? { choice } : {}) }
   if (i.scope === 'library' || i.projectId === undefined || i.projectId === null || i.projectId === '') return { library: true, ...base }
   if (!isSafeId(i.projectId) || isVirtualProjectId(i.projectId) || !isStored(i.projectId)) throw new Error('Project not found')
   return { library: false, projectId: i.projectId, ...base }
@@ -217,13 +229,15 @@ export function skillAssistArgs(input: unknown, isStored: (projectId: string) =>
  * assistant): a project-scope request with allowBuild is refused rather than silently ignored, because the user
  * would expect a build workspace. Exported for tests.
  */
-export function mcpAssistArgs(input: unknown): { library: boolean; projectId: string; instruction?: string; allowBuild: boolean } {
+export function mcpAssistArgs(input: unknown): { library: boolean; projectId: string; instruction?: string; allowBuild: boolean; choice?: StartChoiceArgs } {
   const i = obj<Record<string, unknown>>(input)
   const library = i.scope === 'library'
   const allowBuild = i.allowBuild === true
   if (allowBuild && !library) throw new Error('Building a server is available in the app-wide MCP assistant only.')
   const instruction = instructionArg(i.instruction)
-  return { library, projectId: library ? HARNESS_PROJECT_ID : typeof i.projectId === 'string' ? i.projectId : '', allowBuild, ...(instruction ? { instruction } : {}) }
+  // F5 A1: model and effort only (a permission mode is refused: a build session stays ask-only, the others keep theirs).
+  const choice = startChoiceArgs(i, false)
+  return { library, projectId: library ? HARNESS_PROJECT_ID : typeof i.projectId === 'string' ? i.projectId : '', allowBuild, ...(instruction ? { instruction } : {}), ...(Object.keys(choice).length ? { choice } : {}) }
 }
 
 // ---------- Team templates, engagement document and notes, project removal ----------
@@ -612,7 +626,7 @@ function checkedKey(key: string): string {
 }
 
 /**
- * connections:setSecret input rebuilt as `{ id: <proxy id>, apiKey: string | null }`: the key is printable text
+ * connections:setSecret input is rebuilt from its known fields. The key is printable text
  * without line breaks or control characters (it becomes an env var and an Authorization header), at most
  * CONNECTION_SECRET_MAX_CHARS; '' or null clears it. Anything else is refused; extra fields are dropped. The error
  * never echoes the value. Exported for tests.
@@ -624,7 +638,32 @@ export function connectionSecretArgs(raw: unknown): ConnectionSecretInput {
   if (!isProxyConnectionId(i.id)) throw new Error(refusal)
   if (i.apiKey === null || i.apiKey === undefined) return { id: i.id, apiKey: null }
   if (typeof i.apiKey !== 'string') throw new Error('The API key must be text.')
-  return { id: i.id, apiKey: checkedKey(i.apiKey) }
+  const apiKey = checkedKey(i.apiKey)
+  if (!apiKey.trim()) return { id: i.id, apiKey }
+  return { id: i.id, apiKey, expectedRoute: proxyRouteArg(i.expectedRoute, 'Reload the proxy settings and confirm the addresses before saving the API key.') }
+}
+
+function proxyRouteArg(route: unknown, invalidRoute: string): ProxyRoute {
+  if (!route || typeof route !== 'object' || Array.isArray(route)) throw new Error(invalidRoute)
+  const { anthropicBaseUrl, openaiBaseUrl, modelsUrl } = route as Record<string, unknown>
+  const validUrlField = (v: unknown): v is string => typeof v === 'string' && v.length <= PROXY_RAW_URL_MAX
+  if (!validUrlField(anthropicBaseUrl) ||
+      (openaiBaseUrl !== undefined && !validUrlField(openaiBaseUrl)) ||
+      (modelsUrl !== undefined && !validUrlField(modelsUrl))) throw new Error(invalidRoute)
+  return {
+    anthropicBaseUrl,
+    ...(openaiBaseUrl !== undefined ? { openaiBaseUrl } : {}),
+    ...(modelsUrl !== undefined ? { modelsUrl } : {})
+  }
+}
+
+/** connections:update accepts a whole record and, for proxies, an optional saved-route precondition. */
+export function connectionUpdateArgs(raw: unknown): ConnectionUpdateInput {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Unknown connection')
+  const { expectedRoute, ...record } = raw as ConnectionUpdateInput
+  const id = connectionIdArg(record.id)
+  if (!isProxyConnectionId(id) || expectedRoute === undefined) return record
+  return { ...record, expectedRoute: proxyRouteArg(expectedRoute, 'Reload the proxy settings and confirm the addresses before saving changes.') }
 }
 
 /** Longest name / URL string accepted raw over IPC for connections:createProxy; main validates the real rules. */
@@ -1110,6 +1149,33 @@ function modelSelectionArg(v: unknown): { model: string; connection: ConnectionI
   return { model, connection: v.connection }
 }
 
+/** The start choices of a Chat or helper start (StartUserChoice's first three fields). */
+export interface StartChoiceArgs {
+  modelSelection?: { model: string; connection: ConnectionId }
+  effort?: Effort
+  permissionMode?: PermissionMode
+}
+
+/**
+ * App redesign F5 A1: the start choices of runs:startQuick, mcp:startAssist and skills:startAssist, rebuilt as
+ * startRunArgs does: a bad value is refused (bad_request), never dropped; undefined and null are absent. `permission`
+ * false (the MCP and Skill assistants): any permissionMode is refused, because those runs keep their own mode
+ * (runPermissionModeChoices is empty for them). RunManager checks the values against the catalog, the adapter and the
+ * run kind (checkStartChoice); the dispatcher checks the surface (startChoiceSurface). Exported for tests.
+ */
+export function startChoiceArgs(i: Record<string, unknown>, permission: boolean): StartChoiceArgs {
+  const modelSelection = modelSelectionArg(i.modelSelection)
+  if (i.effort !== undefined && i.effort !== null && !isEffort(i.effort)) throw badInput('effort is not a known reasoning effort.')
+  const hasMode = i.permissionMode !== undefined && i.permissionMode !== null
+  if (hasMode && !permission) throw badInput('The MCP and Skill assistants keep their own permission mode.')
+  if (hasMode && !isPermissionMode(i.permissionMode)) throw badInput('permissionMode is not a known permission mode.')
+  return {
+    ...(modelSelection ? { modelSelection } : {}),
+    ...(isEffort(i.effort) ? { effort: i.effort } : {}),
+    ...(permission && isPermissionMode(i.permissionMode) ? { permissionMode: i.permissionMode } : {})
+  }
+}
+
 /** StartRunInput.evolve rebuilt: true, false, 'deterministic' or 'hybrid'; undefined and null are absent, anything else is refused. */
 function evolveStartArg(v: unknown): boolean | EvolveStrategy | undefined {
   if (v === undefined || v === null) return undefined
@@ -1166,6 +1232,8 @@ export function startRunArgs(input: unknown): StartRunInput & { evolveWindowRuns
   return {
     projectId: input.projectId,
     prompt: text,
+    ...(input.expectedRunProvider !== undefined ? { expectedRunProvider: input.expectedRunProvider === null ? null : connectionIdArg(input.expectedRunProvider) } : {}),
+    ...(input.expectedProjectConnection !== undefined ? { expectedProjectConnection: connectionIdArg(input.expectedProjectConnection) } : {}),
     ...(input.scaffold === true ? { scaffold: true } : {}),
     ...(images ? { images } : {}),
     ...(input.team === 'single' ? { team: 'single' as const } : {}),
@@ -1345,6 +1413,12 @@ function outputFrac(v: unknown, field: string): number {
   return v
 }
 
+function outputPage(v: unknown): number {
+  const page = outputInt(v, 'note page', 1)
+  if (page > OUTPUT_PREVIEW_PDF_PAGES_MAX) throw new Error('The note page is not valid.')
+  return page
+}
+
 /** A note anchor rebuilt shallowly (known fields of one known type, finite numbers, capped strings); the service validates deeply. */
 function outputAnchor(raw: unknown): OutputNoteAnchor {
   const a = outputObject(raw, 'The note position is not valid.')
@@ -1374,6 +1448,7 @@ function outputAnchor(raw: unknown): OutputNoteAnchor {
     case 'region': {
       if (a.shape !== 'box' && a.shape !== 'ellipse') throw new Error('The note position is not valid.')
       const out: OutputNoteAnchor = { type: 'region', shape: a.shape, x: outputFrac(a.x, 'x'), y: outputFrac(a.y, 'y'), w: outputFrac(a.w, 'w'), h: outputFrac(a.h, 'h') }
+      if (a.page !== undefined) out.page = outputPage(a.page)
       if (a.slide !== undefined && a.slide !== null) out.slide = outputInt(a.slide, 'note slide')
       if (a.labels !== undefined && a.labels !== null) {
         if (!Array.isArray(a.labels) || a.labels.length > 200) throw new Error('The note position is not valid.')
@@ -1385,6 +1460,7 @@ function outputAnchor(raw: unknown): OutputNoteAnchor {
       if (a.tool !== 'pen' && a.tool !== 'highlighter') throw new Error('The note position is not valid.')
       // Same rules as the service (counts checked before any point is read, coordinates clamped and rounded).
       const out: OutputNoteAnchor = { type: 'ink', tool: a.tool, strokes: cleanInkStrokes(a.strokes) }
+      if (a.page !== undefined) out.page = outputPage(a.page)
       if (a.slide !== undefined && a.slide !== null) out.slide = outputInt(a.slide, 'note slide')
       if (a.labels !== undefined && a.labels !== null) {
         if (!Array.isArray(a.labels) || a.labels.length > 200) throw new Error('The note position is not valid.')

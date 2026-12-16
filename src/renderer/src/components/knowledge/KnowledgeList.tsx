@@ -1,14 +1,13 @@
 import type { FocusEvent, KeyboardEvent, MouseEvent, ReactElement, Ref } from 'react'
 import { useCallback, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArchiveRestore, Archive, ArrowRight, Pencil } from 'lucide-react'
-import type { KnowledgeGroup, KnowledgeItem, RunFacts } from '../../lib/knowledge'
+import type { KnowledgeItem } from '../../lib/knowledge'
 import { itemName, itemRetired } from '../../lib/knowledge'
-import type { ListEntry, TypeAhead } from '../../lib/knowledgeList'
-import { WINDOW_THRESHOLD, edgeRow, flattenGroups, isTypeAheadKey, nextTypeAhead, rowIndexOf, scrollTopFor, stepRow, typeAheadMatch, windowRange } from '../../lib/knowledgeList'
+import type { TypeAhead } from '../../lib/knowledgeList'
+import { ROW_PX, WINDOW_THRESHOLD, edgeRow, flatEntries, isTypeAheadKey, nextTypeAhead, rowIndexOf, scrollTopFor, stepRow, typeAheadMatch, windowRange } from '../../lib/knowledgeList'
 import { useArrival } from '../../lib/useArrival'
 import { isMenuKey } from '../../lib/contextMenu'
 import { ContextMenu, nativeWins, useContextMenu, type MenuEntry, type OpenOptions } from '../ui/ContextMenu'
-import { KindMark } from './KindMark'
 import { KnowledgeRow } from './KnowledgeRow'
 
 export interface KnowledgeListHandle {
@@ -19,18 +18,19 @@ export interface KnowledgeListHandle {
 }
 
 /**
- * The grouped list (docs/design/knowledge.md section 2): one `role=listbox` across every group, so the whole list is
- * one Tab stop (a roving tabindex; Up / Down / Home / End move, letters type ahead on the name, Enter opens, Space
- * selects, Shift+F10 or the context menu opens the row's "More actions" menu). Past 100 rows only the rows near the
- * viewport are rendered (lib/knowledgeList.ts `windowRange`), with group titles in flow and spacers for the rest.
+ * The flat list of the Items card (pages/Knowledge.md part A): one `role=listbox`, so the whole list is one Tab stop (a
+ * roving tabindex; Up / Down / Home / End move, letters type ahead on the name, Enter opens, Space selects, Shift+F10
+ * or the context menu opens the row's "More actions" menu). Past 100 rows only the rows near the viewport are rendered
+ * (lib/knowledgeList.ts `windowRange`), with spacers for the rest. The list element is its card's scroller.
  */
 export function KnowledgeList({
   ref,
   domId,
-  groups,
-  runs,
+  items,
+  links,
+  inferredLinks,
+  now,
   selectedId,
-  showAgentBadge,
   onSelect,
   onOpen,
   onRetire,
@@ -44,10 +44,15 @@ export function KnowledgeList({
   enter?: boolean
   ref?: Ref<KnowledgeListHandle>
   domId: string
-  groups: readonly KnowledgeGroup[]
-  runs: RunFacts
+  /** The shown items in display order. */
+  items: readonly KnowledgeItem[]
+  /** Live links per item id (lib/knowledgeBoard.ts `linkCounts`). */
+  links: ReadonlyMap<string, number>
+  /** Inferred links per item id (lib/knowledgePossible.ts `inferredCounts`); absent while they are loading. */
+  inferredLinks?: ReadonlyMap<string, number>
+  /** The page's minute clock, for the row ages. */
+  now: number
   selectedId: string | null
-  showAgentBadge: boolean
   /** Arrow keys and Space: the selection follows focus without opening the pane. */
   onSelect: (id: string) => void
   /** Enter or a click: select and open the detail pane. */
@@ -57,14 +62,16 @@ export function KnowledgeList({
 }): ReactElement {
   const uid = useId()
   const listRef = useRef<HTMLUListElement>(null)
-  const entries = useMemo(() => flattenGroups(groups), [groups])
-  const rows = useMemo(() => entries.filter((e): e is Extract<ListEntry, { type: 'row' }> => e.type === 'row'), [entries])
+  const entries = useMemo(() => flatEntries(items), [items])
+  const rows = entries
   // Rows appended while the list is open fade in; windowing, filter changes and bursts of more than 12 never do.
   const isNew = useArrival(useMemo(() => rows.map((r) => r.item.id), [rows]), scope, { maxPerBatch: 12 })
   const rowDomId = useCallback((id: string): string => `${uid}-row-${id}`, [uid])
 
   // ---- windowing ----
   const [view, setView] = useState({ top: 0, height: 0 })
+  // The rendered row height (it follows the text size setting); the windowing maths use it instead of a constant.
+  const [rowPx, setRowPx] = useState(ROW_PX)
   useLayoutEffect(() => {
     const el = listRef.current
     if (!el) return undefined
@@ -75,7 +82,7 @@ export function KnowledgeList({
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
-  const range = useMemo(() => windowRange(entries, view.top, view.height), [entries, view])
+  const range = useMemo(() => windowRange(entries, view.top, view.height, undefined, rowPx), [entries, view, rowPx])
 
   // ---- roving focus (one Tab stop) ----
   // The current row's id (not its element: windowing may unmount and remount it).
@@ -87,7 +94,16 @@ export function KnowledgeList({
     const options = Array.from(el.querySelectorAll<HTMLElement>('[role=option]'))
     if (options.length === 0) return
     if (!current.current || !rows.some((r) => r.item.id === current.current)) current.current = rows[0]?.item.id ?? null
-    for (const o of options) o.tabIndex = o.dataset.id === current.current ? 0 : -1
+    let stop = false
+    for (const o of options) {
+      o.tabIndex = o.dataset.id === current.current ? 0 : -1
+      if (o.tabIndex === 0) stop = true
+    }
+    // The current row is windowed out: the first rendered row keeps the list in the Tab order (onFocus moves on to it).
+    if (!stop) options[0].tabIndex = 0
+    // getBoundingClientRect keeps a fractional height (offsetHeight rounds), so the spacers never drift.
+    const h = options[0].getBoundingClientRect().height
+    if (h > 0 && Math.abs(h - rowPx) > 0.01) setRowPx(h)
   })
   // Focus a row once it is rendered (keyboard moves and focusRow may target a row outside the window).
   useLayoutEffect(() => {
@@ -104,7 +120,7 @@ export function KnowledgeList({
       const e = entries[index]
       const el = listRef.current
       if (!e || e.type !== 'row' || !el) return
-      const top = scrollTopFor(entries, index, el.scrollTop, el.clientHeight)
+      const top = scrollTopFor(entries, index, el.scrollTop, el.clientHeight, rowPx)
       if (top !== el.scrollTop) {
         el.scrollTop = top
         setView({ top, height: el.clientHeight })
@@ -112,7 +128,7 @@ export function KnowledgeList({
       current.current = e.item.id
       setPendingFocus(e.item.id)
     },
-    [entries]
+    [entries, rowPx]
   )
 
   useImperativeHandle(
@@ -223,29 +239,14 @@ export function KnowledgeList({
     if (id) current.current = id
   }
 
-  // Group titles stay in flow: a windowed slice may start inside a group, so the group's `li` and `ul` wrap just the
-  // rendered rows (the heading above it is rendered only when its title entry is in the slice).
   const slice = entries.slice(range.start, range.end)
-  const groupsOut: { kind: string; label: string; count: number; titleId: string; withTitle: boolean; rows: KnowledgeItem[] }[] = []
-  for (const e of slice) {
-    if (e.type === 'title') groupsOut.push({ kind: e.kind, label: e.label, count: e.count, titleId: `${uid}-g-${e.kind}`, withTitle: true, rows: [] })
-    else {
-      let g = groupsOut[groupsOut.length - 1]
-      if (!g) {
-        const group = groups.find((x) => x.items.some((i) => i.id === e.item.id))
-        g = { kind: group?.kind ?? '', label: group?.label ?? '', count: group?.items.length ?? 0, titleId: `${uid}-g-${group?.kind ?? ''}`, withTitle: false, rows: [] }
-        groupsOut.push(g)
-      }
-      g.rows.push(e.item)
-    }
-  }
 
   return (
     <>
       <ul
         ref={listRef}
         id={domId}
-        className={enter ? 'knowledge-list motion-view' : 'knowledge-list'}
+        className={enter ? 'knowledge-list ui-list motion-view' : 'knowledge-list ui-list'}
         role="listbox"
         aria-label="Items"
         data-testid="knowledge-list"
@@ -259,20 +260,8 @@ export function KnowledgeList({
         }}
       >
         {range.topPad > 0 && <li role="presentation" className="knowledge-spacer" style={{ height: range.topPad }} aria-hidden="true" />}
-        {groupsOut.map((g) => (
-          <li key={g.kind} role="presentation" className="knowledge-group" data-kind={g.kind} data-testid="knowledge-group">
-            {g.withTitle && (
-              <h2 id={g.titleId} className="knowledge-group-title" data-testid="knowledge-group-title">
-                <KindMark kind={g.kind} />
-                {g.label} <span className="knowledge-group-n">{g.count}</span>
-              </h2>
-            )}
-            <ul role="group" aria-labelledby={g.titleId} aria-label={g.withTitle ? undefined : g.label} className="knowledge-group-rows">
-              {g.rows.map((item) => (
-                <KnowledgeRow key={item.id} item={item} runs={runs} selected={item.id === selectedId} showAgentBadge={showAgentBadge} domId={rowDomId(item.id)} arrive={isNew(item.id)} onOpen={onOpen} />
-              ))}
-            </ul>
-          </li>
+        {slice.map((e) => (
+          <KnowledgeRow key={e.item.id} item={e.item} links={links.get(e.item.id) ?? 0} inferred={inferredLinks?.get(e.item.id) ?? 0} now={now} selected={e.item.id === selectedId} domId={rowDomId(e.item.id)} arrive={isNew(e.item.id)} onOpen={onOpen} />
         ))}
         {range.bottomPad > 0 && <li role="presentation" className="knowledge-spacer" style={{ height: range.bottomPad }} aria-hidden="true" />}
       </ul>

@@ -4,7 +4,7 @@ import { RUN_ADD_BUDGET_MAX_USD, type RunHoldAction } from '@shared/types'
 import { useAppStore } from '../../store/useAppStore'
 import { Button } from '../ui/Button'
 import { useConfirm } from '../ui/ConfirmDialog'
-import { useAnnounceOnce, useFrameAnnounce } from '../layout/CanvasFrame'
+import { useAnnounceOnce, useFrameAnnounce } from '../layout/frameAnnounce'
 import { holdActionAsks, holdOf } from '../../lib/runHold'
 import { money } from '../../lib/usage'
 import '../../styles/run-hold.css'
@@ -166,6 +166,8 @@ export function RunHoldCard({ runId, canContinue, sessionOpen, onAnswer, onShowP
         </span>
         <span className="run-hold-safe">{hold.safe}</span>
       </div>
+      {/* Everything between the head and the actions scrolls inside the card in a short window (walk M5); the actions stay pinned. */}
+      <div className="run-hold-scroll">
       <div className="run-hold-body" data-testid={failedBody ? 'run-error' : undefined}>
         <h2 id={titleId} className="run-hold-title">
           {hold.title}
@@ -240,6 +242,7 @@ export function RunHoldCard({ runId, canContinue, sessionOpen, onAnswer, onShowP
           {error}
         </p>
       )}
+      </div>
 
       {/* While an action is in flight its button stays enabled (focus is not dropped on a button that goes inert): the in-flight ref drops a second activation, aria-busy says so. */}
       <div className="run-hold-actions" aria-busy={busy || undefined}>

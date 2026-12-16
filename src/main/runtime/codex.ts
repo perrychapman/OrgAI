@@ -1,14 +1,14 @@
 import { ordinal } from '@shared/view/compactionText'
-import type { AgentInstance, AgentMessage, ImageAttachment, McpServerSpec, PermissionMode, Role, RunEvent, TranscriptBlock, WorktreeInfo } from '@shared/types'
+import type { AgentInstance, AgentMessage, Effort, ImageAttachment, McpServerSpec, PermissionMode, Role, RunEvent, TranscriptBlock, WorktreeInfo } from '@shared/types'
 import { canNarrowPermissionMode } from './runOverrides'
-import { EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, READ_DOCUMENT_TOOL, SKILL_HARNESS_TOOLS, isBuiltinConnectionId, isModelTier } from '@shared/types'
+import { EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, OUTPUT_TOOLS, READ_DOCUMENT_TOOL, SKILL_HARNESS_TOOLS, isBuiltinConnectionId, isModelTier } from '@shared/types'
 import { effectiveSubagentLimits, effortOptionsFor, isolateWritersOn, newId, projectKindOf, settingTier, staffingGoalOf } from '@shared/defaults'
 import { validModelId } from '../connections/codexAccount'
 import { PermissionModeRefusal } from './permissionModeRefusal'
 import { ROOT_AGENT_ID, isSetupLikeRun, type BridgeSpawnResult,type BridgedRole, type CompletionInput, type PeerMessage, type RunConnection, type RuntimeAdapter, type RuntimeContext, type RuntimeSession, type RootTurnEnd, type SessionSettlement, type ExecActivityReason } from './types'
 import { CodexAppServer, CodexRpcError, codexExitMessage, codexStartLockKey, maskKeyLike, redactSecrets, withCodexStartLock, type CodexAppServerOptions } from './codexAppServer'
 import { catalogStartFailure, nativeAgentsCatalogConfig, rejectNativeCatalog, type NativeCatalogInput, type NativeCatalogResult } from './codexNativeCatalog'
-import { startCodexToolGateway } from './codexToolGateway'
+import { startCodexToolGateway, upstreamErrorEventNotifier } from './codexToolGateway'
 import { gatewayFailureLogger, type ClaudeToolGateway } from './claudeToolGateway'
 import {
   METHOD,
@@ -42,7 +42,7 @@ import {
   type WorkspaceWriteTemp
 } from './codexProtocol'
 import { countUsage, setModelTokens } from './runUsage'
-import { CodexEventMapper, ThrottledPartial, fileChangeTargets, fileChanges, type CodexUpdate } from './codexEvents'
+import { CodexEventMapper, ThrottledPartial, fileChangeTargets, fileChanges, imageViewMedia, type CodexUpdate } from './codexEvents'
 import { costFromPrice, openAiMix, priceFor } from './pricing'
 import {
   CodexAgentNetwork,
@@ -67,11 +67,14 @@ import { staffingProfileDep, withRootStaffingBrief } from '../store/staffingProf
 import { firstMessageHiddenContext, spawnKnowledge, userMessageKnowledge, withSpawnKnowledge, withUserMessageKnowledge } from './knowledgeDelivery'
 import { PROVIDER_FAILED_ACTIVITY, describeTool, isAuthFailure } from './activity'
 import { WorktreeIntegrator } from './integration'
+import { orphanedAgentCopy } from './worktreeGuard'
 import { StaffingBook } from './staffingBook'
 import { decideWithStrongerGate, recordStaffing } from './staffing'
 import { buildContextPack, contextPackRefusal, contextPackResultLine, contextPackRoots, withContextPack, type ContextPack, type ProtectedDeepCache } from './contextPack'
 import { waitingNote, waitingNoteExcluded } from './waitingNote'
-import { allowRuleStrings, applyAllowScope, chooseSuggestions, isOfferableDirectory, listRules, suggestionLabels } from './permissionRules'
+import { allowRuleStrings, applyAllowScope, chooseSuggestions, listRules, suggestionLabels } from './permissionRules'
+import { isGrantableDirectory } from './allowedDirectories'
+import { unrevokedDirs } from './claudeLiveFolders'
 import { isFreeCdTarget, matchOptionsFor, type MatchOptions } from './ruleMatch'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { isGitRepo } from './worktrees'
@@ -171,17 +174,6 @@ export function hasProtectedSegment(p: string): boolean {
   return p.split(/[\\/]+/).some((seg) => PROTECTED_SEGMENTS.has(seg.toLowerCase()))
 }
 
-/**
- * True when a folder is still offerable by its real path (canonicalDeep; reviewer-3 M3): a link or an alternate
- * spelling that resolves into ~/.ssh or OrgAI's data folder is refused. A path that cannot be resolved is refused.
- */
-export function offerableByRealPath(dir: string, opts: Parameters<typeof isOfferableDirectory>[1]): boolean {
-  try {
-    return isOfferableDirectory(canonicalDeep(dir), opts)
-  } catch {
-    return false
-  }
-}
 import { tmpdir } from 'node:os'
 import { scrubControlEnv } from './childEnv'
 import { SELF_CONTROL_PATHS_UNAVAILABLE_LOG, SELF_CONTROL_REFUSAL_TEXT, checkSelfControlDenial, cliReadsAllowedForRun, readControlProtectedPaths, selfControlLogLine } from './selfControlGate'
@@ -339,13 +331,15 @@ const CLAUDE_ALIASES = new Set(['fable', 'opus', 'sonnet', 'haiku'])
 const EXIT_WAIT_MS = 3000
 
 /**
- * A model id for Codex from a role's model: undefined for 'inherit', tier names, bare Claude aliases and any id that
- * fails validModelId (it would reach the app-server's thread params; a hand-edited project could hold '--flag').
+ * A concrete model id for Codex. Bare legacy aliases require an exact match in the active Codex proxy catalog.
  */
-export function codexModelFor(model: string | undefined): string | undefined {
+export function codexModelFor(model: string | undefined, connection?: RunConnection): string | undefined {
   const m = typeof model === 'string' ? model.trim() : undefined
-  if (!m || m === 'inherit' || isModelTier(m.toLowerCase()) || CLAUDE_ALIASES.has(m.toLowerCase())) return undefined
-  return validModelId(m) ? m : undefined
+  if (!validModelId(m) || m === 'inherit' || isModelTier(m.toLowerCase())) return undefined
+  const proxy = connection?.adapter === 'codex' && !isBuiltinConnectionId(connection.connection) &&
+    connection.codexAuth === 'apiKey' && !!connection.apiKey && !!connection.openaiBaseUrl?.trim()
+  if (CLAUDE_ALIASES.has(m.toLowerCase())) return proxy && connection.models?.includes(m) ? m : undefined
+  return m
 }
 
 /** Same strings in any order. */
@@ -430,6 +424,11 @@ class CodexSession implements RuntimeSession {
   private harnessByCodexName = new Map<string, HarnessTool>()
   private rootThreadId = ''
   private rootModelOverride?: string
+  /**
+   * A live effort change (setEffort): every later root turn/start carries it (TurnStartParams.effort holds "for this turn
+   * and subsequent turns"). Root thread only: report threads keep threadEffort / their role's effort (staffing).
+   */
+  private rootEffortOverride?: Effort
   /** App-server usage totals are cumulative for the thread, including turns on earlier models. */
   private rootTokenTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   /** Thread id -> the context window Codex measures it against (thread/tokenUsage/updated modelContextWindow). */
@@ -462,7 +461,11 @@ class CodexSession implements RuntimeSession {
   private threadModes = new Map<string, PermissionMode[]>()
   /** The reference-folder policy downgrade warning was logged (once per run). */
   private warnedReferencePolicy = false
-  /** Folders granted through an addDirectories suggestion for this session (also free for `cd` and edits). */
+  /**
+   * Folders granted through an addDirectories suggestion for this session (also free for `cd` and edits while the user
+   * has not removed them from the allowed folders since: matchOpts filters them through ctx.revokedDirectories at every
+   * check). Never read directly for a free check.
+   */
   private sessionDirs: string[] = []
   private limited = false
   private ending = false
@@ -545,6 +548,10 @@ class CodexSession implements RuntimeSession {
   private nativeTag = new Map<string, { strike: number }>()
   /** Delegation gate: reports held back for 'wait' (parked) or 'correct' (still working), by agent id. */
   private heldReports = new Map<string, { result: string | undefined; waiting: boolean }>()
+  /** The folder each report's thread was started in (its own worktree, its isolated parent's, or the project folder). */
+  private agentCwd = new Map<string, string>()
+  /** Reports already told, in their running turn, that their tool calls are refused (integrator.toolRefusal): once each. */
+  private refusalSteered = new Set<string>()
   private restarting = false
   private pendingMcpPrefixes: string[] = []
   private reportChangeWaiters = new Map<string, Set<(reason: 'changed' | 'interrupted') => void>>()
@@ -581,6 +588,7 @@ class CodexSession implements RuntimeSession {
     this.partial = new ThrottledPartial((agentId, text) => this.emit({ type: 'agent.partial', runId: ctx.run.id, agentId, text }))
 
     const hooks: HarnessToolHooks = {
+      watchCi: (runId, poll) => this.continuation.watchCi(runId, poll),
       onDecided: () => {
         const a = this.agents.get(ROOT_AGENT_ID)
         if (a && a.state === 'waiting') this.setState(ROOT_AGENT_ID, 'thinking', 'Thinking…')
@@ -610,7 +618,15 @@ class CodexSession implements RuntimeSession {
         a.worktree = info
         this.upsert(a)
       },
-      notify: (text) => this.notifyOrchestrator(text)
+      // After the session ended (a lead merged at session end) there is no turn to start: the run log keeps the notice.
+      notify: (text) => (this.ended ? this.log('info', text) : this.notifyOrchestrator(text)),
+      // A report whose turn ended with work of its own still going is not finished (integration.ts top comment).
+      busyWith: (id) => this.busyWith(id),
+      // deliverTo refuses a report whose copy is merged, removed or being merged, so this never restarts work there.
+      tellAgent: (id, text) => {
+        if (this.ending) return
+        this.deliverTo(id, text).catch((e: Error) => this.log('warn', `Could not tell ${this.agents.get(id)?.handle ?? id} about its report's branch: ${e.message}`))
+      }
     })
     const live = (): number => [...this.agents.values()].filter((a) => a.id !== ROOT_AGENT_ID && a.state !== 'done' && a.state !== 'error').length + this.bridgedLive.size
     // The plan tools count free agent slots from ctx.liveReports; only this adapter knows its live threads, bridged ones included.
@@ -753,6 +769,7 @@ class CodexSession implements RuntimeSession {
         this.tellParentStopped(a)
         this.recheckParent(a)
       }
+      this.recheckLead(a.parentId)
     }
     this.log('info', `${target.handle ?? target.name ?? agentId} was stopped${tree.length > 1 ? ` with ${tree.length - 1} report${tree.length === 2 ? '' : 's'} under it` : ''}.`)
     return true
@@ -791,6 +808,24 @@ class CodexSession implements RuntimeSession {
       root.model = input.model
       this.upsert(root)
     }
+  }
+
+  /**
+   * Live root effort change (RuntimeSession.setEffort; RunManager.setEffort is the only caller). Same safe boundary as
+   * switchModel. Nothing is sent now: the root's next turn/start carries `effort` (sendToThread), which Codex keeps "for
+   * this turn and subsequent turns" (TurnStartParams.effort, generate-ts of @openai/codex). Report threads are untouched:
+   * their first turn carries threadEffort (staffing) or their role's own effort, as before; spawn_report never reads the
+   * root's effort. Codex takes low / medium / high only (effortOptionsFor('codex')); anything else is refused here too.
+   */
+  async setEffort(effort: Effort): Promise<void> {
+    if (this.ctx.bridgedChild) throw new Error('Only the run root can change its effort.')
+    if (!effortOptionsFor('codex').includes(effort)) throw new Error('Codex takes only low, medium or high effort.')
+    if (this.ending || this.ended || !this.rootThreadId) throw new Error('This session is not live; continue the run before changing the effort.')
+    const state = this.settlement()
+    if (!state.rootIdle || !state.quiescent || this.ctx.pendingInteractions() > 0 || this.bridgedLive.size > 0 || [...this.agents.values()].some((a) => a.id !== ROOT_AGENT_ID && a.state !== 'done' && a.state !== 'error')) {
+      throw new Error('Change the effort when the root is idle and all decision cards are answered.')
+    }
+    this.rootEffortOverride = effort
   }
 
   /**
@@ -1152,9 +1187,89 @@ class CodexSession implements RuntimeSession {
     const tail = next.catch(() => undefined)
     this.queues.set(threadId, tail)
     void tail.then(() => {
-      if (this.queues.get(threadId) === tail) this.queues.delete(threadId)
+      if (this.queues.get(threadId) !== tail) return
+      this.queues.delete(threadId)
+      // A delivery to a report ended (its turn started, or it failed): busyWith counted it, so a waiting lead is looked at again.
+      this.recheckLead(this.agentOf(threadId))
     })
     return next
+  }
+
+  /**
+   * IntegratorHost.busyWith: what a report still has going, or null. Its live reports (isolated or not, bridged ones too),
+   * a turn of its own running, a message being delivered to it (its thread's queue), a report held for it until the user's
+   * next message, or its own report held by the delegation check. Each of these ends on its own (a report ends, a turn
+   * completes, a delivery settles, the session ends) and recheckLead is called then. The root is never asked; once the
+   * session has ended nothing is pending any more.
+   */
+  private busyWith(agentId: string): string | null {
+    if (agentId === ROOT_AGENT_ID || this.ended) return null
+    const parts: string[] = []
+    let reports = 0
+    for (const a of this.agents.values()) if (a.parentId === agentId && a.id !== ROOT_AGENT_ID && a.state !== 'done' && a.state !== 'error') reports++
+    for (const b of this.bridgedLive.values()) if (b.parentId === agentId) reports++
+    if (reports) parts.push(`${reports} report${reports === 1 ? '' : 's'} still running`)
+    const threadId = this.agentThread.get(agentId)
+    if (threadId && this.activeTurn.has(threadId)) parts.push('a turn of its own running')
+    else if (threadId && this.queues.has(threadId)) parts.push('a message being delivered to it')
+    const held = this.heldBridged.filter((h) => h.parentId === agentId).length
+    if (held) parts.push(`${held} report${held === 1 ? '' : 's'} held for it until the user's next message`)
+    if (this.heldReports.has(agentId)) parts.push('its report held by the delegation check')
+    return parts.length ? parts.join(', ') : null
+  }
+
+  /** Something busyWith counted for `agentId` ended: a report of it waiting in 'waiting-children' that is now finished merges. */
+  private recheckLead(agentId: string | null | undefined): void {
+    if (!agentId || agentId === ROOT_AGENT_ID || !this.integrator.worktreeOf(agentId)) return
+    this.integrator.recheck(agentId).catch((e: Error) => this.log('warn', `Could not integrate ${this.agents.get(agentId)?.handle ?? agentId}: ${e?.message ?? String(e)}`))
+  }
+
+  /** A report starts a new turn (integration.ts agentResumed): never the root, never an untracked agent. */
+  private noteResumed(agentId: string | undefined): void {
+    if (!agentId || agentId === ROOT_AGENT_ID || !this.integrator.worktreeOf(agentId)) return
+    this.integrator.agentResumed(agentId)
+  }
+
+  /** The folder a report works in: its own worktree, else the folder its thread was started in, else the project folder. */
+  private cwdOf(agentId: string): string {
+    return this.integrator.worktreeOf(agentId)?.path ?? this.agentCwd.get(agentId) ?? this.ctx.project.path
+  }
+
+  /**
+   * The containment gate (integration.ts toolRefusal) for a report's command, file change, extra-permissions request or
+   * tool call: the refusal text when its copy is merged, removed or being merged, or its folder is an agent copy that is no
+   * longer a git worktree; null otherwise. Never for the root. The integrator tells the orchestrator (and the parent) once;
+   * here the agent gets one harness row and, once, the text steered into its running turn (an approval answer carries no
+   * text), without ever starting a new turn.
+   */
+  private toolRefused(agentId: string, threadId: string, cwd?: string): string | null {
+    if (agentId === ROOT_AGENT_ID) return null
+    // The folder the request names (a command's cwd) and the folder the agent works in: either one orphaned refuses.
+    const own = this.cwdOf(agentId)
+    const named = cwd && isAbsolute(cwd) && cwd !== own ? cwd : undefined
+    const text = this.integrator.toolRefusal(agentId, own) ?? (named ? this.integrator.toolRefusal(agentId, named) : null)
+    if (!text) return null
+    if (this.refusalSteered.has(agentId)) return text
+    this.refusalSteered.add(agentId)
+    this.transcript(agentId, { kind: 'system', text }, { source: 'harness' })
+    const turnId = this.activeTurn.get(threadId)
+    if (turnId && this.server) {
+      this.server.request(METHOD.turnSteer, { threadId, input: userInput(text), expectedTurnId: turnId }).catch((e: Error) => this.log('info', `Could not tell ${this.agents.get(agentId)?.handle ?? agentId} its tool calls are refused: ${e?.message ?? String(e)}`))
+    }
+    return text
+  }
+
+  /**
+   * Why a message must not reach this report, or null: its tracked copy is being merged or is gone, or its folder is an agent
+   * copy that is no longer a git worktree. A new turn there would run against another checkout (git walks up).
+   */
+  private copyGone(agentId: string): string | null {
+    if (agentId === ROOT_AGENT_ID) return null
+    const wt = this.integrator.worktreeOf(agentId)
+    if (wt && (wt.status === 'merging' || wt.status === 'review')) return `its branch ${wt.branch} is being merged`
+    if (wt && (wt.status === 'merged' || wt.status === 'empty' || wt.status === 'removed')) return `its copy (branch ${wt.branch}) was already ${wt.status === 'merged' ? 'merged and ' : ''}removed`
+    const orphan = orphanedAgentCopy(this.cwdOf(agentId))
+    return orphan ? `its working folder ${orphan} is no longer a git worktree` : null
   }
 
   /** Steer the running turn of a thread, or start a new one. */
@@ -1183,6 +1298,8 @@ class CodexSession implements RuntimeSession {
         }
       }
       const staffedEffort = this.threadEffort.get(threadId)
+      // A live root effort change (setEffort) goes on every later root turn/start, after the first turn's own effort.
+      const rootEffort = threadId === this.rootThreadId && this.rootEffortOverride ? { effort: this.rootEffortOverride } : {}
       // A live permission mode switch reaches Codex's side here: turn/start's policy fields hold "for this turn and subsequent turns".
       const temp = this.policyPending.has(threadId) ? await this.readWorkspaceTemp() : TEMP_EXCLUDED
       const pending = this.policyPending.get(threadId)
@@ -1195,7 +1312,7 @@ class CodexSession implements RuntimeSession {
           : policyOverride(pending, target, this.overrideWritableRoots(), temp)
       let res: unknown
       try {
-        res = await this.server.request(METHOD.turnStart, { threadId, input, ...(staffedEffort ? { effort: staffedEffort } : {}), ...extra, ...override, ...(threadId === this.rootThreadId && this.rootModelOverride ? { model: this.rootModelOverride } : {}) })
+        res = await this.server.request(METHOD.turnStart, { threadId, input, ...(staffedEffort ? { effort: staffedEffort } : {}), ...extra, ...rootEffort, ...override, ...(threadId === this.rootThreadId && this.rootModelOverride ? { model: this.rootModelOverride } : {}) })
       } catch (e) {
         // Codex may have applied the override even though OrgAI saw a failure (a timeout): unknown until one succeeds.
         if (Object.keys(override).length > 0) this.policyUnknown(threadId, sentMode)
@@ -1204,6 +1321,8 @@ class CodexSession implements RuntimeSession {
       if (pending && target) this.settlePolicy(threadId, target, sentMode)
       const id = parseTurnId(res)
       if (id && !this.completedTurns.has(id)) this.activeTurn.set(threadId, id)
+      // A report runs again: a lead waiting in 'waiting-children' is active again and merges at its next finish.
+      this.noteResumed(this.agentOf(threadId))
     })
   }
 
@@ -1309,7 +1428,7 @@ class CodexSession implements RuntimeSession {
 
   private threadParams(role: Role, isRoot: boolean, cwd: string, parentModel?: string, modelOverride?: string): Record<string, unknown> {
     const policy = this.policyFor(role)
-    const own = codexModelFor(role.model)
+    const own = codexModelFor(role.model, this.ctx.connection)
     if (!own && typeof role.model === 'string' && role.model.trim() && !validModelId(role.model.trim())) {
       this.log('warn', `Ignoring the invalid model of ${String(role.name).replace(/[^ -~]/g, "?").slice(0, 80)}; it uses the ${parentModel ? "parent's" : 'default'} model.`)
     }
@@ -1481,7 +1600,10 @@ class CodexSession implements RuntimeSession {
 
   /** Every concrete model id this run names (roles and the connection's tier mapping): the catalog override checks them. */
   private namedModels(): string[] {
-    const ids = [...this.ctx.roles.map((r) => codexModelFor(r.model)), ...Object.values(this.ctx.connection?.tierModels ?? {}).map((m) => codexModelFor(m))]
+    const { connection } = this.ctx
+    const bridged = this.bridgedRoles()
+    const roleModels = this.ctx.roles.filter((role) => !bridged.some((entry) => entry.roleId === role.id)).map((role) => role.model)
+    const ids = [...roleModels, ...Object.values(connection?.tierModels ?? {})].map((model) => codexModelFor(model, connection))
     return [...new Set(ids.filter((m): m is string => !!m))]
   }
 
@@ -1499,7 +1621,11 @@ class CodexSession implements RuntimeSession {
   private buildLaunch(servers: Parameters<typeof buildLaunchConfig>[1], opts: Parameters<typeof buildLaunchConfig>[2]): LaunchConfig | Promise<LaunchConfig> {
     const connection = this.ctx.connection
     if (connection && !isBuiltinConnectionId(connection.connection) && connection.codexAuth === 'apiKey' && connection.apiKey && connection.openaiBaseUrl) {
-      this.toolGateway ??= startCodexToolGateway(connection.openaiBaseUrl, connection.apiKey, { onFailure: gatewayFailureLogger((line) => this.log('warn', line)) })
+      if (!this.toolGateway) {
+        const logFailure = gatewayFailureLogger((line) => this.log('warn', line))
+        const notifyUser = upstreamErrorEventNotifier((line) => this.log('warn', line), connection.name)
+        this.toolGateway = startCodexToolGateway(connection.openaiBaseUrl, connection.apiKey, { onFailure: (info) => { logFailure(info); notifyUser(info) } })
+      }
       return this.toolGateway.then(gateway => {
         this.gatewaySecrets = [gateway.baseUrl, new URL(gateway.baseUrl).pathname.slice(1)]
         if (this.ending) { gateway.close(); throw new Error('Session ended.') }
@@ -1558,6 +1684,8 @@ class CodexSession implements RuntimeSession {
     this.server?.close()
     if (this.toolGateway) void this.toolGateway.then(gateway => gateway.close(), () => {})
     this.closeSignal()
+    // Nothing is pending any more (busyWith answers null once ended): a lead left waiting on its own work is looked at again.
+    for (const a of this.agents.values()) if (this.integrator.worktreeOf(a.id)?.status === 'waiting-children') this.recheckLead(a.id)
   }
 
   private async run(): Promise<void> {
@@ -1670,8 +1798,8 @@ class CodexSession implements RuntimeSession {
       case 'partial':
         this.partial.set(agentId, u.text)
         return
-      case 'media':
-        this.transcript(agentId, { kind: 'media', media: u.media })
+      case 'imageView':
+        this.transcript(agentId, { kind: 'media', media: imageViewMedia(u.path, this.cwdOf(agentId), this.ctx.project.path) })
         return
       case 'thinking':
         this.transcript(agentId, { kind: 'thinking', text: u.text })
@@ -1732,6 +1860,8 @@ class CodexSession implements RuntimeSession {
         }
         return
       case 'turnStarted':
+        // Before any approval of this turn is decided (its requests come after this notification).
+        this.noteResumed(agentId)
         if (agent && (agent.state === 'idle' || agent.state === 'done')) {
           this.setState(agentId, 'thinking', 'Thinking…')
           if (agentId === ROOT_AGENT_ID) this.emit({ type: 'run.status', runId: this.ctx.run.id, status: 'running' })
@@ -1863,6 +1993,8 @@ class CodexSession implements RuntimeSession {
     const text = reportMessage(agent, { status: 'failed', result, error: 'it used Codex\'s built-in multi-agent tools, which are not available in OrgAI' })
     this.deliverTo(agent.parentId ?? ROOT_AGENT_ID, text).catch((e) => this.log('warn', `Could not report the failure of ${agent.handle ?? agent.id}: ${(e as Error).message}`))
     this.recheckParent(agent)
+    // After the hand-off was queued: a waiting lead that gets it is busy with that delivery, one that does not merges now.
+    this.recheckLead(agent.parentId)
   }
 
   private noteArchitectureEdit(agentId: string, itemId: string): void {
@@ -1955,11 +2087,14 @@ class CodexSession implements RuntimeSession {
     if (u.status === 'interrupted') {
       if (stoppedByUser) this.tellParentStopped(child)
       this.recheckParent(child)
+      this.recheckLead(child.parentId)
       return
     }
     const text = reportMessage(child, u.status === 'failed' ? { status: 'failed', result: u.result, error: u.error?.message === undefined ? undefined : this.redact(u.error.message) } : { status: 'completed', result: u.result })
     this.deliverTo(child.parentId ?? ROOT_AGENT_ID, text).catch((e: Error) => this.log('warn', `Could not deliver the report of ${child.handle ?? child.id}: ${e.message}`))
     this.recheckParent(child)
+    // After the hand-off was queued (busyWith counts it), so a waiting lead is never merged ahead of its child's report.
+    this.recheckLead(child.parentId)
   }
 
   /** A child's completed turn, asked of the delegation gate (spec 5.5): wait, correct, or hand the report over. */
@@ -2006,6 +2141,7 @@ class CodexSession implements RuntimeSession {
       (e: Error) => this.log('warn', `Could not deliver the report of ${child.handle ?? child.id}: ${e.message}`)
     )
     this.recheckParent(child)
+    this.recheckLead(parentId)
   }
 
   /** A child reached a terminal state: a waiting parent with no running child left is evaluated again with its held report. */
@@ -2041,6 +2177,16 @@ class CodexSession implements RuntimeSession {
     const threadId = this.agentThread.get(agentId)
     const target = this.agents.get(agentId)
     if (!threadId || !target) return Promise.reject(new Error(`${agentId} has no thread`))
+    // The report runs again: a lead waiting in 'waiting-children' (or whose merge has not reached git yet) is active again
+    // before this message can start its turn. A copy already merged, removed or being merged is never woken: a new turn
+    // there would run against another checkout.
+    this.noteResumed(agentId)
+    const gone = this.copyGone(agentId)
+    if (gone) {
+      const who = target.handle ?? target.name ?? agentId
+      this.log('warn', `Did not deliver a message to ${who}: ${gone}.`)
+      return Promise.reject(new Error(`${who} cannot take messages any more: ${gone}`))
+    }
     if (opts.transcript !== false) this.transcript(agentId, { kind: 'system', text }, opts.agentMessage ? undefined : { source: 'harness' })
     const held = this.heldReports.get(agentId)
     if (held && !opts.correction) {
@@ -2100,6 +2246,9 @@ class CodexSession implements RuntimeSession {
     if (!call) return toolResponse('Malformed tool call.', false)
     const agentId = await this.agentForRequest(call.threadId)
     if (agentId === undefined) return toolResponse("This thread is not part of this run's org chart.", false)
+    // Containment first (spawn_report and message tools included): a report whose copy is gone does nothing more.
+    const refused = this.toolRefused(agentId, call.threadId)
+    if (refused) return toolResponse(refused, false)
     const role = this.net.roleOf(agentId) ?? this.root
     const networkTool = canonicalNetworkTool(call.tool)
     if (networkTool) {
@@ -2117,7 +2266,9 @@ class CodexSession implements RuntimeSession {
       const unknownCaller = tool.name === KNOWLEDGE_RECALL_TOOL && !this.threads.has(call.threadId)
       // read_document and edit_document also get the folder the thread runs in (its worktree when isolated, else the
       // project folder; the same value the thread was started with), only to resolve a relative path.
-      const cwd = tool.name === READ_DOCUMENT_TOOL || tool.name === EDIT_DOCUMENT_TOOL ? { cwd: this.integrator.worktreeOf(agentId)?.path ?? this.ctx.project.path } : {}
+      // produce_output gets it only when it carries a template (read like read_document).
+      const hasTemplate = tool.name === OUTPUT_TOOLS.produce && typeof (call.arguments as { template?: unknown } | null)?.template === 'string' && !!(call.arguments as { template: string }).template
+      const cwd = tool.name === READ_DOCUMENT_TOOL || tool.name === EDIT_DOCUMENT_TOOL || hasTemplate ? { cwd: this.integrator.worktreeOf(agentId)?.path ?? this.ctx.project.path } : {}
       const text = await tool.call(call.arguments, unknownCaller ? {} : resolved ? { agentId, roleId: resolved.id, ...cwd } : { agentId, ...cwd })
       return toolResponse(text, true)
     } catch (e) {
@@ -2142,8 +2293,11 @@ class CodexSession implements RuntimeSession {
   }
 
   /**
-   * MatchOptions right now (null: see safeMatchOptions): the project, the allowed folders (live) and the folders granted for this session. On
-   * win32 Codex runs commands through PowerShell, so MSYS `/c/...` cd targets are never free (review re-check L7).
+   * MatchOptions right now (null: see safeMatchOptions): the project, the allowed folders (live) and the folders granted
+   * for this session, minus any session folder the user has since removed from the allowed folders
+   * (ctx.revokedDirectories read now, claudeLiveFolders.ts unrevokedDirs; review M2). Every free check (free `cd`,
+   * editPathsFree, rule matching) goes through here. On win32 Codex runs commands through PowerShell, so MSYS `/c/...`
+   * cd targets are never free (review re-check L7).
    */
   private matchOpts(cwd?: string): MatchOptions | null {
     const base = this.safeMatchOptions()
@@ -2151,7 +2305,7 @@ class CodexSession implements RuntimeSession {
     return {
       ...base,
       ...(cwd && isAbsolute(cwd) ? { cwd, effectiveCwd: cwd } : {}),
-      freeDirs: [...(base.freeDirs ?? []), ...this.sessionDirs],
+      freeDirs: [...(base.freeDirs ?? []), ...unrevokedDirs(this.sessionDirs, this.ctx)],
       ...(process.platform === 'win32' ? { shell: 'powershell' as const } : {})
     }
   }
@@ -2236,7 +2390,22 @@ class CodexSession implements RuntimeSession {
           // Where the project keeps its rules (OrgAI's data folder for engagements); absent = the folder's file.
           ...(this.ctx.saveProjectRules ? { saveProjectRules: this.ctx.saveProjectRules.bind(this.ctx) } : {})
         }
-        const scoped = applyAllowScope(this.ctx.project.path, safe, suggestions, (level, message) => this.log(level, message), persist, { toolName, input, opts: callOpts })
+        // Folder offer review N1: only grantable folders (allowedDirectories.ts isGrantableDirectory with the card's own
+        // options: real spelling, real path offerable, no PowerShell profile folder inside) reach the session folders or
+        // the project's saved folders. A suggestion left with no folder is dropped.
+        let left = 0
+        const kept: typeof suggestions = []
+        for (const s of suggestions) {
+          if (s.type !== 'addDirectories') {
+            kept.push(s)
+            continue
+          }
+          const dirs = s.directories.filter((d) => typeof d === 'string' && d.length > 0 && isGrantableDirectory(d, callOpts))
+          left += s.directories.length - dirs.length
+          if (dirs.length) kept.push({ ...s, directories: dirs })
+        }
+        if (left) this.log('info', `Left ${left} folder${left === 1 ? '' : 's'} out of the permission grant: not its real spelling, or a protected folder.`)
+        const scoped = applyAllowScope(this.ctx.project.path, safe, kept, (level, message) => this.log(level, message), persist, { toolName, input, opts: callOpts })
         if (scoped) {
           granted = true
           this.sessionRules.push(...allowRuleStrings(scoped))
@@ -2244,8 +2413,9 @@ class CodexSession implements RuntimeSession {
           for (const s of scoped) {
             if (s.type === 'setMode' && s.mode === 'acceptEdits' && !restricted) this.grantAcceptEdits()
             if (s.type === 'addDirectories' && offer) {
-              // Checked as written and by real path (reviewer-3 M3: a link or another case spelling of ~/.ssh).
-              for (const d of s.directories) if (typeof d === 'string' && d && !this.sessionDirs.includes(d) && isOfferableDirectory(d, offer) && offerableByRealPath(d, offer)) this.sessionDirs.push(d)
+              // Grantable with the run's own folders too (reviewer-3 M3, review N1: a link, a junction, an 8.3 or
+              // trailing-dot spelling, or another case spelling of ~/.ssh).
+              for (const d of s.directories) if (typeof d === 'string' && d && !this.sessionDirs.includes(d) && isGrantableDirectory(d, offer)) this.sessionDirs.push(d)
             }
           }
         }
@@ -2262,6 +2432,9 @@ class CodexSession implements RuntimeSession {
     if (!req) return { decision: 'decline' }
     const agentId = await this.agentForRequest(req.threadId)
     if (agentId === undefined) return { decision: 'decline' }
+    // Containment first: a report whose copy is merged, removed or being merged, or whose folder is no longer a git
+    // worktree, is declined (git would walk up to another checkout). The root is never refused here.
+    if (this.toolRefused(agentId, req.threadId, typeof req.cwd === 'string' ? req.cwd : undefined)) return { decision: 'decline' }
     // Self-control gate first (cli-spec 3.4(1)): declined without a card before the policy, reference checks and rules.
     // A missing or relative approval cwd: the agent's worktree (else the project), a relative one resolved against it.
     const baseCwd = this.integrator.worktreeOf(agentId)?.path ?? this.ctx.project.path
@@ -2373,6 +2546,8 @@ class CodexSession implements RuntimeSession {
     if (!req) return { decision: 'decline' }
     const agentId = await this.agentForRequest(req.threadId)
     if (agentId === undefined) return { decision: 'decline' }
+    // Containment first (see onCommandApproval).
+    if (this.toolRefused(agentId, req.threadId)) return { decision: 'decline' }
     const item = this.mapper.item(req.itemId)
     const changes = item ? fileChanges(item) : []
     // Every path the change writes: each source path and each move destination (`kind.move_path`, review H1). Every
@@ -2450,6 +2625,8 @@ class CodexSession implements RuntimeSession {
     if (!req) return { permissions: {}, scope: 'turn' }
     const agentId = await this.agentForRequest(req.threadId)
     if (agentId === undefined) return { permissions: {}, scope: 'turn' }
+    // Containment first (see onCommandApproval).
+    if (this.toolRefused(agentId, req.threadId)) return { permissions: {}, scope: 'turn' }
     const policy = this.threads.get(req.threadId)?.policy
     if (policy?.denyApprovals) return { permissions: {}, scope: 'turn' }
     // Self-control gate (cli-spec 3.4(1)): a requested folder at, under or above OrgAI's control files (the data dir,
@@ -2674,6 +2851,7 @@ class CodexSession implements RuntimeSession {
     this.deliverTo(parentId, text).catch((e) => this.log('warn', `Could not deliver the report of ${r.handle}: ${(e as Error).message}`))
     const parent = this.agents.get(parentId)
     if (parent && this.heldReports.get(parentId)?.waiting) this.recheckParent({ ...parent, id: r.agentId, parentId } as AgentInstance)
+    this.recheckLead(parentId)
   }
 
   /** A report's turn ended with any outcome: free its network slot and tell the staffing book whether it failed (not an interrupt). */
@@ -2764,6 +2942,7 @@ class CodexSession implements RuntimeSession {
       cwd = parentWt.path // a non-writing or non-isolated report works in its isolated parent's checkout
     }
     this.integrator.noteBrief(req.id, req.description ?? req.brief.slice(0, 100))
+    this.agentCwd.set(req.id, cwd)
     const parentLabel = req.parentId === ROOT_AGENT_ID ? 'the orchestrator' : (parent?.handle ?? parentRole.slug)
     const policy = this.policyFor(req.role)
     let registered = false
@@ -2805,6 +2984,9 @@ class CodexSession implements RuntimeSession {
       // An obligated writer's branch is held rather than merged (its report never came).
       const obligated = !!gate && (obligationsFor(this.ctx.roles, this.ctx.run.overrides?.strictDelegation === true)[req.role.id]?.length ?? 0) > 0
       if (worktree) void (obligated ? this.integrator.holdFailed(req.id, 'its first message could not be sent') : this.integrator.onSubagentFinished(req.id))
+      this.agentCwd.delete(req.id)
+      // A lead that ended its turn while this spawn was starting counted it as a live report.
+      this.recheckLead(req.parentId)
       throw e
     }
   }
@@ -3192,6 +3374,7 @@ class CodexSession implements RuntimeSession {
           if (info.agentId === ROOT_AGENT_ID) throw e
           this.log('warn', `Could not resume the thread of ${this.agents.get(info.agentId)?.name ?? info.agentId}: ${this.redact((e as Error)?.message ?? String(e))}`)
           this.setState(info.agentId, 'error', 'Lost its session in a restart')
+          this.recheckLead(this.agents.get(info.agentId)?.parentId)
         }
       }
       this.activeTurn.clear()
@@ -3286,6 +3469,7 @@ export class CodexAdapter implements RuntimeAdapter {
    */
   async complete(input: CompletionInput): Promise<string> {
     const connection = input.connection ?? (await this.options.completionConnection?.())
+    const model = codexModelFor(input.model, connection)
     // One-shot completions never run in the project folder: its AGENTS.md must not reach the model (project docs off,
     // empty temp dir as cwd). Nothing in a tool-less read-only thread needs the folder.
     const launch = buildLaunchConfig(connection, [], { noProjectDocs: true })
@@ -3303,7 +3487,7 @@ export class CodexAdapter implements RuntimeAdapter {
         startLockHeld: true,
         ...(withCatalog
           ? {
-              prepareConfig: catalogPreparer(this.options, () => [codexModelFor(input.model)].filter((m): m is string => !!m), (r) => {
+              prepareConfig: catalogPreparer(this.options, () => model ? [model] : [], (r) => {
                 if (r.status === 'written' || r.status === 'cached') catalog = r.path
               })
             }
@@ -3390,7 +3574,6 @@ export class CodexAdapter implements RuntimeAdapter {
         starting = false
       }
       if (input.signal?.aborted) throw new Error('Completion cancelled')
-      const model = codexModelFor(input.model)
       const res = await step(server.request(METHOD.threadStart, {
         ephemeral: true,
         approvalPolicy: 'never',

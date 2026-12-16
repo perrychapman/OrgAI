@@ -1,5 +1,7 @@
 # UI polish pass: shell, Home, Inbox, first launch, decision cards
 
+> Screen note (app redesign, built 2026-12): the sidebar, top bar (with Back and Forward) and Home were rebuilt; the inbox is called Needs you. Where this document names controls, panes or layout of that screen, `docs/agent-notes/renderer.md` "App redesign (built 2026-12)" and `docs/design/app-design-system/impl/F6.md` say what is built; the behaviour rules here still hold.
+
 Scope: the sidebar and rail, project header, Ctrl/Cmd+K palette, app banners, Home (dashboard), the project Home tab
 (code and engagement), the Inbox, first launch (three steps, start choice, inline form), the New project dialog and form,
 and every decision card in the run tray and the Inbox. Method: the built app on the mock adapter with a throwaway data

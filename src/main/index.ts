@@ -480,6 +480,15 @@ app.whenReady().then(async () => {
     safeStorage,
     secretStore,
     openExternal: (url) => shell.openExternal(url),
+    // Folder offer review N2: the real Documents folder (OneDrive or Group Policy redirection included). Fails soft.
+    ...(() => {
+      try {
+        const documentsDir = app.getPath('documents')
+        return documentsDir ? { documentsDir } : {}
+      } catch {
+        return {}
+      }
+    })(),
     // The reference status snapshot reads the orgai command's state; the install service is built after boot.
     cliShimStatus: () => {
       if (!cliInstallForStatus) throw new Error('not ready')
@@ -492,6 +501,51 @@ app.whenReady().then(async () => {
       navigate: (event) => navigateSender(() => BrowserWindow.getFocusedWindow(), liveWindowScopes, QUIET)(event),
       // outputs:delete moves the file to the OS trash (the service deletes for good when this is missing or throws).
       trashItem: (p) => shell.trashItem(p),
+      // A device sign-in's code: only to the window that started it (its webContents id). A window that is gone throws,
+      // which stops that sign-in.
+      deviceSignIn: (senderId, update) => {
+        const target = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.id === senderId)
+        if (!target || target.webContents.isDestroyed()) throw new Error('The window that started the sign-in is gone.')
+        target.webContents.send(IPC.mcpDeviceSignIn, update)
+      },
+      // The code is on that window's screen: if the window is destroyed or its main frame navigates or reloads, the
+      // pending sign-in is cancelled (an approval later would store a token nobody sees). The returned function
+      // removes the listeners when the sign-in settles.
+      watchDeviceSignIn: (senderId, cancel) => {
+        const wc = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.webContents.id === senderId)?.webContents
+        if (!wc || wc.isDestroyed()) {
+          cancel()
+          return () => undefined
+        }
+        let off = false
+        const onGone = (): void => {
+          if (off) return
+          off = true
+          remove()
+          cancel()
+        }
+        const onNavigate = (details: { isMainFrame: boolean; isSameDocument: boolean }): void => {
+          if (details.isMainFrame && !details.isSameDocument) onGone()
+        }
+        const remove = (): void => {
+          off = true
+          if (wc.isDestroyed()) return
+          wc.removeListener('destroyed', onGone)
+          wc.removeListener('did-start-navigation', onNavigate)
+        }
+        wc.once('destroyed', onGone)
+        wc.on('did-start-navigation', onNavigate)
+        return remove
+      },
+      runRemoved: (runId, historyOnly) => {
+        for (const win of BrowserWindow.getAllWindows()) {
+          try {
+            if (!win.isDestroyed()) win.webContents.send(IPC.runEvent, { type: 'run.removed', runId, historyOnly } satisfies RunEvent)
+          } catch {
+            // A closing window must not interrupt delivery to the others.
+          }
+        }
+      },
       teamFilesChanged: (status) => {
         for (const win of BrowserWindow.getAllWindows()) {
           if (!win.isDestroyed()) win.webContents.send(TEAM_FILES_IPC.teamFilesChanged, status)

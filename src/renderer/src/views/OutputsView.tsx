@@ -1,33 +1,36 @@
+import { useViewMotion } from '../lib/useViewMotion'
 import type { KeyboardEvent, ReactElement } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { FileText, SearchX } from 'lucide-react'
-import type { Project, RunOutput } from '@shared/types'
+import type { OutputKind, Project, RunOutput } from '@shared/types'
 import { runName } from '@shared/view/runLabels'
 import { overlayOwnsEscape } from '../lib/outputToolbar'
 import type { OutputsFilter, OutputsSort, OutputsViewMode, UpdatedVersion } from '../lib/outputsList'
 import { OUTPUTS_SORT_OPTIONS, outputsSortKey, readSortMode, sortOutputs } from '../lib/outputsList'
-import { Select } from '../components/ui/Select'
 import { EMPTY_OUTPUTS_FILTER, OUTPUTS_COUNT_ANNOUNCE_MS, OUTPUTS_PRODUCED_ANNOUNCE_MS, countLine, deletedText, filterOutputs, idAfterRemoval, isOutputsFilterActive, kindCounts, newOutputIds, outputsViewKey, producedText, readViewMode, resolveOutputFocus, runOptions, selectedText, updatedText, updatedVersions } from '../lib/outputsList'
+import { filesSummary } from '../lib/outputViewTools'
+import { cardClass } from '../components/ui/Card'
 import { useAppStore, useProjectSummaries, useRunIndexes } from '../store/useAppStore'
 import { focusLaterUnlessMoved, mayRestoreFocus } from '../lib/laterFocus'
-import { SidePanel } from '../components/layout/SidePanel'
+import { revealDetailUnderList } from '../lib/revealDetail'
 import { Button } from '../components/ui/Button'
 import { EmptyState } from '../components/ui/EmptyState'
+import { PageContext } from '../components/ui/PageContext'
+import { SearchField } from '../components/ui/SearchField'
 import { SegmentedControl } from '../components/ui/SegmentedControl'
+import { Select } from '../components/ui/Select'
 import { useDeleteOutputs } from '../components/outputs/DeleteOutputs'
 import OutputDetail, { confirmLeaveOutput } from '../components/outputs/OutputDetail'
-import { OutputsFilters } from '../components/outputs/OutputsFilters'
 import { OutputsGrid } from '../components/outputs/OutputsGrid'
 import { OutputsList, type OutputsListHandle } from '../components/outputs/OutputsList'
-import { OutputStepper, stepKeyHandler } from '../components/outputs/OutputStepper'
-import '../styles/outputs-view.css'
+import { stepKeyHandler } from '../components/outputs/OutputStepper'
+import '../styles/outputs-page.css'
 
 const HEADING_ID = 'output-detail-heading'
 const EMPTY: readonly RunOutput[] = []
 const NOTICE_MS = 8000
 const NOW_TICK_MS = 60_000
-/** The preview pane starts folded only when the tab is narrower than this (at 1024x640 it is open: previews come first). */
-const OUTPUTS_PANE_COLLAPSE_BELOW_PX = 640
+/** How long typing in the search box waits before the list filters. */
+const SEARCH_DEBOUNCE_MS = 150
 const VIEW_OPTIONS: { value: OutputsViewMode; label: string }[] = [
   { value: 'list', label: 'List' },
   { value: 'grid', label: 'Grid' }
@@ -42,13 +45,15 @@ function focusLater(find: () => HTMLElement | null | undefined): void {
 }
 
 const visible = (el: HTMLElement | null): el is HTMLElement => !!el && el.getClientRects().length > 0
+const searchBox = (): HTMLElement | null => document.querySelector<HTMLElement>('[data-testid=outputs-search]')
+const selectToggle = (): HTMLElement | null => document.querySelector<HTMLElement>('[data-testid=outputs-select-toggle]')
 
 /**
- * The project's Outputs tab (docs/design/outputs.md section 8): every output the agents produced or registered as a
- * filterable day-grouped list with a preview pane. List first, no CanvasFrame, the page never scrolls. The list comes
- * from the store (`outputsByProject`, kept fresh by `output.created` and `outputs:changed`), so a live arrival is
- * inserted without moving focus or selection; the view only announces it, at most once per 5 s. A store focus request
- * (`outputsFocus`) selects an output and opens the pane.
+ * The project's Files page (docs/design/app-design-system/pages/Files.md): the context row (what is true, search, Kind,
+ * Run, List / Grid, Select), then two cards: the file list on the left and the selected file filling the rest. Only the
+ * list and the viewer's stage scroll. The list comes from the store (`outputsByProject`, kept fresh by `output.created` and
+ * `outputs:changed`), so a live arrival is inserted without moving focus or selection; the view only announces it, at
+ * most once per 5 s. A store focus request (`outputsFocus`) selects an output and moves focus to its heading.
  */
 export default function OutputsView({ project }: { project: Project }): ReactElement {
   const projectId = project.id
@@ -63,7 +68,7 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
   const names = useMemo(() => new Map(summaries.map((s) => [s.id, runName(s)])), [summaries])
   const all = list ?? EMPTY
   const loaded = list !== undefined
-  // Day groups are judged against a minute-level clock, not Date.now() per render.
+  // Ages in the rows are judged against a minute-level clock, not Date.now() per render.
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     const t = window.setInterval(() => setNow(Date.now()), NOW_TICK_MS)
@@ -79,6 +84,19 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
   const changeFilter = useCallback((next: Partial<OutputsFilter>): void => setFilter((f) => ({ ...f, ...next })), [])
   const clearFilters = useCallback((): void => setFilter(EMPTY_OUTPUTS_FILTER), [])
   const filterActive = isOutputsFilterActive(filter)
+  // The search box keeps its own text and filters after a short pause; "Clear the filters" empties it too.
+  const [query, setQuery] = useState('')
+  const queryTimer = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (filter.query === '') setQuery('')
+  }, [filter.query])
+  useEffect(() => () => window.clearTimeout(queryTimer.current), [])
+  const typeQuery = (value: string, atOnce = false): void => {
+    setQuery(value)
+    window.clearTimeout(queryTimer.current)
+    if (atOnce) changeFilter({ query: value })
+    else queryTimer.current = window.setTimeout(() => changeFilter({ query: value }), SEARCH_DEBOUNCE_MS)
+  }
   // ---- sort (a view preference kept per project) ----
   const [sort, setSort] = useState<OutputsSort>(() => {
     try {
@@ -103,6 +121,7 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
   const kinds = useMemo(() => kindCounts(all, filter), [all, filter])
   const runs = useMemo(() => runOptions(all, indexes, names), [all, indexes, names])
   const countText = countLine(rows.length, all.length)
+  const summary = filesSummary(rows, all.length)
   // A run filter whose run has no outputs any more (all forgotten) must not hide the whole list.
   useEffect(() => {
     if (filter.runId && loaded && !all.some((o) => o.runId === filter.runId)) setFilter((f) => ({ ...f, runId: '' }))
@@ -159,10 +178,8 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
   }, [all, loaded, announce])
   useEffect(() => () => window.clearTimeout(spokenTimer.current), [])
 
-  // ---- selection and the pane ----
+  // ---- selection ----
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [paneOpen, setPaneOpen] = useState(true)
-  const [reveal, setReveal] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
   const listRef = useRef<OutputsListHandle>(null)
   const selected = selectedId ? (all.find((o) => o.id === selectedId) ?? null) : null
@@ -172,9 +189,22 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
       const heading = document.getElementById(HEADING_ID)
       if (visible(heading)) return heading
       const body = document.querySelector<HTMLElement>('[data-testid=outputs-detail-body]')
-      if (visible(body)) return body
-      return document.querySelector<HTMLElement>('[data-testid=outputs-detail] .side-rail button')
+      return visible(body) ? body : null
     })
+  }, [])
+  /** Under 1100 px the viewer sits under the list: choosing a file brings the viewer's heading into view (M2). Focus is
+   * not touched here (Enter or a click already moves it to the heading; Space keeps it on the row). */
+  const revealViewer = useCallback((): void => {
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() =>
+          revealDetailUnderList(
+            document.querySelector('[data-testid=outputs-list-card]'),
+            document.getElementById(HEADING_ID) ?? document.querySelector('[data-testid=outputs-detail]')
+          )
+        )
+      )
+    )
   }, [])
   const focusRow = useCallback((id: string | null): void => {
     const from = document.activeElement
@@ -204,19 +234,19 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
       leaveThen(id, () => {
         setSelectedId(id)
         setNotice('')
+        if (id) revealViewer()
       }),
-    [leaveThen]
+    [leaveThen, revealViewer]
   )
   const openItem = useCallback(
     (id: string): void =>
       leaveThen(id, () => {
         setSelectedId(id)
         setNotice('')
-        setPaneOpen(true)
-        setReveal(`${id}:${Date.now()}`)
         focusHeading()
+        revealViewer()
       }),
-    [focusHeading, leaveThen]
+    [focusHeading, leaveThen, revealViewer]
   )
 
   // ---- list or grid (kept per project) ----
@@ -242,6 +272,7 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
   // ---- select mode and bulk delete (docs/design/outputs-2.md 12.4) ----
   const { deleteOutputs, dialog: deleteDialog } = useDeleteOutputs()
   const [selectMode, setSelectMode] = useState(false)
+  const viewMotion = useViewMotion(JSON.stringify([view, sort, filter.kinds, filter.runId, selectMode]))
   const [checked, setChecked] = useState<ReadonlySet<string>>(() => new Set())
   const [busy, setBusy] = useState(false)
   // The last bulk delete's outcome: "Deleted 3 outputs." and one line per refusal, visible until the next bulk action
@@ -252,7 +283,6 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
     const t = window.setTimeout(() => setBulkResult(null), 12_000)
     return () => window.clearTimeout(t)
   }, [bulkResult])
-  const selectToggle = useRef<HTMLButtonElement>(null)
   // Only what is still in the list counts as selected (a filter or a delete elsewhere can remove checked ids).
   const checkedRows = useMemo(() => all.filter((o) => checked.has(o.id)), [all, checked])
   const toggleChecked = useCallback((id: string): void => {
@@ -266,7 +296,7 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
   const leaveSelect = useCallback((focus: boolean): void => {
     setSelectMode(false)
     setChecked(new Set())
-    if (focus) focusLaterUnlessMoved(() => selectToggle.current)
+    if (focus) focusLaterUnlessMoved(selectToggle)
   }, [])
   const onMainKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (e.key !== 'Escape' || !selectMode || e.defaultPrevented) return
@@ -300,13 +330,13 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
       const stays = (o: RunOutput): boolean => !gone.has(o.id) && left.has(o.id)
       const next = rows.slice(at < 0 ? 0 : at).find(stays) ?? [...rows].reverse().find(stays)
       if (next) focusRow(next.id)
-      else focusLater(() => document.querySelector<HTMLElement>('[data-testid=outputs-search]'))
+      else focusLater(searchBox)
     } finally {
       setBusy(false)
     }
   }
   // The shown item left the index (Remove from list, Delete file, or a change elsewhere): the next row takes the
-  // selection, else the previous one; focus moves only when it was inside this view's list or pane (it just unmounted).
+  // selection, else the previous one; focus moves only when it was inside this view's list or viewer (it just unmounted).
   const prevRows = useRef<RunOutput[]>(rows)
   useEffect(() => {
     const before = prevRows.current
@@ -317,12 +347,12 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
     // The "Deleted X." notice stays: only a selection by the user (or the timer) clears it.
     setSelectedId(target)
     const active = document.activeElement
-    const lost = !active || active === document.body || !!active.closest('[data-testid=outputs-detail]') || !!active.closest('[data-testid=outputs-list]')
+    const lost = !active || active === document.body || !!active.closest('[data-testid=outputs-detail]') || !!active.closest('[data-testid=outputs-list], [data-testid=outputs-grid]')
     if (!lost) return
     if (target) focusRow(target)
-    else focusLater(() => document.querySelector<HTMLElement>('[data-testid=outputs-search]'))
+    else focusLater(searchBox)
   }, [all, rows, selectedId, loaded, focusRow])
-  // ---- default selection: entering the tab shows the newest output (no focus move, no announcement) ----
+  // ---- default selection: entering the page shows the first file of the list (no focus move, no announcement) ----
   const defaulted = useRef(false)
   useEffect(() => {
     if (defaulted.current || !loaded || rows.length === 0 || selectedId) return
@@ -341,7 +371,8 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
     openItem(target.id)
   }, [outputsFocus, projectId, loaded, all, filter, clearOutputsFocus, openItem])
 
-  // Previous / next: a click keeps focus on the button, the keys put it on the new heading.
+  // Alt+Left / Alt+Right in the viewer step to the previous / next file and put focus on its heading (the on-screen
+  // stepper is gone: the list is the way to move; stepKeyHandler prevents the event, so the app's Back / Forward skip it).
   const step = useCallback(
     (to: string, viaKeyboard: boolean): void =>
       leaveThen(to, () => {
@@ -353,7 +384,7 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
   )
   const onStepKey = stepKeyHandler(rows, selectedId, step)
 
-  // Esc in the pane returns to the row (a popover that is open takes its own Esc first).
+  // Esc in the viewer returns to the row (a popover that is open takes its own Esc first).
   const onPaneKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
     onStepKey(e)
     if (e.key !== 'Escape' || e.defaultPrevented || !selectedId) return
@@ -365,100 +396,138 @@ export default function OutputsView({ project }: { project: Project }): ReactEle
       /* :popover-open unsupported */
     }
     // Esc inside an editor never jumps to the list (it would leave unsaved changes behind without asking): the editor's
-    // own Close editor asks first.
-    if (t.closest('[data-testid=output-editor], [data-testid=output-diagram-edit], [data-testid=output-edit-bar]')) return
+    // own Close editor asks first. The Find field closes itself first.
+    if (t.closest('[data-testid=output-editor], [data-testid=output-diagram-edit], [data-testid=output-edit-bar], [data-testid=output-find]')) return
     e.preventDefault()
     focusRow(selectedId)
   }
 
   const empty = loaded && all.length === 0
   const noMatch = loaded && all.length > 0 && rows.length === 0
-  const listProps = { rows, selectedId, seen, selectMode, checked, onToggle: toggleChecked, onSelect: selectItem, onOpen: openItem, onNotice: setNotice }
+  const listProps = { rows, now, selectedId, seen, selectMode, checked, onToggle: toggleChecked, onSelect: selectItem, onOpen: openItem, onNotice: setNotice }
+  const kindValue = filter.kinds.length === 1 ? filter.kinds[0] : ''
   return (
-    <div className="outputs" data-testid="outputs-view" data-project={projectId}>
-      <OutputsFilters filter={filter} kinds={kinds} runs={runs} countText={countText} onChange={changeFilter} />
-      <div className="outputs-main" data-testid="outputs-main" data-view={view} onKeyDown={onMainKeyDown}>
-        <div className="outputs-toolbar" data-testid="outputs-toolbar">
-          <h2 className="outputs-toolbar-title">Files</h2>
-          <span className="outputs-sort" data-testid="outputs-sort">
-            <Select label="Sort files" value={sort} options={[...OUTPUTS_SORT_OPTIONS]} onChange={changeSort} />
+    <div className="ui-page is-full outputs-page" data-testid="outputs-view" data-project={projectId}>
+      <PageContext
+        testId="outputs-filters"
+        summary={
+          <span data-testid="outputs-count">
+            <b>{summary.lead}</b>
+            {summary.rest}
           </span>
-          <span data-testid="outputs-view-switch">
-            <SegmentedControl<OutputsViewMode> label="View" value={view} options={VIEW_OPTIONS} onChange={changeView} />
-          </span>
-          <button type="button" ref={selectToggle} className="outputs-chip" data-testid="outputs-select-toggle" aria-pressed={selectMode} disabled={!loaded || all.length === 0} onClick={() => (selectMode ? leaveSelect(true) : setSelectMode(true))}>
-            Select
-          </button>
-        </div>
-        {!loaded ? (
-          <p className="panel-note outputs-loading">Looking…</p>
-        ) : empty ? (
-          <EmptyState compact icon={FileText} testId="outputs-empty" title="No files yet." description="Files agents produce appear here." />
-        ) : noMatch ? (
-          <EmptyState
-            compact
-            icon={SearchX}
-            testId="outputs-empty-filter"
-            title="No files match."
-            actions={
-              filterActive ? (
-                <Button size="sm" testId="outputs-clear-filters" onClick={clearFilters}>
-                  Clear the filters
-                </Button>
-              ) : undefined
-            }
-          />
-        ) : view === 'grid' ? (
-          <OutputsGrid ref={listRef} {...listProps} />
-        ) : (
-          <OutputsList ref={listRef} {...listProps} indexes={indexes} now={now} sort={sort} />
-        )}
-        <div className="outputs-bulk-result" role="status" data-testid="outputs-bulk-result" data-problems={bulkResult?.problems ? 'true' : undefined}>
-          {bulkResult?.lines.map((line, i) => (
-            <p key={i}>{line}</p>
-          ))}
-        </div>
-        {selectMode && (
-          <div className="outputs-bulk-bar" data-testid="outputs-bulk-bar">
-            <span className="outputs-bulk-count" role="status" data-testid="outputs-bulk-count">
-              {selectedText(checkedRows.length)}
+        }
+        filters={
+          <>
+            <SearchField
+              value={query}
+              onChange={(v) => typeQuery(v)}
+              label="Search files"
+              placeholder="Title, file, kind or role"
+              testId="outputs-search"
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && query) {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  typeQuery('', true)
+                }
+              }}
+            />
+            <Select
+              label="Kind"
+              testId="outputs-kind-filter"
+              value={kindValue}
+              options={[{ value: '', label: 'All kinds' }, ...kinds.map((k) => ({ value: k.kind, label: `${k.label} · ${k.count}` }))]}
+              onChange={(v) => changeFilter({ kinds: v ? [v as OutputKind] : [] })}
+            />
+            <Select label="Run" testId="outputs-run-filter" value={filter.runId} options={[{ value: '', label: 'All runs' }, ...runs]} onChange={(runId) => changeFilter({ runId })} />
+            <span data-testid="outputs-view-switch">
+              <SegmentedControl<OutputsViewMode> label="View" value={view} options={VIEW_OPTIONS} onChange={changeView} />
             </span>
-            <Button size="sm" testId="outputs-select-all" onClick={() => setChecked(new Set(rows.map((o) => o.id)))} disabled={rows.length === 0 || checkedRows.length === rows.length}>
-              Select all shown
-            </Button>
-            <Button size="sm" variant="danger" testId="outputs-bulk-delete" disabled={checkedRows.length === 0 || busy} onClick={() => void bulkDelete()}>
-              Delete
-            </Button>
-            <Button size="sm" testId="outputs-select-cancel" onClick={() => leaveSelect(true)}>
-              Cancel
-            </Button>
+          </>
+        }
+        actions={
+          <Button testId="outputs-select-toggle" pressed={selectMode} disabled={!loaded || all.length === 0} onClick={() => (selectMode ? leaveSelect(true) : setSelectMode(true))}>
+            Select
+          </Button>
+        }
+      />
+      <div className="outputs-body" data-testid="outputs-main" data-view={view} onKeyDown={onMainKeyDown}>
+        <section className={cardClass(undefined, 'outputs-list-card')} aria-labelledby="outputs-list-title" data-testid="outputs-list-card">
+          <div className="ui-card-h">
+            <h2 id="outputs-list-title">Files</h2>
+            <span className="ui-count">{all.length}</span>
+            <div className="ui-card-act" data-testid="outputs-sort">
+              <Select label="Sort files" value={sort} options={[...OUTPUTS_SORT_OPTIONS]} onChange={changeSort} />
+            </div>
           </div>
-        )}
-      </div>
-      <SidePanel label="file preview" persistKey="outputs" autoCollapseBelow={OUTPUTS_PANE_COLLAPSE_BELOW_PX} revealOn={reveal} open={paneOpen} onOpenChange={setPaneOpen} testId="outputs-detail">
-        <div className="outputs-detail-body" data-testid="outputs-detail-body" tabIndex={-1} onKeyDown={onPaneKeyDown}>
-          {selected ? (
-            <>
-              <div className="outputs-stepbar">
-                <OutputStepper rows={rows} id={selected.id} onStep={step} />
-              </div>
-              <OutputDetail
-                key={selected.id}
-                output={selected}
-                autoFocus={false}
-                // The list update drives the next selection (the effect above); refetch so it cannot be missed.
-                onRemoved={() => void loadOutputs(projectId)}
-                onNotice={(text) => setNotice(text)}
+          <div data-view-motion={viewMotion} className="outputs-list-body">
+            {!loaded ? (
+              <p className="ui-empty outputs-loading">Looking…</p>
+            ) : empty ? (
+              <EmptyState inline testId="outputs-empty" title="No files yet." description="Files agents produce appear here." />
+            ) : noMatch ? (
+              <EmptyState
+                inline
+                testId="outputs-empty-filter"
+                title="No files match."
+                actions={
+                  filterActive ? (
+                    <Button size="sm" variant="link" testId="outputs-clear-filters" onClick={clearFilters}>
+                      Clear the filters
+                    </Button>
+                  ) : undefined
+                }
               />
-            </>
-          ) : (
-            <p className="panel-note outputs-pick">Select a file to preview it.</p>
+            ) : view === 'grid' ? (
+              <OutputsGrid ref={listRef} {...listProps} />
+            ) : (
+              <OutputsList ref={listRef} {...listProps} sort={sort} />
+            )}
+          </div>
+          <div className="outputs-bulk-result" role="status" data-testid="outputs-bulk-result" data-problems={bulkResult?.problems ? 'true' : undefined}>
+            {bulkResult?.lines.map((line, i) => (
+              <p key={i}>{line}</p>
+            ))}
+          </div>
+          {selectMode && (
+            <div className="ui-line outputs-bulk-bar" data-testid="outputs-bulk-bar">
+              <span className="outputs-bulk-count" role="status" data-testid="outputs-bulk-count">
+                {selectedText(checkedRows.length)}
+              </span>
+              <Button size="sm" testId="outputs-select-all" onClick={() => setChecked(new Set(rows.map((o) => o.id)))} disabled={rows.length === 0 || checkedRows.length === rows.length}>
+                Select all shown
+              </Button>
+              <Button size="sm" variant="danger" testId="outputs-bulk-delete" disabled={checkedRows.length === 0 || busy} onClick={() => void bulkDelete()}>
+                Delete
+              </Button>
+              <Button size="sm" testId="outputs-select-cancel" onClick={() => leaveSelect(true)}>
+                Cancel
+              </Button>
+            </div>
           )}
-          <p className="outputs-notice" role="status" data-testid="output-notice">
-            {notice}
-          </p>
-        </div>
-      </SidePanel>
+        </section>
+        <section className={cardClass(undefined, 'outputs-viewer')} aria-label="File preview" data-testid="outputs-detail" data-kind={selected?.kind}>
+          <div className="outputs-detail-body" data-testid="outputs-detail-body" tabIndex={-1} onKeyDown={onPaneKeyDown}>
+            {selected ? (
+              // Keyed by the file: the viewer fades in once per pick (motion-view), never when the same file updates.
+              <div className="outputs-viewer-pane motion-view" key={selected.id}>
+                <OutputDetail
+                  output={selected}
+                  autoFocus={false}
+                  // The list update drives the next selection (the effect above); refetch so it cannot be missed.
+                  onRemoved={() => void loadOutputs(projectId)}
+                  onNotice={(text) => setNotice(text)}
+                />
+              </div>
+            ) : (
+              <p className="ui-empty outputs-pick">{loaded && all.length === 0 ? 'Files agents produce appear here.' : 'Select a file to preview it.'}</p>
+            )}
+            <p className="outputs-notice" role="status" data-testid="output-notice">
+              {notice}
+            </p>
+          </div>
+        </section>
+      </div>
       <p className="sr-only" role="status" data-testid="outputs-status">
         {status}
       </p>

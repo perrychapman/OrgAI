@@ -7,8 +7,7 @@ import { Input } from '../ui/Input'
 import { Select } from '../ui/Select'
 import { SettingRow, settingDescId } from '../ui/SettingRow'
 import { Switch } from '../ui/Switch'
-import { SettingsCard } from './SettingsCard'
-import { SettingsSection } from './SettingsSection'
+import { SettingsRowsCard } from '../settingsFrame/SettingsBlocks'
 
 const KEEP_DAYS = [1, 7, 14, 30, 90]
 
@@ -49,7 +48,7 @@ function FinishedCopiesRow({ projectId, rowId }: { projectId: string; rowId: str
       title="Finished copies on this computer"
       description="Copies agents leave behind. Merged work is safe."
       control={
-        <span className="settings-quiet" data-testid="finished-copies-size" role="status" aria-describedby={settingDescId(rowId)}>
+        <span className="settings-value" data-testid="finished-copies-size" role="status" aria-describedby={settingDescId(rowId)}>
           {text}
         </span>
       }
@@ -93,8 +92,7 @@ export function BranchRulesSection({ project, patch }: { project: Project; patch
       .map((d) => ({ value: String(d), label: d === 1 ? '1 day' : `${d} days` }))
   ]
   return (
-    <SettingsSection id="settings-section-branch-rules" title="Before anything reaches main" testId="branch-rules-section">
-      <SettingsCard>
+    <SettingsRowsCard id="settings-section-branch-rules" title="Before anything reaches main" testId="branch-rules-section">
         <SettingRow
           id={row('main')}
           title="Main branch"
@@ -114,7 +112,7 @@ export function BranchRulesSection({ project, patch }: { project: Project; patch
         <SettingRow
           id={row('tests')}
           title="Tests must pass"
-          description="Runs the test command in the finished copy first. A failure stops the merge."
+          description="A failure stops the merge."
           control={
             <Switch
               checked={project.requireTestsPass === true}
@@ -128,8 +126,8 @@ export function BranchRulesSection({ project, patch }: { project: Project; patch
         <SettingRow
           id={row('cmd')}
           title="Test command"
-          description={project.requireTestsPass && !command.trim() ? 'Merges are refused while this is empty.' : 'Runs in the finished copy, for example npm test.'}
-          width="full"
+          description={project.requireTestsPass && !command.trim() ? 'Runs in the finished copy. Merges are refused while this is empty.' : 'Runs in the finished copy, for example npm test.'}
+          width="select"
           control={
             <Input
               id={`${uid}-cmd`}
@@ -152,7 +150,7 @@ export function BranchRulesSection({ project, patch }: { project: Project; patch
         <SettingRow
           id={row('keep')}
           title="Keep branches of failed runs for"
-          description="Then failed copies are removed when OrgAI starts with no run working."
+          description="Then removed when OrgAI starts with no run working."
           width="select"
           control={
             <Select
@@ -165,7 +163,6 @@ export function BranchRulesSection({ project, patch }: { project: Project; patch
           }
         />
         <FinishedCopiesRow projectId={project.id} rowId={row('copies')} />
-      </SettingsCard>
-    </SettingsSection>
+    </SettingsRowsCard>
   )
 }

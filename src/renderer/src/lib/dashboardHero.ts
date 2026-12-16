@@ -8,9 +8,6 @@ import type { Project } from '@shared/types'
 
 export const HERO_HEADING = 'What should your team work on?'
 
-/** Text-only starters: choosing one fills the task box, nothing else happens. */
-export const HERO_SUGGESTIONS: readonly string[] = ['Fix a failing test', 'Review my last change', 'Plan a new feature']
-
 /** The target id that means "a new Chat" (never a stored project id, which are generated). */
 export const HERO_CHAT_TARGET = '__chat__'
 

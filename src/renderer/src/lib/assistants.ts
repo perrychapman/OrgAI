@@ -2,7 +2,7 @@
  * Assistants (virtual projects): labels, the display project, and the Chat helpers. Pure: no IPC, no store.
  * The ids and labels come from the shared contract; this file only turns them into renderer copy.
  */
-import type { Project, QuickRunInfo, RunSummary, VirtualProjectId } from '@shared/types'
+import type { Project, QuickRunInfo, QuickRunTeam, RunSummary, VirtualProjectId } from '@shared/types'
 import { QUICK_PROJECT_ID, RUN_KIND_LABELS, VIRTUAL_PROJECT_LABELS, isVirtualProjectId } from '@shared/types'
 import { newProject } from '@shared/defaults'
 import { folderName } from './paths'
@@ -87,39 +87,22 @@ export function canPromote(summary: Pick<RunSummary, 'quick'>): { ok: boolean; r
 export interface ChatSummaryInput {
   scratch: boolean
   folderName?: string
-  allowEdits: boolean
-  /** Display name of the Chat model ("Everyday tier"); empty until settings load. */
-  model: string
-  /** Effective default connection name ("Anthropic"); empty only until the connection list loads. */
-  connection?: string
+  team: QuickRunTeam
+  /** "Let it make changes": said whenever it is on, so the choice is never hidden at Send (Reviewer M1). */
+  allowEdits?: boolean
   mock?: boolean
 }
 
-/** The muted line on the Chat start page: where it works, what it may do, what runs it, and what it costs. */
+/**
+ * The quiet line under the new-chat box: where it works, who answers and what it costs. The model is the Model selector's,
+ * so the line no longer names it. A folder name is untrusted: hidden characters are shown, and the caller renders text.
+ */
 export function chatSummaryLine(i: ChatSummaryInput): string {
-  const scratch = i.scratch || !i.folderName
-  const model = i.model || 'the configured model'
-  const runs = `Runs on ${model}${i.connection ? ` via ${i.connection}` : ''}`
-  const tail = [runs, i.mock ? 'Mock run, no tokens' : 'Counts toward your usage'].map((s) => `${s}.`).join(' ')
-  return scratch ? tail : `Works in ${showHidden(i.folderName ?? '')}. ${tail}`
+  const where = i.scratch || !i.folderName ? 'Scratch area' : `Works in ${showHidden(i.folderName)}`
+  const who = i.team === 'default' ? 'The app’s default team' : 'One assistant'
+  const edits = i.allowEdits ? ['Can make changes, each asks first'] : []
+  return [where, who, ...edits, i.mock ? 'Mock run, no tokens' : 'Counts toward your usage'].map((s) => `${s}.`).join(' ')
 }
-
-/** Start-page titles and descriptions. */
-export const START_PAGE_COPY: Record<VirtualProjectId, { title: string; description: string }> = {
-  quick: { title: 'Chat with an assistant', description: 'Ask a question or hand over a task.' },
-  harness: { title: 'Set up tools and services', description: 'Find, connect and test tools and services for your library.' },
-  skills: { title: 'Write and improve skills', description: 'Review your library’s skills and write new ones. Project skills start in that project’s Skills section.' }
-}
-
-/** The Chat start page's hint above its example questions (UX self-help rec 1). */
-export const CHAT_EXAMPLES_HINT = 'Ask how OrgAI works, where a setting is, or a shortcut. For example:'
-
-/** Example questions on the Chat start page; a click puts the text in the instruction field. */
-export const CHAT_EXAMPLES: readonly { id: string; text: string }[] = [
-  { id: 'theme', text: 'Where do I change the theme?' },
-  { id: 'plan-guard', text: 'What does the plan guard do?' },
-  { id: 'permission-mode', text: 'How do I make new projects ask before anything risky?' }
-]
 
 /** Button label of the ended-run replacement: "New chat" for Chat, else "New session". */
 export const newSessionLabel = (id: VirtualProjectId): string => (id === 'quick' ? 'New chat' : 'New session')

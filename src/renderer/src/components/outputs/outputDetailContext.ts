@@ -38,6 +38,8 @@ export type MarkMode = 'select' | 'highlight'
  * card. Only the pane makes drafts; the panel and the Larger view keep the Add note flow.
  */
 export interface MarkDraftValue {
+  /** Version that owned the anchor when the draft started. */
+  originVersion?: number
   anchor: OutputNoteAnchor
   description: string
   /** The comment typed in the card so far (kept with the draft across re-renders). */

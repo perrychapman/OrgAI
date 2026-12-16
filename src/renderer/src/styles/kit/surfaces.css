@@ -1,0 +1,505 @@
+/* Surfaces (FOUNDATIONS 2.2): card, tile, row, list, group, table, empty line and empty state, sections, disclosure, code block, facts, skeleton. */
+
+.empty {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: var(--text-secondary);
+  text-align: center;
+  padding: 40px;
+}
+.empty h2 {
+  margin: 0 0 6px;
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+.empty p {
+  max-width: 460px;
+  margin: 0 0 16px;
+}
+
+
+/* Skeleton (motion.md 3.17): appears after 200 ms so a fast load never flashes, then pulses at the one live rate. */
+.skeleton {
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+  height: var(--space-4);
+  animation:
+    motion-fade var(--dur-fade) var(--ease-out) 200ms backwards,
+    skeleton-pulse var(--dur-pulse) var(--ease-in-out) 200ms infinite;
+}
+@keyframes skeleton-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.6;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='on'] .skeleton {
+  animation: none;
+}
+
+
+/* Code block (`.og-code`): quiet well on --surface-0. Existing callers wrap long lines; `.ui-code` scrolls instead. */
+.code-block {
+  margin: 0;
+  background: var(--surface-0);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 10px var(--space-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-mono);
+  line-height: var(--text-mono-lh);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+
+/* ---------- Empty state ---------- */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-8) var(--space-4);
+  text-align: center;
+  color: var(--text-secondary);
+}
+.empty-state-glyph {
+  --glyph-opacity: 0.14;
+  width: 96px;
+  height: 96px;
+  margin-bottom: var(--space-2);
+  background: var(--accent-hover);
+  opacity: var(--glyph-opacity);
+  -webkit-mask: var(--glyph-url) center / contain no-repeat;
+  mask: var(--glyph-url) center / contain no-repeat;
+}
+:root[data-theme='light'] .empty-state-glyph {
+  --glyph-opacity: 0.1;
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme='system'] .empty-state-glyph {
+    --glyph-opacity: 0.1;
+  }
+}
+.empty-state-icon {
+  display: inline-flex;
+  margin-bottom: var(--space-1);
+  color: var(--text-tertiary);
+}
+.empty-state-title {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--text-title-lg);
+  line-height: var(--text-title-lg-lh);
+  font-weight: var(--weight-semibold);
+}
+.empty-state-title {
+  font-family: var(--font-display);
+}
+.empty-state.compact {
+  padding: var(--space-6) var(--space-3);
+}
+.empty-state.compact .empty-state-title {
+  font-size: var(--text-title-sm);
+  line-height: var(--text-title-sm-lh);
+}
+.empty-state-desc {
+  margin: 0;
+  max-width: 44ch;
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+}
+.empty-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+/* The small variant, inside a card: one muted line, no icon, no title weight. */
+.ui-empty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px var(--space-4) 18px;
+  color: var(--text-tertiary);
+}
+.ui-empty > p {
+  margin: 0;
+}
+
+/* ---------- Card (Card.tsx): the only container. Title row (title, count, one control), then content. ---------- */
+.ui-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-xl);
+}
+.ui-card-h {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-height: 48px;
+  padding: var(--space-2) var(--space-4) var(--space-1);
+}
+.ui-card-h h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-title-sm);
+  line-height: var(--text-title-sm-lh);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.ui-card-act {
+  margin-left: auto;
+}
+.ui-card-b {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-1) var(--space-4) var(--space-4);
+}
+.ui-card-f {
+  padding: 0 var(--space-4) var(--space-3);
+}
+.ui-card.is-needs {
+  border-color: var(--warning-border);
+  background: color-mix(in oklab, var(--warning) 7%, var(--glass));
+}
+.ui-card.is-hero {
+  background:
+    radial-gradient(520px 260px at 0% 0%, var(--aura-from), transparent 70%),
+    radial-gradient(520px 260px at 100% 100%, var(--aura-to), transparent 70%),
+    var(--glass);
+}
+/* A count in a card or section head: a plain number, mono, quiet. */
+.ui-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 var(--space-1h);
+  border-radius: var(--radius-full);
+  background: var(--tile);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: var(--weight-semibold);
+}
+.ui-count.is-needs {
+  background: var(--warning-soft);
+  color: var(--warning-text);
+}
+
+/* ---------- Tile (Tile.tsx): a small framed unit in a grid; a button or link when it opens something. ---------- */
+.ui-tile {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1h);
+  padding: var(--space-3) 14px;
+  background: var(--tile);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  text-decoration: none;
+}
+.ui-tile.is-hero {
+  background:
+    radial-gradient(360px 180px at 0% 0%, var(--aura-from), transparent 70%),
+    var(--tile);
+}
+button.ui-tile,
+a.ui-tile {
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+button.ui-tile:hover,
+a.ui-tile:hover {
+  border-color: var(--border-strong);
+  /* --motion-distance-sm is 0 under reduced motion, so the lift goes with it. */
+  transform: translateY(calc(var(--motion-distance-sm) * -0.5));
+}
+.ui-tile.is-selected {
+  border-color: var(--accent-hover);
+  box-shadow: inset 0 0 0 1px var(--accent-hover);
+}
+
+/* ---------- Row, list, group (Row.tsx): one line of title and meta with a lead and an end. ---------- */
+.ui-list {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: var(--space-1h);
+}
+.ui-list.is-flush {
+  padding-bottom: 0;
+}
+.ui-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-0h) var(--space-3);
+  min-height: 44px;
+  padding: 7px var(--space-4);
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  width: 100%;
+}
+.ui-list > .ui-row:first-child,
+.ui-list > .ui-group:first-child + .ui-row {
+  border-top: 0;
+}
+a.ui-row,
+button.ui-row {
+  cursor: pointer;
+}
+a.ui-row:hover,
+button.ui-row:hover {
+  background: var(--tile);
+}
+.ui-row.is-selected {
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent-hover);
+}
+.ui-row.is-needs {
+  box-shadow: inset 2px 0 0 var(--warning);
+}
+.ui-row.is-new {
+  background: var(--accent-soft);
+}
+.ui-row-lead {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.ui-row-main {
+  flex: 1 1 160px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ui-row-title {
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-row-meta {
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-row-end {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+  margin-left: auto;
+}
+.ui-group {
+  display: flex;
+  gap: var(--space-2);
+  padding: 10px var(--space-4) var(--space-1);
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  font-weight: var(--weight-semibold);
+  color: var(--text-tertiary);
+}
+.ui-list > .ui-group:first-child {
+  border-top: 0;
+}
+.ui-group-total {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Table (Table.tsx) ---------- */
+.ui-scroll {
+  overflow-x: auto;
+}
+.ui-table {
+  width: 100%;
+  min-width: 520px;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.ui-table th,
+.ui-table td {
+  padding: 10px var(--space-4);
+  text-align: left;
+  border-top: 1px solid var(--border-subtle);
+  vertical-align: middle;
+}
+.ui-table thead th {
+  border-top: 0;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  font-weight: var(--weight-semibold);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.ui-table tbody th {
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.ui-table .is-num {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  font-variant-numeric: tabular-nums;
+}
+.ui-table tr.is-selected > * {
+  background: var(--accent-soft);
+}
+
+/* ---------- Sections, disclosure, native details, facts ---------- */
+.ui-sect {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border-subtle);
+}
+.ui-sect-h {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.ui-disc {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ui-disc-h {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1h);
+  align-self: flex-start;
+  padding: var(--space-0h) 0;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-caption);
+  line-height: 18px;
+  font-weight: var(--weight-semibold);
+  cursor: pointer;
+}
+.ui-disc-h:hover {
+  color: var(--text-primary);
+}
+.ui-disc-chev {
+  display: inline-flex;
+  color: var(--text-tertiary);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.ui-disc.is-open > .ui-disc-h .ui-disc-chev {
+  transform: rotate(90deg);
+}
+.ui-disc-b {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  padding-left: 14px;
+  border-left: 1px solid var(--border-subtle);
+}
+.ui-det summary {
+  cursor: pointer;
+  font-size: var(--text-caption);
+  line-height: 18px;
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+}
+.ui-det[open] summary {
+  margin-bottom: var(--space-2);
+}
+.ui-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: 14px 28px;
+  margin: 0;
+  padding: 14px 0;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.ui-facts > div {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1h);
+  min-width: 0;
+}
+.ui-facts dt {
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  font-weight: var(--weight-semibold);
+  color: var(--text-tertiary);
+}
+.ui-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Rule 3.12: under 760 px rows and tiles that are targets grow to 44 px. */
+@media (max-width: 760px) {
+  a.ui-row,
+  button.ui-row,
+  a.ui-tile,
+  button.ui-tile,
+  .ui-disc-h {
+    min-height: 44px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-disc-chev,
+  button.ui-tile,
+  a.ui-tile {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='on'] :is(.ui-disc-chev, button.ui-tile, a.ui-tile) {
+  transition: none;
+}

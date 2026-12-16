@@ -1,8 +1,16 @@
-// Picks the e2e:free scripts a change needs (owner decision 2026-11-10: pushes and pull requests to dev run the scripts of
-// the changed area plus a small smoke set; the full chain runs for pull requests into main, pushes to main, the nightly
-// run and manual dispatch).
+// Picks the e2e:free scripts a change needs. Since owner decision 2026-12-10 this is the LOCAL tool: CI runs no e2e for
+// dev (the area's scripts are run locally before each push) and runs the full chain (--full --run) for pull requests into
+// main, pushes to main, the nightly run and manual dispatch. `--ci` / ciPlan are no longer used by the check job; ci-jobs.mjs
+// (the plan job) still reads the same E2E_* variables through ciPlan.
 //
-//   node scripts/e2e-select.mjs --base <sha> --head <sha> [--print | --run]
+// Two modes (owner decision 2026-12-11). LOCAL is the default outside CI (no CI=true / GITHUB_ACTIONS and no E2E_* event
+// variables; force it with --local): a shared, hot or unmapped file does NOT select the whole chain, it adds LOCAL_SMOKE
+// (five scripts); every other file still adds its area's scripts; an empty or unreadable diff gives LOCAL_SMOKE with a
+// warning; a package.json change that touches only "scripts" adds just the smoke set. CI mode (--ci, or CI / GITHUB_ACTIONS /
+// E2E_* in the environment) is the strict behaviour: shared, unmapped or unreadable means the whole chain. --full means the
+// whole chain in either mode.
+//
+//   node scripts/e2e-select.mjs --base <sha> --head <sha> [--print | --run] [--local | --ci]
 //   node scripts/e2e-select.mjs --full [--print | --run]
 //
 // --print (the default) prints the decision, --run also runs the chosen scripts in chain order, keeps going after a failure
@@ -12,7 +20,7 @@
 //
 // The script list is read from the e2e:free entry in package.json (the single source of truth). The table below maps a
 // changed path to the scripts that exercise it. Rules are tried in order and the first match wins, so put narrow rules
-// before broad ones. FAIL OPEN: a path no rule matches means the full chain, and so does an empty or unreadable diff.
+// before broad ones. FAIL OPEN in CI mode: a path no rule matches means the full chain, and so does an empty or unreadable diff (local mode: smoke set).
 // When unsure whether a path is narrow, leave it out of the table.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, readFileSync, realpathSync } from 'node:fs'
@@ -23,6 +31,14 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 /** Added to every `selected` result that touched code: one renderer flow, the run flow and the CLI host. */
 export const SMOKE = ['layout', 'runs', 'cli-readonly']
+
+/**
+ * Local mode only: what a shared, hot or unmapped file contributes instead of the whole chain (the full chain runs in CI
+ * for the PR into main). One script per surface every feature passes through: layout (renderer shell, navigation),
+ * runs (run start, live view, RunManager and mock adapter over IPC), proposals (decision cards, the shared contracts in
+ * src/shared), permissions (permission gate and settings), cli-readonly (the CLI host and the store it reads).
+ */
+export const LOCAL_SMOKE = ['layout', 'runs', 'proposals', 'permissions', 'cli-readonly']
 
 const R = 'src/renderer/src/'
 const C = `${R}components/`
@@ -36,7 +52,7 @@ const KNOWLEDGE = ['knowledge', 'knowledge-graph', 'knowledge-run']
 const OUTPUTS = ['outputs', 'outputs-versions', 'outputs-notes', 'outputs-slides']
 const USAGE = ['usage', 'usage-app']
 const PROJECT_FORM = ['dashboard', 'layout', 'engagement', 'engagement2', 'clone-start', 'import', 'team-files', 'project-connection']
-const RUN_VIEW = ['runs', 'run-start', 'run-hold', 'canvas-drawer', 'model-switch', 'org-change', 'menu', 'usage']
+const RUN_VIEW = ['runs', 'run-start', 'run-hold', 'run-walkfixes', 'canvas-drawer', 'model-switch', 'org-change', 'menu', 'usage']
 
 /**
  * Each rule: `match` (globs: `**` crosses folders, `*` does not), `scripts` (names from the e2e:free chain), `why`, and
@@ -58,9 +74,12 @@ export const RULES = [
   { match: ['scripts/audit-gate.mjs'], kind: 'none', scripts: [], why: 'CI dependency audit gate (the audit job); no e2e runs it' },
   { match: ['scripts/merge-latest-mac.mjs'], kind: 'none', scripts: [], why: 'release-only script (release.yml publish job); its node:test runs in test:scripts' },
   { match: ['e2e/setup.mjs', 'e2e/history.mjs', 'e2e/worktree.mjs', 'e2e/shots/**'], kind: 'none', scripts: [], why: 'token-spending e2e or screenshots, not part of the free chain' },
+  // Run by hand (`npm run e2e:outputs-pane`, see the comment above OUTPUTS); deliberately not in e2e:free, so no CI script runs it.
+  { match: ['e2e/outputs-pane.mjs'], kind: 'none', scripts: [], why: 'manual e2e (npm run e2e:outputs-pane), not part of the free chain' },
+  { match: ['scripts/ci-jobs.mjs'], kind: 'none', scripts: [], why: 'CI job-decision script (the plan job); no e2e runs it, its node:test runs in test:scripts' },
 
   // ---- Schedules: narrow shared files, ahead of the broad src/shared rule (first match wins) ----
-  { match: ['src/shared/schedule.ts', 'src/shared/view/schedules.ts', 'src/main/schedules/**', `${C}schedules/**`, `${R}views/SchedulesView.tsx`, `${C}proposals/SchedulesProposalBody.tsx`, `${S}schedules.css`, `${L}scheduleProposal.ts`, `${L}schedulesBoard.ts`], scripts: ['schedules', 'proposals'], why: 'Schedules (page, proposal card, scheduler)' },
+  { match: ['src/shared/schedule.ts', 'src/shared/view/schedules.ts', 'src/main/schedules/**', `${C}schedules/**`, `${R}views/SchedulesView.tsx`, `${C}proposals/SchedulesProposalBody.tsx`, `${S}schedules.css`, `${L}scheduleProposal.ts`, `${L}schedulesBoard.ts`, `${L}scheduleDraft.ts`, `${L}scheduleLibrary.ts`], scripts: ['schedules', 'proposals'], why: 'Schedules (page, proposal card, scheduler)' },
 
   // ---- To-dos: narrow shared files, ahead of the broad src/shared rule (first match wins) ----
   { match: ['src/shared/todos.ts', 'src/shared/view/todos.ts', 'src/main/todos/**', `${C}todos/**`, `${R}views/TodosView.tsx`, `${S}todos.css`, `${R}store/todosStore.ts`, `${L}todoStart.ts`], scripts: ['todos', 'todos-edge'], why: 'To-dos (list, start session, chat tool)' },
@@ -90,50 +109,60 @@ export const RULES = [
   { match: [`${C}settings/ModelPricesSection.tsx`], scripts: ['usage'], why: 'model prices' },
   { match: [`${C}settings/ContextNotesSection.tsx`, `${C}settings/EngagementPlanSection.tsx`, `${C}settings/ReferenceDirectoriesSection.tsx`], scripts: ['engagement', 'engagement2'], why: 'engagement settings' },
   { match: [`${C}settings/MaintenanceSection.tsx`], scripts: ['maintenance'], why: 'maintenance panel' },
-  { match: [`${C}settings/**`, `${R}views/SettingsView.tsx`, `${R}views/AppSettingsView.tsx`, `${S}settings.css`, `${S}model-prices.css`, `${L}settingsMenu.ts`, `${L}settingsSearch.ts`], scripts: ['connections', 'permissions', 'folder-trust', 'engagement', 'engagement2', 'canvas', 'install-row', 'usage', 'maintenance', 'self-help', 'updates'], why: 'settings pages (About holds Updates)' },
+  { match: [`${C}settings/**`, `${C}settingsFrame/**`, `${R}views/SettingsView.tsx`, `${R}views/AppSettingsView.tsx`, `${S}settings.css`, `${S}model-prices.css`, `${L}settingsMenu.ts`, `${L}settingsSearch.ts`], scripts: ['connections', 'permissions', 'folder-trust', 'engagement', 'engagement2', 'canvas', 'install-row', 'usage', 'maintenance', 'self-help', 'updates'], why: 'settings pages (About holds Updates)' },
 
-  { match: [`${C}team/TeamFiles*`, `${C}team/useTeamFilesActions.ts`, `${L}teamFiles.ts`, `${L}teamFound.ts`, `${S}teamFiles.css`, `${S}teamFound.css`, `${C}dashboard/TeamFoundPanel.tsx`], scripts: ['team-files'], why: 'team files UI' },
+  { match: [`${C}team/TeamFiles*`, `${C}team/useTeamFilesActions.ts`, `${L}teamFiles.ts`, `${L}teamFound.ts`, `${S}teamFound.css`, `${C}dashboard/TeamFoundPanel.tsx`], scripts: ['team-files'], why: 'team files UI' },
   { match: [`${C}team/OrgChangePointer.tsx`, `${C}team/useOrgChange.ts`, `${L}orgChange.ts`], scripts: ['org-change'], why: 'org change sessions' },
-  { match: [`${C}team/**`, `${R}views/TeamView.tsx`, `${S}team.css`, `${L}roleCapabilities.ts`, `${L}roleModels.ts`, `${L}roleOps.ts`, `${L}roleStaffing.ts`, `${L}teamView.ts`, `${L}orgDiff.ts`], scripts: ['team', 'org-change', 'multi-provider', 'live-changes'], why: 'Team tab (its capability chooser, role capabilities and org chart footer carry the live change line)' },
+  { match: [`${C}team/**`, `${R}views/TeamView.tsx`, `${C}RoleInspector.tsx`, `${C}RoleModelPicker.tsx`, `${S}team.css`, `${S}teamShared.css`, `${L}roleCapabilities.ts`, `${L}roleModels.ts`, `${L}roleOps.ts`, `${L}roleStaffing.ts`, `${L}teamView.ts`, `${L}orgDiff.ts`], scripts: ['team', 'org-change', 'multi-provider', 'live-changes'], why: 'Team tab (its capability chooser, role capabilities and org chart footer carry the live change line)' },
   { match: [`${C}templates/**`, `${L}templates.ts`], scripts: ['engagement2'], why: 'team templates' },
   { match: [`${C}import/**`, `${S}import.css`, `${L}agentImport.ts`], scripts: ['import'], why: 'agent import' },
 
   { match: [`${C}dashboard/SecretNotices.tsx`], scripts: ['secrets-notices'], why: 'secure storage notices' },
   { match: [`${C}dashboard/RepoStartPanel.tsx`, `${L}repoStart.ts`, `${L}repoCloneSession.ts`], scripts: ['clone-start'], why: 'From GitHub start' },
-  { match: [`${C}dashboard/NewProjectForm.tsx`, `${C}dashboard/NewProjectDialog.tsx`], scripts: PROJECT_FORM, why: 'New project form is driven by many scripts' },
+  { match: [`${C}dashboard/NewProjectForm.tsx`, `${C}dashboard/NewProjectDialog.tsx`, `${S}new-project.css`], scripts: PROJECT_FORM, why: 'New project form is driven by many scripts' },
+  { match: [`${C}Sidebar.tsx`, `${L}sidebarOrder*.ts`, `${L}sidebarDrag*.ts`, `${L}clientGroups*.ts`], scripts: ['sidebar-order', 'engagement', 'context-menus', 'runs', 'assistants'], why: 'sidebar (F6): project groups, drag and keyboard reorder, client groups, session rows, project and run menus' },
   { match: [`${R}views/InboxView.tsx`, `${C}inbox/**`, `${L}inbox*`, `${S}inbox.css`], scripts: ['dashboard', 'runs', 'proposals'], why: 'Inbox (ui-overhaul; its checks sit at the end of dashboard.mjs)' },
-  { match: [`${R}views/ProjectHomeView.tsx`, `${C}home/**`, `${L}projectHome*`, `${S}home.css`], scripts: ['per-project', 'engagement', 'engagement2', 'maintenance'], why: 'project and engagement Home tab (ui-overhaul; maintenance runs the engagement first-use checks in limits-checks.mjs)' },
-  { match: [`${C}layout/CommandPalette.tsx`, `${C}layout/AppBanners.tsx`, `${L}commandPalette*`, `${S}palette.css`, `${S}banners.css`], scripts: ['layout', 'updates'], why: 'command palette and app-wide banners (ui-overhaul)' },
+  { match: [`${R}views/ProjectHomeView.tsx`, `${C}home/**`, `${L}projectHome*`, `${S}home.css`], scripts: ['per-project', 'engagement', 'engagement2', 'maintenance', 'dashboard'], why: 'project and engagement Home tab (app redesign P1; maintenance runs the engagement first-use checks in limits-checks.mjs; home.css also styles Home)' },
+  { match: [`${C}dashboard/AttentionColumn.tsx`, `${C}dashboard/AttentionSection.tsx`, `${C}dashboard/NeedsInline.tsx`, `${C}dashboard/DashboardContext.tsx`, `${C}dashboard/RightNowBand.tsx`, `${C}dashboard/TodosSection.tsx`, `${C}dashboard/dashCaps.ts`, `${C}dashboard/ProjectBadge.tsx`], scripts: ['dashboard', 'per-project', 'engagement', 'engagement2'], why: 'Home parts the project homes reuse (Needs you, the card frame, Working now rows, to-do Done)' },
+  { match: [`${C}layout/CommandPalette.tsx`, `${C}layout/AppBanners.tsx`, `${L}commandPalette*`, `${S}palette.css`], scripts: ['layout', 'updates'], why: 'command palette and app-wide banners (ui-overhaul)' },
+  { match: [`${L}navHistory.ts`, `${L}useNavHistory.ts`], scripts: ['nav-history'], why: 'Back / forward history (F6 shell top bar)' },
   { match: [`${S}onboarding.css`, `${C}dashboard/FirstLaunch.tsx`], scripts: ['dashboard', 'assistants', 'folder-trust', ...PROJECT_FORM], why: 'first launch, New project kinds and the folder review (ui-overhaul)' },
   { match: [`${C}dashboard/ProjectTile.tsx`], scripts: ['dashboard', 'engagement', 'context-menus'], why: 'project tile (client display, More menu)' },
   { match: [`${C}dashboard/**`, `${R}views/DashboardView.tsx`, `${S}dashboard*.css`, `${L}dashboard*.ts`, `${L}setupGaps.ts`], scripts: ['dashboard'], why: 'Dashboard' },
-  { match: [`${L}activityMap*`, `${L}activityStrip*`, `${L}attentionTiles*`, `${L}countUp*`, `${L}useCountUp.ts`, `${L}gauge*`, `${L}heroStats*`, `${L}needsInline*`, `${L}pageArrival*`, `${L}usePageArrival.ts`, `${L}projectShare*`, `${L}resumeRows*`, `${L}scheduleRail*`, `${L}sinceSummary*`, `${L}teamPulse*`, `${L}todayModel*`, `${L}upNext*`, `${L}waitingOrder*`, `${L}weekRecap*`], scripts: ['dashboard'], why: 'Dashboard models (week, map, pulse, Pick up, Up next, Needs you)' },
+  { match: [`${L}activityMap*`, `${L}activityStrip*`, `${L}countUp*`, `${L}useCountUp.ts`, `${L}needsInline*`, `${L}pageArrival*`, `${L}usePageArrival.ts`, `${L}resumeRows*`, `${L}sinceSummary*`, `${L}todayModel*`, `${L}upNext*`, `${L}waitingOrder*`, `${L}weekRecap*`], scripts: ['dashboard'], why: 'Dashboard models (week, map, pulse, Pick up, Up next, Needs you)' },
   { match: [`${C}limits/**`], scripts: ['dashboard', 'usage', 'usage-app'], why: 'plan gauges (Dashboard Briefing, Usage pacing)' },
+  { match: [`${C}charts/**`], scripts: ['dashboard', 'usage', 'usage-app'], why: 'chart kit (app redesign F3): built for Home, Usage and Trends (P1, P2), which move onto it' },
 
   { match: [`${C}knowledge/KnowledgeList.tsx`, `${C}knowledge/KnowledgeRow.tsx`], scripts: [...KNOWLEDGE, 'context-menus'], why: 'Knowledge list and its row menu' },
   { match: [`${C}knowledge/**`,`${R}views/KnowledgeView.tsx`, `${L}knowledge*.ts`, `${L}runKnowledge.ts`, `${S}knowledge*.css`], scripts: KNOWLEDGE, why: 'Knowledge tab and graph' },
   { match: [`${C}outputs/**`, `${R}views/OutputsView.tsx`, `${L}output*.ts`, `${L}csvGrid.ts`, `${L}slideStage.ts`, `${L}diagram*.ts`, `${S}outputs*.css`, `${S}output-*.css`], scripts: OUTPUTS, why: 'Outputs' },
-  { match: [`${C}usage/**`, `${C}Usage*.tsx`, `${R}views/UsageView.tsx`, `${L}usage*.ts`, `${L}trends.ts`, `${L}modelPrices.ts`, `${S}usage*.css`, `${S}history-trends.css`], scripts: USAGE, why: 'Usage pages' },
-  { match: [`${C}connectors/**`, `${S}connectors.css`, `${L}connector*.ts`, `${L}roleServices.ts`], scripts: ['connectors', 'presets', 'team'], why: 'Connectors' },
-  { match: [`${C}connections/**`, `${S}connections.css`, `${S}project-connection.css`, `${L}proxy*.ts`, `${L}remap.ts`, `${L}tierMapping.ts`, `${C}Remap*.tsx`, `${C}ProviderAuthPicker.tsx`], scripts: ['connections', 'project-connection', 'multi-provider'], why: 'Connections' },
+  // History > Trends (app redesign P2): its Export menu and scope sentence are also driven by engagement2. Narrow, before the Usage rule.
+  { match: [`${C}UsageTrends.tsx`, `${L}trends.ts`, `${S}history-trends.css`], scripts: [...USAGE, 'engagement2'], why: 'History > Trends' },
+  { match: [`${C}usage/**`, `${C}Usage*.tsx`, `${R}views/UsageView.tsx`, `${L}usage*.ts`, `${L}modelPrices.ts`, `${S}usage*.css`], scripts: USAGE, why: 'Usage pages' },
+  { match: [`${C}connectors/**`, `${S}connectors.css`, `${L}connector*.ts`, `${L}roleServices.ts`], scripts: ['connectors', 'connectors-device', 'presets', 'team'], why: 'Connectors' },
+  { match: [`${C}connections/**`, `${S}connections.css`, `${L}proxy*.ts`, `${L}remap.ts`, `${L}tierMapping.ts`, `${C}Remap*.tsx`], scripts: ['connections', 'project-connection', 'multi-provider'], why: 'Connections' },
+  // Device sign-in step: shared by the connector dialog and the MCP authorize control (first match wins over mcp/**).
+  { match: [`${C}mcp/DeviceSignIn.tsx`, `${C}mcp/McpAuth.tsx`, `${C}mcp/McpLibrarySection.tsx`, `${C}mcp/McpSection.tsx`, `${C}mcp/TestResultPanel.tsx`, `${C}ui/ExtLink.tsx`], scripts: ['connectors-device', 'connectors', 'per-project', 'presets', 'connections', 'proposals', 'live-changes'], why: 'MCP sign-in controls, the device sign-in step and the rows that mount them' },
   { match: [`${C}mcp/**`, `${C}McpInstallCard.tsx`, `${S}mcp*.css`, `${L}mcp*.ts`], scripts: ['per-project', 'presets', 'connections', 'proposals', 'live-changes'], why: 'MCP settings and install card' },
   { match: [`${C}skills/**`, `${S}skill-library.css`, `${L}skills.ts`, `${L}skillProposal.ts`], scripts: ['skills', 'live-changes'], why: 'Skills' },
   { match: [`${C}LiveChangeNote.tsx`, `${R}store/liveChangeStore.ts`, `${L}liveRunChange.ts`], scripts: ['live-changes', 'skills', 'connectors'], why: 'live run change status line' },
   // Run view pieces (UI overhaul, docs/design/ui-overhaul/impl-run.md): before the broad canvas, proposals and lib rules (first match wins).
-  { match: [`${C}canvas/RunHoldCard.tsx`, `${C}canvas/AgentFocus.tsx`, `${C}canvas/CanvasThemeMenu.tsx`, `${C}canvas/AgentFilter.tsx`, `${C}canvas/AgentList.tsx`, `${C}canvas/PlanStrip.tsx`, `${L}agentFocus*`, `${L}canvasAgents*`, `${S}run-hold.css`, `${S}agent-focus.css`, `${S}canvas-chrome.css`, `${S}run-header.css`], scripts: [...RUN_VIEW, 'canvas'], why: 'run view: hold card, one-agent view, theme menu, agent filter and list, plan strip, header chips' },
+  { match: [`${C}canvas/RunHoldCard.tsx`, `${C}canvas/AgentFocus.tsx`, `${C}canvas/CanvasThemeMenu.tsx`, `${C}canvas/AgentFilter.tsx`, `${C}canvas/AgentList.tsx`, `${C}canvas/PlanStrip.tsx`, `${L}agentFocus*`, `${L}canvasAgents*`, `${S}run-hold.css`, `${S}agent-focus.css`, `${S}canvas-chrome.css`], scripts: [...RUN_VIEW, 'canvas'], why: 'run view: hold card, one-agent view, theme menu, agent filter and list, plan strip, header chips' },
   { match: [`${C}proposals/ProposalNextNote.tsx`], scripts: ['proposals', 'runs', 'self-help'], why: 'proposal next-step note above the run body' },
   { match: [`${L}permissionWords.ts`], scripts: ['layout', 'dashboard', 'permissions', 'run-start', 'runs'], why: 'permission mode names used by cards, chips, Settings, New run and first launch' },
-  { match: [`${C}history/**`], scripts: ['runs', 'schedules'], why: 'History tab rows and detail (ui-overhaul)' },
-  { match: [`${C}NewRunPage.tsx`, `${C}newRun/**`, `${S}new-run.css`], scripts: ['run-start', 'dashboard', 'per-project', 'runs'], why: 'New run page (ui-overhaul)' },
+  { match: [`${C}history/**`, `${S}history.css`], scripts: ['runs', 'schedules'], why: 'History tab rows and detail (app redesign P7)' },
+  { match: [`${C}NewRunPage.tsx`, `${C}newRun/**`, `${S}new-run-page.css`], scripts: ['run-start', 'dashboard', 'per-project', 'runs', 'schedules'], why: 'New run page (app redesign P11): banner, line under the box, Save as a schedule' },
   // Narrow before the broad canvas rule below (first match wins): the run view's canvas drawer and toolbar
   // (docs/design/ui-overhaul/impl-run-header.md) have canvas* names but belong to the run view; they also touch the canvas.
-  { match: [`${S}canvas-drawer.css`, `${L}canvasToolbar.ts`, `${L}canvasFit.ts`], scripts: [...RUN_VIEW, 'canvas'], why: 'live run view (canvas drawer, run details)' },
+  { match: [`${L}canvasToolbar.ts`, `${L}canvasFit.ts`], scripts: [...RUN_VIEW, 'canvas'], why: 'live run view (canvas drawer, run details)' },
   // Narrow before the broad canvas rule below (first match wins): the Factory Floor 3D scene (docs/design/factory-floor.md 10.5).
   { match: [`${C}canvas/factory/**`, `${L}factory/**`, `${S}factory*.css`, `${R}assets/factory/**`, 'e2e/factory-floor.mjs'], scripts: ['factory-floor', 'canvas'], why: 'Factory Floor 3D scene' },
   { match: [`${C}canvas/**`, `${S}canvas*.css`, `${S}flow.css`, `${S}office.css`, `${L}canvas*.ts`, `${L}office/**`], scripts: ['canvas'], why: 'canvas themes and Pocket Office' },
   { match: [`${C}AgentNode.tsx`, `${C}DoneGroupNode.tsx`, `${C}RoleNode.tsx`], scripts: ['canvas', 'runs', 'team'], why: 'canvas nodes' },
-  { match: [`${C}LiveModelSwitch.tsx`, `${S}live-model-switch.css`, `${L}liveModelSwitch.ts`, `${C}runSettings/**`, `${S}run-settings.css`, `${L}runSettings.ts`, `${L}runGoal.ts`], scripts: ['run-start', 'model-switch'], why: 'run settings row and live model switch' },
-  { match: [`${C}assistants/**`, `${S}assistants.css`, `${L}assistantNav.ts`, `${L}assistants.ts`,`${L}selfHelpRows.ts`], scripts: ['assistants', 'self-help'], why: 'Chat, MCP and Skill assistants, self-help' },
+  // F7 message box (docs/design/app-design-system/impl/F7.md): the box in three forms, its selectors and the model picker.
+  { match: [`${C}Composer.tsx`, `${C}composerForm.ts`, `${S}message-box.css`], scripts: ['run-start', 'model-switch', 'assistants', 'runs', 'per-project'], why: 'message box (F7); per-project drives the Home dock handoff hold' },
+  { match: [`${C}LiveModelSwitch.tsx`, `${S}model-picker.css`, `${S}run-selectors.css`, `${L}liveModelSwitch.ts`, `${L}liveEffort.ts`, `${C}runSettings/**`, `${L}runSettings.ts`, `${L}runGoal.ts`], scripts: ['run-start', 'model-switch'], why: 'run settings selectors and live model switch' },
+  { match: [`${C}assistants/**`, `${R}views/ChatView.tsx`, `${S}assistants.css`, `${L}assistantNav.ts`, `${L}assistants.ts`, `${L}assistantHome*.ts`, `${L}selfHelpRows.ts`], scripts: ['assistants', 'self-help', 'model-switch', 'todos'], why: 'Chat and the helpers as one screen (P4: views/ChatView.tsx), self-help; model-switch opens Chat and helper runs, todos drives the Chat To-dos button' },
   { match: [`${C}PermissionCard.tsx`, `${C}PermissionRulesPanel.tsx`, `${C}RuleRequestCard.tsx`, `${S}permissions.css`, `${L}chatPermissions.ts`, `${L}rulesChange.ts`, `${L}ignoredRules.ts`], scripts: ['permissions', 'folder-trust'], why: 'permission cards and rules' },
   { match: [`${C}FolderTrustNotice.tsx`, `${L}folderTrust.ts`], scripts: ['folder-trust'], why: 'folder trust notice' },
   { match: [`${C}ProposalCard.tsx`, `${C}proposals/**`, `${S}proposals.css`,`${L}proposalSummary.ts`, `${L}appSettingsCard.ts`], scripts: ['proposals', 'self-help'], why: 'proposal cards' },
@@ -144,7 +173,10 @@ export const RULES = [
   { match: [`${R}views/LiveRunView.tsx`,`${C}RunHistory.tsx`, `${C}RunMeta.tsx`, `${C}RunActions.tsx`, `${C}RunLabel.tsx`, `${C}FinishedList.tsx`, `${S}run.css`, `${S}run-tabs.css`, `${L}run*.ts`, `${L}chainView.ts`], scripts: RUN_VIEW, why: 'live run view (canvas drawer, run details)' },
   { match: [`${C}AppMenuLayer.tsx`, `${C}KeyboardShortcutsDialog.tsx`, `${S}menu.css`, `${L}menu*.ts`, `${L}useAppMenu.ts`, 'src/main/appMenu.ts'], scripts: ['menu', 'self-help', 'updates'], why: 'application menu (Help > Check for Updates… routes through menuActions)' },
   { match: [`${C}updates/**`, `${L}updates.ts`, `${R}store/updatesStore.ts`, `${S}updates.css`], scripts: ['updates'], why: 'desktop updater UI (About > Updates, sidebar notice)' },
-  { match: [`${S}motion.css`, `${L}motion.ts`, `${L}layoutMotion.ts`], scripts: ['motion', 'layout', 'canvas', 'dashboard'], why: 'motion tokens' },
+  // The primitives kit (docs/design/app-design-system, F2): every page draws with it; the full chain runs in CI for main.
+  { match: [`${S}shell.css`, `${C}layout/BrandLockup.tsx`], scripts: ['layout', 'menu', 'dashboard', 'context-menus'], why: 'app shell: frame, brand lockup, sidebar and top bar styles (F6)' },
+  { match: [`${S}kit/**`, `${S}global.css`], scripts: ['layout', 'runs', 'context-menus', 'dashboard', 'proposals', 'permissions', 'motion'], why: 'primitives kit stylesheets (every page)' },
+  { match: [`${S}motion.css`, `${L}layoutMotion.ts`], scripts: ['motion', 'layout', 'canvas', 'dashboard'], why: 'motion tokens' },
 
   // ---- main process, narrow areas ----
   { match: ['src/main/updater*.ts'], scripts: ['menu', 'updates'], why: 'desktop updater (updates.mjs drives it through ORGAI_UPDATE_MOCK; Help > Check for Updates…)' },
@@ -154,7 +186,7 @@ export const RULES = [
   { match: ['src/main/runtime/modelHandoff.ts'], scripts: ['model-switch', 'runs'], why: 'model handoff' },
   { match: ['src/main/runtime/worktrees.ts', 'src/main/runtime/repoLock.ts', 'src/main/maintenance*.ts'], scripts: ['maintenance', 'cli-org'], why: 'worktrees and maintenance' },
   { match: ['src/main/connections/**'], scripts: ['connections', 'project-connection', 'multi-provider', 'run-start', 'cli-connections'], why: 'connection service and catalog' },
-  { match: ['src/main/mcp/**'], scripts: ['connectors', 'presets', 'per-project', 'connections', 'proposals', 'cli-mcp'], why: 'MCP registry, connectors, OAuth' },
+  { match: ['src/main/mcp/**'], scripts: ['connectors', 'connectors-device', 'presets', 'per-project', 'connections', 'proposals', 'cli-mcp'], why: 'MCP registry, connectors, OAuth' },
   { match: ['src/main/capabilities/**'], scripts: ['team', 'skills', 'connectors'], why: 'capability service (Team catalog)' },
   { match: ['src/main/skills/**'], scripts: ['skills', 'assistants', 'cli-skills-kit'], why: 'skills service' },
   { match: ['src/main/kit/**'], scripts: ['cli-skills-kit'], why: 'practice kit' },
@@ -251,27 +283,55 @@ export function printable(s) {
  * @param {{ changedFiles: string[] | null | undefined, allScripts: string[] }} input
  * @returns {{ mode: 'full' | 'selected', scripts: string[], reasons: string[] }}
  */
-export function selectE2e({ changedFiles, allScripts }) {
+export function selectE2e({ changedFiles, allScripts, mode = 'ci', packageScriptsOnly = false }) {
+  const local = mode === 'local'
   const full = (reason) => ({ mode: 'full', scripts: [...allScripts], reasons: [reason] })
-  if (!Array.isArray(changedFiles) || changedFiles.length === 0) return full('no changed files known (empty or unreadable diff): running everything')
-  if (allScripts.length === 0) return full('no e2e:free chain found: running everything')
-
+  const LOCAL_NOTE = 'local mode: smoke set instead of the full chain; the full chain runs in CI on the PR into main'
   const wanted = new Set()
   const reasons = []
   let code = false
+  /** Local mode: a shared, hot or unmapped file adds the smoke set instead of the whole chain. */
+  const shared = (shown, why, extra) => {
+    for (const s of LOCAL_SMOKE) wanted.add(s)
+    code = true
+    reasons.push(`${shown}: ${why}; ${LOCAL_NOTE}`)
+    if (extra) reasons.push(extra)
+  }
+  if (!Array.isArray(changedFiles) || changedFiles.length === 0) {
+    if (!local) return full('no changed files known (empty or unreadable diff): running everything')
+    if (allScripts.length === 0) return full('no e2e:free chain found: running everything')
+    reasons.push('WARNING: the diff could not be read or is empty; local mode runs the smoke set only')
+    reasons.push(`smoke set: ${LOCAL_SMOKE.join(', ')}`)
+    return { mode: 'selected', scripts: allScripts.filter((s) => LOCAL_SMOKE.includes(s)), reasons }
+  }
+  if (allScripts.length === 0) return full('no e2e:free chain found: running everything')
+
   for (const raw of changedFiles) {
     const file = String(raw).replace(/\\/g, '/')
     const shown = printable(file)
     const rule = ruleFor(file)
-    if (!rule) return full(`${shown}: no rule maps it to an area, so everything runs`)
+    if (!rule) {
+      if (!local) return full(`${shown}: no rule maps it to an area, so everything runs`)
+      shared(shown, 'unmapped path', `no rule maps ${shown}: add one to RULES`)
+      continue
+    }
     if (rule.ownScript) {
-      if (!allScripts.includes(rule.ownScript)) return full(`${shown}: not a script of the e2e:free chain (unknown e2e helper), so everything runs`)
+      if (!allScripts.includes(rule.ownScript)) {
+        if (!local) return full(`${shown}: not a script of the e2e:free chain (unknown e2e helper), so everything runs`)
+        shared(shown, 'not a script of the e2e:free chain (unknown e2e helper)', `no rule maps ${shown}: add one to RULES`)
+        continue
+      }
       wanted.add(rule.ownScript)
       code = true
       reasons.push(`${shown}: the script itself`)
       continue
     }
-    if (rule.kind === 'full') return full(`${shown}: ${rule.why}, so everything runs`)
+    if (rule.kind === 'full') {
+      if (!local) return full(`${shown}: ${rule.why}, so everything runs`)
+      if (packageScriptsOnly && file === 'package.json') shared(shown, 'only the "scripts" block changed')
+      else shared(shown, rule.why)
+      continue
+    }
     if (rule.kind === 'none') {
       reasons.push(`${shown}: ${rule.why}, no e2e`)
       continue
@@ -282,7 +342,7 @@ export function selectE2e({ changedFiles, allScripts }) {
   }
   if (code) {
     for (const s of SMOKE) wanted.add(s)
-    reasons.push(`smoke set: ${SMOKE.join(', ')}`)
+    reasons.push(`smoke set: ${SMOKE.join(', ')}${local ? `; local shared-file smoke set: ${LOCAL_SMOKE.join(', ')}` : ''}`)
   } else reasons.push('only tests or docs changed: no e2e script needed')
   // Chain order, and only names the chain really has (a stale table entry cannot select a missing script).
   const scripts = allScripts.filter((s) => wanted.has(s))
@@ -315,6 +375,39 @@ export function changedFilesBetween(base, head, cwd = ROOT, range = 'three') {
   }
 }
 
+/** True when two package.json texts differ only inside "scripts" (pure; unparseable text is false). */
+export function onlyScriptsDiffer(oldText, newText) {
+  try {
+    const strip = (t) => {
+      const o = JSON.parse(t)
+      delete o.scripts
+      return JSON.stringify(o)
+    }
+    return strip(oldText) === strip(newText)
+  } catch {
+    return false
+  }
+}
+
+/** Whether package.json changed only in its "scripts" block between two commits; false when anything is off. */
+export function packageScriptsOnlyBetween(base, head, cwd = ROOT, range = 'three') {
+  if (!SHA.test(base ?? '') || !SHA.test(head ?? '')) return false
+  try {
+    const git = (...a) => execFileSync('git', a, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
+    const from = range === 'two' ? base : git('merge-base', base, head).trim()
+    return onlyScriptsDiffer(git('show', `${from}:package.json`), git('show', `${head}:package.json`))
+  } catch {
+    return false
+  }
+}
+
+/** 'ci' or 'local': an explicit flag wins; otherwise CI=true, GITHUB_ACTIONS or an E2E_* event variable means ci. Pure. */
+export function resolveMode(flag, env = {}) {
+  if (flag === 'ci' || flag === 'local') return flag
+  const ciEnv = env.CI === 'true' || !!env.GITHUB_ACTIONS || ['E2E_FULL', 'E2E_EVENT', 'E2E_BASE', 'E2E_LAST_GREEN', 'E2E_HEAD'].some((k) => env[k])
+  return ciEnv ? 'ci' : 'local'
+}
+
 /**
  * What the CI step does, from its environment (E2E_FULL, E2E_EVENT, E2E_BASE, E2E_LAST_GREEN, E2E_HEAD). Pure.
  * Full when E2E_FULL is "true"; a push diffs two-dot from the last green commit; anything else diffs three-dot from the
@@ -330,7 +423,8 @@ export function parseArgs(argv, env = {}) {
   const o = { base: undefined, head: undefined, range: 'three', full: false, run: false, print: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
-    if (a === '--ci') Object.assign(o, ciPlan(env))
+    if (a === '--ci') Object.assign(o, ciPlan(env), { mode: 'ci' })
+    else if (a === '--local') o.mode = 'local'
     else if (a === '--base') o.base = argv[++i]
     else if (a === '--head') o.head = argv[++i]
     else if (a === '--range') {
@@ -369,7 +463,12 @@ async function main() {
   if (allScripts.length === 0) throw new Error('the e2e:free chain in package.json is missing or empty')
   let decision
   if (args.full) decision = { mode: 'full', scripts: [...allScripts], reasons: ['--full: the whole chain'] }
-  else decision = selectE2e({ changedFiles: changedFilesBetween(args.base, args.head, ROOT, args.range), allScripts })
+  else {
+    const mode = resolveMode(args.mode, process.env)
+    const changedFiles = changedFilesBetween(args.base, args.head, ROOT, args.range)
+    const packageScriptsOnly = mode === 'local' && !!changedFiles?.includes('package.json') && packageScriptsOnlyBetween(args.base, args.head, ROOT, args.range)
+    decision = selectE2e({ changedFiles, allScripts, mode, packageScriptsOnly })
+  }
   report(decision, allScripts)
   if (!args.run) return 0
   const failed = await runScripts(decision.scripts, runScript)

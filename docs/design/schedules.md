@@ -1,5 +1,7 @@
 # Schedules
 
+> Screen note (app redesign, built 2026-12): the Schedules page was rebuilt (ask box, one draft card, a table card beside a detail card, Undo for 10 s after Create). Where this document names controls, panes or layout of that screen, `docs/agent-notes/renderer.md` "App redesign (built 2026-12)" and `docs/design/app-design-system/impl/P5.md` say what is built; the behaviour rules here still hold.
+
 Status: design and contract (2026-11-12). Nothing here is verified until the implementation notes at the end say so.
 
 ## 1. What the user gets

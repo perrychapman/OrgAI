@@ -1,6 +1,6 @@
 import type { KeyboardEvent, MouseEvent, ReactElement } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Copy, Maximize, Minus, MousePointerClick, Pencil, Plus, Trash2, UserPlus, Wand2 } from 'lucide-react'
+import { Copy, Maximize, Minus, Pencil, Plus, Trash2, UserPlus, Wand2 } from 'lucide-react'
 import {
   ReactFlow,
   Controls,
@@ -19,14 +19,11 @@ import {
 import type { AgentImportScan, Project, Role } from '@shared/types'
 import { ROLE_COLORS, modelForTier, newId, projectConnection, slugify } from '@shared/defaults'
 import { useAppStore } from '../store/useAppStore'
-import { CanvasFrame, FrameFooter, FrameStage, FrameToolbar, FrameTray } from '../components/layout/CanvasFrame'
-import { SidePanel } from '../components/layout/SidePanel'
-import { EmptyState } from '../components/ui/EmptyState'
 import SaveTemplateDialog from '../components/templates/SaveTemplateDialog'
 import ApplyTemplateDialog from '../components/templates/ApplyTemplateDialog'
 import { APP_SETTINGS_SECTIONS, requestAppSettingsSection } from '../lib/settingsTarget'
-import { Tabs, panelDomId, tabDomId } from '../components/ui/Tabs'
-import TeamAssistantTray, { TEAM_ASSISTANT_EXPAND } from '../components/team/TeamAssistantTray'
+import TeamAssistantBar, { TEAM_ASSISTANT_EXPAND } from '../components/team/TeamAssistantBar'
+import TeamDock, { type PanelTab } from '../components/team/TeamDock'
 import TeamCatalog from '../components/team/TeamCatalog'
 import { capabilityCounts, capabilityLabel } from '../lib/teamView'
 import ImportAgentsDialog from '../components/import/ImportAgentsDialog'
@@ -35,6 +32,7 @@ import { useConfirm } from '../components/ui/ConfirmDialog'
 import { ContextMenu, useContextMenu, type MenuEntry } from '../components/ui/ContextMenu'
 import { RoleNode, type RoleFlowNode } from '../components/RoleNode'
 import RoleInspector from '../components/RoleInspector'
+import { useProjectRunProvider } from '../lib/useProjectRunProvider'
 import { layoutCanvas } from '../lib/layout'
 import { legacyFitPadding } from '../lib/canvasFit'
 import { CanvasBackdrop } from '../components/canvas/CanvasBackdrop'
@@ -84,6 +82,7 @@ import { projectKindOf } from '@shared/defaults'
 import { Icon } from '../components/ui/Icon'
 import { duplicateName } from '../lib/roleOps'
 import { focusLaterUnlessMoved } from '../lib/laterFocus'
+import { scrollWithin } from '../lib/scrollWithin'
 import { serverGranted, teamGroupCount } from '../lib/roleCapabilities'
 
 const nodeTypes = { role: RoleNode }
@@ -127,18 +126,12 @@ function TeamZoomControls({ onTidy, padding }: { onTidy: () => void; padding: `$
   )
 }
 
-type PanelTab = 'role' | 'catalog'
-const PANEL_TABS = [
-  { id: 'role', label: 'Role', testId: 'team-panel-tab-role' },
-  { id: 'catalog', label: 'Catalog', testId: 'team-panel-tab-catalog' }
-]
-
 /**
  * The Team chart is one fixed look (team-tab overhaul 1.1 and 4.4): card nodes, the Default style's reporting lines and
  * the graph presentation, whatever the canvas settings say. Only the layout direction is the Team's own control.
- * Phase 2 keeps the card box at 220 x 96; the extra row of the redesigned card is phase 5.
+ * The redesigned card (app redesign P10, `.og-node.is-team`) is 224 px wide with a chips row and a counts line.
  */
-const ROLE_SIZE = { width: 220, height: 96 } as const
+const ROLE_SIZE = { width: 224, height: 112 } as const
 const TEAM_EDGE_TYPE = EDGE_TYPE[DEFAULT_STYLE.canvas.edges]
 const NOTICE_ROLE_EDIT = 'edit'
 
@@ -187,7 +180,11 @@ function storeNotice(n: ImportNotice, at: number): TeamNotice {
 const TEAM_FIT_PADDING = legacyFitPadding(0.3)
 
 export default function TeamView({ project }: { project: Project }): ReactElement {
-  // Re-fit when the frame changes size (window, sidebar or side panel resize), as the live view does.
+  const routing = useProjectRunProvider(project)
+  const runProvider = routing.provider
+  const runRoles = useMemo(() => new Map(routing.project.roles.map((role) => [role.id, role])), [routing.project.roles])
+  // Re-fit when the chart's box changes size (window, sidebar, the dock, the Team files card or the assistant bar), as the
+  // live view does. `frameRef` is the chart region (`.team-canvas`).
   const frameRef = useRef<HTMLDivElement>(null)
   const flowRef = useRef<{
     fitView: (o?: { padding?: `${number}%`; maxZoom?: number; duration?: number }) => unknown
@@ -198,11 +195,18 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
     const el = frameRef.current
     if (!el || typeof ResizeObserver === 'undefined') return undefined
     let t: ReturnType<typeof setTimeout> | undefined
-    let first = true
+    let last: { w: number; h: number } | null = null
     let pending = false
-    const ro = new ResizeObserver(() => {
-      if (first) {
-        first = false
+    const ro = new ResizeObserver((entries) => {
+      const box = entries[0]?.contentRect
+      const now = { w: box?.width ?? el.clientWidth, h: box?.height ?? el.clientHeight }
+      const was = last
+      last = now
+      if (!was) return
+      // A small height change (an error line under the Ask field, the Team files card) keeps the user's own pan and
+      // zoom; a width change (window, sidebar, dock) or a large height change fits again.
+      if (Math.abs(now.w - was.w) <= 2 && Math.abs(now.h - was.h) <= 24) {
+        last = was
         return
       }
       clearTimeout(t)
@@ -224,45 +228,6 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
     return () => {
       clearTimeout(t)
       unsettled()
-      ro.disconnect()
-    }
-  }, [])
-  // The tray opening, closing or changing phase resizes the stage without resizing the frame: refit when the stage
-  // height moves by more than 24 px, so a user's own pan and zoom survive small layout shifts.
-  useEffect(() => {
-    const stage = frameRef.current?.querySelector<HTMLElement>('.frame-stage')
-    if (!stage || typeof ResizeObserver === 'undefined') return undefined
-    let t: ReturnType<typeof setTimeout> | undefined
-    let last = -1
-    let pendingOff: (() => void) | undefined
-    const ro = new ResizeObserver((entries) => {
-      const h = entries[0]?.contentRect.height ?? stage.clientHeight
-      if (last < 0) {
-        last = h
-        return
-      }
-      if (Math.abs(h - last) <= 24) return
-      clearTimeout(t)
-      t = setTimeout(() => {
-        last = stage.clientHeight
-        if (isLayoutMoving()) {
-          // The tray is gliding: wait for it to settle, then fit once.
-          // One pending listener at most; the effect cleanup removes it.
-          if (pendingOff) return
-          pendingOff = onLayoutSettled(() => {
-            pendingOff?.()
-            pendingOff = undefined
-            void flowRef.current?.fitView({ padding: TEAM_FIT_PADDING, maxZoom: 1, duration: refitMs() })
-          })
-          return
-        }
-        void flowRef.current?.fitView({ padding: TEAM_FIT_PADDING, maxZoom: 1, duration: refitMs() })
-      }, 150)
-    })
-    ro.observe(stage)
-    return () => {
-      clearTimeout(t)
-      pendingOff?.()
       ro.disconnect()
     }
   }, [])
@@ -334,6 +299,8 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
   const filesFocus = useAppStore((s) => s.teamFilesFocus)
   const [cardFocusN, setCardFocusN] = useState(0)
   const [assistantShown, setAssistantShown] = useState(false)
+  // The Team assistant's Suggestions pop-up (TeamAssistant.md): kept here so the bar's slot stays shown while it is open.
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false)
   const chipRef = useRef<HTMLButtonElement>(null)
   const [architectOpen, setArchitectOpen] = useState(false)
   const filesOn = !!filesStatus && filesStatus.state !== 'off'
@@ -346,6 +313,8 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
   const [addRequest, setAddRequest] = useState<AddRoleRequest | null>(null)
   /** Which inspector field takes focus once the new selection's editor is mounted. */
   const focusTarget = useRef<'role-name-input' | 'role-description' | 'role-reports-to' | null>(null)
+  /** Set by a mouse or touch select while the panel sits under the chart: the panel's heading is scrolled into view. */
+  const revealPanel = useRef(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const templates = useAppStore((s) => s.templates)
   const [templateDialog, setTemplateDialog] = useState<'save' | 'apply' | null>(null)
@@ -417,6 +386,7 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
   const root = project.roles.find((r) => r.reportsTo === null)
   const engagement = projectKindOf(project) === 'engagement'
   const selectedRole = project.roles.find((r) => r.id === selectedRoleId)
+  const previewRole = runProvider && selectedRole ? runRoles.get(selectedRole.id) : undefined
 
   // Agent files in the folder that the chart has not taken in: re-read when the project or its import state changes.
   useEffect(() => {
@@ -468,12 +438,17 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
     const want = focusTarget.current
     if (!want || !selectedRole) return undefined
     focusTarget.current = null
+    const reveal = revealPanel.current
+    revealPanel.current = false
     let frame = 0
     let tries = 0
     const land = (): void => {
       const field = document.getElementById(want) as HTMLInputElement | HTMLTextAreaElement | null
       if (field) {
-        field.focus()
+        // Stacked under the chart (a narrow window): the panel's heading is brought into view first, as an instant jump
+        // (so reduced motion needs no other path), then focused without a second scroll.
+        if (reveal) scrollWithin(field.closest('.role-head') ?? field, 'start')
+        field.focus({ preventScroll: reveal })
         if (want === 'role-name-input') field.select()
         return
       }
@@ -491,6 +466,7 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
     () =>
       project.roles.map((role) => {
         const capabilities = capabilityCounts(project, role)
+        const runRole = runProvider ? runRoles.get(role.id) : undefined
         return {
           id: role.id,
           type: 'role',
@@ -504,6 +480,7 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
           // The chip counts the direct reports this role may actually delegate to, not every report.
           data: {
             role,
+            ...(runProvider && runRole ? { runModel: { role: runRole, provider: runProvider } } : {}),
             delegateCount: role.canSpawn ? project.roles.filter((r) => r.reportsTo === role.id && role.spawnable.includes(r.id)).length : 0,
             capabilities,
             team: true,
@@ -512,7 +489,7 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
           }
         }
       }),
-    [project, selectedRoleId, nodeDims.dims, arrival.arrivedKey, layoutDir]
+    [project, runProvider, runRoles, selectedRoleId, nodeDims.dims, arrival.arrivedKey, layoutDir]
   )
 
   const edges: Edge[] = useMemo(
@@ -722,6 +699,15 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
       setPanelOpen(true)
       setPanelTab('role')
       selectRole(node.id)
+      // Only where the dock sits under the chart (under 760 px): the panel is off screen after a click there, so its
+      // heading is scrolled into view and takes focus, as Enter does. Beside the chart a click leaves focus on the node.
+      const dock = rootRef.current?.querySelector<HTMLElement>('.team-dock')
+      const canvas = rootRef.current?.querySelector<HTMLElement>('.team-canvas')
+      if (dock && canvas && dock.getBoundingClientRect().top >= canvas.getBoundingClientRect().bottom - 1) {
+        focusTarget.current = 'role-name-input'
+        revealPanel.current = true
+        setFocusTick((t) => t + 1)
+      }
     },
     [selectRole]
   )
@@ -818,7 +804,7 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
     // again and corrects at once, so a pan that a refit or an earlier glide cut short never leaves the new role outside.
     const run = (pass: 0 | 1 | 2, tries = 0): void => {
       const flow = flowRef.current
-      const stage = frameRef.current?.querySelector<HTMLElement>('.frame-stage')
+      const stage = frameRef.current
       if (!flow || !stage) return
       // The checking passes only matter while the new role is still the one being looked at.
       if (pass > 0 && useAppStore.getState().selectedRoleId !== roleId) return
@@ -961,12 +947,10 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
     []
   )
 
-  // The assistant lives in the tray under the chart, so the role inspector stays in the side panel. "Ask the Team
-  // assistant" from a role opens Recommend (scoped to that role) and focuses its primary button.
+  // "Ask the Team assistant" opens the Suggestions pop-up (it follows the chart's selected role). Nothing starts: the
+  // pop-up opens on Quick check and only its Check again runs a check.
   const openAssistant = (): void => {
-    // A short window folds the recommendations: unfold them first, then focus the primary button.
     window.dispatchEvent(new Event(TEAM_ASSISTANT_EXPAND))
-    window.requestAnimationFrame(() => window.requestAnimationFrame(() => rootRef.current?.querySelector<HTMLElement>('[data-testid=team-recommend]')?.focus()))
   }
 
   /** Lay every role out in `dir`: the nodes glide to their places (up to 60 of them), then one fit. */
@@ -1053,9 +1037,18 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
     else clear(n.key)
   }
 
+  // The role panel's ⋯ menu: the same Duplicate, Move and Remove as the node toolbar and the role menu.
+  const panelActions = selectedRole
+    ? {
+        onDuplicate: () => duplicateRole(selectedRole.id),
+        onMove: () => moveRole(selectedRole.id),
+        onRemove: () => void requestRemove(selectedRole.id)
+      }
+    : null
+
   return (
     <RoleNodeActionsContext.Provider value={nodeActions}>
-    <div className="editor team-editor" data-kind={engagement ? 'engagement' : 'code'} ref={rootRef} onKeyDownCapture={onRootKeyDownCapture}>
+    <div className="ui-page is-full team-page" data-kind={engagement ? 'engagement' : 'code'} ref={rootRef} onKeyDownCapture={onRootKeyDownCapture}>
       <a
         href="#team-panel"
         className="skip-link"
@@ -1065,12 +1058,11 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
           setPanelOpen(true)
           window.requestAnimationFrame(() => {
             const tab = rootRef.current?.querySelector<HTMLElement>('.team-panel-tabs [role=tab][aria-selected=true]')
-            // Railed or collapsed (no room at this width): the tabs are hidden, so land on the panel itself.
             if (tab && tab.getClientRects().length > 0) {
               tab.focus()
               return
             }
-            const panel = rootRef.current?.querySelector<HTMLElement>('aside.side-panel')
+            const panel = rootRef.current?.querySelector<HTMLElement>('.team-dock')
             if (!panel) return
             panel.tabIndex = -1
             panel.focus()
@@ -1079,98 +1071,96 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
       >
         Skip to role panel
       </a>
-      <CanvasFrame frameRef={frameRef}>
-        <FrameToolbar label="Team actions">
-          <TeamHeader
-            roleCount={project.roles.length}
-            groupCount={teamGroupCount(project.roles)}
-            onAddGroup={root ? () => openAddRole(root.id, true) : undefined}
-            onImport={() => setImportDialog({ fresh: false })}
-            layout={layoutDir}
-            onLayoutChange={changeLayout}
-            onArrange={() => arrange(layoutDir)}
-            startFrom={{
-              project,
-              found: scanFound,
-              dot: typeof scanFound === 'number' && !importedHere && importBannerVisible(scanFound, memory),
-              imported: importedHere,
-              onOpened: () => {
-                if (typeof scanFound !== 'number' || scanFound === 0) return
-                writeBannerMemory(window.localStorage, project.id, 'dismissed')
-                setMemory('dismissed')
-              },
-              templateCount: templates?.length,
-              roleCount: project.roles.length,
-              onTemplate: () => setTemplateDialog('apply'),
-              onImport: () => setImportDialog({ fresh: false }),
-              onArchitect: () => setArchitectOpen(true),
-              onSave: () => setTemplateDialog('save')
-            }}
-            files={{
-              status: filesStatus,
-              busy: filesActions.busy,
-              message: filesActions.message,
-              chipRef,
-              onCommit: commitFiles,
-              onEnable: () => void filesActions.enable().then(settleFocus),
-              onReview: () => setCardFocusN((n) => n + 1),
-              applied: filesStatus && <TeamFilesAppliedNotice status={filesStatus} busy={filesActions.busy} onUndo={() => void filesActions.undo().then(settleFocus)} />
-            }}
-            engagement={engagement ? { undo: headerUndo } : undefined}
-            addRole={<AddRolePopover roles={project.roles} selectedRoleId={selectedRoleId} request={addRequest} onSubmit={addRole} />}
-          />
-        </FrameToolbar>
-        <FrameStage>
-          {/* The chart's description: how to draw a reporting line and the keys (the footer hint sentence moved here). */}
-          <p id="team-chart-desc" className="sr-only">
-            {`Drag from a role's ${layoutDir === 'left-right' ? 'right' : 'bottom'} handle onto another role to change who it reports to. With a role focused, Enter edits it, Delete removes it and Shift+F10 opens its menu. With a reporting line selected, Delete makes its role report to ${root?.name ?? 'the root'} instead.`}
-          </p>
-          <ReactFlow
-            nodes={nodes}
-            edges={edges}
-            nodeTypes={nodeTypes}
-            edgeTypes={CANVAS_EDGE_TYPES}
-            data-layout={layoutDir}
-            onNodesChange={onNodesChange}
-            onEdgesChange={onEdgesChange}
-            onConnect={onConnect}
-            onConnectStart={() => clear('error:drop')}
-            onConnectEnd={onConnectEnd}
-            isValidConnection={isValidConnection}
-            onNodeClick={onNodeClick}
-            onNodeContextMenu={onNodeContextMenu}
-            onPaneClick={() => {
-              selectRole(null)
-              setSelectedEdgeId(null)
-              // QA P6: the reason for a refused drop goes with the next drag or a click on the chart.
-              clear('error:drop')
-            }}
-            onBeforeDelete={onBeforeDelete}
-            onInit={(inst) => {
-              flowRef.current = inst
-            }}
-            aria-label="Org chart"
-            aria-describedby="team-chart-desc"
-            fitView
-            fitViewOptions={{ padding: TEAM_FIT_PADDING, maxZoom: 1 }}
-            minZoom={TEAM_MIN_ZOOM}
-            elevateEdgesOnSelect={false}
-            proOptions={{ hideAttribution: true }}
-            deleteKeyCode={['Delete', 'Backspace']}
-            // React Flow's default pan key (Space) is swallowed on every button and <summary> inside the flow area;
-            // dragging the pane still pans.
-            panActivationKeyCode={null}
-            elementsSelectable
-            edgesFocusable={false}
-          >
-            <CanvasBackdrop />
-            <TeamZoomControls onTidy={() => arrange(layoutDir)} padding={TEAM_FIT_PADDING} />
-            <CanvasMinimap ariaLabel="Org chart minimap" />
-          </ReactFlow>
-          {engagement && <TeamProvenance project={project} />}
-          <LiveChangeNote surface="orgChart" projectId={project.id} />
-        </FrameStage>
-        <FrameTray label={showCard ? 'Team files approval' : 'Team assistant'}>
+      <TeamHeader
+        roleCount={project.roles.length}
+        groupCount={teamGroupCount(project.roles)}
+        onAddGroup={root ? () => openAddRole(root.id, true) : undefined}
+        onImport={() => setImportDialog({ fresh: false })}
+        layout={layoutDir}
+        onLayoutChange={changeLayout}
+        onArrange={() => arrange(layoutDir)}
+        startFrom={{
+          project,
+          found: scanFound,
+          dot: typeof scanFound === 'number' && !importedHere && importBannerVisible(scanFound, memory),
+          imported: importedHere,
+          onOpened: () => {
+            if (typeof scanFound !== 'number' || scanFound === 0) return
+            writeBannerMemory(window.localStorage, project.id, 'dismissed')
+            setMemory('dismissed')
+          },
+          templateCount: templates?.length,
+          roleCount: project.roles.length,
+          onTemplate: () => setTemplateDialog('apply'),
+          onImport: () => setImportDialog({ fresh: false }),
+          onArchitect: () => setArchitectOpen(true),
+          onSave: () => setTemplateDialog('save')
+        }}
+        files={{
+          status: filesStatus,
+          busy: filesActions.busy,
+          message: filesActions.message,
+          chipRef,
+          onCommit: commitFiles,
+          onEnable: () => void filesActions.enable().then(settleFocus),
+          onReview: () => setCardFocusN((n) => n + 1),
+          applied: filesStatus && <TeamFilesAppliedNotice status={filesStatus} busy={filesActions.busy} onUndo={() => void filesActions.undo().then(settleFocus)} />
+        }}
+        engagement={engagement ? { undo: headerUndo } : undefined}
+        addRole={<AddRolePopover roles={project.roles} selectedRoleId={selectedRoleId} request={addRequest} onSubmit={addRole} />}
+      />
+      <div className="team-layout" data-panel={panelOpen ? 'open' : 'hidden'}>
+        <div className="team-col">
+          <section className="team-canvas" ref={frameRef} aria-label="Org chart area">
+            {/* The chart's description: how to draw a reporting line and the keys. */}
+            <p id="team-chart-desc" className="sr-only">
+              {`Drag from a role's ${layoutDir === 'left-right' ? 'right' : 'bottom'} handle onto another role to change who it reports to. With a role focused, Enter edits it, Delete removes it and Shift+F10 opens its menu. With a reporting line selected, Delete makes its role report to ${root?.name ?? 'the root'} instead.`}
+            </p>
+            <ReactFlow
+              nodes={nodes}
+              edges={edges}
+              nodeTypes={nodeTypes}
+              edgeTypes={CANVAS_EDGE_TYPES}
+              data-layout={layoutDir}
+              onNodesChange={onNodesChange}
+              onEdgesChange={onEdgesChange}
+              onConnect={onConnect}
+              onConnectStart={() => clear('error:drop')}
+              onConnectEnd={onConnectEnd}
+              isValidConnection={isValidConnection}
+              onNodeClick={onNodeClick}
+              onNodeContextMenu={onNodeContextMenu}
+              onPaneClick={() => {
+                selectRole(null)
+                setSelectedEdgeId(null)
+                // QA P6: the reason for a refused drop goes with the next drag or a click on the chart.
+                clear('error:drop')
+              }}
+              onBeforeDelete={onBeforeDelete}
+              onInit={(inst) => {
+                flowRef.current = inst
+              }}
+              aria-label="Org chart"
+              aria-describedby="team-chart-desc"
+              fitView
+              fitViewOptions={{ padding: TEAM_FIT_PADDING, maxZoom: 1 }}
+              minZoom={TEAM_MIN_ZOOM}
+              elevateEdgesOnSelect={false}
+              proOptions={{ hideAttribution: true }}
+              deleteKeyCode={['Delete', 'Backspace']}
+              // React Flow's default pan key (Space) is swallowed on every button and <summary> inside the flow area;
+              // dragging the pane still pans.
+              panActivationKeyCode={null}
+              elementsSelectable
+              edgesFocusable={false}
+            >
+              <CanvasBackdrop />
+              <TeamZoomControls onTidy={() => arrange(layoutDir)} padding={TEAM_FIT_PADDING} />
+              <CanvasMinimap ariaLabel="Org chart minimap" />
+            </ReactFlow>
+            {engagement && <TeamProvenance project={project} />}
+            <LiveChangeNote surface="orgChart" projectId={project.id} />
+          </section>
           {showCard && filesStatus && (
             <TeamFilesCard
               status={filesStatus}
@@ -1183,16 +1173,17 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
               onReject={() => void decide('reject')}
             />
           )}
-          {/* Mounted while the card is open (a search keeps running); shown under the card only when asked for. */}
-          <div className="team-assistant-slot" hidden={showCard && !assistantShown}>
-            <TeamAssistantTray
+          {/* Mounted while the card is open (a check keeps running); shown under the card only when asked for, and never
+              hidden while its Suggestions pop-up is open (a modal dialog inside a hidden box would vanish). */}
+          <div className="team-assistant-slot" hidden={showCard && !assistantShown && !suggestionsOpen}>
+            <TeamAssistantBar
               project={project}
               scope={selectedRole ? { kind: 'role', roleId: selectedRole.id } : { kind: 'team' }}
               onOpenArchitect={() => setArchitectOpen(true)}
+              open={suggestionsOpen}
+              onOpenChange={setSuggestionsOpen}
             />
           </div>
-        </FrameTray>
-        <FrameFooter>
           <TeamNoticeRow
             current={ranked.current}
             waiting={ranked.waiting}
@@ -1200,51 +1191,42 @@ export default function TeamView({ project }: { project: Project }): ReactElemen
             onDismiss={onNoticeDismiss}
             onFocusLost={() => focusNode(useAppStore.getState().selectedRoleId)}
           />
-        </FrameFooter>
-      </CanvasFrame>
-      <SidePanel label="team panel" open={panelOpen} onOpenChange={setPanelOpen}>
-        <div className="team-panel">
-          <div className="team-panel-tabs" data-testid="team-panel-tabs">
-            <Tabs
-              tabs={PANEL_TABS}
-              value={panelTab}
-              onChange={(id) => setPanelTab(id as PanelTab)}
-              label="Team panel"
-              idPrefix="team-panel"
-              compact
-            />
-          </div>
-          <div
-            className="team-panel-pane"
-            role="tabpanel"
-            id={panelDomId('team-panel', panelTab)}
-            aria-labelledby={tabDomId('team-panel', panelTab)}
-          >
-            {panelTab === 'catalog' ? (
-              <TeamCatalog
-                project={project}
-                onSelectRole={(id) => {
-                  selectRole(id)
-                  setPanelTab('role')
-                }}
-              />
-            ) : selectedRole ? (
-              <RoleInspector
-                project={project}
-                role={selectedRole}
-                onReportsToChanged={(id, before) => postReparented(before, storedRoles(project.id, project.roles), id)}
-                onSettleError={(text) => post({ key: 'error:rename', kind: 'error', text, testId: 'team-rename-note', dismissible: true })}
-                onRemove={() => void requestRemove(selectedRole.id)}
-                onAddReport={() => openAddRole(selectedRole.id)}
-                onEscape={() => focusNode(selectedRole.id)}
-                onAskAssistant={() => openAssistant()}
-              />
-            ) : (
-              <EmptyState compact icon={MousePointerClick} title="No role selected" description="Select a role on the chart to edit what it can use." testId="team-no-role" />
-            )}
-          </div>
         </div>
-      </SidePanel>
+        <TeamDock open={panelOpen} onOpenChange={setPanelOpen} tab={panelTab} onTabChange={setPanelTab}>
+          {panelTab === 'catalog' ? (
+            <TeamCatalog
+              project={project}
+              onSelectRole={(id) => {
+                selectRole(id)
+                setPanelTab('role')
+              }}
+            />
+          ) : selectedRole && panelActions ? (
+            <RoleInspector
+              project={project}
+              role={selectedRole}
+              runModel={runProvider && previewRole ? { project: routing.project, role: previewRole, provider: runProvider } : undefined}
+              onReportsToChanged={(id, before) => postReparented(before, storedRoles(project.id, project.roles), id)}
+              onSettleError={(text) => post({ key: 'error:rename', kind: 'error', text, testId: 'team-rename-note', dismissible: true })}
+              onDuplicate={panelActions.onDuplicate}
+              onMove={panelActions.onMove}
+              onRemove={panelActions.onRemove}
+              onAddReport={() => openAddRole(selectedRole.id)}
+              onEscape={() => focusNode(selectedRole.id)}
+              onAskAssistant={() => openAssistant()}
+              // The footer's Undo is the latest role change's own Undo (add, remove, move); an import's or a template's
+              // Undo stays in the notice row, where its words say what it takes back.
+              undo={undoNotice?.key === NOTICE_ROLE_EDIT ? headerUndo : null}
+            />
+          ) : (
+            <p className="ui-empty team-no-role" data-testid="team-no-role">
+              <span>
+                <b>No role selected.</b> Select a role on the chart to edit what it can use.
+              </span>
+            </p>
+          )}
+        </TeamDock>
+      </div>
       <ContextMenu control={roleMenu} label={(id) => `Actions for ${project.roles.find((r) => r.id === id)?.name ?? 'role'}`} items={roleMenuItems} testId="role-node-menu" />
       {templateDialog === 'save' && (
         <SaveTemplateDialog

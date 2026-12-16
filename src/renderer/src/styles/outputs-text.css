@@ -1,0 +1,248 @@
+/* The Markdown and code looks of an output preview (docs/design/outputs-viewer.md "Per-kind looks" sections 2 to 4).
+   Keyed off `.output-preview[data-look]`, never a kind class. Tokens only; both themes; nothing here animates.
+   The CSV grid's own rules belong to outputs-sheet.css; this file only styles the Markdown and code surfaces. */
+
+/* ---------- Markdown: a reading surface, 72ch measure ---------- */
+
+.output-preview[data-look='markdown'] .output-md {
+  box-sizing: border-box;
+  /* The measure: 72 characters of text plus the padding, centred on the preview. */
+  width: 100%;
+  max-width: calc(72ch + var(--space-6) * 2);
+  margin-inline: auto;
+  padding: var(--space-6);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.output-preview[data-look='markdown'] .output-md .md > :first-child {
+  margin-top: 0;
+}
+.output-preview[data-look='markdown'] .output-md .md > :last-child {
+  margin-bottom: 0;
+}
+.output-preview[data-look='markdown'] .output-md .md p,
+.output-preview[data-look='markdown'] .output-md .md ul,
+.output-preview[data-look='markdown'] .output-md .md ol,
+.output-preview[data-look='markdown'] .output-md .md pre,
+.output-preview[data-look='markdown'] .output-md .md blockquote,
+.output-preview[data-look='markdown'] .output-md .md table {
+  margin: 0 0 var(--space-3);
+}
+.output-preview[data-look='markdown'] .output-md .md h1,
+.output-preview[data-look='markdown'] .output-md .md h2,
+.output-preview[data-look='markdown'] .output-md .md h3,
+.output-preview[data-look='markdown'] .output-md .md h4,
+.output-preview[data-look='markdown'] .output-md .md h5,
+.output-preview[data-look='markdown'] .output-md .md h6 {
+  margin: var(--space-6) 0 var(--space-2);
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+}
+.output-preview[data-look='markdown'] .output-md .md h1 {
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--text-title-lg);
+  line-height: var(--text-title-lg-lh);
+}
+.output-preview[data-look='markdown'] .output-md .md h2 {
+  font-size: var(--text-title);
+  line-height: var(--text-title-lh);
+}
+.output-preview[data-look='markdown'] .output-md .md h3 {
+  font-size: var(--text-title-sm);
+  line-height: var(--text-title-sm-lh);
+}
+.output-preview[data-look='markdown'] .output-md .md h5 {
+  color: var(--text-secondary);
+}
+.output-preview[data-look='markdown'] .output-md .md h6 {
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+}
+.output-preview[data-look='markdown'] .output-md .md ul,
+.output-preview[data-look='markdown'] .output-md .md ol {
+  padding-left: var(--space-6);
+}
+.output-preview[data-look='markdown'] .output-md .md li {
+  margin: var(--space-1) 0;
+}
+.output-preview[data-look='markdown'] .output-md .md li > ul,
+.output-preview[data-look='markdown'] .output-md .md li > ol {
+  margin: 0;
+}
+.output-preview[data-look='markdown'] .output-md .md li > input[type='checkbox'] {
+  margin: 0 var(--space-1h) 0 calc(var(--space-6) * -1 + var(--space-1));
+  vertical-align: middle;
+}
+.output-preview[data-look='markdown'] .output-md .md blockquote {
+  padding: var(--space-1) var(--space-4);
+  border-left: 3px solid var(--accent-border);
+  background: var(--accent-faint);
+  color: var(--text-secondary);
+}
+.output-preview[data-look='markdown'] .output-md .md blockquote > :last-child {
+  margin-bottom: 0;
+}
+.output-preview[data-look='markdown'] .output-md .md code {
+  padding: 0 var(--space-1h);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--code-bg);
+  font-family: var(--font-mono);
+  font-size: var(--text-mono);
+}
+.output-preview[data-look='markdown'] .output-md .md pre {
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  /* Fenced code scrolls sideways inside its own block, never the page. */
+  overflow-x: auto;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.output-preview[data-look='markdown'] .output-md .md pre code {
+  padding: 0;
+  background: transparent;
+  line-height: var(--text-mono-lh);
+}
+/* The shared Markdown does not wrap tables, so the table is its own horizontal scroller. */
+.output-preview[data-look='markdown'] .output-md .md table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: var(--text-body);
+}
+.output-preview[data-look='markdown'] .output-md .md th,
+.output-preview[data-look='markdown'] .output-md .md td {
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border-default);
+  overflow-wrap: normal;
+}
+.output-preview[data-look='markdown'] .output-md .md th {
+  background: var(--surface-3);
+  font-weight: var(--weight-semibold);
+}
+.output-preview[data-look='markdown'] .output-md .md tbody tr:nth-child(even) td {
+  background: var(--surface-2);
+}
+.output-preview[data-look='markdown'] .output-md .md hr {
+  margin: var(--space-6) 0;
+  border: 0;
+  border-top: 1px solid var(--border-default);
+}
+.output-preview[data-look='markdown'] .output-md .md a {
+  color: var(--accent-text);
+  text-decoration: underline;
+}
+.output-preview[data-look='markdown'] .output-md .md a:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+.output-preview[data-look='markdown'] .output-md .md img {
+  max-width: 100%;
+  border-radius: var(--radius-sm);
+}
+
+/* ---------- Code and plain text: monospace, line numbers, scroll sideways ---------- */
+
+.output-preview[data-look='code'] .output-scroll {
+  border-radius: var(--radius-md);
+}
+.output-preview[data-look='code'] .output-pre {
+  box-sizing: border-box;
+  margin: 0;
+  /* The gutter carries the left inset so that, stuck to the left edge, it is flush with the scroller. */
+  padding: var(--space-3) var(--space-4) var(--space-3) 0;
+  background: var(--code-bg);
+  font-family: var(--font-mono);
+  font-size: var(--text-mono);
+  line-height: var(--text-mono-lh);
+  tab-size: 2;
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow: auto;
+  counter-reset: line;
+}
+.output-preview[data-look='code'] .output-pre [data-line] {
+  counter-increment: line;
+}
+/* The line number is a pseudo-element: not selectable, not copied, and (alt text '') not read out. The first declaration is the
+   fallback for an engine without the alternative-text syntax. */
+.output-preview[data-look='code'] .output-pre [data-line]::before {
+  content: counter(line);
+  content: counter(line) / '';
+  position: sticky;
+  left: 0;
+  display: inline-block;
+  box-sizing: content-box;
+  min-width: 4ch;
+  margin-right: var(--space-3);
+  padding: 0 var(--space-2) 0 var(--space-4);
+  border-right: 1px solid var(--border-subtle);
+  /* The strip beside the gutter hides text sliding under it; the gutter itself is opaque. */
+  background: var(--code-bg);
+  box-shadow: var(--space-3) 0 0 var(--code-bg);
+  color: var(--text-tertiary);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+}
+.output-preview[data-look='code'] .output-pre[data-digits='5'] [data-line]::before,
+.output-preview[data-look='code'] .output-pre[data-digits='6'] [data-line]::before {
+  min-width: 5ch;
+}
+.output-preview[data-look='code'] .output-pre [data-line][data-cursor]::before {
+  color: var(--text-primary);
+}
+
+/* ---------- Narrow detail (docs/design/outputs-viewer.md section 3) ---------- */
+
+@container output-detail (max-width: 480px) {
+  .output-preview[data-look='markdown'] .output-md {
+    padding: var(--space-4);
+  }
+}
+@container output-detail (max-width: 320px) {
+  .output-preview[data-look='markdown'] .output-md {
+    padding: var(--space-3);
+  }
+  .output-preview[data-look='markdown'] .output-md .md h1 {
+    font-size: var(--text-title);
+    line-height: var(--text-title-lh);
+  }
+}
+
+/* ---------- Forced colours: system colours, no shadows ---------- */
+
+@media (forced-colors: active) {
+  .output-preview[data-look='code'] .output-pre [data-line]::before {
+    border-right-color: GrayText;
+    background: Canvas;
+    box-shadow: none;
+    color: GrayText;
+  }
+  .output-preview[data-look='markdown'] .output-md .md blockquote {
+    border-left-color: CanvasText;
+    background: transparent;
+  }
+  .output-preview[data-look='markdown'] .output-md .md pre,
+  .output-preview[data-look='markdown'] .output-md .md th,
+  .output-preview[data-look='markdown'] .output-md .md td {
+    border-color: CanvasText;
+  }
+  .output-preview[data-look='markdown'] .output-md .md a {
+    color: LinkText;
+  }
+}

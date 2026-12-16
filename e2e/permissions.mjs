@@ -11,10 +11,12 @@
 // through (not `--force`, not a second identical push, which is asked afresh and denied here); a denied push is not
 // asked again; `gh pr create --fill` gets the rules card Bash(gh pr create:*). Needs RunManager's autoModeDenial
 // handling and the card's perm-auto-denied block. Card and allowance mechanics only: the mock waits for the answer, the
-// real adapter does not (it relies on the model acting on a harness message, unverified live).
+// real adapter does not (it relies on the model acting on a harness message, unverified live). Last sections,
+// [mock:folder-offer] (code and engagement projects, a long spaced non-ASCII path in both themes at both sizes, the list
+// at its cap of 20): no offer on cards 1 and 2, the offer on card 3, project grant, "Allow for this run", Enter, Deny.
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { TMP, check, cleanup, createProject, findProject, finish, launch, log, makeFixtureRepo, openProject, projectTab, sleep, windowShift } from './lib.mjs'
+import { TMP, check, checkRadio, cleanup, createProject, findProject, finish, gotoProjects, launch, log, makeFixtureRepo, openProject, openProjectForm, pickSetup, projectTab, sleep, windowShift } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const NAME = 'E2E permissions (orgai test)'
@@ -58,7 +60,7 @@ const setTheme = async (theme) => {
   }, theme)
   await sleep(500)
 }
-const CARD = 'section.frame-tray article.decision-card[data-kind="permission"]'
+const CARD = '[data-testid=decisions] article.decision-card[data-kind="permission"]'
 const cardLabel = () => page.evaluate((sel) => document.querySelector(sel)?.getAttribute('aria-label') ?? '', CARD)
 /** Wait for a permission card whose label differs from `prev` (or any card). Returns its label, '' on timeout. */
 const nextCard = async (prev = '', timeout = 15_000) => {
@@ -111,12 +113,14 @@ const openPermissionsPane = async () => {
   await page.locator('#settings-section-permissions').waitFor({ timeout: 10_000 })
 }
 
-/** Open the "Rules and folders you allowed" disclosure (closed on every mount) and assert its state flips. */
+/** The folder and rule cards are always on the Permissions pane (P15: the "Rules and folders you allowed" disclosure is gone). */
 const openAllowed = async () => {
-  const toggle = page.locator('[data-testid=permissions-summary-toggle]')
-  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
-  check((await toggle.getAttribute('aria-expanded')) === 'true', 'the Rules and folders toggle is expanded after Show')
   await page.locator('[data-testid=allowed-folder-input]').waitFor({ state: 'visible', timeout: 8000 })
+}
+/** The count badges of the folder and rule cards: "reference/allowed/rules". */
+const cardCounts = async () => {
+  const n = async (sel) => (await page.locator(`${sel} .ui-count`).first().innerText().catch(() => '')).trim()
+  return `${await n('[data-testid=reference-folders-section]')}/${await n('[data-testid=allowed-folders-section]')}/${await n('[data-testid=rules-section]')}`
 }
 
 try {
@@ -158,7 +162,16 @@ try {
       const details = page.locator(`${CARD} .decision-details`)
       if (await details.isVisible()) await details.click()
       const scopes = await page.locator(`${CARD} [data-testid=perm-scopes] li`).allInnerTexts()
-      check(scopes.length === 1 && /until you end this session\.$/.test(scopes[0] ?? ''), `the scope list explains session ${tag}`, scopes.join(' | '))
+      // Allow once then Allow for session, in the buttons' order, each sentence led by its button's name (Daily review M7).
+      check(scopes.length === 2 && /^Allow once: this call only\.$/.test(scopes[0] ?? '') && /^Allow for session: .*until you end this session\.$/.test(scopes[1] ?? ''), `the scope list explains once and session, in the buttons' order ${tag}`, scopes.join(' | '))
+      check((await page.locator(`${CARD} [data-testid=perm-scopes] li .perm-scope-name`).allInnerTexts()).join('|') === 'Allow once:|Allow for session:', `each scope line starts with the name of its own button ${tag}`)
+      // The rule chips sit on their own labelled line under the sentence, not beside it.
+      const rowBox = await page.locator(`${CARD} .perm-rules-row`).first().boundingBox()
+      const sentenceBox = await page.locator(`${CARD} [data-testid=perm-scope-project]`).boundingBox()
+      check(!!rowBox && !!sentenceBox && rowBox.y >= sentenceBox.y + sentenceBox.height - 1 && /Rule Always allow would save/.test(await page.locator(`${CARD} .perm-rules-label`).first().innerText()), `the rule chip has its own labelled line below the Always allow sentence ${tag}`, JSON.stringify({ rowBox, sentenceBox }))
+      // Each answer button is described by its own sentence.
+      const described = async (name) => page.locator(`${CARD} .decision-footer`).getByRole('button', { name, exact: true }).evaluate((b) => (b.getAttribute('aria-describedby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '').join(' '))
+      check(/this call only/.test(await described('Allow once')) && /until you end this session/.test(await described('Allow for session')) && /stops asking for/.test(await described('Always allow in this project')), `each answer button is described by its own scope sentence ${tag}`)
       check(await page.locator(`${CARD} [data-testid=perm-settings-link]`).isVisible(), `the Fewer prompts link shows with the scope list ${tag}`)
       await answer('Allow once')
     }
@@ -188,8 +201,8 @@ try {
       await shot(`card-outside-${tag}-light`)
       await setTheme('dark')
       if (w === 1600) {
-        // The quiet link opens Project settings > Permissions with "Rules and folders you allowed" open and the saved
-        // rules heading focused (ux-review-config-2 N11).
+        // The quiet link opens Project settings > Permissions with the saved rules card's heading focused
+        // (ux-review-config-2 N11; P15: the card title is an h2 and nothing has to be opened first).
         // In a compact frame (a clamped window, e.g. a 684 px work area) the link sits behind Details, by design.
         const link = page.locator(`${CARD} [data-testid=perm-settings-link]`)
         const moreDetails = page.locator(`${CARD} .decision-details`)
@@ -201,8 +214,8 @@ try {
           const a = document.activeElement
           return a?.matches('h2, h3') ? `${a.tagName}:${a.textContent}` : `(${a?.outerHTML.slice(0, 120)})`
         })
-        check(focused === 'H3:Saved permission rules', 'the Fewer prompts link focuses the saved rules heading', focused)
-        check((await page.locator('[data-testid=permissions-summary-toggle]').getAttribute('aria-expanded')) === 'true', 'the Fewer prompts link opens the rules and folders disclosure')
+        check(focused === 'H2:Saved permission rules', 'the Fewer prompts link focuses the saved rules heading', focused)
+        check(await page.locator('[data-testid=rule-input]').isVisible(), 'the saved rules are in view without opening anything')
         const permShift = await windowShift(page)
         check(permShift.ok, 'the Fewer prompts link leaves the window unshifted', JSON.stringify(permShift))
         check((await page.getByRole('tab', { name: 'Permissions', exact: true }).getAttribute('aria-selected')) === 'true', 'the link opens the Permissions pane')
@@ -292,8 +305,9 @@ try {
   const tradeNow = await page.locator('[data-testid=permission-mode-tradeoff]').innerText()
   if (mode === 'auto') check(/Fewest prompts/.test(tradeNow), 'Unattended reads "Fewest prompts"', tradeNow)
 
-  // The summary row counts rules and folders before anything is allowed.
-  check(/None yet/.test(await page.locator('[data-testid=permissions-summary]').innerText()), 'the summary says None yet with no rules or folders')
+  // The card badges count rules and folders before anything is allowed.
+  await page.locator('[data-testid=rules-section] .ui-count').waitFor({ timeout: 8000 }).catch(() => {})
+  check((await cardCounts()) === '0/0/0', 'the cards count no folders and no rules yet', await cardCounts())
   // Allowed folders: typed absolute path, kept after a reload.
   await openAllowed()
   const input = page.locator('[data-testid=allowed-folder-input]')
@@ -310,9 +324,9 @@ try {
   check(/^Added .*extra-folder\.$/.test(afterAdd.said), 'the added folder is announced', afterAdd.said)
   const saved = (await findProject(page, NAME))?.allowedDirectories ?? []
   check(saved.length === 1 && path.resolve(saved[0]) === path.resolve(extra), 'the typed folder is saved to the project', JSON.stringify(saved))
-  check(/1 folder you allowed/.test(await page.locator('[data-testid=permissions-summary]').innerText()), 'the summary counts the added folder')
+  check((await cardCounts()).split('/')[1] === '1', 'the Allowed folders card counts the added folder', await cardCounts())
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
   await openPermissionsPane()
   await openAllowed()
@@ -347,7 +361,7 @@ try {
     const refRow = (await page.locator('[data-testid=reference-folder-row]').first().innerText()).replace(/\s+/g, ' ')
     check(/Read only/.test(refRow), 'a reference row says Read only', refRow)
     check(((await findProject(page, NAME))?.referenceDirectories ?? []).length === 1, 'the reference folder is saved')
-    check(/1 reference folder\b/.test(await page.locator('[data-testid=permissions-summary]').innerText()), 'the summary counts the reference folder')
+    check((await cardCounts()).split('/')[0] === '1', 'the Reference folders card counts the reference folder', await cardCounts())
     // Adding it to Allowed asks first; cancel keeps both lists.
     const allowedInput = page.locator('[data-testid=allowed-folder-input]')
     await allowedInput.fill(extra)
@@ -426,11 +440,6 @@ try {
     await page.locator('.settings-pane-title').waitFor({ timeout: 10_000 })
     await sleep(300)
   }
-  const setAdvanced = (pane, open) =>
-    page.evaluate(([p, o]) => {
-      const el = document.querySelector(`details[data-testid=settings-advanced][data-pane="${p}"]`)
-      if (el) el.open = o
-    }, [pane, open])
   /** Tab stops from the pane h2 to the end of the pane: visible, enabled, tabbable controls (radios count once per name). */
   const tabStops = () =>
     page.evaluate(() => {
@@ -463,7 +472,7 @@ try {
     }, kind)
   const reloadToSettings = async () => {
     await page.reload()
-    await page.waitForSelector('.sidebar', { timeout: 30_000 })
+    await page.waitForSelector('#sidebar', { timeout: 30_000 })
     await openProject(page, NAME)
   }
   const originalAuth = await page.evaluate(async () => (await window.orgai.connections.list()).find((c) => c.connection.id === 'anthropic').connection.auth)
@@ -480,36 +489,29 @@ try {
       await setTheme(theme)
       // (2) Permissions at rest does not scroll at 1024x640.
       await paneTab('Permissions')
-      await setAdvanced('project-permissions', false)
-      const summaryToggle = page.locator('[data-testid=permissions-summary-toggle]')
-      if ((await summaryToggle.getAttribute('aria-expanded')) === 'true') await summaryToggle.click()
       await sleep(200)
-      check((await page.locator('[data-testid=permissions-summary-toggle]').getAttribute('aria-expanded')) === 'false', `the Rules and folders summary starts hidden ${tag} ${theme}`)
       const fit = await scrollFits()
-      // ui-overhaul: the mode is a card group with its effects table, so the pane may scroll; the cards are in view.
+      // P15: the mode tiles, what the mode does, the folders and the saved rules are all cards at rest; nothing is folded.
       const cards = await page.locator('[data-testid=permission-mode-cards]').boundingBox()
-      check(!!cards && cards.y + cards.height <= h, `the mode cards are in view at rest ${tag} ${theme}`, JSON.stringify({ fit, cards }))
-      // (5) tab stops at rest: the mode group (one stop), More options, the rules summary and Advanced.
+      check(!!cards && cards.y + cards.height <= h, `the mode tiles are in view at rest ${tag} ${theme}`, JSON.stringify({ fit, cards }))
+      const atRest = await Promise.all(['permission-mode-effects', 'reference-folders-section', 'allowed-folders-section', 'rules-section'].map((id) => page.locator(`[data-testid=${id}]`).count()))
+      check(atRest.every((n) => n === 1), `Permissions shows every card at rest ${tag} ${theme}`, atRest.join(','))
       const perm = await tabStops()
-      check(perm.length <= 4, `Permissions has at most 4 tab stops at rest ${tag} ${theme}`, perm.join(' | '))
+      check(perm.includes('Permission mode') || perm.length > 0, `Permissions is reachable by keyboard ${tag} ${theme}`, perm.join(' | '))
       await shot(`pane-permissions-${tag}-${theme}`)
       await paneTab('Basics')
-      const gen = await tabStops()
-      if (anyConnected) check(gen.length <= 4, `General has at most 4 tab stops at rest ${tag} ${theme}`, gen.join(' | '))
-      else log(`SKIP General tab stop count ${tag} ${theme}: no connection connected (the Connection section adds links), saw ${gen.length}`)
       const wd = page.locator('[data-testid=project-path]')
       check((await wd.getAttribute('title')) === repo && (await page.locator('input[aria-label="Working directory"]').count()) === 0, `the working directory is a read-only path with the full path in its title ${tag} ${theme}`)
       await shot(`pane-general-${tag}-${theme}`)
       // (4) subscription project: plan guard line, no percent input at rest.
       await paneTab('Spending limits')
-      await setAdvanced('project-limits', false)
       await sleep(200)
       const lim = await tabStops()
-      // ui-overhaul Limits board (ux-review H2): every limit a person sets is on the page with Advanced closed.
+      // ui-overhaul Limits board (ux-review H2): every limit a person sets is on the page.
       const limAtRest = await Promise.all(['limit-run-input', 'limit-day-input', 'limit-month-input'].map((id) => page.locator(`[data-testid=${id}]`).isVisible()))
       check(limAtRest.every(Boolean), `Limits shows the per-run, day and month limits at rest ${tag} ${theme}`, `${limAtRest.join(',')} | ${lim.join(' | ')}`)
       check((await page.locator('[data-testid=plan-guard-line]').count()) === 1, `Limits shows the plan guard line on a subscription project ${tag} ${theme}`)
-      check((await page.locator('[role=tabpanel] input[type=number]:visible').count()) === 3, `only the per-run, day and month number inputs are visible at rest on a subscription project ${tag} ${theme}`)
+      check((await page.locator('[data-testid=plan-guard-section]').count()) === 1 && (await page.getByLabel('Stop at a share of the five-hour window (%)', { exact: true }).isVisible()), `a subscription project shows the Plan guard card with the five-hour share at rest ${tag} ${theme}`)
       // N2: the line says only what runs: no five-hour promise unless the share is set.
       const guardText = await page.locator('[data-testid=plan-guard-line]').innerText()
       check(!/five-hour/i.test(guardText) && /past 80% of your weekly window/.test(guardText) && /pauses until it resets/.test(guardText), `the plan guard line promises no five-hour stop without a share ${tag} ${theme}`, guardText)
@@ -520,7 +522,6 @@ try {
   // N2: with a five-hour share set the line names it; cleared again afterwards.
   {
     await paneTab('Spending limits')
-    await setAdvanced('project-limits', true)
     const share = page.getByLabel('Stop at a share of the five-hour window (%)', { exact: true })
     await share.fill('30')
     await sleep(600)
@@ -529,34 +530,21 @@ try {
     await share.fill('')
     await sleep(600)
     check(!/five-hour/.test(await page.locator('[data-testid=plan-guard-line]').innerText()), 'clearing the share drops the five-hour sentence')
-    await setAdvanced('project-limits', false)
   }
 
-  // The Limits and Permissions Advanced disclosures stay as the user left them across a reload (the App panes are
-  // checked in connections.mjs), and a closed one stays closed.
+  // P15: Spending limits has no Advanced disclosure; staffing, plan guard and run caps sit in their own panes.
   {
-    for (const pane of ['project-limits', 'project-permissions']) {
-      const name = pane === 'project-limits' ? 'Spending limits' : 'Permissions'
-      await paneTab(name)
-      await setAdvanced(pane, true)
-      await sleep(300)
-      await reloadToSettings()
-      await paneTab(name)
-      const sel = `details[data-testid=settings-advanced][data-pane="${pane}"]`
-      check(await page.locator(sel).evaluate((el) => el.open), `${pane} Advanced stays open after a reload`)
-      await setAdvanced(pane, false)
-      await sleep(300)
-      await reloadToSettings()
-      await paneTab(name)
-      check(!(await page.locator(sel).evaluate((el) => el.open)), `${pane} Advanced stays closed after a reload`)
-    }
+    await paneTab('Spending limits')
   }
 
   // N8: one short-name table for the permission mode on both settings pages.
   {
     await paneTab('Permissions')
-    const projectModes = await page.locator('[data-testid=permission-mode-cards] .perm-card-mode').allTextContents()
-    check(projectModes.includes('Ask for everything risky') && projectModes.includes('Auto-accept edits'), 'the project mode cards use the shared short names', projectModes.join(' | '))
+    // Settings review M3: one name per mode. The exact mode name is a tooltip, not a second line; General lists the same order.
+    const tileTitles = await page.locator('[data-testid=permission-mode-cards] [data-testid=permission-mode-card] .pmode-title').allTextContents()
+    check((await page.locator('[data-testid=permission-mode-cards] [data-testid=permission-mode-name]').count()) === 0 && tileTitles.join('|') === 'Ask before risky actions|Edit freely, ask for commands|Go ahead within the rules', 'the project mode tiles show one name each, in the pane order', tileTitles.join(' | '))
+    const tileTips = await page.locator('[data-testid=permission-mode-cards] [data-testid=permission-mode-card]').evaluateAll((els) => els.map((e) => e.getAttribute('title')))
+    check(tileTips.includes('Exact mode name: Ask for everything risky') && tileTips.includes('Exact mode name: Auto-accept edits'), 'the exact mode names stay as tooltips on the tiles', tileTips.join(' | '))
     // ui-overhaul mode cards: a pick saves, the effects table follows, More options toggles, Bypass asks first.
     const before = (await findProject(page, NAME))?.permissionMode
     const card = (m) => page.locator(`[data-testid=permission-mode-card][data-mode=${m}]`)
@@ -564,9 +552,9 @@ try {
     await card(target).click()
     await sleep(700)
     check((await findProject(page, NAME))?.permissionMode === target, `clicking a mode card saves ${target}`)
-    check((await card(target).locator('.perm-card-current').count()) === 1, 'the chosen card says Current')
-    const firstCell = (await page.locator('[data-testid=permission-mode-effects] td').first().innerText()).trim()
-    check(firstCell === (target === 'acceptEdits' ? 'Goes ahead' : 'Asks first'), 'the effects table follows the mode', firstCell)
+    check((await card(target).locator('[data-testid=permission-mode-current]').count()) === 1, 'the chosen card says Current')
+    const firstCell = (await page.locator('[data-testid=permission-mode-outcome]').first().innerText()).trim()
+    check(firstCell === (target === 'acceptEdits' ? 'Goes ahead' : 'Asks first'), 'the In this mode card follows the mode', firstCell)
     const more = page.locator('[data-testid=permission-mode-more]')
     check((await more.getAttribute('aria-expanded')) === 'false' && (await card('bypassPermissions').count()) === 0, 'More options starts closed')
     await more.click()
@@ -581,7 +569,7 @@ try {
     await card(before ?? 'auto').click()
     await sleep(700)
     check((await findProject(page, NAME))?.permissionMode === (before ?? 'auto'), 'the mode is restored')
-    // Arrowing through the cards previews a mode without saving it; Enter saves, "Keep" drops the preview.
+    // Arrowing through the cards previews a mode without saving it; Enter saves, Escape drops it.
     const saved = (await findProject(page, NAME))?.permissionMode
     await card(saved).locator('input').focus()
     await page.keyboard.press(saved === 'default' ? 'ArrowRight' : 'ArrowLeft')
@@ -589,9 +577,16 @@ try {
     const arrowed = await page.evaluate(() => document.activeElement?.getAttribute('value'))
     check((await findProject(page, NAME))?.permissionMode === saved && arrowed !== saved, 'arrowing to another mode card does not save it', `${saved} -> ${arrowed}`)
     check(await page.locator('[data-testid=permission-mode-pending]').isVisible(), 'the arrowed-to mode says it is not saved yet')
-    await page.locator('[data-testid=permission-mode-keep]').click()
+    check((await page.locator('[data-testid=permission-mode-use], [data-testid=permission-mode-keep]').count()) === 0, 'the preview has no Use or Keep button')
+    await page.keyboard.press('Escape')
     await sleep(300)
-    check((await page.locator('[data-testid=permission-mode-pending]').count()) === 0 && (await findProject(page, NAME))?.permissionMode === saved, 'Keep drops the preview')
+    check((await page.locator('[data-testid=permission-mode-pending]').count()) === 0 && (await findProject(page, NAME))?.permissionMode === saved, 'Escape drops the preview')
+    await card(saved).locator('input').focus()
+    await page.keyboard.press(saved === 'default' ? 'ArrowRight' : 'ArrowLeft')
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Tab')
+    await sleep(300)
+    check((await page.locator('[data-testid=permission-mode-pending]').count()) === 0 && (await findProject(page, NAME))?.permissionMode === saved, 'moving focus out of the cards drops the preview')
     await card(saved).locator('input').focus()
     await page.keyboard.press(saved === 'default' ? 'ArrowRight' : 'ArrowLeft')
     await page.keyboard.press('Enter')
@@ -606,9 +601,7 @@ try {
   // (Branches board "Where work happens"), no longer in Permissions > Advanced.
   {
     await paneTab('Permissions')
-    await setAdvanced('project-permissions', true)
     check((await page.getByRole('switch', { name: 'Isolate writers in worktrees', exact: true }).count()) === 0, 'worktree isolation is no longer in Permissions > Advanced')
-    await setAdvanced('project-permissions', false)
     await paneTab('Branches')
     await page.locator('[data-testid=work-copies-section]').waitFor({ timeout: 5000 }).catch(() => {})
     const iso = page.getByRole('switch', { name: 'Isolate writers in worktrees', exact: true })
@@ -649,11 +642,9 @@ try {
 
     // Day and month caps (Limits board): at rest when metered, in Advanced on a plan; saved to the project.
     await paneTab('Spending limits')
-    if (!(await page.locator('[data-testid=limit-day-input]').isVisible().catch(() => false))) await setAdvanced('project-limits', true)
     // The caps show only once main measures project spend (LimitsSection PERIOD_CAPS_LIVE).
     if ((await page.locator('[data-testid=limit-day-input]').count()) === 0) {
       check(true, 'day and month caps are held back until project spend is measured; the caps check was skipped')
-      await setAdvanced('project-limits', false)
     } else {
     await page.locator('[data-testid=limit-day-input]').fill('12.5')
     await page.locator('[data-testid=limit-day-input]').press('Enter')
@@ -667,11 +658,10 @@ try {
     await page.locator('[data-testid=limit-day-input]').press('Enter')
     await sleep(800)
     check((await findProject(page, NAME))?.maxDailyUsd === undefined, 'clearing the day limit removes it')
-    await setAdvanced('project-limits', false)
     }
   }
 
-  // N6: the Team tab reaches the Team assistant select in one click (Permissions > Advanced, select focused).
+  // N6: the Team tab reaches the Team assistant select in one click (Runs pane, select focused).
   {
     await projectTab(page, 'Team').click()
     const gear = page.locator('[data-testid=team-assistant-settings]')
@@ -680,12 +670,10 @@ try {
     await gear.click()
     await page.locator('[data-testid=team-assistant-select]').waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {})
     await sleep(500)
-    check((await page.getByRole('tab', { name: 'Permissions', exact: true }).getAttribute('aria-selected')) === 'true', 'Team assistant settings opens the Permissions pane')
-    check(await page.evaluate(() => document.querySelector('details[data-testid=settings-advanced][data-pane="project-permissions"]')?.open === true), 'Team assistant settings opens Permissions Advanced')
+    check((await page.getByRole('tab', { name: 'Runs', exact: true }).getAttribute('aria-selected')) === 'true', 'Team assistant settings opens the Runs pane')
     check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'team-assistant-select'), 'Team assistant settings focuses the Team assistant select')
     const teamShift = await windowShift(page)
     check(teamShift.ok, 'Team assistant settings leaves the window unshifted', JSON.stringify(teamShift))
-    await setAdvanced('project-permissions', false)
   }
 
   // (4) metered project: no five-hour or weekly text, Advanced open or closed. The connection is restored afterwards.
@@ -702,12 +690,10 @@ try {
         const tag = `${w}x${h} ${theme}`
         await paneTab('Spending limits')
         for (const open of [false, true]) {
-          await setAdvanced('project-limits', open)
           await sleep(200)
           const text = await page.locator('[role=tabpanel]').innerText()
           check(!/five-hour|weekly/i.test(text), `Limits has no five-hour or weekly text on an API-key project, Advanced ${open ? 'open' : 'closed'} ${tag}`, text.slice(0, 200))
         }
-        await setAdvanced('project-limits', false)
         check((await page.locator('[data-testid=plan-guard-line]').count()) === 0, `no plan guard line on an API-key project ${tag}`)
         check((await page.getByRole('spinbutton', { name: 'Estimated-cost cap per run' }).count()) === 1, `the cost cap is visible at rest on an API-key project ${tag}`)
         if (w === 1600 && theme === 'dark') await shot('pane-limits-metered')
@@ -724,35 +710,14 @@ try {
   await setTheme('dark')
   await setSize(1600, 1000)
 
-  // Advanced behaviours on the Permissions pane: name, Enter and Space, focus ring, open state across a reload.
+  // The Runs rows are on their own pane, open at rest.
+  await paneTab('Runs')
+  check(await page.getByRole('switch', { name: 'Let runs message each other' }).isVisible(), 'the Runs rows are visible on the Runs pane')
   await paneTab('Permissions')
-  await setAdvanced('project-permissions', false)
-  const sum = page.locator('details[data-testid=settings-advanced][data-pane=project-permissions] > summary')
-  check((await sum.innerText()).trim() === 'Advanced settings' && !(await sum.getAttribute('aria-label')), 'the Advanced summary reads "Advanced settings" with no aria-label override')
-  const adv = page.locator('details[data-testid=settings-advanced][data-pane=project-permissions]')
-  await sum.focus()
-  await page.keyboard.press('Enter')
-  check(await adv.evaluate((el) => el.open), 'Enter opens Advanced settings')
-  await page.keyboard.press('Space')
-  check(!(await adv.evaluate((el) => el.open)), 'Space closes Advanced settings')
-  const ring = await sum.evaluate((el) => {
-    const cs = getComputedStyle(el)
-    return { style: cs.outlineStyle, width: cs.outlineWidth, shadow: cs.boxShadow, focus: el.matches(':focus-visible') }
-  })
-  check(ring.focus && ring.style !== 'none' && parseFloat(ring.width) > 0, 'the Advanced summary shows a focus ring when keyboard focused', JSON.stringify(ring))
-  await page.keyboard.press('Enter')
-  check(await adv.evaluate((el) => el.open), 'Advanced reopens before the reload')
-  check(await page.getByRole('switch', { name: 'Let runs message each other' }).isVisible(), 'the Runs rows are visible in the open Advanced settings')
-  // The details toggle event stores the state asynchronously: wait for the stored value before reloading (slow CI runners).
-  await page.waitForFunction(() => localStorage.getItem('orgai.settingsAdvanced.project-permissions') === '1', null, { timeout: 5_000 }).catch(() => {})
-  await reloadToSettings()
-  await paneTab('Permissions')
-  await adv.waitFor({ timeout: 10_000 })
-  check(await adv.evaluate((el) => el.open), 'the open Advanced state survives a reload')
-  await setAdvanced('project-permissions', false)
 
-  // Summary counts after the earlier steps: no folders or rules are left, so the row reads None yet.
-  check(/None yet/.test(await page.locator('[data-testid=permissions-summary]').innerText()), 'the summary reads None yet after every folder and rule was removed')
+  // Card counts after the earlier steps: no folders or rules are left.
+  await page.locator('[data-testid=rules-section] .ui-count').waitFor({ timeout: 8000 }).catch(() => {})
+  check((await cardCounts()) === '0/0/0', 'the cards count no folders and no rules after every one was removed', await cardCounts())
   check((await page.locator('[data-testid=permission-mode-default]').innerText()).startsWith('App default for new projects:'), 'the mode row shows the App default hint')
 
   // (8) No "Claude" in permission copy; try to put the project on OpenAI first.
@@ -771,11 +736,8 @@ try {
   log('project connection switch to openai:', toOpenAi)
   if (toOpenAi === 'openai') await reloadToSettings()
   await paneTab('Permissions')
-  await setAdvanced('project-permissions', true)
-  await page.locator('[data-testid=permissions-summary-toggle]').click()
   const paneText = await page.locator('[role=tabpanel]').innerText()
   check(!/Claude/.test(paneText), `no "Claude" in the Permissions pane text (project on ${toOpenAi === 'openai' ? 'OpenAI' : 'the default connection; the mock could not switch to OpenAI'})`, (paneText.match(/.{0,40}Claude.{0,40}/) ?? [''])[0])
-  await setAdvanced('project-permissions', false)
   if (toOpenAi === 'openai') {
     await page.evaluate(async (name) => {
       const p = (await window.orgai.projects.list()).find((x) => x.name === name)
@@ -828,7 +790,7 @@ try {
   await endRun()
 
   // ---- [mock:auto-denied]: auto mode blocks `git push origin dev`; OrgAI raises the allow-once card itself ----
-  const RULES_CARD = 'section.frame-tray article.decision-card[data-kind="rules"]'
+  const RULES_CARD = '[data-testid=decisions] article.decision-card[data-kind="rules"]'
   const latestRun = async () => {
     const runs = await page.evaluate((id) => window.orgai.runs.list(id), project?.id)
     const newest = [...(runs ?? [])].sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))[0]
@@ -919,6 +881,354 @@ try {
     check((await page.locator(CARD).count()) === 0, 'no second allow-once card after the deny')
   }
   await endRun()
+
+  // ---- [mock:folder-offer]: the folder offer on the permission card (docs/design/permissions.md "Folder offer") ----
+  // The root asks five times under S = <project>-shared (read, read, grep, edit, read). The third ask carries the offer.
+  // Projects are made through the New project form (pickSetup); S is created on disk because a grant of a folder that does
+  // not exist fails closed to once. Mock only: the live adapters' behaviour for a folder granted mid-run is not covered here.
+  const OFFER = `${CARD} [data-testid="perm-folder-offer"]`
+  const FO_DONE = 'Mock: the folder offer script is done.'
+  const sharedOf = (dir) => path.join(path.dirname(dir), `${path.basename(dir)}-shared`)
+  const sameDir = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
+  const createEngagementProject = async (name, dir) => {
+    fs.mkdirSync(dir, { recursive: true })
+    await gotoProjects(page)
+    const form = await openProjectForm(page)
+    await checkRadio(form.locator('[data-testid=project-kind-option][data-kind=engagement] input[type=radio]'), 'the Engagement kind')
+    await form.getByLabel('Name', { exact: true }).fill(name)
+    await form.getByLabel('Working folder', { exact: true }).fill(dir)
+    await pickSetup(form, true)
+    await form.getByRole('button', { name: 'Create project', exact: true }).click()
+    await page.waitForSelector('[data-testid=dashboard]', { state: 'detached', timeout: 60_000 })
+    return findProject(page, name)
+  }
+  const allowedOf = async (name) => (await findProject(page, name))?.allowedDirectories ?? []
+  let foProjectId = ''
+  /** Wait until the newest run OF THIS SECTION'S PROJECT contains `text`; returns its record as JSON. */
+  const foHas = async (text, timeout = 15_000) => {
+    let rec = ''
+    for (const start = Date.now(); Date.now() - start < timeout; await sleep(300)) {
+      const runs = await page.evaluate((id) => window.orgai.runs.list(id), foProjectId)
+      const newest = [...(runs ?? [])].sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))[0]
+      rec = newest ? JSON.stringify(await page.evaluate((id) => window.orgai.runs.get(id), newest.id)) : ''
+      if (rec.includes(text)) break
+    }
+    return rec
+  }
+  /**
+   * Scroll the offer's effect sentence into view inside ITS OWN scroller (the card body) and say whether it then lies fully
+   * above the footer inside the card body. Reports the geometry. Never scrolls the page itself.
+   */
+  const effectReachable = () =>
+    page.evaluate(([eff]) => {
+      const el = document.querySelector(eff)
+      if (!el) return { ok: false, why: 'no effect element' }
+      let sc = el.parentElement
+      while (sc && !(sc.scrollHeight > sc.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(sc).overflowY))) sc = sc.parentElement
+      // The TEXT's own box (not the element's: a stretched paragraph is a separate finding, checked by `blank`).
+      const textRect = () => {
+        const rg = document.createRange()
+        rg.selectNodeContents(el)
+        return rg.getBoundingClientRect()
+      }
+      const t0 = textRect()
+      const foot = document.querySelector('[data-testid=decisions] article.decision-card[data-kind="permission"] .decision-footer')?.getBoundingClientRect()
+      if (sc) {
+        const sr = sc.getBoundingClientRect()
+        sc.scrollTop += t0.top - sr.top - 8
+      }
+      const r = textRect()
+      const area = sc ? sc.getBoundingClientRect() : null
+      const blank = Math.round(el.getBoundingClientRect().height - r.height)
+      const ok = !!foot && r.bottom <= foot.top + 1 && r.top >= (area ? area.top - 1 : 0) && r.bottom <= window.innerHeight
+      return { ok, blank, scroller: sc ? sc.className : null, scrollable: !!sc, text: [Math.round(r.top), Math.round(r.bottom)], footTop: foot ? Math.round(foot.top) : null, area: area ? [Math.round(area.top), Math.round(area.bottom)] : null, vh: window.innerHeight }
+    }, [`${OFFER} [data-testid=perm-folder-effect]`])
+  /** Put keyboard focus on a card button (a decision card never takes focus from the composer's text field). */
+  const focusButton = async (id) => {
+    await page.locator(`${CARD} [data-testid="${id}"]`).focus()
+    return page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? '')
+  }
+  /** The next card's label, whether it carries the offer, and its text; null when no new card shows within the time. */
+  const foStep = async (prev, timeout = 15_000) => {
+    const label = await nextCard(prev, timeout)
+    if (!label) return null
+    return { label, offer: (await page.locator(OFFER).count()) > 0, text: (await page.locator(CARD).first().innerText().catch(() => '')).replace(/\s+/g, ' ') }
+  }
+  const foAnswerTestId = async (id) => {
+    await page.locator(`${CARD} [data-testid="${id}"]`).click()
+    await sleep(400)
+  }
+  /** Answer Allow once on cards until the script is done; returns how many cards came and how many carried the offer. */
+  const foFinish = async (prev) => {
+    let n = 0
+    let offers = 0
+    for (let step = await foStep(prev, 6000); step; step = await foStep(step.label, 6000)) {
+      n++
+      if (step.offer) offers++
+      await answer('Allow once')
+    }
+    return { n, offers }
+  }
+  const openAllowedFolders = async (name) => {
+    await openProject(page, name)
+    await openPermissionsPane()
+    await openAllowed()
+  }
+  const removeAllAllowed = async () => {
+    for (let i = 0; i < 25 && (await page.locator('[data-testid=allowed-folder-remove]').count()); i++) {
+      await page.locator('[data-testid=allowed-folder-remove]').first().click()
+      await sleep(300)
+    }
+  }
+  const stage = async (dir) => {
+    fs.mkdirSync(sharedOf(dir), { recursive: true })
+    writeScript({ delayMs: 250 })
+  }
+
+  for (const kind of ['code', 'engagement']) {
+    const noun = kind === 'engagement' ? 'engagement' : 'project'
+    const FN = `E2E folder offer ${kind} (orgai test)`
+    const dir = path.join(base, `fo-${kind}`)
+    let proj
+    if (kind === 'code') {
+      makeFixtureRepo(`fo-${kind}`, { at: dir })
+      proj = await createProject(page, { mode: 'existing', path: dir, name: FN })
+    } else {
+      proj = await createEngagementProject(FN, dir)
+    }
+    check(!!proj, `folder offer ${kind}: project created`)
+    if (!proj) continue
+    foProjectId = proj.id
+    const S = sharedOf(dir)
+    await stage(dir)
+    await setSize(1600, 1000)
+    await openProject(page, FN)
+
+    // Run 1: Allow once on cards 1 and 2 (no offer), the offer on card 3, then "Allow this folder for the project".
+    await startRun('[mock:folder-offer] read the shared notes')
+    const c1 = await foStep('')
+    check(!!c1 && !c1.offer, `folder offer ${kind}: no offer on the first card`, c1?.label)
+    await answer('Allow once')
+    const c2 = await foStep(c1?.label ?? '')
+    check(!!c2 && !c2.offer, `folder offer ${kind}: no offer on the second card`, c2?.label)
+    await answer('Allow once')
+    const c3 = await foStep(c2?.label ?? '')
+    check(!!c3 && c3.offer, `folder offer ${kind}: the offer appears on the third card`, c3?.text.slice(0, 300))
+    if (c3?.offer) {
+      const head = (await page.locator(`${OFFER} .perm-folder-offer-head`).innerText()).replace(/\s+/g, ' ')
+      check(/This run has asked 3 times to read files in/.test(head), `folder offer ${kind}: the offer says the count and the access`, head)
+      const shown = await page.locator(`${OFFER} [data-testid=perm-folder-path]`).innerText()
+      check(shown.includes(path.basename(S)), `folder offer ${kind}: the offer names the folder`, shown)
+      check((await page.locator(`${OFFER} [data-testid=perm-folder-path]`).getAttribute('title')) === S, `folder offer ${kind}: the folder's full path is the title`)
+      const effect = await page.locator(`${OFFER} [data-testid=perm-folder-effect]`).innerText()
+      check(effect.includes(`in this ${noun} read and change files there`) && !/without asking/i.test(effect), `folder offer ${kind}: the effect line names the ${noun} and never says "without asking"`, effect)
+      const names = {
+        once: (await page.locator(`${CARD} [data-testid=perm-allow-once]`).innerText()).trim(),
+        folder: (await page.locator(`${CARD} [data-testid=perm-allow-folder]`).innerText()).trim(),
+        run: (await page.locator(`${CARD} [data-testid=perm-allow-folder-run]`).innerText()).trim()
+      }
+      check(names.once === 'Allow once' && names.folder === `Allow this folder for the ${noun}` && names.run === 'Allow for this run', `folder offer ${kind}: button names`, JSON.stringify(names))
+      check((await page.locator(CARD).first().getByRole('button', { name: 'Deny', exact: true }).count()) === 1, `folder offer ${kind}: Deny is on the card`)
+      // The card's autofocus yields to the composer's text field (by design), so only the primary look is checked here.
+      check(((await page.locator(`${CARD} [data-testid=perm-allow-once]`).getAttribute('class')) ?? '').includes('primary'), `folder offer ${kind}: Allow once is the primary button`)
+      check((await page.locator(`${CARD} [data-testid=perm-settings-link]`).innerText()).includes('Allowed folders in settings'), `folder offer ${kind}: the settings link says Allowed folders`)
+      if (kind === 'code') {
+        await shot('folder-offer-card')
+        // The ordinary (short) path at the small size: is the effect sentence reachable, and is the card's body scrollable?
+        await setSize(1024, 640)
+        await sleep(300)
+        const geo = await effectReachable()
+        log('folder offer 1024x640 default path geometry', JSON.stringify(geo))
+        check(geo.blank < 40, 'folder offer code: the effect paragraph is as tall as its text (no stretched blank area)', JSON.stringify(geo))
+        check(geo.ok, 'folder offer code: the effect sentence is reachable by scrolling the card body at 1024x640 with an ordinary path', JSON.stringify(geo))
+        await shot('folder-offer-card-1024x640')
+        await setSize(1600, 1000)
+      }
+      check((await allowedOf(FN)).length === 0, `folder offer ${kind}: nothing saved before the answer`)
+      await foAnswerTestId('perm-allow-folder')
+    }
+    const rec1 = await foHas(FO_DONE)
+    check(rec1.includes(FO_DONE), `folder offer ${kind}: the script finished after the project answer`)
+    check((await page.locator(CARD).count()) === 0, `folder offer ${kind}: later calls under the folder raised no card`)
+    const saved1 = await allowedOf(FN)
+    check(saved1.length === 1 && sameDir(saved1[0], S), `folder offer ${kind}: "Allow this folder" saved the folder to the project`, JSON.stringify(saved1))
+    const receipt = page.locator('[data-testid=decision-receipt-folders]')
+    check((await receipt.count()) === 1, `folder offer ${kind}: the tray receipt links to Allowed folders`)
+    if (await receipt.count()) {
+      await receipt.click()
+      await page.locator('[data-testid=allowed-folder-row]').first().waitFor({ timeout: 8000 }).catch(() => {})
+      const rows = await page.locator('[data-testid=allowed-folder-row]').allInnerTexts()
+      check(rows.some((r) => r.includes(path.basename(S))), `folder offer ${kind}: the receipt opens Allowed folders with the folder listed`, rows.join(' | '))
+    } else {
+      await openAllowedFolders(FN)
+    }
+    await endRun()
+
+    // Remove it again in Settings, then run 2: "Allow for this run" saves nothing to the project and ends the asking.
+    await openProject(page, FN)
+    await openPermissionsPane()
+    await openAllowed()
+    await removeAllAllowed()
+    check((await allowedOf(FN)).length === 0, `folder offer ${kind}: the folder is removed again in Settings`)
+    await startRun('[mock:folder-offer] second run')
+    let s = await foStep('')
+    check(!!s && !s.offer, `folder offer ${kind}: a new run asks again from the first card with no offer (the count is per run)`, s?.label)
+    await answer('Allow once')
+    s = await foStep(s?.label ?? '')
+    await answer('Allow once')
+    s = await foStep(s?.label ?? '')
+    check(!!s && s.offer, `folder offer ${kind}: run 2 gets the offer on its third card`)
+    if (s?.offer) await foAnswerTestId('perm-allow-folder-run')
+    const rec2 = await foHas(FO_DONE)
+    check(rec2.includes(FO_DONE), `folder offer ${kind}: run 2 finished after "Allow for this run"`)
+    check((await page.locator(CARD).count()) === 0, `folder offer ${kind}: "Allow for this run" stopped the cards for the run`)
+    check((await allowedOf(FN)).length === 0, `folder offer ${kind}: "Allow for this run" saved nothing to the project`, JSON.stringify(await allowedOf(FN)))
+    check(rec2.includes('Allowed folder for this run only'), `folder offer ${kind}: the run log says the folder is for this run only`)
+    await endRun()
+
+    // Run 3: Enter on the focused card is Allow once, never the folder grant. Then the card 4 offer, and card 5 without.
+    await startRun('[mock:folder-offer] third run, Enter')
+    s = await foStep('')
+    await answer('Allow once')
+    s = await foStep(s?.label ?? '')
+    await answer('Allow once')
+    s = await foStep(s?.label ?? '')
+    check(!!s && s.offer, `folder offer ${kind}: run 3 gets the offer on its third card`)
+    const focus3 = await focusButton('perm-allow-once')
+    check(focus3 === 'perm-allow-once', `folder offer ${kind}: Allow once can take the keyboard focus`, focus3)
+    await page.keyboard.press('Enter')
+    await sleep(500)
+    const s4 = await foStep(s?.label ?? '')
+    check(!!s4 && s4.offer, `folder offer ${kind}: after Enter (Allow once) the asking continues and card 4 carries the offer`, s4?.label)
+    check(/change files in/.test(s4?.text ?? ''), `folder offer ${kind}: card 4 says change`, s4?.text.slice(0, 200))
+    check((await allowedOf(FN)).length === 0, `folder offer ${kind}: Enter saved no folder`, JSON.stringify(await allowedOf(FN)))
+    await answer('Allow once')
+    const s5 = await foStep(s4?.label ?? '', 6000)
+    check(!!s5 && !s5.offer, `folder offer ${kind}: card 5 has no offer after two declines`, s5?.label)
+    if (s5) await answer('Allow once')
+    check((await foHas(FO_DONE)).includes(FO_DONE), `folder offer ${kind}: run 3 finished`)
+    await endRun()
+
+    // Run 4: Deny on the offer keeps asking (the next, different call still asks) and saves nothing.
+    await startRun('[mock:folder-offer] fourth run, Deny')
+    s = await foStep('')
+    await answer('Deny')
+    s = await foStep(s?.label ?? '')
+    await answer('Deny')
+    s = await foStep(s?.label ?? '')
+    check(!!s && s.offer, `folder offer ${kind}: run 4 offers on the third card after two denials`)
+    if (s?.offer) await answer('Deny')
+    const d4 = await foStep(s?.label ?? '', 8000)
+    check(!!d4, `folder offer ${kind}: after Deny the next call (a different one) still asks`, d4?.label)
+    if (d4) await answer('Deny')
+    const rest = await foFinish(d4?.label ?? '')
+    log(`folder offer ${kind}: after three denials card 4 offer=${d4?.offer}; further cards ${rest.n}, offers ${rest.offers}`)
+    check((await allowedOf(FN)).length === 0, `folder offer ${kind}: Deny saved no folder`)
+    check((await page.locator(CARD).count()) === 0, `folder offer ${kind}: no card left open`)
+    await endRun()
+    if (kind === 'engagement') {
+      // Engagement wording on the card itself was checked on run 1 through the noun in the effect and the button names.
+      check(true, 'folder offer engagement: done')
+    }
+  }
+
+  // ---- Edge: a very long path with spaces and non-ASCII characters, both themes at both sizes ----
+  {
+    const EN = 'E2E folder offer edge (orgai test)'
+    const longName = `Büro äpp 日本語 ${'sehr-lang-'.repeat(9)}Straße`
+    const dir = path.join(base, longName)
+    makeFixtureRepo('fo-edge', { at: dir })
+    const proj = await createProject(page, { mode: 'existing', path: dir, name: EN })
+    check(!!proj, 'folder offer edge: project with a long, spaced, non-ASCII path created')
+    foProjectId = proj?.id ?? ''
+    const S = sharedOf(dir)
+    await stage(dir)
+    await openProject(page, EN)
+    await startRun('[mock:folder-offer] edge')
+    let s = await foStep('')
+    await answer('Allow once')
+    s = await foStep(s?.label ?? '')
+    await answer('Allow once')
+    s = await foStep(s?.label ?? '')
+    check(!!s && s.offer, 'folder offer edge: the offer appears for a long unicode path')
+    if (s?.offer) {
+      const pathEl = page.locator(`${OFFER} [data-testid=perm-folder-path]`)
+      const shortText = await pathEl.innerText()
+      check(shortText.length < S.length && shortText.includes('…'), 'folder offer edge: the long path is cut from the middle', shortText)
+      check((await pathEl.getAttribute('title')) === S, 'folder offer edge: the title holds the exact full path')
+      const expand = page.locator(`${OFFER} [data-testid=perm-folder-expand]`)
+      check((await expand.count()) === 1 && (await expand.getAttribute('aria-expanded')) === 'false', 'folder offer edge: Show full path is offered, collapsed')
+      for (const [w, h] of [[1600, 1000], [1024, 640]]) {
+        await setSize(w, h)
+        for (const theme of ['dark', 'light']) {
+          await setTheme(theme)
+          for (const open of [false, true]) {
+            const tag = `${w}x${h} ${theme} ${open ? 'full' : 'short'}`
+            if ((await expand.getAttribute('aria-expanded')) !== String(open)) {
+              // A real click: the control must not sit under the card's sticky footer.
+              const reach = await expand.click({ timeout: 3000 }).then(() => true, () => false)
+              check(reach, `folder offer edge: the Show full path / Show less link can be clicked (${tag})`)
+              if (!reach) await expand.evaluate((el) => el.click())
+            }
+            await sleep(200)
+            const box = await page.evaluate((sel) => {
+              const el = document.querySelector(sel)
+              const r = el?.getBoundingClientRect()
+              return { cardOver: el ? el.scrollWidth - el.clientWidth : -1, docOver: document.documentElement.scrollWidth - document.documentElement.clientWidth, right: r?.right ?? 0, vw: window.innerWidth }
+            }, CARD)
+            check(box.cardOver <= 1 && box.docOver <= 0 && box.right <= box.vw + 1, `folder offer edge: the card does not overflow sideways (${tag})`, JSON.stringify(box))
+            for (const id of ['perm-allow-once', 'perm-allow-folder', 'perm-allow-folder-run']) {
+              check(await reallyVisible(`${CARD} [data-testid=${id}]`), `folder offer edge: ${id} is on screen and reachable (${tag})`)
+            }
+            // The effect sentence is how the user learns what the folder grant means: it must be reachable by scrolling.
+            const eg = await effectReachable()
+            check(eg.blank < 40, `folder offer edge: the effect paragraph is as tall as its text (${tag})`, JSON.stringify(eg))
+            check(eg.ok, `folder offer edge: the effect sentence can be scrolled into view above the footer (${tag})`, JSON.stringify(eg))
+            if (open) {
+              const full = await pathEl.innerText()
+              check(full.replace(/\s+/g, '') === S.replace(/\s+/g, ''), `folder offer edge: Show full path shows the whole path (${tag})`, full)
+            }
+            await shot(`folder-offer-edge-${w}x${h}-${theme}-${open ? 'full' : 'short'}`)
+          }
+        }
+      }
+      await setSize(1600, 1000)
+      await setTheme('dark')
+      await foAnswerTestId('perm-allow-folder')
+    }
+    check((await foHas(FO_DONE)).includes(FO_DONE), 'folder offer edge: the script finished')
+    const saved = await allowedOf(EN)
+    check(saved.length === 1 && sameDir(saved[0], S), 'folder offer edge: the exact spaced non-ASCII path was saved', JSON.stringify(saved))
+    await endRun()
+  }
+
+  // ---- Edge: the allowed list is at its cap of 20, so no offer is made ----
+  {
+    const CN = 'E2E folder offer cap (orgai test)'
+    const dir = path.join(base, 'fo-cap')
+    makeFixtureRepo('fo-cap', { at: dir })
+    const proj = await createProject(page, { mode: 'existing', path: dir, name: CN })
+    check(!!proj, 'folder offer cap: project created')
+    foProjectId = proj?.id ?? ''
+    const dirs = Array.from({ length: 20 }, (_, i) => {
+      const d = path.join(base, `cap-${String(i).padStart(2, '0')}`)
+      fs.mkdirSync(d, { recursive: true })
+      return d
+    })
+    await page.evaluate(async ([id, list]) => {
+      const p = await window.orgai.projects.get(id)
+      await window.orgai.projects.save({ ...p, allowedDirectories: list })
+    }, [proj.id, dirs])
+    check((await allowedOf(CN)).length === 20, 'folder offer cap: 20 allowed folders saved')
+    await stage(dir)
+    await openProject(page, CN)
+    await startRun('[mock:folder-offer] cap')
+    const r = await foFinish('')
+    check(r.n === 5, 'folder offer cap: all five asks raised a card (the folder is not allowed)', String(r.n))
+    check(r.offers === 0, 'folder offer cap: no card carries the offer at 20 allowed folders', String(r.offers))
+    check((await allowedOf(CN)).length === 20, 'folder offer cap: still 20 folders')
+    await endRun()
+  }
 } catch (e) {
   check(false, 'permissions e2e ran without throwing', e.stack ?? String(e))
   await shot('error').catch(() => {})

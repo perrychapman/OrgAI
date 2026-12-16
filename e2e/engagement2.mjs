@@ -158,9 +158,14 @@ try {
   check((await page.locator('[data-testid=template-row]').count()) === 1 && clean(await page.locator('[data-testid=template-row]').innerText()).includes(TEMPLATE), 'App settings > Templates and kit lists the row')
   if (builtins.length > 0) {
     check((await page.locator('[data-testid=template-builtin]').count()) === builtins.length, 'the built-ins are listed apart from your templates')
-    await page.locator('[data-testid=template-builtin]').first().locator('.settings-gallery-pick').click()
-    check((await page.locator('[data-testid=template-detail] [data-testid=template-remove]').count()) === 0, 'a built-in template cannot be removed')
-    await page.locator('[data-testid=template-row]').first().locator('.settings-gallery-pick').click()
+    await page.locator('[data-testid=template-builtin]').first().locator('[data-testid=template-open]').click()
+    await page.locator('[data-testid=template-detail-dialog]').waitFor({ timeout: 5_000 })
+    check((await page.locator('[data-testid=template-detail-dialog] [data-testid=template-remove]').count()) === 0, 'a built-in template cannot be removed')
+    await page.keyboard.press('Escape')
+    await page.locator('[data-testid=template-detail-dialog]').waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => {})
+    await page.locator('[data-testid=template-row]').first().locator('[data-testid=template-open]').click()
+    await page.locator('[data-testid=template-detail-dialog]').waitFor({ timeout: 5_000 })
+    await page.keyboard.press('Escape')
   }
   const s1 = await windowShift(page)
   check(s1.ok, 'Manage templates deep link did not shift the window', JSON.stringify(s1))
@@ -214,7 +219,8 @@ try {
   await openAppSettings(page)
   await page.getByRole('tab', { name: 'Templates', exact: true }).click()
   await page.locator('[data-testid=template-row]').first().waitFor({ state: 'visible' })
-  await page.locator('[data-testid=template-remove]').first().click()
+  await page.locator('[data-testid=template-row]').first().locator('[data-testid=template-open]').click()
+  await page.locator('[data-testid=template-detail-dialog] [data-testid=template-remove]').click()
   await page.getByRole('button', { name: 'Remove template', exact: true }).click()
   await page.locator('[data-testid=templates-empty]').waitFor({ state: 'visible' })
   check(true, 'removing the template shows templates-empty')
@@ -304,7 +310,7 @@ try {
   await page.locator('[data-testid=knowledge-empty]').waitFor({ state: 'visible' })
   check(true, 'Knowledge starts empty ("Nothing recorded yet")')
   const addNote = async (title, text) => {
-    await page.locator('[data-testid=knowledge-toolbar] [data-testid=knowledge-add-note]').click()
+    await page.locator('[data-testid=knowledge-context] [data-testid=knowledge-add-note]').click()
     const dlg = page.locator('[data-testid=context-note-dialog]')
     await dlg.waitFor({ state: 'visible' })
     await dlg.locator('[data-testid=context-note-title]').fill(title)
@@ -315,7 +321,7 @@ try {
   await addNote('Client preferences', 'Prefers email on Tuesdays.')
   await noteRow('Client preferences').waitFor({ state: 'visible' })
   check(await until(async () => (await kStatus()) === 'Note saved.'), 'adding a note announces "Note saved."', await kStatus())
-  check(/You · /.test(await noteRow('Client preferences').locator('[data-testid=knowledge-row-prov]').innerText()), 'the note row shows "You · <date>"')
+  check(/^Note · You/.test(clean(await noteRow('Client preferences').locator('[data-testid=knowledge-row-prov]').innerText())), 'the note row\'s meta reads "Note · You"')
   await addNote('Meeting notes', 'Kickoff on Monday.')
   check(await until(async () => (await page.locator('[data-testid=knowledge-row][data-kind=note]').count()) === 2), 'two note rows')
   await noteRow('Client preferences').click()
@@ -350,8 +356,8 @@ try {
   check(/One assistant answers/.test(await page.locator('[data-testid=new-run-ask-lead]').innerText()), 'Ask mode shows its lead (new-run-ask-lead)')
   const modeBox = await page.locator('[data-testid=new-run-mode]').boundingBox()
   check(!!modeBox && modeBox.height < 40, `the Team / Ask switch is one row (height ${modeBox?.height})`)
-  const modeLabelCut = await page.locator('.composer-mode-label').evaluate((el) => el.scrollWidth > el.clientWidth)
-  check(!modeLabelCut, 'the Ask mode label is not cut')
+  // P11: the box's mode label is kept for assistive tech (it describes the field) and is not drawn; the line carries the switch.
+  check(clean(await page.locator('.composer-mode-label').textContent()) === 'New question', 'the Ask mode label says "New question"')
   // The Ask page's own line (new-run-mode-desc) is gone; the lead above carries the description, the settings row sits in the composer.
   const leadCut = await page.locator('[data-testid=new-run-ask-lead]').evaluate((el) => el.scrollWidth > el.clientWidth)
   check(!leadCut && /one assistant/i.test(await page.locator('[data-testid=new-run-ask-lead]').innerText()), 'the Ask lead (new-run-ask-lead) is whole')
@@ -363,9 +369,10 @@ try {
   check(true, 'an Ask run opens in the conversation layout')
   // No panel in the conversation layout of any run: the stage strip carries the panel's tabs, Outputs and Knowledge included (an engagement).
   const askShape = await page.evaluate(() => ({
-    flag: document.querySelector('.run-body')?.getAttribute('data-side-panel') ?? null,
-    panels: document.querySelectorAll('.run-body aside.side-panel, aside[aria-label="run panel"]').length,
-    rails: document.querySelectorAll('.run-body .side-rail').length,
+    // P12: the split carries data-dock (open / hidden / rail) only while a run panel exists.
+    flag: document.querySelector('.live-split')?.getAttribute('data-dock') ?? 'none',
+    panels: document.querySelectorAll('.live-split aside.live-dock, aside[aria-label="run panel"]').length,
+    rails: document.querySelectorAll('.live-split .live-dock-rail').length,
     handles: document.querySelectorAll('[data-testid=side-panel-resize]').length,
     tabs: [...document.querySelectorAll('[data-testid=run-stage-tabs] [role=tablist] [role=tab]')].map((t) => t.getAttribute('data-testid'))
   }))
@@ -381,7 +388,14 @@ try {
   check(askKnowledge.open && askKnowledge.over <= 1 && askKnowledge.inside, 'the Knowledge tab opens in the Ask stage without horizontal overflow', JSON.stringify(askKnowledge))
   await page.locator('[data-testid=run-stage-tabs] [data-testid=run-tab-conversation]').click()
   check(await until(async () => /Mock reply to: What does the plan say\?/.test(await page.locator('[data-testid=conversation-transcript]').innerText()), 20_000), 'the conversation shows the mock reply', clean(await page.locator('[data-testid=conversation-transcript]').innerText().catch(() => '')).slice(0, 200))
-  check(/Ask/.test(await page.locator('[data-testid=run-meta-ask]').innerText().catch(() => '')), 'the run meta says Ask · one assistant')
+  // P12: the run facts list lives in the context row's Run details popover.
+  const openedDetails = !(await page.locator('[data-testid=run-meta-ask]:visible').count())
+  if (openedDetails) {
+    await page.locator('[data-testid=run-details]').click().catch(() => {})
+    await page.locator('[data-testid=run-meta-ask]').first().waitFor({ state: 'visible', timeout: 3000 }).catch(() => {})
+  }
+  check(/Ask/.test(await page.locator('[data-testid=run-meta-ask]').first().innerText().catch(() => '')), 'the run meta says Ask · one assistant')
+  if (openedDetails) await page.locator('[data-testid=run-details]').click().catch(() => {})
   await fitsWindow('Ask run (1600x1000 dark)')
   await shot('ask-run')
   const end = page.getByRole('button', { name: 'End session' })
@@ -397,12 +411,14 @@ try {
   await page.locator('.seg label', { hasText: 'Trends' }).click()
   await page.locator('[data-testid=usage-trends]').waitFor({ state: 'visible' })
   await page.locator('[data-testid=trends-controls]').waitFor({ state: 'visible' })
-  check(await until(async () => await page.locator('[data-testid=trends-copy-csv]').isEnabled()), 'Copy as CSV is enabled once there is a run')
-  await page.locator('.trends-controls .seg label', { hasText: 'Month' }).click()
+  // App redesign P2: Copy as CSV and Save CSV... sit in one Export menu.
+  check(await until(async () => await page.locator('[data-testid=trends-export]').isEnabled()), 'Export is enabled once there is a run')
+  await page.locator('[data-testid=trends-controls] .seg label', { hasText: 'Month' }).click()
   await page.locator('select[data-testid=trends-month]').waitFor({ state: 'visible' })
   check(/so far/.test(await page.locator('select[data-testid=trends-month] option').first().innerText()), 'the Month picker lists the current month first')
-  check(/Every run in this range/.test(await page.locator('[data-testid=trends-scope]').innerText().catch(() => '')), 'trends-scope says every run counts')
+  check(/every kind of run/.test(await page.locator('[data-testid=trends-scope]').innerText().catch(() => '')), 'trends-scope says every kind of run counts')
   check((await page.locator('[data-testid=trends-kinds] tr[data-kind=Ask]').count()) === 1, 'By kind has an Ask row')
+  await page.locator('[data-testid=trends-export]').click()
   await page.locator('[data-testid=trends-copy-csv]').click()
   await page.waitForFunction(() => /^Copied \d+ runs? as CSV\.$/.test(document.querySelector('[data-testid=trends-csv-status]')?.textContent?.trim() ?? ''), null, { timeout: 8000 }).catch(() => {})
   const csvStatus = clean(await page.locator('[data-testid=trends-csv-status]').innerText())
@@ -442,11 +458,11 @@ try {
       await page.locator('[data-testid=usage-trends], .seg label').first().waitFor()
       if (!(await page.locator('[data-testid=usage-trends]').count())) await page.locator('.seg label', { hasText: 'Trends' }).click()
       await page.locator('[data-testid=trends-controls]').waitFor({ state: 'visible' })
-      check((await inView('[data-testid=trends-copy-csv]')) === true, `${tag}: Copy as CSV is inside the window`)
+      check((await inView('[data-testid=trends-export]')) === true, `${tag}: Export is inside the window`)
       await fitsWindow(`${tag} Trends`)
       await shot(`trends-${w}-${theme}`)
       await projectTab(page, 'Live').click()
-      await page.locator('.new-run, [data-testid=run-conversation], .run-body').first().waitFor()
+      await page.locator('.new-run, [data-testid=run-conversation], .live-split').first().waitFor()
       await fitsWindow(`${tag} Live`)
     }
   }

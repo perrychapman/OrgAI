@@ -4,7 +4,8 @@
  * "Conversation"; the conversation layout of any run kind has no side panel, see hasRunSidePanel). The tab list and fallback rule are lib/runTabs.ts; the selection is
  * `sideTabByRun` in the store either way, so Plan buttons, navigation targets and the Usage return land in both.
  */
-import type { ReactElement, ReactNode } from 'react'
+import { useViewMotion } from '../lib/useViewMotion'
+import type { ReactElement, ReactNode, RefObject } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Circle, CircleDot, MinusCircle, type LucideIcon } from 'lucide-react'
 import type { AgentInstance, PlanStep, RunPlan, RunStaffing } from '@shared/types'
@@ -16,18 +17,27 @@ import { outputsCountLabel, outputsOfRuns } from '../lib/outputs'
 import { planProgress } from '../lib/layout'
 import { planHasGraph, stepViews, waitingOnText } from '../lib/planGraph'
 import { stepRanLabel } from '../lib/runStaffing'
+import { stoppedAtLimit } from '../lib/runHold'
 import { autoContinueLine } from '../lib/transcriptRows'
+import { formatDuration } from '../lib/cost'
+import { Meter } from './charts'
+import { Button } from './ui/Button'
 import { useTranscriptFollow } from '../lib/useTranscriptFollow'
 import { useReducedMotion } from '../lib/canvas'
 import { countReplies, replyArrived, resolveRunTab, runTabIds, showsAgentsTab, showsKnowledgeTab, showsOutputsTab, showsPlanTab, type ReplyMark } from '../lib/runTabs'
-import { waitingAgentIds } from '../lib/canvasAgents'
+import { agentCounts, waitingAgentIds, type AgentFilterValue } from '../lib/canvasAgents'
+import { useLiveRun } from './live/liveRunContext'
+import { AgentDetails } from './live/AgentDetails'
+import { ChangedFiles } from './live/ChangedFiles'
+import FinishedList from './FinishedList'
+import { SegmentedControl } from './ui/SegmentedControl'
 import { AgentList } from './canvas/AgentList'
 import RunKnowledge from './knowledge/RunKnowledge'
 import RunOutputs from './outputs/RunOutputs'
 import UsagePanel from './UsagePanel'
 import { Markdown } from './Markdown'
 import { Badge } from './ui/Badge'
-import { Checkbox } from './ui/Checkbox'
+import { Switch } from './ui/Switch'
 import { Icon } from './ui/Icon'
 import { TabPanel, Tabs, panelDomId, tabDomId, type TabItem } from './ui/Tabs'
 
@@ -90,15 +100,65 @@ function AgentsPanel({ runId }: { runId: string }): ReactElement {
   const [focusKey, setFocusKey] = useState<number | undefined>(() => (Date.now() - finderAt < FINDER_TTL_MS ? finderSeq : undefined))
   useEffect(() => subscribeFinder(() => setFocusKey(finderSeq)), [])
   const onSelect = useCallback((id: string) => selectAgent(id), [selectAgent])
-  return <AgentList agents={agents} waitingIds={waitingIds} selectedId={selectedId} onSelect={onSelect} focusSearchKey={focusKey} />
+  // RunTabs.md A3: a segmented filter with counts (All, Working, Finished, and Needs you while anything waits).
+  const [filter, setFilter] = useState<AgentFilterValue>('all')
+  const counts = useMemo(() => agentCounts(agents, waitingIds), [agents, waitingIds])
+  const options = [
+    { value: 'all' as const, label: `All ${counts.all}` },
+    { value: 'working' as const, label: `Working ${counts.working}` },
+    { value: 'done' as const, label: `Finished ${counts.done}` },
+    ...(counts.waiting > 0 || filter === 'waiting' ? [{ value: 'waiting' as const, label: `Needs you ${counts.waiting}` }] : [])
+  ]
+  const { openAgentView, finished } = useLiveRun()
+  const atLimit = useAppStore((s) => stoppedAtLimit(s.runs[runId]?.summary))
+  const selected = selectedId && byId ? byId[selectedId] : undefined
+  return (
+    <div className="live-agents">
+      <AgentList
+        agents={agents}
+        waitingIds={waitingIds}
+        selectedId={selectedId}
+        onSelect={onSelect}
+        focusSearchKey={focusKey}
+        filter={filter}
+        stoppedAtLimit={atLimit}
+        filterBar={<SegmentedControl size="sm" label="Show agents" value={filter} options={options} onChange={setFilter} />}
+      />
+      {finished && <FinishedList group={finished} />}
+      {selected && !finished && <AgentDetails runId={runId} agent={selected} onOpen={openAgentView} />}
+    </div>
+  )
 }
 
-/** The orchestrator's plan: goal, steps with status, and how the automatic continuation stands. */
+/** "2m", "4m so far": a step's duration from its main-owned start and end (F5 A11); none without a start. */
+export function stepDuration(step: Pick<PlanStep, 'startedAt' | 'endedAt' | 'status'>, now = Date.now()): string | null {
+  if (typeof step.startedAt !== 'number') return null
+  const end = typeof step.endedAt === 'number' ? step.endedAt : step.status === 'in_progress' ? now : null
+  if (end === null) return null
+  const text = formatDuration(Math.max(0, end - step.startedAt))
+  return step.status === 'in_progress' && typeof step.endedAt !== 'number' ? `${text} so far` : text
+}
+
+/**
+ * The orchestrator's plan (RunTabs.md Part B): goal and the auto-continue line, then "Step 2 of 4", the stepped meter and
+ * "N done", the blocked reason, one row per step (title; owner and duration or what it waits on; the step's status word
+ * with its icon), notes and staff lines, and the closing summary. Plan text is untrusted plain text (the summary goes
+ * through Markdown, as before).
+ */
 function PlanView({ plan, staffing }: { plan: RunPlan | undefined; staffing?: RunStaffing }): ReactElement {
   const project = useAppStore(selectedProject)
+  // The running step's elapsed time moves while the tab is open (every 5 s is enough for "4m so far").
+  const running = !!plan?.steps.some((s) => s.status === 'in_progress' && typeof s.startedAt === 'number' && typeof s.endedAt !== 'number')
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!running) return undefined
+    setNow(Date.now())
+    const t = setInterval(() => setNow(Date.now()), 5000)
+    return () => clearInterval(t)
+  }, [running])
   if (!plan) {
     return (
-      <div className="plan-view">
+      <div className="live-plan">
         <p className="panel-note">No plan yet. The orchestrator writes one first.</p>
       </div>
     )
@@ -110,57 +170,135 @@ function PlanView({ plan, staffing }: { plan: RunPlan | undefined; staffing?: Ru
   const status = plan.status === 'active' ? 'In progress' : plan.status === 'done' ? 'Done' : 'Blocked'
   // Ready / waiting lines only for a plan that uses the graph (after, paths or staff); older plans look as they always did.
   const views = planHasGraph(plan) ? stepViews(plan) : null
+  const cur = plan.steps.findIndex((s) => s.status === 'in_progress')
+  const lead = done === total ? `All ${total} ${total === 1 ? 'step' : 'steps'} done` : `Step ${Math.min((cur >= 0 ? cur : done) + 1, total)} of ${total}`
   return (
-    <div className="plan-view">
-      <div className="plan-head">
-        <div className="plan-goal">{plan.goal}</div>
-        <div className="row plan-pills">
-          <Badge tone={plan.status === 'done' ? 'success' : plan.status === 'blocked' ? 'attention' : 'info'}>{status}</Badge>
-          <Badge>
-            {done} of {total} steps done
-          </Badge>
-          <Badge title={cont.explain}>{cont.pill}</Badge>
-        </div>
-        <p className="panel-note">{cont.explain}</p>
+    <div className="live-plan">
+      <p className="live-plan-goal">{plan.goal}</p>
+      <p className="live-plan-auto" title={cont.explain}>
+        <Badge tone={plan.status === 'done' ? 'success' : plan.status === 'blocked' ? 'attention' : 'info'}>{status}</Badge> {cont.pill}. {cont.explain}
+      </p>
+      <div className="live-plan-progress">
+        <b>{lead}</b>
+        <span className="live-plan-meter">
+          <Meter value={null} steps={{ done, total }} label={lead} draw={false} />
+        </span>
+        <span className="mono">{done} done</span>
       </div>
-      {plan.status === 'blocked' && plan.blockedReason && <div className="plan-blocked">Blocked: {plan.blockedReason}</div>}
-      <ol className="plan-steps">
+      {plan.status === 'blocked' && plan.blockedReason && <div className="live-plan-blocked ui-tile">Blocked: {plan.blockedReason}</div>}
+      <ol className="live-plan-steps">
         {plan.steps.map((s, i) => {
           const view = views?.[i]
           const stateText =
             view?.state === 'running' ? 'Running now' : view?.state === 'ready' ? 'Ready to start' : view?.state === 'waiting' ? waitingOnText(plan, view.waitingOn) : ''
+          // A finished step's duration from main's startedAt and endedAt, the running step's elapsed time; nothing at all when a
+          // time is missing (never "0s" for unknown). It sits beside the status word: "Done · 2m", "In progress · 4m so far".
+          const duration = stepDuration(s, now)
+          const meta = s.owner ?? ''
           return (
-          <li key={s.id} className={`plan-step ${s.status}`}>
-            <span className="plan-icon" title={STEP_LABELS[s.status]} role="img" aria-label={STEP_LABELS[s.status]}>
-              <Icon icon={STEP_ICONS[s.status]} size="sm" />
-            </span>
-            <div className="plan-body">
-              <div className="plan-title">
-                {s.title}
-                {s.owner && <span className="plan-owner">{s.owner}</span>}
+            <li key={s.id} className={`live-plan-step is-${s.status}`} aria-current={s.status === 'in_progress' ? 'step' : undefined}>
+              <span className="live-plan-icon" title={STEP_LABELS[s.status]} role="img" aria-label={STEP_LABELS[s.status]}>
+                <Icon icon={STEP_ICONS[s.status]} size="sm" />
+              </span>
+              <div className="live-plan-body">
+                <div className="live-plan-title">{s.title}</div>
+                {meta && (
+                  <div className="live-plan-meta" data-testid="plan-step-meta">
+                    {meta}
+                  </div>
+                )}
+                {s.note && <div className="live-plan-meta">{s.note}</div>}
+                {stateText && (
+                  <div className="live-plan-meta" data-testid="plan-step-state" data-state={view?.state} title={view?.state === 'waiting' ? stateText : undefined}>
+                    {stateText}
+                  </div>
+                )}
+                {s.staff && (
+                  <div className="live-plan-meta" data-testid="plan-step-staff">
+                    {stepRanLabel(s.staff, staffing, s.id)}
+                  </div>
+                )}
               </div>
-              {s.note && <div className="plan-note">{s.note}</div>}
-              {stateText && (
-                <div className="plan-state" data-testid="plan-step-state" data-state={view?.state} title={view?.state === 'waiting' ? stateText : undefined}>
-                  {stateText}
-                </div>
-              )}
-              {s.staff && (
-                <div className="plan-staff" data-testid="plan-step-staff">
-                  {stepRanLabel(s.staff, staffing, s.id)}
-                </div>
-              )}
-            </div>
-          </li>
+              <span className="live-plan-word" data-testid="plan-step-word">
+                {STEP_LABELS[s.status]}
+                {duration ? ` · ${duration}` : ''}
+              </span>
+            </li>
           )
         })}
       </ol>
       {plan.summary && (
-        <div className="plan-summary">
+        <div className="live-plan-summary">
           <Markdown text={plan.summary} />
         </div>
       )}
     </div>
+  )
+}
+
+/** The Logs tab's level filter (RunTabs.md Part F). */
+export type LogFilter = 'all' | 'warn' | 'error'
+export function filterLogs(logs: readonly LogLine[], f: LogFilter): LogLine[] {
+  return f === 'all' ? [...logs] : logs.filter((l) => l.level === f)
+}
+/** The shown lines as plain text, one per line: "21:54:02 warn message". Never HTML. */
+export function logsText(logs: readonly LogLine[]): string {
+  return logs.map((l) => `${new Date(l.at).toLocaleTimeString()} ${l.level} ${l.message}`).join('\n')
+}
+
+/**
+ * The run's log (RunTabs.md Part F): All / Warnings / Errors with counts, Copy (the shown lines as plain text), then one row
+ * per line (time, level, message), newest at the bottom, following the end while the user has not scrolled up.
+ */
+function LogsView({ logs, bottom }: { logs: readonly LogLine[]; bottom: RefObject<HTMLDivElement | null> }): ReactElement {
+  const [filter, setFilter] = useState<LogFilter>('all')
+  const [said, setSaid] = useState('')
+  const onCopied = (text: string): void => {
+    setSaid('')
+    requestAnimationFrame(() => setSaid(text))
+  }
+  const warns = logs.filter((l) => l.level === 'warn').length
+  const errors = logs.filter((l) => l.level === 'error').length
+  const shown = filterLogs(logs, filter)
+  const copy = (): void => {
+    void navigator.clipboard
+      ?.writeText(logsText(shown))
+      .then(() => onCopied(`Copied ${shown.length} line${shown.length === 1 ? '' : 's'}`))
+      .catch(() => onCopied('Could not copy the lines'))
+  }
+  return (
+    <>
+      <div className="live-logs-bar">
+        <SegmentedControl
+          size="sm"
+          label="Show log lines"
+          value={filter}
+          options={[
+            { value: 'all', label: 'All' },
+            { value: 'warn', label: `Warnings · ${warns}` },
+            { value: 'error', label: `Errors · ${errors}` }
+          ]}
+          onChange={setFilter}
+        />
+        <Button variant="ghost" size="sm" testId="logs-copy" disabled={shown.length === 0} onClick={copy}>
+          Copy
+        </Button>
+      </div>
+      <div className="live-logs" role="log" aria-label="Run log">
+        {shown.length === 0 && <p className="panel-note">{logs.length === 0 ? 'No log lines yet.' : 'No lines at this level.'}</p>}
+        {shown.map((l, i) => (
+          <div key={i} className={`live-log is-${l.level}`} data-testid="log-line" data-level={l.level}>
+            <span className="live-log-time">{new Date(l.at).toLocaleTimeString()}</span>
+            <span className="live-log-level">{l.level}</span>
+            <span className="live-log-text">{l.message}</span>
+          </div>
+        ))}
+        <div ref={bottom} />
+      </div>
+      <span className="sr-only" role="status">
+        {said}
+      </span>
+    </>
   )
 }
 
@@ -222,7 +360,7 @@ export function RunTabBody({ runId, tab, idPrefix, agent, logs, className }: { r
   // resumes after a quiet spell. Only the tab panel scrolls (scrollIntoView would also scroll every ancestor).
   const reduced = useReducedMotion()
   useTranscriptFollow({
-    find: () => (tab === 'logs' ? bottom.current?.parentElement ?? null : null),
+    find: () => (tab === 'logs' ? (bottom.current?.closest<HTMLElement>('.live-tabs-panel, .live-logs-panel') ?? null) : null),
     attachKey: tab === 'logs' ? 'logs' : 'off',
     resetKey: runId,
     contentKey: String(logs.length),
@@ -251,6 +389,7 @@ export function RunTabBody({ runId, tab, idPrefix, agent, logs, className }: { r
     case 'outputs':
       return projectId ? (
         <TabPanel idPrefix={idPrefix} id="outputs" value={tab} className={cls('run-outputs-panel')}>
+          <ChangedFiles runId={runId} />
           <RunOutputs runId={runId} projectId={projectId} />
         </TabPanel>
       ) : null
@@ -262,15 +401,8 @@ export function RunTabBody({ runId, tab, idPrefix, agent, logs, className }: { r
       ) : null
     case 'logs':
       return (
-        <TabPanel idPrefix={idPrefix} id="logs" value={tab} className={cls('logs')}>
-          {logs.length === 0 && <span>No log lines yet.</span>}
-          {logs.map((l, i) => (
-            <div key={i} className={l.level}>
-              <span className="log-time">{new Date(l.at).toLocaleTimeString()} </span>
-              {l.message}
-            </div>
-          ))}
-          <div ref={bottom} />
+        <TabPanel idPrefix={idPrefix} id="logs" value={tab} className={cls('live-logs-panel')}>
+          <LogsView logs={logs} bottom={bottom} />
         </TabPanel>
       )
     default:
@@ -290,15 +422,28 @@ export function RunStageTabs({
   conversation,
   thinking,
   onReply,
-  details
+  details,
+  variant = 'stage',
+  end
 }: {
-  /** The run details line (RunMeta), above the tabs: in the conversation layout this strip is the transcript's toolbar. */
+  /** A line above the tabs (unused by the run view since the context row carries the run's facts; kept for callers). */
   details?: ReactNode
+  /**
+   * 'stage': the strip above the conversation (the conversation layout, Chat). 'dock': the run view's side panel
+   * (Live.md 3.6): the first tab keeps the side panel's test id `side-tab-transcript`, and `end` (the Hide button)
+   * sits at the right of the tab row.
+   */
+  variant?: 'stage' | 'dock'
+  /** Drawn at the right end of the tab row (the panel's Hide button). */
+  end?: ReactNode
   runId: string
   agent: AgentInstance | undefined
   logs: readonly LogLine[]
   conversation: ReactNode
-  /** The root agent's "Show thinking" control, shown at the right end of the strip while Conversation is selected. */
+  /**
+   * The "Show thinking" switch, shown at the right end of the strip while Conversation is selected. Only Chat and the
+   * helpers pass it (they have no stored project settings); a project run shows thinking by `Project.showThinking`.
+   */
   thinking?: { checked: boolean; onChange: (next: boolean) => void }
   /** Called once per new-reply cue, for the view's polite announcement. */
   onReply?: () => void
@@ -307,7 +452,9 @@ export function RunStageTabs({
   const selected = useAppStore((s) => s.sideTabByRun[runId])
   const replies = useAppStore((s) => countReplies(s.runs[runId]?.transcript ?? []))
   const idle = useAppStore((s) => s.runs[runId]?.summary.status === 'idle')
-  const { tabs, tab, setTab } = useRunTabs(runId, logs, { label: 'Conversation', testId: 'run-tab-conversation' }, { stage: true, newReply: cue })
+  const dock = variant === 'dock'
+  const { tabs, tab, setTab } = useRunTabs(runId, logs, { label: 'Conversation', testId: dock ? 'side-tab-transcript' : 'run-tab-conversation' }, { stage: !dock, newReply: cue })
+  const viewMotion = useViewMotion(tab)
   // A reply that lands (or "your turn") while another tab is open marks Conversation; selecting it clears the mark.
   const prev = useRef<{ runId: string } & ReplyMark>({ runId, replies, idle })
   const tabNow = useRef(tab)
@@ -329,25 +476,29 @@ export function RunStageTabs({
   useEffect(() => {
     if (tab === 'transcript') setCue(false)
   }, [tab, selected])
-  const idPrefix = `stage-${runId}`
+  const idPrefix = `${dock ? 'side' : 'stage'}-${runId}`
   return (
-    <div className="run-stage-tabs" data-testid="run-stage-tabs">
-      <div className="run-stage-tabs-bar">
-        {details && <div className="run-stage-details">{details}</div>}
-        <div className="run-stage-tabs-row">
-          <Tabs tabs={tabs} value={tab} onChange={(id) => setTab(id as SideTab)} label="Session details" idPrefix={idPrefix} compact />
-          {thinking && tab === 'transcript' && (
-            <div className="run-stage-thinking">
-              <Checkbox checked={thinking.checked} onChange={thinking.onChange} label="Show thinking" testId="run-stage-show-thinking" />
-            </div>
-          )}
-        </div>
+    <div className="live-tabs" data-variant={variant} data-testid={dock ? 'run-panel-tabs' : 'run-stage-tabs'}>
+      {details && <div className="live-tabs-details">{details}</div>}
+      <div className="live-tabs-row">
+        <Tabs tabs={tabs} value={tab} onChange={(id) => setTab(id as SideTab)} label={dock ? 'Run panel' : 'Session details'} idPrefix={idPrefix} variant="inset" />
+        {end && <span className="live-tabs-end">{end}</span>}
       </div>
-      {/* The conversation stays mounted (hidden) under the other tabs: its scroll position and follow state survive. */}
-      <div role="tabpanel" id={panelDomId(idPrefix, 'transcript')} aria-labelledby={tabDomId(idPrefix, 'transcript')} className="run-stage-conversation" hidden={tab !== 'transcript'}>
+      {thinking && tab === 'transcript' && (
+        <div className="live-tabs-tools">
+          {/* The kit Switch, like every other on/off setting (owner, 2026-12-13); a project run reads its stored setting instead. */}
+          <label className="live-thinking">
+            <Switch checked={thinking.checked} onChange={thinking.onChange} label="Show thinking" testId={dock ? 'dock-show-thinking' : 'run-stage-show-thinking'} />
+            <span>Show thinking</span>
+          </label>
+        </div>
+      )}
+      {/* The conversation stays mounted (hidden) under the other tabs: its scroll position, its follow state and the
+          decisions at its end survive a tab switch. */}
+      <div role="tabpanel" id={panelDomId(idPrefix, 'transcript')} aria-labelledby={tabDomId(idPrefix, 'transcript')} data-view-motion={tab === 'transcript' ? viewMotion : undefined} className="live-tabs-conversation" hidden={tab !== 'transcript'}>
         {conversation}
       </div>
-      {tab !== 'transcript' && <RunTabBody runId={runId} tab={tab} idPrefix={idPrefix} agent={agent} logs={logs} className="run-stage-panel" />}
+      {tab !== 'transcript' && <RunTabBody runId={runId} tab={tab} idPrefix={idPrefix} agent={agent} logs={logs} className="live-tabs-panel motion-view" />}
     </div>
   )
 }

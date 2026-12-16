@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { columnLetter, formulaText, isNumericCell, isSafeImageDataUrl, parseCsv, prettyJson, safeDocHref, sheetCellText, svgDataUrl } from './outputPreview'
+import { columnLetter, formulaText, isNumericCell, looksNumeric,isSafeImageDataUrl, parseCsv, prettyJson, safeDocHref, sheetCellText, svgDataUrl } from './outputPreview'
 
 describe('sheetCellText', () => {
   it('formats percent, fixed decimals and plain values', () => {
@@ -22,6 +22,19 @@ describe('sheetCellText', () => {
   it('formula text', () => {
     expect(formulaText('SUM(A1:A2)')).toBe('=SUM(A1:A2)')
     expect(formulaText('=A1')).toBe('=A1')
+  })
+})
+
+describe('looksNumeric', () => {
+  it('accepts numbers as Excel would right-align them', () => {
+    for (const s of ['1,234.50', '-3', '+3', '(12)', '$5', '5$', '-$5', 'EUR 5', '5%', '1e6', '1.5E-3', '12 ', '007', '.5', '(1,234.00)', '£1,000']) {
+      expect(looksNumeric(s), s).toBe(true)
+    }
+  })
+  it('rejects text, dates and non-numbers', () => {
+    for (const s of ['1.2.3', '2026-12-10', '', '   ', 'abc', 'NaN', 'Infinity', '-Infinity', '$', '1,23', '12/10/2026', '5 apples', '$$5', '()']) {
+      expect(looksNumeric(s), s).toBe(false)
+    }
   })
 })
 

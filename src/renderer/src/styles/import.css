@@ -1,11 +1,4 @@
 /* ---------- Agent import: review dialog, org chart notices, new-project choice ---------- */
-
-.frame-top {
-  grid-area: toolbar;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
 .import-notices {
   display: flex;
   flex-direction: column;
@@ -155,13 +148,6 @@
   font-size: var(--text-body);
   cursor: pointer;
 }
-.role-models .remap-roles {
-  margin-top: var(--space-2);
-}
-.role-models > summary {
-  color: var(--text-primary);
-  font-weight: 600;
-}
 .import-mode-line {
   margin: calc(var(--space-1) * -1) 0 0;
 }
@@ -181,36 +167,13 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
-.form-mock {
-  margin-top: var(--space-2);
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--border-default);
-}
 
-/* ---------- Import agents dialog (UI overhaul, Import board): glass panels, two columns ----------
+/* ---------- Import agents dialog (P10, a wide Dialog): two columns ----------
    Everything below is scoped to .import-root (this dialog only) because the skills import dialog shares some class names.
-   --glass, --glass-strong, --glass-line, --glass-blur, --eng* and --font-display / --font-serif come from the overhaul
-   token layer; each has a fallback so the dialog reads the same before and without them. */
-.dialog[data-testid='import-dialog'] {
-  max-width: 1040px;
-  background: var(--glass-strong, var(--surface-2));
-  backdrop-filter: var(--glass-blur, none);
-  border-color: var(--glass-line, var(--border-strong));
-  box-shadow: var(--elev-2);
-}
-.dialog[data-testid='import-dialog'] .dialog-head h2,
+   The dialog's look (width, glass, title font) is the kit's Dialog `wide`; only the inside is laid out here. */
 .import-aside h3 {
-  font-family: var(--font-display, inherit);
+  font-family: var(--font-display);
 }
-.dialog[data-testid='import-dialog'] .dialog-foot {
-  background: transparent;
-  border-top-color: var(--glass-line, var(--border-default));
-}
-.dialog[data-testid='import-dialog']:has(.import-root[data-kind='engagement']) .dialog-head h2,
-.import-root[data-kind='engagement'] .import-aside h3 {
-  font-family: var(--font-serif, var(--font-display, inherit));
-}
-
 .import-root {
   container-type: inline-size;
   container-name: imp;
@@ -223,27 +186,8 @@
   --imp-line: var(--accent-border);
   --imp-text: var(--accent-text);
 }
-/* Engagements read in the coral accent; the fallbacks keep the violet one. */
-.import-root[data-kind='engagement'] {
-  --imp-accent: var(--eng, var(--accent));
-  --imp-soft: var(--eng-soft, var(--accent-soft));
-  --imp-line: var(--eng-line, var(--accent-border));
-  --imp-text: var(--eng, var(--accent-text));
-}
 .import-kind {
   margin: 0;
-}
-.import-kind-badge {
-  display: inline-flex;
-  align-items: center;
-  height: var(--space-5);
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-full);
-  border: 1px solid var(--imp-line);
-  background: var(--imp-soft);
-  color: var(--imp-text);
-  font-size: var(--text-caption);
-  font-weight: var(--weight-semibold);
 }
 .import-root .import-body {
   display: grid;
@@ -529,33 +473,12 @@
   flex-wrap: wrap;
   gap: var(--space-1h);
 }
-.import-chip {
-  display: inline-flex;
-  /* A long name wraps: the "+" stays on the first line (baseline), not in the middle of the chip. */
-  align-items: baseline;
-  min-height: var(--space-6);
-  padding: var(--space-1) var(--space-2);
-  line-height: var(--text-caption-lh);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm);
-  font-size: var(--text-caption);
+/* A long role name wraps inside its tag rather than widening the column. */
+.import-chips .ui-chip {
+  height: auto;
+  min-height: 24px;
+  white-space: normal;
   overflow-wrap: anywhere;
-}
-.import-chip.is-new {
-  border-style: dashed;
-  border-color: var(--imp-line);
-  background: var(--imp-soft);
-  color: var(--imp-text);
-}
-.import-chip.is-replaces {
-  border-style: dashed;
-  border-color: var(--warning-border);
-  background: var(--warning-soft);
-  color: var(--warning-text);
-}
-.import-chip-note {
-  margin-left: var(--space-1);
-  color: var(--text-secondary);
 }
 .import-notes {
   display: flex;

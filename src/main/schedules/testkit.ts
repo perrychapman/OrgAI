@@ -5,6 +5,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { ScheduleLibrary } from '@shared/schedule'
 import type { Project, RunSummary } from '@shared/types'
 import { ScheduleService, type ScheduleRunFacts, type ScheduleServiceDeps, type ScheduleStartInput } from './service'
 import { ScheduleStore } from './store'
@@ -23,6 +24,8 @@ export interface FakeEnv {
   paused: { value: boolean }
   failStart: { message: string | null }
   folderProblems: Map<string, string>
+  /** The app-wide library the service sees (ScheduleServiceDeps.library); edit it in a test. */
+  library: ScheduleLibrary
   cleanup(): void
 }
 
@@ -48,6 +51,7 @@ export function fakeEnv(over: Partial<ScheduleServiceDeps> = {}): FakeEnv {
     paused: { value: false },
     failStart: { message: null },
     folderProblems: new Map(),
+    library: { skills: [], mcp: [] },
     cleanup: () => rmSync(dir, { recursive: true, force: true })
   }
   const started = (projectId: string): RunSummary => {
@@ -75,6 +79,7 @@ export function fakeEnv(over: Partial<ScheduleServiceDeps> = {}): FakeEnv {
     globallyPaused: () => env.paused.value,
     changed: (e) => env.changed.push(e),
     notify: (n) => env.notices.push({ title: n.title, body: n.body }),
+    library: () => env.library,
     ...over
   })
   return { ...env, service }

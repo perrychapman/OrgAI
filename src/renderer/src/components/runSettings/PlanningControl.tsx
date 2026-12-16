@@ -1,56 +1,40 @@
 import type { ReactElement } from 'react'
-import { ChevronDown } from 'lucide-react'
-import { PLANNING_MODES, type PlanningMode } from '@shared/types'
+import { ListChecks } from 'lucide-react'
+import type { PlanningMode } from '@shared/types'
 import { useTriggerAttrs } from './triggerAttrs'
-import { Icon } from '../ui/Icon'
-import { Popover } from '../ui/Popover'
-import { SegmentedControl } from '../ui/SegmentedControl'
+import { Selector } from '../ui/Selector'
+import { useSettingsBar } from '../ui/SettingsBar'
+import { planningGroups } from './selectorOptions'
 import { PLANNING_HELP, PLANNING_LABEL, PLANNING_NOTE } from '../../lib/runSettings'
-import '../../styles/run-settings.css'
+import '../../styles/run-selectors.css'
 
 /**
- * The New run page's planning chip: how much the lead plans before it works. Start surface only, so it is never on a live
- * run (RunMeta shows the choice as a fact chip). A native radio group in a popover, like Effort and Goal: arrow keys
- * step through the three choices, each has its name visible, and the help line follows the choice. This is not the
- * permission mode "Plan only": the note says so.
+ * The New run page's planning selector: how much the lead plans before it works. Start surface only, so it is never on a
+ * live run (RunMeta shows the choice as a fact chip). Three options, each with its help line as the description, and the
+ * note under them that this is not the permission mode "Plan only". Arrow keys move through the choices, Enter or Space
+ * chooses, and choosing closes.
  */
 export function PlanningControl({ value, onChange }: { value: PlanningMode; onChange: (next: PlanningMode) => void }): ReactElement {
+  const { dock } = useSettingsBar()
   const isDefault = value === 'quick'
   const attrs = useTriggerAttrs({ 'data-default': isDefault ? 'true' : 'false' })
   return (
     <span ref={attrs} className="run-setting run-setting--planning" data-testid="new-run-planning">
-      <Popover
-        placement="bottom-start"
-        label="Planning for this run"
-        triggerTestId="run-planning-change"
-        testId="run-planning-picker"
-        className="run-planning-picker"
-        triggerClassName="run-chip"
-        triggerTitle={`${PLANNING_HELP[value]} ${PLANNING_NOTE}`}
-        trigger={
-          <>
-            <span className="run-chip__label">Planning:</span>
-            <span className="run-chip__value" data-testid="run-planning-current">
-              {PLANNING_LABEL[value]}
-            </span>
-            {!isDefault && <span className="run-chip__state">Changed</span>}
-            <Icon icon={ChevronDown} size="xs" />
-          </>
-        }
-      >
-        <div className="run-popover-stack">
-          <SegmentedControl<PlanningMode>
-            label="Planning"
-            value={value}
-            options={PLANNING_MODES.map((m) => ({ value: m, label: PLANNING_LABEL[m] }))}
-            onChange={onChange}
-          />
-          <p className="run-popover-help" data-testid="run-planning-help">
-            {PLANNING_HELP[value]}
-          </p>
-          <p className="run-popover-help">{PLANNING_NOTE}</p>
-        </div>
-      </Popover>
+      <Selector
+        label="Planning"
+        icon={ListChecks}
+        compact={dock}
+        value={value}
+        valueLabel={PLANNING_LABEL[value]}
+        valueTestId="run-planning-current"
+        note={!isDefault && !dock ? 'Changed' : undefined}
+        title={`${PLANNING_HELP[value]} ${PLANNING_NOTE}`}
+        testId="run-planning-change"
+        menuTestId="run-planning-picker"
+        groups={planningGroups()}
+        footer={<span data-testid="run-planning-help">{PLANNING_NOTE}</span>}
+        onChange={(next) => onChange(next as PlanningMode)}
+      />
     </span>
   )
 }

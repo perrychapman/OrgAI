@@ -1,0 +1,509 @@
+/* The Knowledge page (views/KnowledgeView.tsx, components/knowledge/*; docs/design/app-design-system/pages/Knowledge.md):
+   the page's own layout only. Cards, rows, chips, counts, sections, facts, buttons, fields and menus are the kit's
+   (styles/kit/*). Tokens only; both themes come from them. The list's rows are a fixed ROW_PX (52 px,
+   lib/knowledgeList.ts) so the list can window. The graph's stage is knowledge-neural.css; the kind mark
+   knowledge-mark.css. */
+
+.ui-page.knowledge {
+  min-height: 0;
+  overflow: hidden;
+  padding-bottom: var(--space-4);
+  container: knowledge / inline-size;
+}
+.knowledge > .ui-ctx {
+  flex: none;
+}
+
+/* ---------- Context row ---------- */
+.knowledge .ui-sum {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+}
+.knowledge-live {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1h);
+  min-width: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  color: var(--text-secondary);
+}
+.knowledge-live-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The filters stay on one line and the search gives way first; the whole group wraps below the sentence only when even
+   that does not fit. */
+.knowledge .ui-ctx-filters {
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+}
+.knowledge-search {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0h);
+  flex: 0 1 260px;
+  min-width: 160px;
+}
+.knowledge-search > .ui-search {
+  flex: 1 1 auto;
+}
+.knowledge-chips {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1h);
+  min-width: 0;
+}
+.knowledge-chips-label {
+  flex: none;
+  margin-right: var(--space-0h);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-tertiary);
+}
+.knowledge-toggle .knowledge-kind-mark {
+  margin-left: calc(-1 * var(--space-0h));
+}
+.knowledge-switch-row {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.knowledge-switch-row > span {
+  cursor: pointer;
+}
+.knowledge-more {
+  padding: var(--space-3);
+}
+.knowledge-quiet {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+}
+.knowledge-pad {
+  padding: 14px var(--space-4) 18px;
+}
+.knowledge-notices {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* ---------- The board: Items + details (List), graph + 400 px details (Graph); each card scrolls by itself ---------- */
+.knowledge-board {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  gap: var(--gutter);
+  grid-template-columns: 320px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.knowledge-board[data-view='graph'] {
+  grid-template-columns: minmax(0, 1fr) 400px;
+}
+.knowledge-items,
+.knowledge-graph,
+.knowledge-detail {
+  min-height: 0;
+  overflow: hidden;
+}
+.knowledge-graph > .knowledge-neural {
+  min-height: 0;
+}
+/* One row: the kind chips scroll sideways inside it (many kinds never push the stage down); the switch stays at the end. */
+.knowledge-graph-bar {
+  flex-wrap: nowrap;
+  padding-bottom: var(--space-2);
+}
+.knowledge-graph-bar > .knowledge-chips {
+  flex: 1 1 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  /* Room for the chips' focus ring inside the scroller. */
+  padding: 3px;
+  margin: -3px;
+}
+.knowledge-graph-switch {
+  flex: none;
+  margin-left: auto;
+}
+
+/* ---------- The Items list ---------- */
+.knowledge-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0 0 var(--space-1h);
+  list-style: none;
+  /* The list scrolls itself when it windows; the browser's scroll anchoring would move it again when the spacers change. */
+  overflow-anchor: none;
+}
+.knowledge-list:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+/* The list is the kit's flex column and its own scroller: rows and spacers keep their height (never shrink). */
+.knowledge-list > li {
+  flex: none;
+}
+.knowledge-spacer {
+  display: block;
+}
+/* Hairline + padding + title + meta (lib/knowledgeList.ts ROW_PX at the default text size; the list measures it). */
+.knowledge-row.ui-row {
+  box-sizing: border-box;
+  height: calc(var(--text-body-lh) + var(--text-small-lh) + 15px);
+  min-height: 0;
+  flex-wrap: nowrap;
+  cursor: pointer;
+}
+.knowledge-row.ui-row:hover {
+  background: var(--tile);
+}
+.knowledge-row.ui-row.is-selected {
+  background: var(--accent-soft);
+}
+.knowledge-row:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.knowledge-row[data-retired='true'] .ui-row-title {
+  color: var(--text-tertiary);
+}
+.knowledge-row-age {
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+
+/* ---------- Details card ---------- */
+.knowledge-detail-act {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1h);
+  margin-left: auto;
+}
+.knowledge-detail-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: var(--space-1) var(--space-4) var(--space-4);
+}
+.knowledge-detail-body:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.knowledge-detail-top {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.knowledge-detail-name {
+  margin: 0;
+  max-width: 30ch;
+  font-family: var(--font-display);
+  /* The board's 22/30, kept on the ramp so the text size setting scales it. */
+  font-size: calc(var(--text-title-lg) + 2px);
+  line-height: calc(var(--text-title-lg-lh) + 2px);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  border-radius: var(--radius-sm);
+}
+.knowledge-detail-text {
+  margin: 0;
+  font-size: var(--text-title-sm);
+  line-height: calc(var(--text-title-sm-lh) + 2px);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.knowledge-detail-fields {
+  margin: 0;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+}
+.knowledge-detail-fields > div {
+  display: contents;
+}
+.knowledge-detail-fields dt {
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  font-weight: var(--weight-semibold);
+  color: var(--text-tertiary);
+}
+.knowledge-detail-fields dd {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+}
+.knowledge-prov.ui-facts {
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+}
+.knowledge-detail-foot {
+  display: flex;
+  justify-content: flex-start;
+}
+
+/* Inline-editable values: at rest a button that reads as text, with a quiet edit affordance on hover and focus. */
+.inline-edit {
+  all: unset;
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  min-height: var(--space-6);
+  padding: var(--space-0h) var(--space-1);
+  margin: 0 calc(-1 * var(--space-1));
+  border-radius: var(--radius-sm);
+  font: inherit;
+  color: inherit;
+  cursor: text;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.inline-edit:hover {
+  background: var(--tile);
+  box-shadow: inset 0 0 0 1px var(--border-default);
+}
+.inline-edit:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 0;
+}
+.inline-edit.is-empty {
+  color: var(--text-tertiary);
+}
+.inline-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.inline-field .input,
+.inline-field .textarea {
+  width: 100%;
+}
+.inline-field .textarea {
+  max-height: calc(8 * var(--text-body-lh) + var(--space-4));
+  resize: vertical;
+}
+.knowledge-detail-name .inline-edit {
+  font-weight: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+.knowledge-field-error {
+  display: block;
+}
+
+/* ---------- Sections in the card: Facts, Linked to, Notes, History ---------- */
+.knowledge-sect > .ui-line {
+  min-height: var(--control-sm);
+}
+.knowledge-sect-act {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-left: auto;
+}
+.knowledge-links {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+.knowledge-links > .ui-row {
+  padding: 7px var(--space-3);
+}
+/* A row's title that opens the other item: the kit row title as a plain button. */
+.knowledge-row-link {
+  appearance: none;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.knowledge-row-link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.knowledge-row-link:disabled {
+  color: var(--text-tertiary);
+  cursor: default;
+}
+.knowledge-relation[data-retired='true'] .ui-row-title {
+  color: var(--text-tertiary);
+}
+.knowledge-history-line {
+  margin: 0;
+  min-width: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.knowledge-fact-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1h);
+}
+.knowledge-fact {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.knowledge-fact-main {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.knowledge-fact-main .input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.knowledge-fact[data-retired='true'] .input {
+  color: var(--text-tertiary);
+}
+
+/* Inferred rows: the review opens under the row. */
+.knowledge-possible {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1h);
+}
+.knowledge-possible-review {
+  flex: 1 0 100%;
+  padding-left: 22px;
+}
+.knowledge-possible-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1h);
+  min-width: 0;
+}
+.knowledge-possible-statement {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1h);
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+  min-width: 0;
+}
+.knowledge-possible-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.knowledge-possible-statement .input {
+  flex: 1 1 8rem;
+  min-width: 6rem;
+  max-width: 14rem;
+}
+
+/* Add a relation, Add an item, Link a note: small forms and their pickers. */
+.knowledge-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.knowledge-field {
+  position: relative;
+  margin-bottom: 0;
+}
+.knowledge-picker {
+  margin: var(--space-1) 0 0;
+  padding: var(--space-1);
+  list-style: none;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: color-mix(in oklab, var(--surface-2) 95%, transparent);
+  box-shadow: var(--shadow-pop);
+  max-height: var(--scroll-region-max);
+  overflow-y: auto;
+}
+.knowledge-picker-opt {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-body);
+  cursor: pointer;
+  min-width: 0;
+}
+.knowledge-picker-opt:hover {
+  background: var(--tile);
+}
+.knowledge-picker-opt[aria-selected='true'] {
+  background: var(--accent-soft);
+}
+.knowledge-picker-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.knowledge-picker-kind {
+  flex: none;
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+}
+
+/* ---------- One column (the board's 1100 px breakpoint, measured on the page: about 860 px of content) ---------- */
+@container knowledge (max-width: 860px) {
+  .knowledge-board,
+  .knowledge-board[data-view='graph'] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    grid-auto-rows: auto;
+    overflow-y: auto;
+  }
+  .knowledge-items {
+    max-height: 300px;
+  }
+  .knowledge-graph > .knowledge-neural {
+    flex: none;
+    height: 380px;
+  }
+  .knowledge-detail,
+  .knowledge-detail-body {
+    overflow: visible;
+  }
+  .knowledge-search {
+    flex-basis: 220px;
+  }
+}

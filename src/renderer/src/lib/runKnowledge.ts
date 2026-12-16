@@ -116,11 +116,10 @@ export function popStep(stack: readonly string[], current: string | null): { ope
 export const isRunWindow = (hash: string = typeof window === 'undefined' ? '' : window.location.hash): boolean => parseRunWindowHash(hash) !== null
 
 /**
- * Opens the run side panel when it is a rail (the "Show run panel" button) and moves focus to the Knowledge tab once it is
- * there. The panel's own state lives in SidePanel; this is the only way in from RunMeta.
+ * Moves focus to the Knowledge tab once it is shown (the run view's stored-tab effect opens the dock and the tab); the
+ * only way in from RunMeta.
  */
 export function revealKnowledgeTab(): void {
-  document.querySelector<HTMLElement>('aside.side-panel[data-collapsed="true"] .side-rail button')?.click()
   requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid=side-tab-knowledge]')?.focus()))
 }
 

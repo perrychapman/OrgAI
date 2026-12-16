@@ -213,6 +213,7 @@ describe('plan tools', () => {
       'update_plan',
       'complete_plan',
       'mark_blocked',
+      'watch_ci',
       'ask_user',
       'integrate_worktrees',
       'propose_org_change',

@@ -1,7 +1,6 @@
 import type { ReactElement } from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
-import { BookOpen, FolderPlus, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react'
-import { DetailActions, DetailBlock, DetailHeader, DetailList, DetailNote, SettingsGallery, type GalleryItem } from '../settings/SettingsGallery'
+import { Pencil, Sparkles, Trash2 } from 'lucide-react'
 import { useAppStore } from '../../store/useAppStore'
 import type { SkillDraft, SkillLibraryInfo } from '@shared/types'
 import { SKILL_BODY_MAX_CHARS } from '@shared/types'
@@ -9,32 +8,52 @@ import { draftProblems, hasDraftProblems, libraryRemoveLines, skillElevatedHint,
 import { cleanIpcError } from '../../lib/ipcError'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
+import { Card } from '../ui/Card'
+import { Chip } from '../ui/Chip'
 import { Dialog } from '../ui/Dialog'
 import { useConfirm } from '../ui/ConfirmDialog'
-import { Icon } from '../ui/Icon'
+import { EmptyState } from '../ui/EmptyState'
 import { Input } from '../ui/Input'
+import { rowClass } from '../ui/Row'
+import { SearchField } from '../ui/SearchField'
+import { Status } from '../ui/Status'
 import { Textarea } from '../ui/Textarea'
-import { SettingsSection } from '../settings/SettingsSection'
+import { usePaneAction } from '../settings/paneActions'
 import { APP_SETTINGS_SECTIONS } from '../../lib/settingsTarget'
 import { useSkillLibrary } from './useSkillLibrary'
 
-type Modal = { kind: 'form'; editing?: SkillLibraryInfo } | null
-const NEW_TILE = 'new-skill'
+type Modal = { kind: 'form'; editing?: SkillLibraryInfo } | { kind: 'detail'; id: string } | null
+type Filter = 'all' | 'used' | 'unused'
 
-/** App settings: the skill library. A skill is defined here once and any project can link it. */
+/** "Updated 18 Nov 2026" from an ISO timestamp; '' when unknown. */
+function updatedLine(iso: string | undefined): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? '' : `Updated ${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`
+}
+
+const fileCount = (n: number): string => `${n} file${n === 1 ? '' : 's'}`
+
+/**
+ * App settings > Skills (Settings.md Part 4): one card "Your skills" with a row per library skill (name; source, files,
+ * where it is used and the script warning as the meta line; Details and Edit). Details opens a dialog with a plain-text
+ * preview of the instructions and Remove. New skill and Add from folder sit in the frame's context row
+ * (`usePaneAction`). Skill text is untrusted: names, descriptions and instructions render as text nodes only.
+ */
 export default function SkillLibrarySection(): ReactElement {
   const lib = useSkillLibrary()
   const [modal, setModal] = useState<Modal>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
-  const [selected, setSelected] = useState<string | null>(null)
   const [status, setStatus] = useState('')
-  // Bumped when the edit form closes, so the detail panel re-reads the instructions (a body-only edit changes no
-  // listed field, and the preview is where people check untrusted instructions).
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState<Filter>('all')
+  // Bumped when the edit form closes, so an open detail re-reads the instructions (a body-only edit changes no listed field).
   const [previewTick, setPreviewTick] = useState(0)
   const { confirm, dialog } = useConfirm()
 
   const addFolder = async (): Promise<void> => {
+    if (adding) return
     setActionError(null)
     setAdding(true)
     try {
@@ -45,6 +64,8 @@ export default function SkillLibrarySection(): ReactElement {
       setAdding(false)
     }
   }
+  usePaneAction('skill-new', () => setModal({ kind: 'form' }))
+  usePaneAction('skill-add-folder', () => void addFolder())
 
   const remove = async (info: SkillLibraryInfo): Promise<void> => {
     const lines = libraryRemoveLines(info.usedBy)
@@ -71,9 +92,9 @@ export default function SkillLibrarySection(): ReactElement {
     setActionError(null)
     try {
       await lib.remove(info.entry.id)
-      setSelected(null)
+      setModal(null)
       setStatus(`Removed ${info.entry.name} from the library.`)
-      // The removed skill's panel (and its Remove button) is gone: land on New skill, which is always there.
+      // The removed skill's dialog (and its Remove button) is gone: land on New skill, which is always there.
       window.setTimeout(() => document.querySelector<HTMLElement>('[data-testid=skill-library-new]')?.focus(), 60)
     } catch (e) {
       setActionError(cleanIpcError(e))
@@ -81,27 +102,28 @@ export default function SkillLibrarySection(): ReactElement {
   }
 
   const list = lib.library
+  const q = query.trim().toLowerCase()
+  const shown = (list ?? []).filter((info) => {
+    const used = usedByList(info.usedBy).length > 0
+    if (filter === 'used' && !used) return false
+    if (filter === 'unused' && used) return false
+    if (!q) return true
+    return `${info.entry.name} ${info.entry.description} ${sourceLabel(info.entry.source)}`.toLowerCase().includes(q)
+  })
+  const detail = modal?.kind === 'detail' ? (list ?? []).find((i) => i.entry.id === modal.id) : undefined
+
   return (
-    <SettingsSection
-      id={APP_SETTINGS_SECTIONS.skillLibrary}
-      title="Your skills"
-      description="Define a skill once; any project can link it."
-      testId="skill-library"
-      actions={
-        <>
-          <Button icon={Plus} testId="skill-library-new" onClick={() => setModal({ kind: 'form' })}>
-            New skill
-          </Button>
-          <Button icon={FolderPlus} testId="skill-library-add-folder" disabled={adding} onClick={() => void addFolder()}>
-            Add from folder
-          </Button>
-          <Button variant="ghost" icon={Sparkles} testId="skill-library-helper" onClick={() => void useAppStore.getState().openAssistant('skills', { fresh: true })}>
+    <div id={APP_SETTINGS_SECTIONS.skillLibrary} className="settings-block" data-testid="skill-library">
+      <Card
+        title="Your skills"
+        count={list && list.length > 0 ? list.length : undefined}
+        action={
+          <Button variant="link" icon={Sparkles} testId="skill-library-helper" onClick={() => void useAppStore.getState().openAssistant('skills', { fresh: true })}>
             Ask the Skills helper
           </Button>
-        </>
-      }
-    >
-      <div className="mcp-body">
+        }
+      >
+        <p className="settings-block-hint">Define a skill once; any project can link it.</p>
         <p className="sr-only" role="status" aria-live="polite" data-testid="skill-library-status">
           {status}
         </p>
@@ -123,87 +145,96 @@ export default function SkillLibrarySection(): ReactElement {
             {lib.error}
           </Banner>
         ) : list === null ? (
-          <div className="card-block mcp-list" aria-busy="true" aria-label="Loading the skill library">
-            {[0, 1].map((i) => (
-              <div key={i} className="card-sec">
-                <div className="skeleton mcp-sk" />
-              </div>
-            ))}
+          <div className="settings-skeleton" aria-busy="true" aria-label="Loading the skill library">
+            <div className="skeleton" />
+            <div className="skeleton" />
           </div>
         ) : list.length === 0 ? (
-          <div className="card-block mcp-empty">
-            <Icon icon={BookOpen} size="lg" />
-            <strong>No skills yet</strong>
-            <p className="muted">Write a skill, or add a folder with a SKILL.md.</p>
-          </div>
-        ) : (
-          <SettingsGallery
-            label="Library skills"
-            testId="skill-gallery"
-            searchLabel="Search skills"
-            searchPlaceholder={`Search ${list.length} ${list.length === 1 ? 'skill' : 'skills'}`}
-            filters={[
-              { id: 'used', label: 'In use' },
-              { id: 'unused', label: 'Not used yet' }
-            ]}
-            selected={selected}
-            onSelect={setSelected}
-            sections={[
-              { id: 'skills', label: 'Your skills', note: `${list.length} ${list.length === 1 ? 'skill' : 'skills'}` },
-              { id: 'new', label: 'Add more' }
-            ]}
-            items={[
-              ...list.map((info): GalleryItem => {
-                const used = usedByList(info.usedBy)
-                const hint = skillElevatedHint(skillScriptPaths(info.entry.files))
-                return {
-                  id: info.entry.id,
-                  name: info.entry.name,
-                  section: 'skills',
-                  filter: used.length > 0 ? 'used' : 'unused',
-                  tag: `${sourceLabel(info.entry.source)} · ${info.entry.files.length} file${info.entry.files.length === 1 ? '' : 's'}`,
-                  summary: info.entry.description ? <span className="mcp-clamp">{info.entry.description}</span> : undefined,
-                  searchText: `${info.entry.description} ${sourceLabel(info.entry.source)}`,
-                  status: hint
-                    ? { text: hint, tone: 'warn' }
-                    : used.length > 0
-                      ? { text: `Used in ${used.length} ${used.length === 1 ? 'project' : 'projects'}`, tone: 'ok' }
-                      : { text: 'Not used yet', tone: 'off' },
-                  testId: 'skill-library-row',
-                  data: { name: info.entry.name, id: info.entry.id }
-                }
-              }),
-              { id: NEW_TILE, name: 'Write a skill', section: 'new', dashed: true, mark: '+', summary: 'Write one here, add a folder that holds a SKILL.md, or ask the Skills helper.', testId: 'skill-library-new-tile' }
-            ]}
-            renderDetail={(item) => {
-              if (item.id === NEW_TILE) {
-                return (
-                  <>
-                    <DetailHeader mark="+" name="Write a skill" tag="A SKILL.md: a name, when to use it, and the instructions" />
-                    <DetailList
-                      title="You will need"
-                      mark="plain"
-                      items={[{ text: 'A short name and one sentence on when to use it' }, { text: 'The instructions, in Markdown' }]}
-                    />
-                    <DetailActions>
-                      <Button variant="primary" size="sm" icon={Plus} onClick={() => setModal({ kind: 'form' })}>
-                        New skill
-                      </Button>
-                      <Button size="sm" icon={FolderPlus} disabled={adding} onClick={() => void addFolder()}>
-                        Add from folder
-                      </Button>
-                    </DetailActions>
-                  </>
-                )
-              }
-              const info = list.find((i) => i.entry.id === item.id)
-              return info ? (
-                <SkillDetail key={info.entry.id} info={info} lib={lib} tick={previewTick} onEdit={() => setModal({ kind: 'form', editing: info })} onRemove={() => void remove(info)} />
-              ) : null
-            }}
+          <EmptyState
+            inline
+            title="No skills yet."
+            description="Write one with New skill, or add a folder that holds a SKILL.md."
+            testId="skill-library-empty"
           />
+        ) : (
+          <div className="settings-list-block" data-testid="skill-gallery">
+            <div className="settings-list-tools">
+              <SearchField value={query} onChange={setQuery} label="Search skills" placeholder={`Search ${list.length} ${list.length === 1 ? 'skill' : 'skills'}`} testId="skill-library-search" />
+              <div className="settings-chips" role="group" aria-label="Show">
+                {(
+                  [
+                    ['all', 'All'],
+                    ['used', 'In use'],
+                    ['unused', 'Not used yet']
+                  ] as const
+                ).map(([id, label]) => (
+                  <Chip key={id} selected={filter === id} onClick={() => setFilter(id)} data-testid="skill-library-filter">
+                    {label}
+                  </Chip>
+                ))}
+              </div>
+            </div>
+            {shown.length === 0 ? (
+              <EmptyState
+                inline
+                title="No skill matches."
+                actions={
+                  <Button
+                    size="sm"
+                    variant="link"
+                    onClick={() => {
+                      setQuery('')
+                      setFilter('all')
+                    }}
+                  >
+                    Show all skills
+                  </Button>
+                }
+              />
+            ) : (
+              <div className="ui-list is-flush" role="list" aria-label="Library skills">
+                {shown.map((info) => {
+                  const { entry } = info
+                  const used = usedByList(info.usedBy)
+                  const hint = skillElevatedHint(skillScriptPaths(entry.files))
+                  const meta = [sourceLabel(entry.source), fileCount(entry.files.length), used.length > 0 ? `used in ${used.length} ${used.length === 1 ? 'project' : 'projects'}` : 'not used yet', updatedLine(entry.updatedAt)]
+                    .filter(Boolean)
+                    .join(' · ')
+                  return (
+                    <div key={entry.id} role="listitem" className={rowClass({})} data-testid="skill-library-row" data-name={entry.name} data-id={entry.id}>
+                      <span className="ui-row-main">
+                        <span className="ui-row-title">{entry.name}</span>
+                        <span className="ui-row-meta">{meta}</span>
+                        {entry.description && <span className="ui-row-meta settings-clamp">{entry.description}</span>}
+                      </span>
+                      <span className="ui-row-end">
+                        {hint && <Status state="needs">{hint}</Status>}
+                        <Button size="sm" variant="ghost" testId="skill-library-open" ariaLabel={`Details of ${entry.name}`} onClick={() => setModal({ kind: 'detail', id: entry.id })}>
+                          Details
+                        </Button>
+                        <Button size="sm" icon={Pencil} testId="skill-library-edit" ariaLabel={`Edit ${entry.name}`} onClick={() => setModal({ kind: 'form', editing: info })}>
+                          Edit
+                        </Button>
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
         )}
-      </div>
+      </Card>
+      {detail && (
+        <SkillDetail
+          key={detail.entry.id}
+          info={detail}
+          lib={lib}
+          tick={previewTick}
+          onClose={() => setModal(null)}
+          onEdit={() => setModal({ kind: 'form', editing: detail })}
+          onRemove={() => void remove(detail)}
+        />
+      )}
       {modal?.kind === 'form' && (
         <LibraryForm
           key={modal.editing?.entry.id ?? 'new'}
@@ -217,40 +248,36 @@ export default function SkillLibrarySection(): ReactElement {
         />
       )}
       {dialog}
-    </SettingsSection>
+    </div>
   )
 }
 
-/** "Updated 18 Nov 2026" from an ISO timestamp; '' when unknown. */
-function updatedLine(iso: string | undefined): string {
-  if (!iso) return ''
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? '' : `Updated ${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`
-}
-
-/** Most characters of a skill's instructions shown in the detail panel's preview (plain text, never rendered). */
+/** Most characters of a skill's instructions shown in the detail's preview (plain text, never rendered). */
 const PREVIEW_CHARS = 1200
 
 /**
- * The Skills board's detail panel: what the skill is for, where it came from, a plain-text preview of its instructions
- * (read from the library on demand), which projects and roles use it, and Edit / Remove.
+ * A skill's details (a dialog from its row): what it is for, where it came from, a plain-text preview of its
+ * instructions (read from the library on demand), which projects and roles use it, and Edit / Remove.
  */
 function SkillDetail({
   info,
   lib,
   tick,
+  onClose,
   onEdit,
   onRemove
 }: {
   info: SkillLibraryInfo
   lib: ReturnType<typeof useSkillLibrary>
   tick: number
+  onClose: () => void
   onEdit: () => void
   onRemove: () => void
 }): ReactElement {
   const { entry } = info
   const hint = skillElevatedHint(skillScriptPaths(entry.files))
   const used = usedByList(info.usedBy)
+  const uid = useId()
   const [body, setBody] = useState<string | null>(null)
   const [bodyError, setBodyError] = useState<string | null>(null)
   useEffect(() => {
@@ -271,61 +298,79 @@ function SkillDetail({
   const cut = visible !== null && visible.length > PREVIEW_CHARS
   const preview = visible === null ? null : cut ? visible.slice(0, PREVIEW_CHARS).trimEnd() : visible
   return (
-    <div className="skill-detail" data-testid="skill-library-detail" data-id={entry.id}>
-      <DetailHeader
-        mark={entry.name.slice(0, 1).toUpperCase()}
-        name={entry.name}
-        tag={[sourceLabel(entry.source), `${entry.files.length} file${entry.files.length === 1 ? '' : 's'}`, updatedLine(entry.updatedAt)].filter(Boolean).join(' · ')}
-      />
-      {hint ? (
-        <DetailNote tone="warn">{hint}. Look at its files before you give it to a role that can run commands.</DetailNote>
-      ) : (
-        entry.description && <DetailNote tone={used.length > 0 ? 'ok' : 'off'}>{entry.description}</DetailNote>
-      )}
-      <DetailBlock title="Instructions" testId="skill-library-preview">
-        {bodyError ? (
-          <p className="invalid-text">{bodyError}</p>
-        ) : preview === null ? (
-          <div className="skeleton w-70" aria-label="Loading the instructions" />
+    <Dialog
+      open
+      onClose={onClose}
+      size="lg"
+      title={entry.name}
+      description={[sourceLabel(entry.source), fileCount(entry.files.length), updatedLine(entry.updatedAt)].filter(Boolean).join(' · ')}
+      testId="skill-library-detail-dialog"
+      footer={
+        <>
+          <Button variant="danger" icon={Trash2} ariaLabel={`Remove ${entry.name} from the library`} testId="skill-library-remove" onClick={onRemove}>
+            Remove
+          </Button>
+          <Button icon={Pencil} ariaLabel={`Edit ${entry.name}`} onClick={onEdit}>
+            Edit
+          </Button>
+          <Button variant="primary" autoFocusDialog onClick={onClose}>
+            Done
+          </Button>
+        </>
+      }
+    >
+      <div className="stack-3 skill-detail" data-testid="skill-library-detail" data-id={entry.id}>
+        {hint ? (
+          <Banner tone="warning" title={hint}>
+            Look at its files before you give it to a role that can run commands.
+          </Banner>
         ) : (
-          // Scrolls when long, so it takes focus (keyboard scrolling) and is named.
-          <pre className="skill-detail-body" tabIndex={0} role="region" aria-label={`Instructions of ${entry.name}`}>
-            {preview || 'No instructions yet.'}
-          </pre>
+          entry.description && <p className="settings-block-hint">{entry.description}</p>
         )}
-        {cut && body !== null && (
-          <p className="settings-detail-hint muted" data-testid="skill-library-preview-cut">
-            First {PREVIEW_CHARS.toLocaleString('en-US')} of {body.length.toLocaleString('en-US')} characters. Edit to read all of it.
-          </p>
-        )}
-      </DetailBlock>
-      <div className="settings-detail-block skill-used-by" data-testid="skill-library-used-by">
-        <div className="settings-detail-label">Projects and roles that use it</div>
-        {used.length === 0 ? (
-          <span className="muted">Not used by any project</span>
-        ) : (
-          <ul>
-            {used.map((p) => (
-              <li key={p.projectId}>
-                <span>{p.projectName}</span>
-                {p.roles.length > 0 && <span className="muted"> · {p.roles.join(', ')}</span>}
-              </li>
-            ))}
-          </ul>
-        )}
+        <section className="stack-2" data-testid="skill-library-preview" aria-labelledby={`${uid}-instr`}>
+          <h3 className="settings-dialog-subtitle" id={`${uid}-instr`}>
+            Instructions
+          </h3>
+          {bodyError ? (
+            <p className="invalid-text">{bodyError}</p>
+          ) : preview === null ? (
+            <div className="skeleton w-70" aria-label="Loading the instructions" />
+          ) : (
+            // Scrolls when long, so it takes focus (keyboard scrolling) and is named.
+            <pre className="code-block skill-detail-body" tabIndex={0} role="region" aria-label={`Instructions of ${entry.name}`}>
+              {preview || 'No instructions yet.'}
+            </pre>
+          )}
+          {cut && body !== null && (
+            <p className="settings-block-hint" data-testid="skill-library-preview-cut">
+              First {PREVIEW_CHARS.toLocaleString('en-US')} of {body.length.toLocaleString('en-US')} characters. Edit to read all of it.
+            </p>
+          )}
+        </section>
+        <section className="stack-2" data-testid="skill-library-used-by" aria-labelledby={`${uid}-used`}>
+          <h3 className="settings-dialog-subtitle" id={`${uid}-used`}>
+            Projects and roles that use it
+          </h3>
+          {used.length === 0 ? (
+            <p className="settings-block-hint">Not used by any project</p>
+          ) : (
+            <ul className="settings-plain-list">
+              {used.map((p) => (
+                <li key={p.projectId}>
+                  <span>{p.projectName}</span>
+                  {p.roles.length > 0 && <span className="muted"> · {p.roles.join(', ')}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+        <div>
+          <Button variant="link" icon={Sparkles} onClick={() => void useAppStore.getState().openAssistant('skills', { fresh: true })}>
+            Ask the Skills helper to improve it
+          </Button>
+        </div>
       </div>
-      <DetailActions>
-        <Button size="sm" icon={Pencil} ariaLabel={`Edit ${entry.name}`} onClick={onEdit}>
-          Edit
-        </Button>
-        <Button size="sm" variant="danger" icon={Trash2} ariaLabel={`Remove ${entry.name} from the library`} testId="skill-library-remove" onClick={onRemove}>
-          Remove
-        </Button>
-      </DetailActions>
-      <Button variant="ghost" size="sm" icon={Sparkles} className="settings-detail-help" onClick={() => void useAppStore.getState().openAssistant('skills', { fresh: true })}>
-        Ask the Skills helper to improve it
-      </Button>
-    </div>
+    </Dialog>
   )
 }
 

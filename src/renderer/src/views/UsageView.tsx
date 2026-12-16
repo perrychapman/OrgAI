@@ -1,24 +1,36 @@
+import { useViewMotion } from '../lib/useViewMotion'
 import type { CSSProperties, ReactElement, ReactNode } from 'react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { VIRTUAL_PROJECT_LABELS, USAGE_REMOVED_PROJECT_NAME, isVirtualProjectId } from '@shared/types'
+import { costFrameText, type CostInput } from '@shared/view/costFormat'
 import { useAppStore } from '../store/useAppStore'
 import AppNavigateBanner from '../components/AppNavigateBanner'
-import { joinAnnouncement } from '../components/layout/CanvasFrame'
+import { TopBar } from '../components/ui/TopBar'
+import { joinAnnouncement } from '../components/layout/frameAnnounce'
 import { connectionLabel } from '../lib/connectionLabel'
-import { costView } from '../lib/cost'
 import { scrollWithin } from '../lib/scrollWithin'
+import { useNavButtons } from '../lib/useNavHistory'
 import { usePageArrival } from '../lib/usePageArrival'
-import { elapsedFraction, pacingModel, pacingRuns, periodBounds, previousAtPoint } from '../lib/usagePacing'
-import { allUnpriced, assignSeries, axisLabel, fillBuckets, OTHER_KEY, type Metric, type SeriesState } from '../lib/usageCharts'
-import { metricAnnouncement, resolveMetric, seriesAnnouncement, sparkSeries, sparkSignal, toggleSeries, type SparkPoint } from '../lib/usageDashboard'
+import { useReducedMotion } from '../lib/canvas'
+import { pacingModel, periodBounds } from '../lib/usagePacing'
+import { allUnpriced, assignSeries, OTHER_KEY, type Metric, type SeriesState } from '../lib/usageCharts'
+import { metricAnnouncement, resolveMetric, seriesAnnouncement, sparkSeries, toggleSeries } from '../lib/usageDashboard'
+import { chartBucket, chartSlots, columnSeries, columnSlots, hourTrend, lanesFromMedians, monthMeter, nowIndex, statChanges, xLabels } from '../lib/usageBoard'
 import {
+  PAGE_PERIODS,
+  USAGE_KINDS,
   addedChips,
+  bucketEnd,
+  bucketPickOf,
+  choiceOfPeriod,
   clearedFilters,
-  narrowFilters,
-  previousPeriodWords,
-  periodLabel,
-  previousSpan,
   effectiveBucket,
+  narrowFilters,
+  pageFilters,
+  periodLabel,
+  periodWord,
+  previousPeriodWords,
+  previousSpan,
   queryKey,
   usageChips,
   usageData,
@@ -29,33 +41,30 @@ import {
 } from '../lib/usageOverview'
 import {
   ANNOUNCE_GAP_MS,
-  COMPACT_FILTERS_PX,
-  costCoverage,
   dataNotes,
   emptyModel,
   filterAnnouncement,
   liveNote,
   loadFailedAnnouncement,
   loadedAnnouncement,
+  periodDates,
   projectOptionGroups,
   refreshFailedText,
   scopeLine,
-  summaryModel,
-  updatedText,
-  type SummarySignal
+  updatedText
 } from '../lib/usagePage'
+import { overlayDisabledReason } from '../lib/usageSpend'
 import type { WastefulSort } from '../components/usage/panelProps'
-import SpendPanel from '../components/usage/SpendPanel'
-import BreakdownCard from '../components/usage/BreakdownCard'
-import EfficiencyPanel from '../components/usage/EfficiencyPanel'
-import StaffingPanel from '../components/usage/StaffingPanel'
-import WastefulRuns from '../components/usage/WastefulRuns'
-import AllRuns from '../components/usage/AllRuns'
-import UsageHeader, { UsageTopbarActions } from '../components/usage/UsageHeader'
-import UsageFilterBar, { BucketControl } from '../components/usage/UsageFilterBar'
+import { UsageContext } from '../components/usage/UsageContext'
 import UsageChips from '../components/usage/UsageChips'
-import UsageSummary from '../components/usage/UsageSummary'
-import Pacing from '../components/usage/Pacing'
+import { CostHero, PlanLimitsCard, usePlanLimitRows } from '../components/usage/UsageHero'
+import { UsageStats } from '../components/usage/UsageStats'
+import { SpendCard } from '../components/usage/SpendCard'
+import { WhereCard } from '../components/usage/WhereCard'
+import { EfficiencyCard } from '../components/usage/EfficiencyCard'
+import WastefulRuns from '../components/usage/WastefulRuns'
+import { TierCard } from '../components/usage/TierCard'
+import AllRuns from '../components/usage/AllRuns'
 import { LegacyNote, SummaryNotes, TruncatedBanner } from '../components/usage/UsageNotes'
 import { EmptyAll, EmptyFiltered, LoadError, LoadingSkeleton, RefreshFailed } from '../components/usage/UsageStates'
 import { useUsageCsv } from '../components/usage/useUsageCsv'
@@ -63,23 +72,29 @@ import { useUsageOverview } from '../components/usage/useUsageOverview'
 
 /** The usageFocus request already handled; module level so a remount never replays an old request. */
 let handledFocusSeq = -1
-/** The usageFocus metric already pressed (Dashboard hand-off); module level for the same reason. */
+/** The usageFocus metric already pressed (Home hand-off); module level for the same reason. */
 let handledMetricSeq = -1
 
-/**
- * Stages the page's arrival once the data is on screen (lib/usePageArrival): mounted only while there is something to show,
- * so the decision is made from the data signature, never from the loading state. Children get the arriving flag.
- */
+/** Stages the page's arrival once the data is on screen (lib/usePageArrival), decided from the data signature. */
 function ArrivalScope({ signature, children }: { signature: string; children: (arriving: boolean) => ReactNode }): ReactElement {
   const arriving = usePageArrival('usage', signature)
   return <>{children(arriving)}</>
 }
 
-/** The arrival stagger of a band: `motion-arrive-band` with its reading-order slot while the page arrives. */
-const bandProps = (arriving: boolean, slot: number): { className?: string; style?: CSSProperties } =>
-  arriving ? { className: 'motion-arrive-band', style: { '--i': slot } as CSSProperties } : {}
+/** A grid cell that rises with its reading-order slot while the page arrives (`motion-arrive-band`, at most six steps). */
+function Cell({ span, slot, arriving, children, testId }: { span: 3 | 4 | 8 | 12; slot: number; arriving: boolean; children: ReactNode; testId?: string }): ReactElement {
+  const cls = [span === 12 ? '' : `c${span}`, arriving ? 'motion-arrive-band' : ''].filter(Boolean).join(' ')
+  return (
+    <div className={cls || undefined} style={arriving ? ({ '--i': slot } as CSSProperties) : undefined} data-testid={testId}>
+      {children}
+    </div>
+  )
+}
 
 const connectionName = (id: string | null): string => (id ? connectionLabel(id) : 'Unknown connection')
+
+/** The cost the page says and announces: a total folded from cut-short rows is a lower bound ("at least"). */
+const spokenCost = (d: { lowerBound: boolean; totals: { cost: CostInput } }): CostInput => (d.lowerBound && d.totals.cost.costUsd !== null ? { ...d.totals.cost, costPartial: true } : d.totals.cost)
 
 interface Pending {
   /** queryKey the change waits for. */
@@ -88,45 +103,55 @@ interface Pending {
   /** The element that had focus when the change was made, kept if it is still connected. */
   focusEl: Element | null
   chipKey: string | null
-  scrollRuns: boolean
 }
 
 /**
- * The app-wide Usage page (docs/design/usage-app.md). Owns the filters' effects (announcements, focus, narrowing), the
- * states and the live policy; the panels get their data and a narrowing callback and nothing else.
+ * The app-wide Usage page (app redesign P2, docs/design/app-design-system/pages/Usage.md): top bar, context row, chips,
+ * then the 12-column grid (estimated cost and plan limits, four stat cards, spend over time and where it went,
+ * efficiency, runs worth a look and cost by tier, all runs). Owns the filters' effects (announcements, focus, narrowing),
+ * the states and the live policy; the cards get their data and callbacks. Figures and charts come only from the chart
+ * kit; unknown cost is never zero.
  */
 export default function UsageView(): ReactElement {
-  const filters = useAppStore((s) => s.usageFilters)
+  const stored = useAppStore((s) => s.usageFilters)
   const setStoreFilters = useAppStore((s) => s.setUsageFilters)
   const projects = useAppStore((s) => s.projects)
   const focusReq = useAppStore((s) => s.usageFocus)
+  // A stored or linked 30 days or months range is shown as Month (or Last month for a picked day there): the page has
+  // four periods only. The store follows once, so the CSV, chips and a reload agree.
+  const filters = useMemo(() => pageFilters(stored, Date.now()), [stored])
+  useEffect(() => {
+    if (filters !== stored) setStoreFilters(filters)
+  }, [filters, stored, setStoreFilters])
   const state = useUsageOverview(filters)
-  const csv = useUsageCsv(filters)
   const { overview, context } = state
+  const nav = useNavButtons()
+  // Reduced motion (the OS switch, Appearance or Pause motion): every figure shows its end state at once.
+  const still = useReducedMotion()
+  const limitRowsList = usePlanLimitRows()
 
   const rootRef = useRef<HTMLDivElement>(null)
-  const scrollRef = useRef<HTMLDivElement>(null)
-  const barRef = useRef<HTMLDivElement>(null)
-  const stickyRef = useRef<HTMLDivElement>(null)
-  const [compact, setCompact] = useState(false)
+  const ctxRef = useRef<HTMLDivElement>(null)
   const [wastefulSort, setWastefulSort] = useState<WastefulSort>('no-result')
   const [wastefulFocus, setWastefulFocus] = useState(0)
   const [runsOpen, setRunsOpen] = useState(filters.projectIds.length > 0)
-  // Dashboard interactions (docs/design/usage-app.md "Dashboard rework"): view-owned so the KPI tiles, the chart and the
-  // breakdown card stay in step. None of them is persisted; legend toggles reset when the period or projects change.
   const [chosenMetric, setChosenMetric] = useState<Metric | null>(null)
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set())
   const [overlay, setOverlay] = useState(false)
   const [pointed, setHighlight] = useState<string | null>(null)
-  // A hidden series is never "highlighted": pressing its legend chip to hide it must not dim the rest (walk M).
+  // A hidden series is never "highlighted": pressing its legend chip to hide it must not dim the rest.
   const highlight = pointed !== null && hidden.has(pointed) ? null : pointed
   const seriesRef = useRef<SeriesState | null>(null)
   const pending = useRef<Pending | null>(null)
   const pendingFocus = useRef<{ chipKey: string | null } | null>(null)
   const loadedSaid = useRef(false)
-  const h1Ref = useRef<HTMLHeadingElement>(null)
-  // A button that disappears when it is used (Retry, Use 30 days) hands focus to the page heading, never to body.
-  const focusHeading = useCallback(() => h1Ref.current?.focus({ preventScroll: true }), [])
+  // A button that disappears when it is used (Retry, Use Month, Use Week) hands focus to the page heading, never to body.
+  const focusHeading = useCallback(() => {
+    const h = rootRef.current?.querySelector<HTMLElement>('h1')
+    if (!h) return
+    h.tabIndex = -1
+    h.focus({ preventScroll: true })
+  }, [])
 
   // ---- one polite region, at most one announcement per 2 s ----
   const [said, setSaid] = useState<{ text: string; seq: number }>({ text: '', seq: 0 })
@@ -164,18 +189,6 @@ export default function UsageView(): ReactElement {
     []
   )
 
-  // ---- sizes: the sticky bar's height (scroll-padding-top) and the page width (More filters under 880 px) ----
-  useLayoutEffect(() => {
-    const root = rootRef.current
-    if (!root) return
-    const ro = new ResizeObserver((entries) => {
-      for (const e of entries) setCompact(e.contentRect.width < COMPACT_FILTERS_PX)
-    })
-    ro.observe(root)
-    setCompact(root.getBoundingClientRect().width < COMPACT_FILTERS_PX)
-    return () => ro.disconnect()
-  }, [])
-
   // ---- names ----
   const names = useMemo(() => {
     const m = new Map<string, string>()
@@ -192,14 +205,11 @@ export default function UsageView(): ReactElement {
   const now = useMemo(() => context?.now ?? Date.now(), [context])
   const barNow = useMemo(() => Date.now(), [filters.period, filters.bucket])
   const data = useMemo(() => (overview ? usageData(overview, filters, connectionName) : null), [overview, filters])
+  // With the overview cut at 2,000 rows and no narrowing, main's CSV (also the newest 2,000) is what the page lists.
+  const csv = useUsageCsv(filters, data && !(overview?.truncated && !data.folded) ? data.rows : null, context?.now ?? null)
   const previousData = useMemo(
-    () => (state.previous ? { data: usageData(state.previous.overview, { ...filters, bucketPick: null }, connectionName), truncated: !!state.previous.overview.truncated } : null),
+    () => (state.previous ? { data: usageData(state.previous.overview, { ...filters, bucketPick: null }, connectionName), truncated: !!state.previous.overview.truncated, overview: state.previous.overview } : null),
     [state.previous, filters]
-  )
-  // The spend chart's trend without the day pick (M3): only a pick changes it, so the same data is reused otherwise.
-  const periodTrend = useMemo(
-    () => (overview && filters.bucketPick ? usageData(overview, { ...filters, bucketPick: null }, connectionName).trend : undefined),
-    [overview, filters]
   )
   const series = useMemo(() => {
     if (!overview) return new Map<string, number>()
@@ -207,12 +217,11 @@ export default function UsageView(): ReactElement {
     return seriesRef.current.map
   }, [overview, filters.period])
   const chips = useMemo(() => usageChips(filters, chipNames), [filters, chipNames])
-  // The period is the Period control's own state and the date text says it, so it gets no chip (walk M2); `chips`
-  // still carries it for the announcement of a period change and for the empty state's cause.
+  // The period is the Period control's own state and the summary says it, so it gets no chip.
   const shownChips = useMemo(() => chips.filter((c) => c.kind !== 'period'), [chips])
   const groups = useMemo(() => projectOptionGroups(projects, state.projectStats), [projects, state.projectStats])
 
-  // Does any run exist at all? Asked once, and only when the current answer is empty (the cheapest correct test).
+  // Does any run exist at all? Asked once, and only when the current answer is empty.
   const [anyRuns, setAnyRuns] = useState<{ has: boolean; lastAt: number | null } | null>(null)
   const emptyStamp = overview && overview.matchedRuns === 0 ? overview.generatedAt : null
   useEffect(() => {
@@ -237,76 +246,46 @@ export default function UsageView(): ReactElement {
   }, [emptyStamp, overview?.matchedRuns])
   const emptyAll = !!overview && overview.matchedRuns === 0 && anyRuns?.has === false
 
-  // The sticky bar's height feeds the scroller's scroll-padding-top; the bar mounts again when the empty-all state ends.
-  useLayoutEffect(() => {
-    // The sticky block is the filter bar plus the chips line under it.
-    const bar = stickyRef.current
-    const root = rootRef.current
-    if (!bar || !root) return
-    const apply = (): void => root.style.setProperty('--usage-filters-h', `${Math.ceil(bar.getBoundingClientRect().height)}px`)
-    const ro = new ResizeObserver(apply)
-    ro.observe(bar)
-    apply()
-    // The bar's bottom hairline shows once the page has scrolled (an attribute, no React state per scroll).
-    const scroller = scrollRef.current
-    const onScroll = (): void => {
-      const on = (scroller?.scrollTop ?? 0) > 0 ? 'true' : 'false'
-      if (bar.dataset.scrolled !== on) bar.dataset.scrolled = on
-    }
-    scroller?.addEventListener('scroll', onScroll, { passive: true })
-    onScroll()
-    return () => {
-      ro.disconnect()
-      scroller?.removeEventListener('scroll', onScroll)
-    }
-  }, [emptyAll])
-
-  // The sparkline bucket under the pointer (shared with the chart's crosshair) and the draw triggers: only a filter or
-  // metric change the person made bumps them, never first paint or the periodic refresh (those only tween figures).
-  const [scrub, setScrub] = useState<number | null>(null)
+  // Draw triggers: only a filter or metric change the person made, and the page arrival; never a background refresh.
   const [filterSeq, setFilterSeq] = useState(0)
   const [metricSeq, setMetricSeq] = useState(0)
+  const viewMotion = useViewMotion(`${filterSeq}:${metricSeq}:${wastefulSort}`)
 
   // ---- filter changes ----
   const applyFilters = useCallback(
-    (next: UsageFilters, opts?: { moved?: string; cleared?: boolean; scrollRuns?: boolean }) => {
+    (next: UsageFilters, opts?: { cleared?: boolean }) => {
       setFilterSeq((k) => k + 1)
-      const before = chips
       const after = usageChips(next, chipNames)
-      const added = addedChips(before, after)
-      const removed = addedChips(after, before)
-      // The period chip's key never changes, so a move between two non-default periods is announced from the period
-      // itself (its chip is hidden; Reviewer recheck).
+      const added = addedChips(chips, after)
+      const removed = addedChips(after, chips)
       const periodMoved = JSON.stringify(next.period) !== JSON.stringify(filters.period)
-      const periodText = after.find((c) => c.kind === 'period')?.text ?? null
+      const periodText = `Period: ${PAGE_PERIODS.find((p) => p.value === choiceOfPeriod(next.period))?.label ?? ''}`
+      const nonPeriod = (cs: UsageChip[]): UsageChip[] => cs.filter((c) => c.kind !== 'period')
       const lead: Pending['lead'] = opts?.cleared
         ? { kind: 'cleared', chip: null }
-        : added.length > 0
-          ? { kind: 'added', chip: added[0]!.text }
-          : removed.length > 0
-            ? { kind: 'removed', chip: removed[0]!.text }
-            : periodMoved && periodText
-              ? { kind: 'added', chip: periodText }
+        : periodMoved
+          ? { kind: 'added', chip: periodText }
+          : nonPeriod(added).length > 0
+            ? { kind: 'added', chip: nonPeriod(added)[0]!.text }
+            : nonPeriod(removed).length > 0
+              ? { kind: 'removed', chip: nonPeriod(removed)[0]!.text }
               : null
       const active = document.activeElement
       pending.current = {
         key: queryKey(next, Date.now()),
         lead,
         focusEl: active && active !== document.body ? active : null,
-        chipKey: added[0]?.key ?? null,
-        scrollRuns: !!opts?.scrollRuns
+        chipKey: nonPeriod(added)[0]?.key ?? null
       }
       setStoreFilters(next)
-      if (opts?.moved) say(opts.moved)
     },
-    [chips, chipNames, filters, setStoreFilters, say]
+    [chips, chipNames, filters, setStoreFilters]
   )
 
   const onNarrow = useCallback(
     (n: UsageNarrowing) => {
       const next = narrowFilters(useAppStore.getState().usageFilters, n)
-      // Only the "N of M priced" link opens All runs (it asks for those runs); a row, segment or bar narrowing leaves the
-      // page where it is, so the chart and tiles the user just narrowed stay in view (post-rebuild walk H1).
+      // Only the "no price" narrowing opens All runs (it asks for those runs); a row or bar narrowing leaves the page where it is.
       if (n.noPrice) setRunsOpen(true)
       applyFilters(next)
     },
@@ -315,7 +294,6 @@ export default function UsageView(): ReactElement {
 
   const onRemoveChip = useCallback(
     (chip: UsageChip) => {
-      // Indices over the chips actually shown (the period has none), so focus lands on a real remove button.
       const visible = (cs: UsageChip[]): UsageChip[] => cs.filter((c) => c.kind !== 'period')
       const i = visible(chips).findIndex((c) => c.key === chip.key)
       const next = withoutChip(filters, chip)
@@ -331,8 +309,12 @@ export default function UsageView(): ReactElement {
     applyFilters(clearedFilters(filters), { cleared: true })
   }, [filters, applyFilters])
 
-  const useThirtyDays = useCallback(() => {
-    applyFilters({ ...filters, period: { kind: 'days', days: 30 }, bucketPick: null })
+  const useMonth = useCallback(() => {
+    applyFilters({ ...filters, period: { kind: 'this-month' }, bucketPick: null })
+    focusHeading()
+  }, [filters, applyFilters, focusHeading])
+  const useWeek = useCallback(() => {
+    applyFilters({ ...filters, period: { kind: 'days', days: 7 }, bucketPick: null })
     focusHeading()
   }, [filters, applyFilters, focusHeading])
   const retry = useCallback(() => {
@@ -340,41 +322,39 @@ export default function UsageView(): ReactElement {
     state.retry()
   }, [focusHeading, state])
 
-  // Esc at bucket level clears the day chip (spec 7.4) with the chip-removal focus and announcement path.
+  // Escape at bucket level clears the day or hour chip with the chip-removal focus and announcement path.
   const onClearBucket = useCallback(() => {
     const chip = chips.find((c) => c.kind === 'bucket')
     if (chip) onRemoveChip(chip)
   }, [chips, onRemoveChip])
 
-  // Focus after a removal: the next chip's remove button, else the filter bar's first control; never body.
+  // Focus after a removal: the next chip's remove button, else the context row's first control; never body.
   useLayoutEffect(() => {
     const f = pendingFocus.current
     if (!f) return
     pendingFocus.current = null
     const root = rootRef.current
     const chipBtn = f.chipKey ? root?.querySelector<HTMLElement>(`[data-testid="usage-chip-remove"][data-chip="${CSS.escape(f.chipKey)}"]`) : null
-    const first = barRef.current?.querySelector<HTMLElement>('[data-testid="usage-period"] input:checked, button, select')
+    const first = ctxRef.current?.querySelector<HTMLElement>('[data-testid="usage-period"] input:checked, button, select')
     ;(chipBtn ?? first)?.focus({ preventScroll: true })
   }, [filters])
 
-
-  // The data caught up with a change: announce it, keep or restore focus, scroll to All runs after a project drilldown.
+  // The data caught up with a change: announce it once, and keep focus on the chip a narrowing added.
   useEffect(() => {
     const p = pending.current
     if (!p || !data || state.settledKey !== p.key) return
     pending.current = null
-    if (p.lead) say(filterAnnouncement(p.lead.kind, p.lead.chip, data.matchedRuns, data.totals.cost))
+    if (p.lead) say(filterAnnouncement(p.lead.kind, p.lead.chip, data.matchedRuns, spokenCost(data)))
     if (p.chipKey && p.focusEl && !p.focusEl.isConnected) {
       rootRef.current?.querySelector<HTMLElement>(`[data-testid="usage-chip-remove"][data-chip="${CSS.escape(p.chipKey)}"]`)?.focus({ preventScroll: true })
     }
-    if (p.scrollRuns) window.requestAnimationFrame(() => scrollWithin(rootRef.current?.querySelector('[data-testid="usage-runs"]')))
   }, [data, state.settledKey, say])
 
   // First load and failures.
   useEffect(() => {
     if (data && !loadedSaid.current) {
       loadedSaid.current = true
-      say(loadedAnnouncement(data.matchedRuns, data.totals.cost))
+      say(loadedAnnouncement(data.matchedRuns, spokenCost(data)))
     }
   }, [data, say])
   useEffect(() => {
@@ -404,13 +384,8 @@ export default function UsageView(): ReactElement {
 
   // ---- derived view state ----
   const span = context?.span
-  const bucket = context?.bucket
   const scope = scopeLine(filters, data ? data.matchedRuns : null, projectName, barNow)
   const noRuns = !!data && data.matchedRuns === 0
-  const summary = useMemo(
-    () => (data && overview ? summaryModel(data, previousData, { truncated: !!overview.truncated, words: previousPeriodWords(filters.period), model: filters.model }) : null),
-    [data, overview, previousData, filters.period, filters.model]
-  )
   const notes = useMemo(
     () =>
       data && overview && span
@@ -419,33 +394,120 @@ export default function UsageView(): ReactElement {
     [data, overview, span, now]
   )
 
-  const panelProps = data && overview && span && bucket ? { data, overview, filters, bucket, span, series, onNarrow, announce: say } : null
-
-  // ---- dashboard interactions ----
-  const chartTrend = periodTrend ?? data?.trend
+  // ---- the chart: buckets (Today by the hour), slots, series ----
+  const bucket = chartBucket(filters, barNow)
+  const chartTrend = useMemo(() => {
+    if (!overview || !data) return null
+    if (bucket === 'hour') return hourTrend(overview.runs, filters, connectionName)
+    return filters.bucketPick ? usageData(overview, { ...filters, bucketPick: null }, connectionName).trend : data.trend
+  }, [overview, data, filters, bucket])
+  const slots = useMemo(() => (chartTrend && span ? chartSlots(chartTrend, span, bucket) : []), [chartTrend, span, bucket])
   const unpriced = useMemo(() => (chartTrend ? allUnpriced(chartTrend) : false), [chartTrend])
   const metric = resolveMetric(chosenMetric, unpriced)
+  const colSeries = useMemo(() => (data ? columnSeries(data.projects, series) : []), [data, series])
+  const colSlots = useMemo(() => columnSlots(slots, series, metric, bucket), [slots, series, metric, bucket])
+  const prevSpan = useMemo(() => (context ? previousSpan(filters.period, context.now) : null), [context, filters.period])
+  const previousCols = useMemo(() => {
+    // The hour chart folds listed rows: a cut-short earlier day would draw a short outline, so it is not drawn.
+    if (!overlay || !previousData || previousData.data.lowerBound || !prevSpan || (bucket === 'hour' && previousData.truncated)) return null
+    const trend = bucket === 'hour' ? hourTrend(previousData.overview.runs, filters, connectionName) : previousData.data.trend
+    const prev = columnSlots(chartSlots(trend, prevSpan, bucket), series, metric, bucket)
+    return colSlots.map((_, i) => prev[i] ?? null)
+  }, [overlay, previousData, prevSpan, bucket, filters, series, metric, colSlots])
+  const pickedIndex = filters.bucketPick ? slots.findIndex((s) => s.start === filters.bucketPick!.start) : -1
+  const labels = useMemo(() => xLabels(slots, bucket, filters.period), [slots, bucket, filters.period])
+  const nowIdx = nowIndex(slots, Date.now(), (s) => bucketEnd(s, bucket))
+  const spark = useMemo(
+    () => ({ tokens: sparkSeries(slots, 'tokens'), runs: sparkSeries(slots, 'runs'), wall: sparkSeries(slots, 'wall'), cost: sparkSeries(slots, 'cost') }),
+    [slots]
+  )
+  const onPick = useCallback(
+    (i: number, key?: string) => {
+      const s = slots[i]
+      if (!s) return
+      if (!s.point || s.point.runs === 0) {
+        say(`${colSlots[i]?.label ?? ''}: no runs.`)
+        return
+      }
+      onNarrow({ bucket: bucketPickOf({ start: s.start }, bucket), ...(key && key !== OTHER_KEY ? { projectId: key } : {}) })
+    },
+    [slots, colSlots, bucket, onNarrow, say]
+  )
+
+  // ---- change lines, hero meter and pace ----
+  const words = previousPeriodWords(filters.period, barNow)
+  const changes = useMemo(
+    () =>
+      data && context
+        ? statChanges({
+            rows: data.rows,
+            lowerBound: data.lowerBound || (!!overview?.truncated && !data.folded),
+            previousRows: previousData ? previousData.data.rows : null,
+            previousTruncated: !!previousData && (previousData.truncated || previousData.data.lowerBound),
+            previousSpan: prevSpan,
+            period: filters.period,
+            model: filters.model,
+            picked: !!filters.bucketPick,
+            words,
+            now: context.now
+          })
+        : null,
+    [data, overview, context, previousData, prevSpan, filters.period, filters.model, filters.bucketPick, words]
+  )
+  const monthOverview = filters.period.kind === 'this-month' || filters.period.kind === 'last-month' ? overview : state.month
+  const monthData = useMemo(() => (monthOverview ? usageData(monthOverview, { ...filters, bucketPick: null }, connectionName) : null), [monthOverview, filters])
+  const hero = useMemo(() => {
+    if (!monthData || !context) return { meter: null, pace: null as string | null }
+    const closed = filters.period.kind === 'last-month'
+    const month = closed ? { kind: 'last-month' as const } : { kind: 'this-month' as const }
+    const b = periodBounds(month, context.now)
+    const c = monthData.totals.cost
+    const known = c.costUsd !== null && c.costSource !== 'unknown'
+    const allPriced = known && !c.costPartial && monthData.totals.costUnknownRuns === 0 && !monthData.lowerBound
+    const pacing = pacingModel({
+      since: b.since,
+      end: b.end,
+      now: context.now,
+      spendUsd: c.costSource === 'none' ? 0 : known ? c.costUsd : null,
+      allPriced: allPriced || c.costSource === 'none',
+      truncated: monthData.lowerBound,
+      previous: null,
+      previousWords: words
+    })
+    const pace = closed ? 'Month closed' : pacing.state === 'shown' && pacing.projectedUsd !== null ? `On pace for ${costFrameText(pacing.projectedUsd)}` : pacing.projectionText
+    const narrowed = (filters.kinds.length > 0 && filters.kinds.length < USAGE_KINDS.length) || !!filters.model || !!filters.role || !!filters.connection || filters.noPrice
+    const spend: CostInput = monthData.lowerBound && c.costUsd !== null ? { ...c, costPartial: true } : c
+    const meter = monthMeter({
+      spend,
+      spent: monthData.projects,
+      projects,
+      scope: filters.projectIds,
+      narrowed,
+      projectedUsd: pacing.state === 'shown' ? pacing.projectedUsd : null,
+      closed
+    })
+    // On Today and Week the meter still describes the calendar month: it says so.
+    const monthOnly = filters.period.kind === 'today' || filters.period.kind === 'days'
+    return { meter: meter && monthOnly ? { ...meter, text: `This month: ${meter.text}` } : meter, pace }
+  }, [monthData, context, filters, projects, words])
+  const heroCost: CostInput | null = data ? spokenCost(data) : null
+
+  // ---- chart interactions ----
   const onMetric = useCallback(
     (m: Metric) => {
-      // No filter bump here: the KPI figures do not depend on the chart metric (Reviewer M1); only the chart redraws.
       setChosenMetric(m)
       setMetricSeq((k) => k + 1)
       say(metricAnnouncement(m))
     },
     [say]
   )
-  // Dashboard hand-off: arriving from a Your week figure presses that figure's metric in the KPI band once. It is set
-  // directly (not through onMetric): arriving is not a change the person makes on this page, so it is not announced twice.
+  // Home hand-off: arriving from a Your week figure presses that figure's metric once (not announced twice).
   useEffect(() => {
     if (!focusReq || !data || focusReq.seq === handledMetricSeq) return
     handledMetricSeq = focusReq.seq
     if (focusReq.metric) setChosenMetric(focusReq.metric)
   }, [focusReq, data])
-  const legendKeys = useMemo(() => {
-    const ps = data?.projects ?? []
-    const own = ps.filter((p) => series.has(p.projectId)).map((p) => p.projectId)
-    return ps.some((p) => !series.has(p.projectId)) ? [...own, OTHER_KEY] : own
-  }, [data, series])
+  const legendKeys = useMemo(() => colSeries.map((s) => s.key), [colSeries])
   const onToggleSeries = useCallback(
     (key: string, name: string) => {
       const r = toggleSeries(hidden, key, legendKeys)
@@ -454,6 +516,7 @@ export default function UsageView(): ReactElement {
     },
     [hidden, legendKeys, say]
   )
+  const onRefuseSeries = useCallback((_key: string, name: string) => say(seriesAnnouncement(name, false, true)), [say])
   const projectsKey = filters.projectIds.join('\u0000')
   const periodKey = JSON.stringify(filters.period)
   useEffect(() => {
@@ -467,183 +530,156 @@ export default function UsageView(): ReactElement {
     },
     [say]
   )
-  const prevSpan = useMemo(() => (previousData && context ? previousSpan(filters.period, context.now) : null), [previousData, context, filters.period])
-  const sparkData = useMemo(() => {
-    const out: Partial<Record<SummarySignal, SparkPoint[]>> = {}
-    if (!chartTrend || !span || !bucket || !summary) return { spark: out, labels: [] as string[] }
-    const slots = fillBuckets(chartTrend, span.since, span.until, bucket)
-    for (const i of summary) {
-      const s = sparkSignal(i.signal)
-      if (s) out[i.signal] = sparkSeries(slots, s)
-    }
-    return { spark: out, labels: slots.map((s) => axisLabel(s.start, bucket)) }
-  }, [chartTrend, span, bucket, summary])
-  // The band shows four headline figures; cost per run and cache hit live in the Efficiency strip.
-  const kpiItems = useMemo(() => (summary ?? []).filter((i) => i.signal === 'cost' || i.signal === 'tokens' || i.signal === 'runs' || i.signal === 'wall'), [summary])
+  const overlayWhy = previousData && !previousData.data.lowerBound && !(bucket === 'hour' && previousData.truncated) ? null : overlayDisabledReason(false)
+  // Today's hour chart is folded from the listed rows: with more than 2,000 runs today it is a lower bound and says so.
+  const chartNote = bucket === 'hour' && overview?.truncated ? 'More runs today than the list holds: the chart counts the newest 2,000, so it shows at least these figures.' : null
+  const lanesReady = useMemo(() => (data ? lanesFromMedians(data.rows) !== null : false), [data])
 
-  // The Pacing header: spend against the previous period at the same point, and the projection (lib/usagePacing.ts).
-  // One picked bucket (a day chip) is not the whole period, so pacing does not apply to it.
-  const costItem = useMemo(() => (summary ?? []).find((i) => i.signal === 'cost') ?? null, [summary])
-  const pacing = useMemo(() => {
-    if (!data || !costItem || !context || filters.bucketPick) return null
-    const kind = costItem.cost ? costView(costItem.cost).kind : 'none'
-    const bounds = periodBounds(filters.period, context.now)
-    const ended = elapsedFraction(bounds.since, bounds.end, context.now) >= 1
-    // A previous period with no runs is "no prior data" on the tiles; the pace says the same and draws no tick.
-    const previousEmpty = !!previousData && !previousData.truncated && previousData.data.totals.runs === 0
-    const previous =
-      previousData && !previousData.truncated && !previousEmpty && prevSpan
-        ? previousAtPoint(pacingRuns(previousData.data.rows, filters.model), prevSpan, Math.min(context.now, bounds.end) - bounds.since, ended)
-        : null
-    return pacingModel({
-      since: bounds.since,
-      end: bounds.end,
-      now: context.now,
-      spendUsd: kind === 'none' ? 0 : kind === 'unknown' ? null : (costItem.cost?.costUsd ?? null),
-      allPriced: (kind === 'known' || kind === 'none') && data.totals.costUnknownRuns === 0 && !data.lowerBound,
-      truncated: data.lowerBound,
-      previous,
-      previousWords: previousPeriodWords(filters.period),
-      rolling: filters.period.kind === 'days',
-      previousEmpty
-    })
-  }, [data, costItem, context, filters.bucketPick, filters.period, filters.model, previousData, prevSpan])
-
+  const range = filters.period.kind === 'today' ? periodLabel(filters.period, barNow) : periodDates(filters.period, barNow)
   return (
     <div className="usage-view" ref={rootRef} data-testid="usage-view" aria-busy={state.busy}>
-      <div className="topbar">
-        <h1 ref={h1Ref} tabIndex={-1}>Usage</h1>
-        <div className="spacer" />
-        {!emptyAll && <UsageTopbarActions csv={csv} disabled={!data || noRuns} liveNote={data ? liveNote(data.totals.liveRuns) : null} updated={state.updatedAt ? updatedText(state.updatedAt) : null} />}
-      </div>
+      <TopBar title="Usage" {...nav} />
       <AppNavigateBanner />
-      <div className="usage-scroll" ref={scrollRef}>
-        <div className="usage-page">
+      <div className="usage-main">
+        <div className="ui-page usage-page" data-stale={state.busy && !!overview ? 'true' : undefined}>
           {emptyAll ? (
             <EmptyAll onDashboard={() => useAppStore.getState().setView('projects')} />
           ) : (
             <>
-              <UsageHeader scope={scope} csv={csv} />
-              <div className="usage-sticky" ref={stickyRef}>
-                <UsageFilterBar
-                  filters={filters}
-                  onChange={(next, moved) => applyFilters(next, moved ? { moved } : undefined)}
-                  now={barNow}
-                  compact={compact}
-                  groups={groups}
-                  connections={overview?.connections ?? []}
-                  projectName={projectName}
-                  barRef={barRef}
-                />
-                {/* Always present: the date and run count, then the chips, so adding a chip shifts nothing (walk H1). */}
-                <div className="usage-scope-row">
-                  <p className="usage-period-label" data-testid="usage-period-label">
-                    {periodLabel(filters.period, barNow)}
-                    {data && <span className="usage-period-runs"> · {data.matchedRuns} {data.matchedRuns === 1 ? 'run' : 'runs'}</span>}
-                  </p>
-                  <UsageChips chips={shownChips} onRemove={onRemoveChip} onClear={onClearAll} />
-                </div>
-              </div>
-              {notes?.truncated && <TruncatedBanner note={notes.truncated} onUseThirtyDays={useThirtyDays} />}
+              <UsageContext
+                range={range}
+                runs={data ? data.matchedRuns : null}
+                scope={scope}
+                filters={filters}
+                onChange={(next) => applyFilters(next)}
+                groups={groups}
+                connections={overview?.connections ?? []}
+                projectName={projectName}
+                csv={csv}
+                exportDisabled={!data || noRuns}
+                updated={state.updatedAt ? updatedText(state.updatedAt) : null}
+                liveNote={data ? liveNote(data.totals.liveRuns) : null}
+                rowRef={ctxRef}
+              />
+              <UsageChips chips={shownChips} onRemove={onRemoveChip} onClear={onClearAll} />
+              {notes?.truncated && <TruncatedBanner note={notes.truncated} onUseWeek={useWeek} />}
               {state.refreshFailedFrom !== null && <RefreshFailed text={refreshFailedText(state.refreshFailedFrom)} onRetry={retry} />}
               {state.error && !overview && <LoadError message={state.error} onRetry={retry} />}
-              {!overview && !state.error && <LoadingSkeleton />}
-              {panelProps && summary && data && notes && (
+              {!overview && !state.error && (
+                <>
+                  <LoadingSkeleton />
+                  <p className="usage-muted" role="status" data-testid="usage-loading">
+                    Loading usage...
+                  </p>
+                </>
+              )}
+              {data && overview && span && notes && heroCost && changes && (
                 <ArrivalScope signature={`${state.settledKey ?? ''}|${data.matchedRuns}|${data.totals.cost.costUsd ?? 'unknown'}`}>
                   {(arriving) => {
-                  // Draw motion for the panels: the page's arrival, then only the person's own filter or metric changes.
-                  const drawSeq = filterSeq + metricSeq
-                  const pp = { ...panelProps, arriving, drawSeq }
-                  return (
-                <>
-                  {costItem && !noRuns && (
-                    <Pacing
-                      item={costItem}
-                      label={costItem.label}
-                      periodText={periodLabel(filters.period, barNow)}
-                      model={pacing}
-                      unavailable={filters.bucketPick ? 'Pacing needs the whole period: remove the day chip to see it.' : null}
-                      arriving={arriving}
-                      drawSeq={filterSeq}
-                    />
-                  )}
-                  <UsageSummary
-                    items={kpiItems}
-                    coverage={costCoverage(data.totals)}
-                    modelChip={filters.model}
-                    onNoPrice={() => onNarrow({ noPrice: true })}
-                    spark={sparkData.spark}
-                    bucketLabels={sparkData.labels}
-                    onScrub={setScrub}
-                    arriving={arriving}
-                    drawSeq={filterSeq}
-                    unpricedNote={notes.partial ?? notes.unpriced}
-                    metric={metric}
-                    onMetric={onMetric}
-                    tokens={data.totals.tokens}
-                  />
-                  {/* The partial-cost caveat is said once, by the coverage line under Estimated cost (walkthrough finding 5). */}
-                  <SummaryNotes notes={{ partial: null, unpriced: notes.unpriced }} />
-                  {noRuns ? (
-                    <EmptyFiltered model={emptyModel(filters, chips, anyRuns?.lastAt ?? null, barNow)} onClear={onClearAll} onUseThirtyDays={useThirtyDays} />
-                  ) : (
-                    <>
-                      <div className={`usage-hero${arriving ? ' motion-arrive-band' : ''}`} style={bandProps(arriving, 1).style}>
-                        <SpendPanel
-                          {...pp}
-                          periodTrend={periodTrend}
-                          onClearBucket={filters.bucketPick ? onClearBucket : undefined}
-                          metric={metric}
-                          onMetric={onMetric}
-                          unpriced={unpriced}
-                          hidden={hidden}
-                          onToggleSeries={onToggleSeries}
-                          overlay={overlay}
-                          onOverlay={onOverlay}
-                          // A folded, truncated previous span is only a lower bound: no overlay then (Compare says why).
-                          previousTrend={previousData && !previousData.data.lowerBound ? previousData.data.trend : null}
-                          previousSpan={prevSpan}
-                          highlight={highlight}
-                          onHighlight={setHighlight}
-                          scrubIndex={scrub}
-                          groupBy={
-                            span && bucket ? (
-                              <BucketControl value={effectiveBucket(filters, barNow)} days={span.days} onChange={(b) => applyFilters({ ...filters, bucket: b })} />
-                            ) : undefined
-                          }
+                    const drawSeq = filterSeq + metricSeq
+                    // Reduced motion and Pause motion show end states: nothing draws.
+                    const draw = (arriving || drawSeq > 0) && !still
+                    if (noRuns) {
+                      return <EmptyFiltered model={emptyModel(filters, chips, anyRuns?.lastAt ?? null, barNow)} onClear={onClearAll} onUseMonth={useMonth} />
+                    }
+                    return (
+                      <div data-view-motion={viewMotion} className="ui-grid usage-board">
+                        <Cell span={limitRowsList.length > 0 ? 8 : 12} slot={1} arriving={arriving}>
+                          <CostHero
+                            label={data.modelCost ? 'Model cost' : 'Estimated cost'}
+                            periodWord={periodWord(filters.period)}
+                            cost={heroCost}
+                            change={changes.cost}
+                            changeNote={filters.bucketPick ? null : changes.costNote}
+                            meter={hero.meter}
+                            pace={hero.pace}
+                            arriving={arriving}
+                            still={still}
+                            drawSeq={filterSeq}
+                          />
+                        </Cell>
+                        {limitRowsList.length > 0 && (
+                          <Cell span={4} slot={1} arriving={arriving}>
+                            <PlanLimitsCard rows={limitRowsList} draw={draw} />
+                          </Cell>
+                        )}
+                        <UsageStats
+                          data={data}
+                          model={filters.model}
+                          changes={changes}
+                          spark={spark}
+                          arriving={arriving}
+                          still={still}
+                          drawSeq={filterSeq}
+                          truncated={!!overview.truncated}
+                          cell={(child, i) => (
+                            <Cell key={i} span={3} slot={2} arriving={arriving}>
+                              <div className="ui-card usage-tilecard">
+                                <div className="ui-card-b">{child}</div>
+                              </div>
+                            </Cell>
+                          )}
                         />
-                        <BreakdownCard {...pp} highlight={highlight} onHighlight={setHighlight} />
+                        <Cell span={12} slot={2} arriving={arriving}>
+                          <SummaryNotes notes={{ partial: notes.partial, unpriced: notes.unpriced }} />
+                        </Cell>
+                        <Cell span={8} slot={3} arriving={arriving}>
+                          <SpendCard
+                            slots={colSlots}
+                            bucket={bucket}
+                            series={colSeries}
+                            metric={metric}
+                            onMetric={onMetric}
+                            hidden={hidden}
+                            onToggleSeries={onToggleSeries}
+                            onRefuseSeries={onRefuseSeries}
+                            highlight={highlight}
+                            onHighlight={setHighlight}
+                            xLabels={labels}
+                            {...(nowIdx !== undefined ? { nowIndex: nowIdx } : {})}
+                            pickedIndex={pickedIndex >= 0 ? pickedIndex : null}
+                            onPick={onPick}
+                            {...(filters.bucketPick ? { onClearPick: onClearBucket } : {})}
+                            previous={previousCols}
+                            overlay={overlay}
+                            overlayWhy={overlayWhy}
+                            onOverlay={onOverlay}
+                            groupBy={bucket === 'hour' ? null : { value: effectiveBucket(filters, barNow), days: span.days, onChange: (b) => applyFilters({ ...filters, bucket: b, bucketPick: null }) }}
+                            draw={draw}
+                            drawKey={drawSeq}
+                            announce={say}
+                            note={chartNote}
+                          />
+                        </Cell>
+                        <Cell span={4} slot={3} arriving={arriving}>
+                          <WhereCard data={data} series={series} onNarrow={onNarrow} highlight={highlight} onHighlight={setHighlight} draw={draw} announce={say} />
+                        </Cell>
+                        <Cell span={12} slot={4} arriving={arriving} testId={lanesReady ? 'usage-eff-cell' : undefined}>
+                          <EfficiencyCard
+                            data={data}
+                            announce={say}
+                            draw={draw}
+                            onPickSignal={(s) => {
+                              setWastefulSort(s)
+                              setWastefulFocus((n) => n + 1)
+                            }}
+                          />
+                        </Cell>
+                        <Cell span={8} slot={5} arriving={arriving}>
+                          <WastefulRuns data={data} sort={wastefulSort} onSort={setWastefulSort} focusSeq={wastefulFocus} />
+                        </Cell>
+                        <Cell span={4} slot={5} arriving={arriving}>
+                          <TierCard data={data} truncated={!!overview.truncated} filters={filters} draw={draw} announce={say} />
+                        </Cell>
+                        <Cell span={12} slot={5} arriving={arriving}>
+                          <AllRuns data={data} open={runsOpen} onToggle={setRunsOpen} />
+                        </Cell>
                       </div>
-                      <EfficiencyPanel
-                        {...pp}
-                        band={2}
-                        onPickSignal={(s) => {
-                          setWastefulSort(s)
-                          setWastefulFocus((n) => n + 1)
-                        }}
-                      />
-                      <div className={`usage-pair${arriving ? ' motion-arrive-band' : ''}`} style={bandProps(arriving, 3).style}>
-                        <WastefulRuns {...pp} sort={wastefulSort} onSort={setWastefulSort} focusSeq={wastefulFocus} />
-                        <StaffingPanel {...pp} />
-                      </div>
-                      <div className={arriving ? 'motion-arrive-band' : undefined} style={bandProps(arriving, 4).style}>
-                        <AllRuns {...pp} open={runsOpen} onToggle={setRunsOpen} />
-                      </div>
-                    </>
-                  )}
-                </>
-                  )
+                    )
                   }}
                 </ArrivalScope>
               )}
-              <footer className="usage-footer">
-                {!overview && !state.error && (
-                  <p className="usage-loading" role="status" data-testid="usage-loading">
-                    Loading usage...
-                  </p>
-                )}
-                <LegacyNote text={notes?.legacy ?? null} />
-              </footer>
+              <LegacyNote text={notes?.legacy ?? null} />
             </>
           )}
         </div>

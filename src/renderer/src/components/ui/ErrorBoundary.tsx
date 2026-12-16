@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { Button } from './Button'
 
 interface Props {
   children: ReactNode
@@ -33,9 +34,7 @@ export default class ErrorBoundary extends Component<Props, State> {
       <section className="error-boundary" role="alert" aria-labelledby="error-boundary-title">
         <h2 id="error-boundary-title">Something went wrong showing this view</h2>
         <pre>{error.message}</pre>
-        <button type="button" className="btn" onClick={this.props.onReset}>
-          Back to projects
-        </button>
+        <Button onClick={this.props.onReset}>Back to projects</Button>
       </section>
     )
   }

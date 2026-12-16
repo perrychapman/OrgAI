@@ -1,7 +1,7 @@
 import type { ReactElement, ReactNode } from 'react'
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import { CircleAlert, CircleCheck, Info, X } from 'lucide-react'
-import { Button } from '../ui/Button'
+import { Button, buttonClass } from '../ui/Button'
 import { Icon } from '../ui/Icon'
 import { IconButton } from '../ui/IconButton'
 import { Popover } from '../ui/Popover'
@@ -94,7 +94,7 @@ export default function TeamNoticeRow({ current, waiting, onAction, onDismiss, o
               className="team-notice-waiting"
               testId="team-notice-waiting"
               triggerTestId="team-notice-more"
-              triggerClassName="link-btn team-notice-more"
+              triggerClassName={buttonClass('ghost', 'sm', 'team-notice-more')}
               triggerLabel={`${waiting.length} more ${waiting.length === 1 ? 'message' : 'messages'}`}
               trigger={<>+{waiting.length}</>}
             >

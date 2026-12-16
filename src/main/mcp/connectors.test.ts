@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ConnectorAuth, McpLibraryInfo } from '@shared/types'
 import { CONNECTORS, CONNECTOR_REDIRECT_PORT, connectorById, connectorVariant } from '@shared/connectors'
-import { buildConnectorEntry, connectorEntryName, connectorOf, connectorState, mockConnectorTest, oauthPresetFor, tokenHeaderValue } from './connectors'
+import { buildConnectorEntry, connectorEntryName, connectorOf, curatedVariantMissing, connectorState, mockConnectorTest, oauthPresetFor, tokenHeaderValue } from './connectors'
 import { presetConnectorDef, validateUserPreset } from './presets'
 import { validateLibraryEntry } from './validate'
 import { OAuthError, buildAuthorizeUrl, discoverWithPreset, refreshTokens, runAuthorization, startLoopback, type FetchLike, type LoopbackServer } from './oauth'
@@ -87,7 +87,9 @@ describe('oauthPresetFor', () => {
 
   it('DCR connectors keep the plain flow (no fixed port); token connectors, unknown ids and plain entries get none', () => {
     expect(oauthPresetFor({ connectorId: 'notion' })).toEqual({})
-    expect(oauthPresetFor({ connectorId: 'github' })).toBeUndefined()
+    expect(oauthPresetFor({ connectorId: 'github', connectorVariant: 'readonly' })).toBeUndefined()
+    // The default GitHub variant is now the sign-in one, which carries the replaced endpoints like the own-app variants.
+    expect(oauthPresetFor({ connectorId: 'github' })).toMatchObject({ endpointsMode: 'replace', issuer: 'https://github.com/login/oauth' })
     expect(oauthPresetFor({ connectorId: 'stripe', connectorVariant: 'key' })).toBeUndefined()
     expect(oauthPresetFor({ connectorId: 'nope' })).toBeUndefined()
     expect(oauthPresetFor({})).toBeUndefined()
@@ -95,7 +97,7 @@ describe('oauthPresetFor', () => {
 })
 
 describe('tokenHeaderValue', () => {
-  const auth = connectorVariant(connectorById('github')!).auth as Extract<ConnectorAuth, { kind: 'token' }>
+  const auth = connectorVariant(connectorById('github')!, 'readonly').auth as Extract<ConnectorAuth, { kind: 'token' }>
   it('adds the prefix once, trims, refuses multi-line and empty values', () => {
     expect(tokenHeaderValue(auth, '  ghp_abc  ')).toBe('Bearer ghp_abc')
     expect(tokenHeaderValue(auth, 'bearer ghp_abc')).toBe('Bearer ghp_abc')
@@ -118,7 +120,7 @@ describe('connectorState and the mock test', () => {
   const gmail = connectorById('gmail')!
   const gv = connectorVariant(gmail)
   const github = connectorById('github')!
-  const hv = connectorVariant(github)
+  const hv = connectorVariant(github, 'readonly')
 
   it('maps auth and secrets to a card state', () => {
     expect(connectorState(gv, undefined)).toBe('available')
@@ -395,5 +397,16 @@ describe('connectorOf and oauthPresetFor with custom presets', () => {
   it('gives a custom OAuth preset scopes only', () => {
     expect(oauthPresetFor({ connectorId: 'acme-crm', connectorVariant: 'sso', connectorCustom: true }, lookup)).toEqual({ scopes: ['read'] })
     expect(oauthPresetFor({ connectorId: 'acme-crm', connectorVariant: 'open', connectorCustom: true }, lookup)).toBeUndefined()
+  })
+})
+
+describe('connectorOf with a curated entry naming a missing variant (L4)', () => {
+  it('does not fall back to the default variant; an entry with no variant still does', () => {
+    expect(connectorOf({ connectorId: 'github', connectorVariant: 'no-such-variant' })).toBeUndefined()
+    expect(oauthPresetFor({ connectorId: 'github', connectorVariant: 'no-such-variant' })).toBeUndefined()
+    expect(curatedVariantMissing({ connectorId: 'github', connectorVariant: 'no-such-variant' })).toBe(true)
+    expect(connectorOf({ connectorId: 'github' })?.variant.id).toBe(connectorById('github')!.defaultVariant)
+    expect(curatedVariantMissing({ connectorId: 'github' })).toBe(false)
+    expect(curatedVariantMissing({ connectorId: 'github', connectorVariant: connectorById('github')!.defaultVariant })).toBe(false)
   })
 })

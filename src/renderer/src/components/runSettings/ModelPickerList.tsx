@@ -1,10 +1,14 @@
 import type { KeyboardEvent, ReactElement } from 'react'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Check } from 'lucide-react'
 import type { ConnectionId, ConnectionInfo, ProviderModel } from '@shared/types'
 import { Button } from '../ui/Button'
+import { Icon } from '../ui/Icon'
+import { SearchField } from '../ui/SearchField'
+import { isRepeatActivation } from '../ui/selectorNav'
 import { connectionLabel } from '../../lib/connectionLabel'
 import { filterLiveModels, modelKey } from '../../lib/liveModelSwitch'
-import '../../styles/live-model-switch.css'
+import '../../styles/model-picker.css'
 
 /** The catalog a model picker lists: every connected connection's models, loaded while `open`. */
 export interface ModelCatalog {
@@ -80,9 +84,11 @@ export function focusSearchWhenOpen(node: HTMLInputElement, valid: () => boolean
 }
 
 /**
- * Search box plus the list of models grouped by connection (friendly label, exact id under it), with the loading,
- * empty and retry states. Each model is a native button (aria-pressed marks `choice`); the arrow keys and typing only move
- * focus, and a click (or Enter / Space) calls `onChoose`, which applies it. The caller owns what choosing means.
+ * Search field plus the models grouped by connection, with the loading, empty and retry states. It is a listbox pattern:
+ * the list is `role="listbox"`, each connection a named `role="group"` (visible heading: friendly label and the exact
+ * connection id), each model a native button with `role="option"` (`aria-selected` marks `choice`; friendly name, exact id
+ * under it). The arrow keys and typing only move focus; a click (or Enter / Space, never a held key) calls `onChoose`, which
+ * applies it. The caller owns what choosing means. Every label and id is rendered as text.
  * Test ids: `${testIdPrefix}-search`, `-list`, `-choice` (value = model id, data-connection, data-adapter).
  */
 export function ModelPickerList({
@@ -116,25 +122,29 @@ export function ModelPickerList({
   /** Escape in the search box (the popover's close). */
   onEscape: () => void
 }): ReactElement {
-  const id = useId()
   const { connections, models, loading, error, retry } = catalog
   const available = filterLiveModels(models, query, connectionLabel)
   // One Tab stop in the list: the marked model, else the first. Arrow keys only move focus; a click (or Enter / Space) chooses.
   const tabStop = available.some((model) => modelKey(model.connection, model.id) === choice) ? choice : available[0] ? modelKey(available[0].connection, available[0].id) : ''
+  const list = useRef<HTMLDivElement | null>(null)
   const search = useRef<HTMLInputElement | null>(null)
+  // True from a repeated Enter / Space keydown until the key comes up: a click that arrives meanwhile is the held key, not a choice.
+  const held = useRef(false)
   // A stable ref callback: an inline one is a new function every render, so React ran it again (cleanup, then ref) and the
-  // caller's focusSearch pulled focus from a model option back to the search box on any re-render of the picker.
+  // caller's focusSearch pulled focus from a model option back to the search box on any re-render of the picker. The ref sits
+  // on the field's wrapper (SearchField renders the input itself) and finds the input inside it.
   const searchRefProp = useRef(searchRef)
   searchRefProp.current = searchRef
-  const setSearch = useCallback((node: HTMLInputElement | null) => {
-    search.current = node
-    const cleanup = node ? searchRefProp.current?.(node) : undefined
+  const setSearchWrap = useCallback((wrap: HTMLDivElement | null) => {
+    const input = wrap?.querySelector<HTMLInputElement>('input') ?? null
+    search.current = input
+    const cleanup = input ? searchRefProp.current?.(input) : undefined
     return () => {
       search.current = null
       if (typeof cleanup === 'function') cleanup()
     }
   }, [])
-  const optionsOf = (list: HTMLElement): HTMLButtonElement[] => [...list.querySelectorAll<HTMLButtonElement>('button[data-connection]')]
+  const optionsOf = (root: HTMLElement): HTMLButtonElement[] => [...root.querySelectorAll<HTMLButtonElement>('button[data-connection]')]
   const moveFocus = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
     const items = optionsOf(event.currentTarget)
@@ -156,89 +166,109 @@ export function ModelPickerList({
       : ''
   return (
     <>
-      <label htmlFor={`${id}-search`}>Search models</label>
-      <input
-        ref={setSearch}
-        id={`${id}-search`}
-        className="input"
-        type="search"
-        value={query}
-        onChange={(event) => onQuery(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            event.stopPropagation()
-            onEscape()
-          } else if (event.key === 'ArrowDown') {
-            // Moves focus to the list (the marked model, else the first); never chooses.
-            const list = event.currentTarget.parentElement?.querySelector<HTMLElement>('.live-model-switch__list')
-            const target = list?.querySelector<HTMLButtonElement>('button[tabindex="0"]') ?? list?.querySelector<HTMLButtonElement>('button[data-connection]')
-            if (target) {
+      <div className="ui-pop-search" ref={setSearchWrap}>
+        <SearchField
+          value={query}
+          onChange={onQuery}
+          label="Search models"
+          testId={`${testIdPrefix}-search`}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
               event.preventDefault()
-              target.focus()
+              event.stopPropagation()
+              onEscape()
+            } else if (event.key === 'ArrowDown') {
+              // Moves focus to the list (the marked model, else the first); never chooses.
+              const target = list.current?.querySelector<HTMLButtonElement>('button[tabindex="0"]') ?? list.current?.querySelector<HTMLButtonElement>('button[data-connection]')
+              if (target) {
+                event.preventDefault()
+                target.focus()
+              }
             }
-          }
-        }}
-        data-testid={`${testIdPrefix}-search`}
-      />
-      <p className="live-model-switch__current">
+          }}
+        />
+      </div>
+      <p className="model-pop-current">
         {currentWord}: {currentText}
         {suffix}
       </p>
-      <div className="live-model-switch__list" data-testid={`${testIdPrefix}-list`} aria-busy={loading} onKeyDown={moveFocus}>
-        {loading ? (
-          <p>Loading models…</p>
-        ) : (
+      <div ref={list} className="ui-pop-list model-pop-list" role="listbox" aria-label="Models" data-testid={`${testIdPrefix}-list`} aria-busy={loading} onKeyDown={moveFocus}>
+        {!loading &&
           groups.map((connection) => (
-            <fieldset key={connection}>
-              <legend>
-                {connectionLabel(connection)} <span className="live-model-switch__id">{connection}</span>
-              </legend>
+            <div key={connection} className="ui-pop-group" role="group" aria-label={connectionLabel(connection)}>
+              <div className="ui-pop-g model-pop-g" aria-hidden="true">
+                {connectionLabel(connection)} <span className="model-pop-cid">{connection}</span>
+              </div>
               {available
                 .filter((model) => model.connection === connection)
-                .map((model) => (
-                  <button
-                    type="button"
-                    className="live-model-switch__option"
-                    key={modelKey(connection, model.id)}
-                    value={model.id}
-                    aria-pressed={choice === modelKey(connection, model.id)}
-                    aria-disabled={disabled || undefined}
-                    tabIndex={modelKey(connection, model.id) === tabStop ? 0 : -1}
-                    data-testid={`${testIdPrefix}-choice`}
-                    data-connection={connection}
-                    data-adapter={model.adapter}
-                    onClick={() => {
-                      if (!disabled) onChoose(model)
-                    }}
-                  >
-                    <span>
-                      <span>
-                        {model.label || model.id}
-                        {isCurrent(model.id, connection) ? ` · ${currentWord}` : ''}
+                .map((model) => {
+                  const key = modelKey(connection, model.id)
+                  return (
+                    <button
+                      type="button"
+                      role="option"
+                      className="ui-opt"
+                      key={key}
+                      value={model.id}
+                      aria-selected={choice === key}
+                      aria-disabled={disabled || undefined}
+                      tabIndex={key === tabStop ? 0 : -1}
+                      data-testid={`${testIdPrefix}-choice`}
+                      data-connection={connection}
+                      data-adapter={model.adapter}
+                      onKeyDown={(event) => {
+                        // A held Enter or Space never chooses: only the first press does.
+                        if (isRepeatActivation(event.key, event.repeat)) {
+                          event.preventDefault()
+                          held.current = true
+                        }
+                      }}
+                      onKeyUp={() => {
+                        held.current = false
+                      }}
+                      onClick={(event) => {
+                        // detail 0 is a key-made click: while the key is held it is the repeat, never a choice. A pointer click always counts.
+                        if (held.current && event.detail === 0) return
+                        if (!disabled) onChoose(model)
+                      }}
+                    >
+                      <span className="ui-opt-t">
+                        <span className="ui-opt-name">
+                          {model.label || model.id}
+                          {isCurrent(model.id, connection) ? ` · ${currentWord}` : ''}
+                        </span>
+                        {model.label && model.label !== model.id && <span className="ui-opt-desc model-pop-id">{model.id}</span>}
                       </span>
-                      {model.label && model.label !== model.id && <span className="live-model-switch__id">{model.id}</span>}
-                    </span>
-                  </button>
-                ))}
-            </fieldset>
-          ))
-        )}
-        {!loading && !available.length && (
-          <p>
-            {query
-              ? 'No models match your search.'
-              : connections.some((item) => item.status.state === 'connected')
-                ? 'No models available on connected connections.'
-                : 'No connection is connected. Connect one in App settings, then retry loading.'}
-          </p>
-        )}
+                      <span className="ui-opt-tick" aria-hidden="true">
+                        <Icon icon={Check} size="sm" />
+                      </span>
+                    </button>
+                  )
+                })}
+            </div>
+          ))}
       </div>
-      {error && <p className="live-model-switch__error">{error}</p>}
+      {loading && (
+        <p className="model-pop-note" role="status">
+          Loading models…
+        </p>
+      )}
+      {!loading && !available.length && (
+        <p className="model-pop-note">
+          {query
+            ? 'No models match your search.'
+            : connections.some((item) => item.status.state === 'connected')
+              ? 'No models available on connected connections.'
+              : 'No connection is connected. Connect one in App settings, then retry loading.'}
+        </p>
+      )}
+      {error && <p className="model-pop-error">{error}</p>}
       {(error || (!loading && !models.length)) && (
-        <Button size="sm" disabled={disabled || loading} onClick={retry}>
-          Retry loading
-        </Button>
+        <div className="model-pop-retry">
+          <Button size="sm" disabled={disabled || loading} onClick={retry}>
+            Retry loading
+          </Button>
+        </div>
       )}
     </>
   )

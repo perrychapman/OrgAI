@@ -17,6 +17,7 @@ import type {
   HostStatusResult,
   HostStopInput,
   HostStopResult,
+  McpDeviceSignInUpdate,
   Project,
   SchedulesChangedEvent,
   TeamFilesStatus
@@ -55,6 +56,7 @@ export interface HostDispatchEnv {
 
 /** Hooks only the Electron shell can serve. Absent under --host inproc (window:openRun answers desktop_unavailable). */
 export interface DesktopHooks {
+  runRemoved?(runId: string, historyOnly?: true): void
   /**
    * window:openRun after validation: focus the window already scoped to this run, or open a new one at
    * `#/run/<projectId>/<runId>` (index.ts window factory).
@@ -73,6 +75,17 @@ export interface DesktopHooks {
   navigate?(event: AppNavigateEvent): boolean
   /** Electron shell.trashItem for outputs:delete (OutputsServiceOptions.trash). Absent = the service deletes for good. */
   trashItem?(path: string): Promise<void>
+  /**
+   * mcp:deviceSignIn: send a device sign-in's code to the one window (webContents id) whose mcp:authorize started it
+   * (desktop-only push; never to another window, the bus or a socket). Throws when that window is gone, which stops
+   * the sign-in. Absent = the desktop cannot show a code and device sign-ins are refused.
+   */
+  deviceSignIn?(senderId: number, update: McpDeviceSignInUpdate): void
+  /**
+   * Call `cancel` once when that window is destroyed or its main frame navigates or reloads (the code on screen is
+   * gone). Returns a function that removes the listeners; the sign-in calls it when it settles.
+   */
+  watchDeviceSignIn?(senderId: number, cancel: () => void): () => void
 }
 
 /** host.status / host.stop, served by whoever owns the host lifecycle (bootstrap). */
@@ -86,6 +99,7 @@ export interface HostControl {
  * openRunWindow (now DesktopHooks); the optional ones are new in Wave 1.
  */
 export interface HostServices {
+  desktopRunList?: (projectId: string) => import('../../shared/types').RunSummary[]
   projects: ProjectStore
   runs: RunManager
   setup: SetupService

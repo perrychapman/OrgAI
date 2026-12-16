@@ -263,8 +263,20 @@ export interface ConnectionInfo {
  */
 export type ConnectionDefaultInput = ConnectionId | null
 
+/** The saved addresses a caller saw before approving a proxy change. */
+export interface ProxyRoute {
+  anthropicBaseUrl: string
+  openaiBaseUrl?: string
+  modelsUrl?: string
+}
+
+/** connections:update input. Address changes require the current saved route on the submitted proxy record. */
+export type ConnectionUpdateInput = ProviderConnection & { expectedRoute?: ProxyRoute }
+
 /** connections:setSecret. Only proxies have a stored secret; `id` must be an existing proxy id. null clears the stored key. */
 export interface ConnectionSecretInput {
+  /** Required when saving a key: the saved proxy addresses approved by the caller. Omit for a clear. */
+  expectedRoute?: ProxyRoute
   id: string
   apiKey: string | null
 }
@@ -411,8 +423,9 @@ export interface RemapModelsOutput {
 }
 
 /**
- * Which adapter a project's run uses (adapterForProject). For 'litellm' the root role's model family decides, and
- * one run drives that one adapter; reports may run any model the proxy serves (each role's model id goes through).
+ * Which adapter a project's run uses (adapterForProject). A proxy follows an explicit root model's family.
+ * Without a concrete root model, a nonempty catalog served entirely by Codex selects Codex. The same
+ * catalog fallback applies to an inherited role on another proxy connection.
  */
 export interface AdapterChoice {
   adapter: ProviderId
@@ -658,6 +671,8 @@ export function isPlanningMode(v: unknown): v is PlanningMode {
 
 /** Most extra folders a project may list in `Project.allowedDirectories`. */
 export const PROJECT_ALLOWED_DIRECTORIES_MAX = 20
+/** Permission requests under one outside folder in a run before the card offers that folder (PermissionRequest.folderOffer). */
+export const FOLDER_OFFER_THRESHOLD = 3
 /** Longest path accepted in `Project.allowedDirectories`. */
 export const PROJECT_ALLOWED_DIRECTORY_MAX_CHARS = 1024
 /** Most read-only folders a project may list in `Project.referenceDirectories` (same cap as allowed folders). */
@@ -686,6 +701,20 @@ export type ProjectKind = 'code' | 'engagement'
 export const PROJECT_KINDS: readonly ProjectKind[] = ['code', 'engagement']
 export function isProjectKind(v: unknown): v is ProjectKind {
   return typeof v === 'string' && (PROJECT_KINDS as readonly string[]).includes(v)
+}
+
+/** A role's model settings for an explicit provider on new desktop runs. */
+export interface RunProviderModel {
+  model?: ModelRef
+  tier?: ModelTier
+  effort?: Effort | null
+  maxEffort?: Effort | null
+}
+
+export interface RunProviderRoleModel extends RunProviderModel {
+  id: string
+  roleId: string
+  connection: ConnectionId
 }
 
 export interface Project {
@@ -734,6 +763,8 @@ export interface Project {
   /** Free text describing the project and the kind of work done in it. Feeds the AI drafter. */
   brief: string
   provider: ProviderConfig
+  /** Per-role settings for the app's explicit run provider. The saved team chart supplies defaults. */
+  runProviderModels?: RunProviderRoleModel[]
   permissionMode: PermissionMode
   /** Hard spend cap per run in USD. undefined = no cap. */
   maxBudgetUsd?: number
@@ -789,6 +820,14 @@ export interface Project {
    * target's projects both have it on; read it with runMessagingOn() from defaults.ts. Saved through projects:save.
    */
   runMessaging?: boolean
+  /**
+   * Display preference ("Show the agents' thinking in the conversation", project Settings > Runs). Only an explicit
+   * true shows the agents' thinking entries in this project's run conversations; unset, false and any other stored
+   * value mean hidden (ProjectStore drops a non-boolean; read it with showThinkingOn() from defaults.ts, never fill a
+   * default in a store). It changes what the conversation shows only: never what a run does, what a provider is
+   * sent or any permission, so any surface may set it. Saved through projects:save.
+   */
+  showThinking?: boolean
   /**
    * Engagements: add known knowledge-graph items to what an agent receives (RuntimeContext.knowledgeContext, no model
    * call). Unset = on; only an explicit false turns it off. Read it with knowledgeAutoContextOn() from
@@ -907,11 +946,14 @@ export interface McpOAuthConfig {
   registrationEndpoint?: string
   /** Scopes requested at the last authorization. */
   scopes?: string[]
-  /** The OAuth client id: entered by the user ('manual') or registered by OrgAI ('dcr'). */
+  /**
+   * The OAuth client id: entered by the user ('manual'), registered by OrgAI ('dcr') or OrgAI's own app from the
+   * connector catalog ('builtin', device sign-in: no client secret exists).
+   */
   clientId?: string
   /** A client secret is stored for this client (write-only through mcp:authorize). */
   hasClientSecret?: boolean
-  clientSource?: 'manual' | 'dcr'
+  clientSource?: 'manual' | 'dcr' | 'builtin'
   /** The loopback redirect URI a 'dcr' client was registered with; reused when its port is free. */
   redirectUri?: string
   /** ISO timestamp of the last successful authorization or refresh. */
@@ -938,6 +980,57 @@ export interface McpAuthStatus {
    * client id (and optional secret) inputs and call mcp:authorize again with them.
    */
   needsClientId?: true
+  /**
+   * 'error' of a device sign-in (oauthDevice connectors) only: why it stopped, for the UI to pick its wording or the
+   * next step. `error` already carries a plain sentence. Absent for every other flow.
+   */
+  errorCode?: McpSignInErrorCode
+}
+
+/**
+ * Why a device sign-in ended without a token (McpAuthStatus.errorCode):
+ * - 'expired': the code ran out (expires_in, or the vendor answered expired_token) before the user approved.
+ * - 'declined': the user declined on the vendor's page (access_denied).
+ * - 'deviceFlowDisabled': device sign-in is not turned on for OrgAI's app.
+ * - 'badClientId': the vendor does not know OrgAI's client id (incorrect_client_credentials, invalid_client).
+ * - 'network': the vendor could not be reached (or kept failing while polling).
+ * - 'badResponse': an answer OrgAI cannot use (malformed, oversized, an unexpected error code).
+ * - 'badVerificationHost': the verification URL was not https on the preset's host; nothing was shown or opened.
+ * - 'cancelled': mcp:cancelAuthorize, the app quitting, or the calling window going away.
+ * - 'superseded': a newer sign-in for the same server started.
+ * - 'surfaceRefused': the call came from a surface that cannot show the code (only the desktop window and
+ *   `orgai mcp auth` can).
+ */
+export type McpSignInErrorCode =
+  | 'expired'
+  | 'declined'
+  | 'deviceFlowDisabled'
+  | 'badClientId'
+  | 'network'
+  | 'badResponse'
+  | 'badVerificationHost'
+  | 'cancelled'
+  | 'superseded'
+  | 'surfaceRefused'
+
+/**
+ * mcp:deviceSignIn (main -> renderer, desktop only): the code of a device sign-in the receiving window started with
+ * mcp:authorize. Sent once per sign-in, after the vendor answered and before polling starts, to that window only
+ * (never on the host event bus, a socket, a run transcript, the run log or an agent). The sign-in ends when the
+ * mcp:authorize promise resolves (McpAuthStatus; state 'error' carries errorCode); cancel with mcp:cancelAuthorize.
+ * Every string is bounded and stripped of control characters by the main process.
+ */
+export interface McpDeviceSignInUpdate {
+  target: McpAuthTarget
+  /** What the user types on the vendor's page, e.g. "WDJB-MJHT" (letters, digits and '-', at most 32 chars). */
+  userCode: string
+  /** The page to type it on: https on the preset's verification host only (e.g. https://github.com/login/device). */
+  verificationUri: string
+  /** Epoch ms the code stops working (the sign-in resolves 'error' / 'expired' then). */
+  expiresAt: number
+  /** True when main opened the verification page in the system browser itself. */
+  openedBrowser: boolean
+  at: number
 }
 
 /** Which server mcp:authorize / cancelAuthorize / revokeAuth act on: a library entry or a project-only server. */
@@ -972,6 +1065,12 @@ export interface McpAuthorizeUrlUpdate {
   /** True when the host opened a browser itself. */
   openedBrowser: boolean
   at: number
+  /**
+   * A device sign-in (oauthDevice): `url` is then the verification page and this is the code to type there. Only on
+   * the announcement of an `orgai mcp auth` call (the socket server routes it to that socket alone); the desktop
+   * window gets its code on mcp:deviceSignIn instead.
+   */
+  device?: { userCode: string; expiresAt: number }
 }
 
 /** The MCP Registry package a server was installed from. */
@@ -1082,8 +1181,9 @@ export const CONNECTOR_CATEGORIES: readonly ConnectorCategory[] = [
 
 /**
  * How much work connecting takes, derived from the variant's auth kind by connectorEase (src/shared/connectors.ts):
- * 'signIn' = OAuth with dynamic client registration (one click), 'none' = no sign-in at all, 'token' = paste a key,
- * 'ownApp' = create an OAuth app in the vendor's console first (oauthClient).
+ * 'signIn' = OAuth with dynamic client registration or OrgAI's own app through device sign-in (oauthDevice; one
+ * click plus a code), 'none' = no sign-in at all, 'token' = paste a key, 'ownApp' = create an OAuth app in the
+ * vendor's console first (oauthClient).
  */
 export type ConnectorEase = 'signIn' | 'none' | 'token' | 'ownApp'
 
@@ -1130,6 +1230,29 @@ export type ConnectorAuth =
       /** Where the user creates the OAuth client. */
       consoleUrl: string
       clientSecret: 'required' | 'optional'
+    }
+  /**
+   * OAuth device sign-in (RFC 8628) through an app OrgAI registered with the vendor: only the public client id ships,
+   * there is no client secret and no redirect. mcp:authorize asks the vendor for a user code, sends it (with the
+   * verification URL) only to the surface that started the sign-in (McpDeviceSignInUpdate), and polls the token
+   * endpoint until the user approves, declines or the code expires. Every URL is https on a public host; the
+   * verification URL the vendor answers with must be https on exactly `verificationHost`, else the sign-in stops.
+   * Curated presets only (a custom preset cannot use it).
+   */
+  | {
+      kind: 'oauthDevice'
+      /** OrgAI's public client id for this vendor (never empty in a listed variant). */
+      clientId: string
+      scopes: string[]
+      /** RFC 8628 device authorization endpoint, e.g. https://github.com/login/device/code. */
+      deviceAuthorizationEndpoint: string
+      tokenEndpoint: string
+      /** Recorded as McpOAuthConfig.authorizationServer, e.g. https://github.com/login/oauth. */
+      issuer: string
+      /** The only host the answered verification_uri may be on (https), e.g. 'github.com'. */
+      verificationHost: string
+      /** The only path the verification page may have (no query, no trailing slash), e.g. '/login/device'. */
+      verificationPath: string
     }
   /** A pasted token sent as a secret header (connectors:setToken adds the prefix). */
   | {
@@ -1352,7 +1475,7 @@ export interface LiveRunChange {
 }
 
 /** What a host change touched (the `run.liveChange` event). */
-export type LiveChangeWhat = 'orgChart' | 'grants' | 'mcpServers' | 'skills'
+export type LiveChangeWhat = 'orgChart' | 'grants' | 'mcpServers' | 'skills' | 'folders'
 
 /**
  * How long a desktop save waits for each live run's answer before it reports 'pending' (LiveRunChange). The handler's
@@ -1900,6 +2023,13 @@ export interface McpAssistInput {
    * through propose_mcp_servers like any other. Only the literal true turns it on.
    */
   allowBuild?: boolean
+  /** App redesign F5 A1: the assistant's model for this session and its continuations. Same rules as QuickRunInput.modelSelection. */
+  modelSelection?: { model: string; connection: ConnectionId }
+  /**
+   * A1: the assistant's reasoning effort. Same rules as QuickRunInput.effort. There is no permission mode: the MCP and Skill
+   * assistants keep their own (runPermissionModeChoices is empty for them), and an input that carries one is refused.
+   */
+  effort?: Effort
 }
 
 /**
@@ -2016,6 +2146,8 @@ export interface NormalizedAppearanceSettings extends AppearanceSettings {
 
 /** Global defaults applied to new projects, plus app-wide auth. Persisted as settings.json in the data dir. */
 export interface AppSettings {
+  /** Provider selected in the desktop for new project and engagement runs. Absent means use each team's setup. */
+  projectRunProvider?: ConnectionId
   /** Global pause of Schedules (kill switch): while true nothing fires and due slots are recorded as skipped. */
   schedulesPaused?: boolean
   /** The person's own name, for the Dashboard greeting only. Absent = none. Normalised by cleanDisplayName. Never sent to a model. */
@@ -3111,6 +3243,18 @@ export type AgentState =
   | 'done'
   | 'error'
 
+/**
+ * F5 A9: what kind of thing an agent is doing (AgentInstance.activityKind), for an icon on its card. The tool kinds are
+ * the transcript's (`src/shared/view/activityKind.ts` holds the one table both read); 'skill' = loading a skill,
+ * 'thinking' = the adapter said the agent is starting or thinking, 'other' = the neutral kind for anything the harness
+ * cannot name (an MCP tool, an adapter's own sentence, a settled agent). Never a guess from the activity text.
+ */
+export type ActivityKind = 'ask' | 'plan' | 'propose' | 'permission' | 'edit' | 'read' | 'run' | 'search' | 'agent' | 'message' | 'knowledge' | 'skill' | 'thinking' | 'other'
+export const ACTIVITY_KINDS: readonly ActivityKind[] = ['ask', 'plan', 'propose', 'permission', 'edit', 'read', 'run', 'search', 'agent', 'message', 'knowledge', 'skill', 'thinking', 'other']
+export function isActivityKind(v: unknown): v is ActivityKind {
+  return typeof v === 'string' && (ACTIVITY_KINDS as readonly string[]).includes(v)
+}
+
 export interface AgentInstance {
   /** Required-delegation display state (set by RunManager from the ledger). */
   delegation?: { verdict?: DelegationVerdict; missing: string[]; corrected: boolean; nativeSpawns: number }
@@ -3125,6 +3269,12 @@ export interface AgentInstance {
   state: AgentState
   /** One-line description of what the agent is doing right now. */
   activity: string
+  /**
+   * F5 A9: the kind of `activity`. Main-owned: RunManager sets it on every agent.upsert from the decision activity.ts made
+   * when it wrote the activity string (`activityKindFor`); an adapter's own value is replaced. Absent on records saved
+   * before 2026-12-12: read as 'other'.
+   */
+  activityKind?: ActivityKind
   model?: string
   /** Total prompt tokens (uncached input + cache read + cache write). Kept for older readers; see `usage`. */
   inputTokens: number
@@ -3188,11 +3338,34 @@ export type WorktreeStatus =
   | 'held' // the user chose to hold it; branch kept for later
   | 'waiting-children' // the agent finished; its branch merges after its own isolated reports are integrated
 
+/** F5 A12: most files with line counts on one WorktreeInfo (changedFileStats). */
+export const CHANGED_FILE_STATS_MAX = 300
+
+/**
+ * F5 A12: one changed file of a report's branch with its line counts (`git diff --numstat`). `added` and `removed` are
+ * null together for a binary file (git prints "-"). `renamedFrom` = the old path when git saw a rename.
+ */
+export interface ChangedFileStat {
+  path: string
+  added: number | null
+  removed: number | null
+  renamedFrom?: string
+}
+
 export interface WorktreeInfo {
   path: string
   branch: string
   status: WorktreeStatus
   changedFiles?: string[]
+  /**
+   * F5 A12: added and removed line counts per changed file, from the same `git diff` that fills changedFiles (no other
+   * git call, nothing computed on read). Same order as changedFiles, at most CHANGED_FILE_STATS_MAX entries; the count
+   * of files left out is changedFileStatsOmitted. Absent when the diff was not read (older records, a removed or
+   * conflicted branch before its diff). Paths are git's text: show as plain text, never open or resolve them.
+   */
+  changedFileStats?: ChangedFileStat[]
+  /** F5 A12: changed files past CHANGED_FILE_STATS_MAX that have no entry in changedFileStats. Absent = none. */
+  changedFileStatsOmitted?: number
   /** Where the branch merges when the agent finishes. Absent means 'main' (older records). */
   mergeTarget?: 'main' | 'parent'
   /** Nested isolation: the isolated agent that spawned this one; its worktree is the merge target. */
@@ -3282,8 +3455,19 @@ export interface ImageAttachment {
   ref?: string
 }
 
-/** Returned media is data only: raster bytes or a bounded explanation; never a fetchable URL/path. */
+export const PLAYBACK_TYPES = ['audio/wav', 'audio/mpeg', 'audio/ogg', 'audio/webm', 'video/webm', 'video/mp4'] as const
+export interface PlaybackAttachment {
+  mediaType: typeof PLAYBACK_TYPES[number]
+  data: string
+  name?: string
+  ref?: string
+}
+
+/** A local reference is untrusted. Only the desktop preview handler may resolve it within the stored project. */
+export type TranscriptPreviewRequest = { projectId: string } & ({ path: string } | { outputId: string })
 export type TranscriptMedia =
+  | { kind: 'local'; path: string }
+  | { kind: 'playback'; clip: PlaybackAttachment }
   | { kind: 'image'; image: ImageAttachment }
   | { kind: 'unsupported'; mediaType?: string; name?: string; reason: string }
 
@@ -3414,6 +3598,21 @@ export interface QuickRunInput {
   images?: ImageAttachment[]
   /** Headless exec overrides (cli-spec 6.2(1)). Honoured only from socket / inproc host clients; the desktop handler drops it. */
   overrides?: RunOverrides
+  /**
+   * App redesign F5 A1, the start choices (StartUserChoice), same rules as StartRunInput's: the desktop, and the in-process
+   * terminal UI only with the 'configure' scope; a socket client that sends any of the three is refused (bad_request),
+   * never ignored. RunManager checks them before a run exists (checkStartChoice), so a refusal leaves no run.
+   * `modelSelection`: a catalog entry (models:list) with exactly that id on exactly that connection, else refused (never
+   * replaced by another model); it wins over the Chat model setting (quickRunModel). Recorded as RunSummary.modelSelection.
+   */
+  modelSelection?: { model: string; connection: ConnectionId }
+  /** A1: the root's reasoning effort; one of effortOptionsFor(adapter of the run's model), else refused. RunSummary.rootEffort; continuations keep it. */
+  effort?: Effort
+  /**
+   * A1: one of runPermissionModeChoices for a Chat run ('default', 'dontAsk', 'plan': modes that ask or deny, never one that
+   * asks less than 'default'), else refused. RunSummary.permissionMode with permissionModeChosen; continuations keep it.
+   */
+  permissionMode?: PermissionMode
 }
 
 /** RunSummary.quick: how a quick run was started. Kept by continuations. */
@@ -3492,6 +3691,13 @@ export interface SkillAssistInput {
   scope?: 'project' | 'library'
   /** What the user wants, e.g. "review our skills" or "write a skill for our release checklist". */
   instruction?: string
+  /** App redesign F5 A1: the assistant's model for this session and its continuations. Same rules as QuickRunInput.modelSelection. */
+  modelSelection?: { model: string; connection: ConnectionId }
+  /**
+   * A1: the assistant's reasoning effort. Same rules as QuickRunInput.effort. There is no permission mode: the MCP and Skill
+   * assistants keep their own (runPermissionModeChoices is empty for them), and an input that carries one is refused.
+   */
+  effort?: Effort
 }
 
 /**
@@ -3526,6 +3732,10 @@ export interface SwitchRunModelResult {
 }
 
 export interface RunSummary {
+  /** Desktop runs:list only. Main owns the bounded history, scoped to this run. */
+  answeredDecisions?: AnsweredDecision[]
+  /** The provider routing chosen for the whole run. Continuations keep it even after the app setting changes. */
+  projectRunProvider?: ConnectionId
   /**
    * Set by an orgai host that shares its data folder with other orgai sessions (never stored): this run is live in
    * another session, the process named here. It can be read from this session, about as fresh as its last save, and
@@ -3700,6 +3910,18 @@ export interface PlanStep {
   paths?: string[]
   /** The orchestrator's pick for who does the step (role, tier, effort). The harness clamps it before it applies. */
   staff?: PlanStepStaff
+  /**
+   * F5 A11: when the step first went in_progress (epoch ms). Main-owned: RunManager stamps it when it stores a plan
+   * (`stampPlanStepTimes`); a value in a plan tool's input is dropped. Absent = it never went in_progress in a plan main
+   * stored (a step marked done straight from pending has no start: its duration is unknown, never invented).
+   */
+  startedAt?: number
+  /**
+   * F5 A11: when the step last reached done or skipped. Main-owned like startedAt. A reopened step (done or skipped
+   * back to pending, in_progress or blocked) loses endedAt and keeps its first startedAt, so a step finished again spans
+   * from its first start to its last end, the reopened time included.
+   */
+  endedAt?: number
 }
 
 /**
@@ -3864,7 +4086,15 @@ export interface DelegationLedgerState {
   receipts: DelegationReceipt[]
 }
 
+export interface CiWatchStatus {
+  repo: string
+  runId: number
+  sha: string
+  state: 'watching' | 'queued' | 'running' | 'retrying' | 'stopped' | 'unknown' | 'success' | 'failure' | 'cancelled' | 'skipped' | 'timed_out' | 'action_required' | 'neutral' | 'stale' | 'startup_failure'
+}
+
 export interface RunRecord {
+  ciWatch?: CiWatchStatus
   /** Required-delegation ledger, persisted with the run. */
   delegation?: DelegationLedgerState
   summary: RunSummary
@@ -3886,6 +4116,55 @@ export interface RunRecord {
    * fall back to the project's roles as before. Persisted with the record and restored on relaunch.
    */
   roster?: RunRosterRole[]
+  /**
+   * F5 A10: the run's usage over time (cost and tokens every RUN_USAGE_SAMPLE_INTERVAL_MS), kept by RunManager while
+   * the run lives and persisted with the record (not on the summary or the index). Bounded: RUN_USAGE_SERIES_MAX_POINTS
+   * points of at most RUN_USAGE_SERIES_MAX_AGENTS agents each. Absent on runs saved before 2026-12-12 and on runs that
+   * spent nothing. Live updates ride the `run.usageSeries` event.
+   */
+  usageSeries?: RunUsageSeries
+}
+
+/** F5 A10: how often RunManager samples a live run's usage. */
+export const RUN_USAGE_SAMPLE_INTERVAL_MS = 30_000
+/** F5 A10: most points in RunUsageSeries.points; past it every other point is dropped and intervalMs doubles. */
+export const RUN_USAGE_SERIES_MAX_POINTS = 120
+/** F5 A10: most agents named in one point; the rest are summed in RunUsagePoint.other. */
+export const RUN_USAGE_SERIES_MAX_AGENTS = 8
+
+/** F5 A10: cumulative usage of one agent at a sample time. */
+export interface RunUsageAgentPoint {
+  /** AgentInstance.id. */
+  agentId: string
+  /** totalTokens of the agent's usage (input, output, cache read and cache write). */
+  tokens: number
+  /** null = unknown (tokens spent, no price), never 0 for spent tokens. */
+  costUsd: number | null
+  /** Some of its models had no price: costUsd is a lower bound. */
+  costPartial?: true
+}
+
+/**
+ * F5 A10: one sample: the run's cumulative usage since it started, at `at`. Values only grow between points of one
+ * series (a column per interval is the difference of two points). Cost follows RunUsage: null = unknown, costPartial =
+ * a lower bound.
+ */
+export interface RunUsagePoint {
+  at: number
+  tokens: number
+  costUsd: number | null
+  costPartial?: true
+  /** The agents with the most tokens at this point, at most RUN_USAGE_SERIES_MAX_AGENTS, most first. */
+  agents: RunUsageAgentPoint[]
+  /** The agents past the cap, summed. Absent when none. */
+  other?: { agents: number; tokens: number; costUsd: number | null; costPartial?: true }
+}
+
+/** F5 A10: RunRecord.usageSeries. Points oldest first, at least intervalMs apart (the last one may be closer: the run's end). */
+export interface RunUsageSeries {
+  /** RUN_USAGE_SAMPLE_INTERVAL_MS, doubled each time the series was thinned to stay within its cap. */
+  intervalMs: number
+  points: RunUsagePoint[]
 }
 
 /**
@@ -3948,6 +4227,16 @@ export interface PermissionRequest {
    * suggestions) and never counts the answer as a prior allow.
    */
   autoModeDenial?: { reason: string }
+  /**
+   * Set by RunManager only (an adapter's value is dropped): this run keeps asking to read or change files under
+   * `folder`, a folder outside the project and its allowed folders that may be added to Project.allowedDirectories.
+   * `asked` counts this run's permission requests under it, this one included (at least FOLDER_OFFER_THRESHOLD).
+   * `access` is 'edit' when any counted request was an edit or a command, else 'read'. The request then carries an
+   * addDirectories suggestion for exactly `folder`; an allow with scope 'project' saves it for the project and the
+   * live run takes it at once, scope 'session' allows it for this run only. Never set with `referenceFolder`,
+   * `autoModeDenial` or a `maxScope`, on trust-restricted runs or for virtual projects.
+   */
+  folderOffer?: { folder: string; access: 'read' | 'edit'; asked: number }
   /**
    * Set by RunManager (never by an adapter; an adapter's value is dropped) on a Chat (quick) run started read-only
    * (`QuickRunInfo.allowEdits` false) when the call is an edit or a command (QUICK_WRITE_TOOLS: Edit, Write,
@@ -4100,7 +4389,7 @@ export interface UsageSpend {
   resetsAt: number | null
   /** The budget period as the proxy writes it, e.g. "30d", "1h" (info.budget_duration); null = none. */
   budgetDuration: string | null
-  /** The key's alias (info.key_alias); null when unset. Never the key itself. */
+  /** Retained for older readers. Proxy spend reports always send null to avoid forwarding credential echoes. */
   keyAlias: string | null
   /**
    * Lifetime spend of the key (info.total_spend, which keeps counting when `usd` resets at `resetsAt`); null when the
@@ -4166,6 +4455,7 @@ export interface UsageStatus {
 // ---------- Run events (main -> renderer) ----------
 
 export type RunEvent =
+  | { type: 'run.removed'; runId: string; historyOnly?: true }
   /** UI overhaul, RunManager only (an adapter's is dropped): RunSummary.hold changed; null = cleared. */
   | { type: 'run.hold'; runId: string; hold: RunHold | null }
   /** UI overhaul, RunManager only: spending reached AppSettings.spendWarnPercent of a limit. Once per run and limit scope. */
@@ -4176,6 +4466,8 @@ export type RunEvent =
    */
   | { type: 'provider.retry'; runId: string; attempt: number; nextTryAt?: number; ok?: true }
   | { type: 'run.model'; runId: string; selection: { model: string; connection: ConnectionId } }
+  /** F5 A2, RunManager only (an adapter's is dropped): RunSummary.rootEffort changed through runs:setEffort (live or saved). */
+  | { type: 'run.effort'; runId: string; effort: Effort }
   /**
    * RunManager only (an adapter's is dropped): the run's permission mode fields after any change on a live run
    * (runs:setPermissionMode, an approved project change, an "accept edits" grant, session end). A snapshot: an absent
@@ -4278,6 +4570,11 @@ export type RunEvent =
    * about once per second while live, and once more when the run ends. Agent-level usage rides agent.upsert.
    */
   | { type: 'run.usage'; runId: string; usage: RunUsage }
+  /**
+   * F5 A10: RunRecord.usageSeries changed (a new sample, or the series was thinned). RunManager only (an adapter's is
+   * dropped); the whole bounded series, at most once per RUN_USAGE_SAMPLE_INTERVAL_MS plus once when the run ends.
+   */
+  | { type: 'run.usageSeries'; runId: string; series: RunUsageSeries }
   | { type: 'log'; runId: string; level: 'info' | 'warn' | 'error'; message: string }
   | { type: 'proposal.request'; runId: string; proposal: Proposal }
   | { type: 'proposal.resolved'; runId: string; proposalId: string; decision: ProposalOutcome; cancelled?: true; decidedBy?: DecidedBy }
@@ -4294,6 +4591,7 @@ export type RunEvent =
   | { type: 'usage.status'; runId: string; usage: UsageStatus }
   /** The orchestrator's plan changed (plan tools, or the harness counting an automatic continue). */
   | { type: 'plan.updated'; runId: string; plan: RunPlan }
+  | { type: 'run.ci'; runId: string; watch: CiWatchStatus }
   /** The run's staffing changed (RuntimeContext.updateStaffing); carries the whole RunStaffing, like plan.updated. */
   | { type: 'staffing.updated'; runId: string; staffing: RunStaffing }
   /** One agent messaged another (SendMessage). Live only; the sender's transcript carries a persisted copy. */
@@ -4694,6 +4992,10 @@ export interface OrgExportResult {
 
 /** runs:start. `scaffold` marks a new project's first build run so the setup banner can step aside. */
 export interface StartRunInput {
+  /** Desktop preview guard only. Null means use saved project routing. Never selects a provider. */
+  expectedRunProvider?: ConnectionId | null
+  /** Connection shown in the desktop preview when using saved project routing. */
+  expectedProjectConnection?: ConnectionId
   projectId: string
   /** May be empty when images are attached. */
   prompt: string
@@ -4781,6 +5083,33 @@ export interface SetRunPermissionModeResult {
    * also with that raced `applied` false (the session did apply `mode`, so its reports are counted the same way).
    */
   reportsUnchanged?: number
+}
+
+/**
+ * App redesign F5 A2, runs:setEffort (OVERHAUL_IPC.runsSetEffort, desktop window only): change the root's reasoning effort
+ * of a run's conversation. Main owns it (RunSummary.rootEffort). The newest run of the conversation's chain is the target,
+ * as for runs:switchModel. Refused (throws) for an unknown run, an effort that is not one of EFFORTS or that the run's
+ * adapter does not take (effortOptionsFor), and a headless exec run. Never sends a message, never starts a turn, never
+ * touches the run's budget, caps, reports' staffing (runtime/staffing.ts) or permission mode.
+ */
+export interface SetRunEffortInput {
+  runId: string
+  /** Refuse (applied false) if the newest run of the conversation is no longer this captured id. */
+  expectedRunId?: string
+  effort: Effort
+}
+
+/**
+ * Shaped like SwitchRunModelResult. `applied` true: the live session's root uses `effort` from its next turn
+ * (run.rootEffort). `applied` false with run.rootEffort equal to `effort`: the run has ended or is paused and the effort is
+ * saved for its next continuation (`reason` says so). `applied` false otherwise: nothing changed, `reason` is a fixed plain
+ * sentence: the reply is still running, a decision card is open, a report is still working, the conversation has
+ * continued, the conversation budget is spent, another change is in progress, or the session cannot change effort.
+ */
+export interface SetRunEffortResult {
+  run: RunSummary
+  applied: boolean
+  reason?: string
 }
 
 /**
@@ -5327,7 +5656,7 @@ export interface OrgAIApi {
      * Save one connection record. LiteLLM's hasApiKey is ignored (the main process owns it). Changing
      * tierModels remaps the projects on that connection (a projects.remapped event follows).
      */
-    update(connection: ProviderConnection): Promise<ConnectionInfo>
+    update(connection: ConnectionUpdateInput): Promise<ConnectionInfo>
     /** Store or clear one proxy's key in safeStorage. Write-only: the key never comes back. */
     setSecret(input: ConnectionSecretInput): Promise<ConnectionInfo>
     /** Add a proxy connection (see ProxyCreateInput). Resolves to its ConnectionInfo (not yet connected). */
@@ -5400,9 +5729,16 @@ export interface OrgAIApi {
      * Run the whole OAuth authorization (discovery, client registration, the system browser, the loopback
      * callback, token exchange) and resolve with the resulting state; it does not reject for flow failures
      * (state 'error' carries the message; needsClientId asks for a client id). A linked project server is
-     * authorized through { libraryId }. Broadcasts mcpLibrary:changed for a library entry.
+     * authorized through { libraryId }. Broadcasts mcpLibrary:changed for a library entry. A device sign-in connector
+     * (oauthDevice) sends its code to this window on onDeviceSignIn and resolves when the user approved, declined, the
+     * code expired or it was cancelled (state 'error' with errorCode).
      */
     authorize(input: McpAuthorizeInput): Promise<McpAuthStatus>
+    /**
+     * mcp:deviceSignIn: the user code and verification page of a device sign-in this window started. Show it only
+     * where the sign-in was started. Returns an unsubscribe function.
+     */
+    onDeviceSignIn(cb: (update: McpDeviceSignInUpdate) => void): () => void
     /** Abandon a pending authorize (its promise resolves with state 'error', "Authorization was cancelled."). */
     cancelAuthorize(target: McpAuthTarget): Promise<void>
     /** Forget the access and refresh tokens; the client registration (client id, secret) is kept. */
@@ -5576,6 +5912,7 @@ export interface OrgAIApi {
     list(projectId: string): Promise<RunSummary[]>
     /** Load a past run with its agents and transcript. null when nothing was persisted. */
     get(runId: string): Promise<RunRecord | null>
+    previewMedia(input: TranscriptPreviewRequest): Promise<ImageAttachment | PlaybackAttachment | null>
     decide(input: { runId: string; requestId: string; decision: PermissionDecision }): Promise<void>
     /** Start a new run that resumes a finished run's session, so the orchestrator keeps its memory. */
     continue(input: ContinueRunInput): Promise<RunSummary>
@@ -5586,6 +5923,11 @@ export interface OrgAIApi {
     switchModel(input: SwitchRunModelInput): Promise<SwitchRunModelResult>
     /** Change a run's permission mode (live when the session can, else saved for its continuation). See SetRunPermissionModeResult. */
     setPermissionMode(input: SetRunPermissionModeInput): Promise<SetRunPermissionModeResult>
+    /**
+     * F5 A2: change the root's reasoning effort (desktop window only, OVERHAUL_IPC.runsSetEffort). Live at an idle safe
+     * boundary, else saved for the next continuation or refused. See SetRunEffortResult. Never sends.
+     */
+    setEffort(input: SetRunEffortInput): Promise<SetRunEffortResult>
     /** A paused run: keep it paused; the user continues it by hand. */
     cancelAutoResume(runId: string): Promise<void>
     /**
@@ -6588,6 +6930,7 @@ export const IPC = {
   runsStop: 'runs:stop',
   runsList: 'runs:list',
   runsGet: 'runs:get',
+  runsPreviewMedia: 'runs:previewMedia',
   runsDecide: 'runs:decide',
   runsContinue: 'runs:continue',
   runsResumeNow: 'runs:resumeNow',
@@ -6664,6 +7007,8 @@ export const IPC = {
   mcpAuthorize: 'mcp:authorize',
   mcpCancelAuthorize: 'mcp:cancelAuthorize',
   mcpRevokeAuth: 'mcp:revokeAuth',
+  /** main -> renderer push channel (desktop only, the calling window alone) carrying McpDeviceSignInUpdate. */
+  mcpDeviceSignIn: 'mcp:deviceSignIn',
   mcpLibraryList: 'mcpLibrary:list',
   mcpLibraryUpsert: 'mcpLibrary:upsert',
   mcpLibraryRemove: 'mcpLibrary:remove',
@@ -7511,6 +7856,14 @@ export const EXEC_OUTCOME_EXIT_CODE: Record<ExecOutcome, number> = {
 }
 
 /** Who resolved a decision card (cli-spec 3.4(4)). */
+export interface AnsweredDecision {
+  key: string
+  kind: 'permission' | 'rules' | 'question' | 'merge' | 'install' | 'proposal'
+  at: number
+  outcome: string
+  surface?: string
+}
+
 export interface DecidedBy {
   surface: 'desktop' | 'tui' | 'cli' | 'policy'
   reportedPid?: number
@@ -8828,7 +9181,11 @@ export type OutputKind = 'docx' | 'xlsx' | 'pptx' | 'mermaid' | 'markdown' | 'te
 export const OUTPUT_KINDS: readonly OutputKind[] = ['docx', 'xlsx', 'pptx', 'mermaid', 'markdown', 'text', 'csv', 'json', 'svg', 'image', 'pdf', 'other']
 
 /** Kinds the renderer previews inline (outputs:preview answers kind 'none' for the rest). */
-export const OUTPUT_PREVIEW_KINDS: readonly OutputKind[] = ['docx', 'xlsx', 'pptx', 'mermaid', 'markdown', 'text', 'csv', 'json', 'svg', 'image']
+export const OUTPUT_PREVIEW_KINDS: readonly OutputKind[] = ['docx', 'xlsx', 'pptx', 'pdf', 'mermaid', 'markdown', 'text', 'csv', 'json', 'svg', 'image']
+/** Base64 plus the response envelope fits the standard JSON host response cap. */
+export const OUTPUT_PREVIEW_PDF_MAX_BYTES = 10 * 1024 * 1024
+/** Highest one-based PDF page exposed by the viewer or accepted in a note. */
+export const OUTPUT_PREVIEW_PDF_PAGES_MAX = 500
 
 /** Kinds produce_output writes (main renders docx / xlsx / pptx; the rest are the text written as the file). */
 export const OUTPUT_PRODUCE_KINDS = ['docx', 'xlsx', 'pptx', 'mermaid', 'markdown', 'text', 'csv', 'json', 'svg'] as const
@@ -8910,7 +9267,7 @@ export const OUTPUT_NOTE_INK_POINTS_MAX = 4096
 /** Ink point coordinates are clamped to 0..1 and rounded to this many decimals. */
 export const OUTPUT_NOTE_INK_DECIMALS = 4
 /** Kinds an ink anchor may sit on: drawings (slides, images, svg, diagrams). Never docx, sheets or text kinds. */
-export const OUTPUT_INK_KINDS: readonly OutputKind[] = ['pptx', 'image', 'svg', 'mermaid']
+export const OUTPUT_INK_KINDS: readonly OutputKind[] = ['pptx', 'pdf', 'image', 'svg', 'mermaid']
 /** OutputReviseInput.instruction length, no hidden characters (prose). */
 export const OUTPUT_REVISE_TEXT_MAX = 4000
 /** Revision requests kept per output (oldest dropped). */
@@ -8983,17 +9340,17 @@ export type OutputNoteAnchor =
   | { type: 'block'; index: number; start: number; end: number; quote: string }
   /** sheet / csv grid, 0-based inclusive; sheet '' for csv. */
   | { type: 'cells'; sheet: string; r1: number; c1: number; r2: number; c2: number; quote?: string }
-  /** slide (1-based `slide`), image, svg, diagram: x, y, w, h fractions 0..1 of the drawing; labels are shape texts the region covers. */
-  | { type: 'region'; slide?: number; shape: 'box' | 'ellipse'; x: number; y: number; w: number; h: number; labels?: string[] }
+  /** Slide, PDF, image, SVG or diagram: x, y, w, h are drawing fractions 0..1. A PDF requires one-based `page` instead of `slide`. */
+  | { type: 'region'; slide?: number; page?: number; shape: 'box' | 'ellipse'; x: number; y: number; w: number; h: number; labels?: string[] }
   /** A whole slide (1-based). */
   | { type: 'slide'; slide: number }
   | { type: 'whole' }
   /**
-   * Pen or highlighter strokes drawn on a drawing kind (OUTPUT_INK_KINDS; 1-based `slide` for pptx). Each stroke is a
+   * Pen or highlighter strokes drawn on a drawing kind (OUTPUT_INK_KINDS; 1-based `slide` for pptx or `page` for PDF). Each stroke is a
    * list of [x, y] points, fractions 0..1 of the drawing (clamped, 4 decimals); at most OUTPUT_NOTE_INK_STROKES_MAX
    * strokes and OUTPUT_NOTE_INK_POINTS_MAX points in all, each stroke at least 1 point. labels as for 'region'.
    */
-  | { type: 'ink'; slide?: number; tool: 'pen' | 'highlighter'; strokes: [number, number][][]; labels?: string[] }
+  | { type: 'ink'; slide?: number; page?: number; tool: 'pen' | 'highlighter'; strokes: [number, number][][]; labels?: string[] }
 
 export type OutputNoteStatus = 'open' | 'resolved' | 'sent'
 
@@ -9108,7 +9465,24 @@ export interface OutputProduceInput {
   overwrite?: boolean
   separate?: boolean
   content: string | OutputWorkbookInput | SlideDeckInput
+  /**
+   * docx / xlsx / pptx only: an existing file of the same format whose styling the new file starts from. Filled by the
+   * produce_output tool after reading the agent's `template` path through read_document's access rules
+   * (runtime/documentAccess.ts readTemplateForAgent); never taken from the renderer or the socket. The template file is
+   * never modified; its document properties never reach the new file (outputs/templateCommon.ts).
+   */
+  template?: OutputTemplateInput
 }
+
+/** A template's bytes for produce_output (main only; structured-clone safe). */
+export interface OutputTemplateInput {
+  bytes: Uint8Array
+  /** The template's base name, for notes only (data from the agent). */
+  name: string
+}
+
+/** produce_output kinds that take a `template`. Template file names (.dotx, .xltx, .potx) are refused: save a normal copy. */
+export const OUTPUT_TEMPLATE_KINDS = ['docx', 'xlsx', 'pptx'] as const
 
 /** A colour in deck input and slide previews: lowercase or uppercase `#rrggbb` only. */
 export const OUTPUT_COLOR_RE = /^#[0-9a-fA-F]{6}$/
@@ -9137,6 +9511,11 @@ export interface SlideInput {
   table?: { rows: string[][]; header?: boolean }
   /** Speaker notes. */
   notes?: string
+  /**
+   * The name of one of the deck's own slide layouts (edit_document append_slides and produce_output with a template; see
+   * read_document view 'styles'). Missing = picked by `layout` kind. A name the deck lacks refuses the call.
+   */
+  layoutName?: string
 }
 
 /** produce_output pptx content. Fonts are names only (printable, at most OUTPUT_PPTX_FONT_MAX_CHARS). */
@@ -9189,6 +9568,33 @@ export interface DocumentRun {
   strike?: true
   code?: true
   href?: string
+  /** Font size in points (Word 1–400), RGB color (`#rrggbb` only) and a font name used as a hint. */
+  sizePt?: number
+  color?: string
+  font?: string
+}
+
+export interface DocumentPageSetup {
+  widthPt: number
+  heightPt: number
+  orientation: 'portrait' | 'landscape'
+  marginsPt: { top: number; right: number; bottom: number; left: number; header?: number; footer?: number }
+}
+
+/** The section begins at the zero-based block index. Header and footer are plain text. */
+export interface DocumentSection {
+  startBlock: number
+  page?: DocumentPageSetup
+  header?: string
+  footer?: string
+}
+
+/** An explicit Word page break, in document order. Adjacent breaks can share a position. */
+export interface DocumentPageBreak {
+  /** Zero-based index in the unchanged blocks array. Its length denotes the end of the document. */
+  block: number
+  /** UTF-16 offset in the block's anchor text. Zero at a block boundary. */
+  offset: number
 }
 
 /** A block of a document preview. Never HTML: the renderer builds elements from these. */
@@ -9226,21 +9632,18 @@ export interface SheetPreview {
  * safely); 'image' is a data URL of a png / jpeg / gif / webp file.
  */
 export type OutputPreview =
-  | { kind: 'document'; blocks: DocumentBlock[]; truncated?: true }
+  | { kind: 'document'; blocks: DocumentBlock[]; sections?: DocumentSection[]; pageBreaks?: DocumentPageBreak[]; truncated?: true }
   | { kind: 'sheets'; sheets: SheetPreview[]; truncatedSheets?: number }
   | { kind: 'text'; text: string; truncated?: true }
   | { kind: 'svg'; text: string }
   | { kind: 'image'; dataUrl: string }
+  /** Signature-checked PDF bytes, canonical base64 for both IPC and the JSON host transport. */
+  | { kind: 'pdf'; base64: string }
   /** pptx: `size` in points; `truncatedSlides` = slides past OUTPUT_PREVIEW_SLIDES_MAX not shown (a lower bound). */
   | { kind: 'slides'; size: { w: number; h: number }; slides: SlidePreview[]; truncatedSlides?: number }
   | { kind: 'none'; reason: string }
 
-/** A run in a slide preview: DocumentRun plus size (pt), colour (`#rrggbb` only) and a font name used only as a hint. */
-export interface SlideRun extends DocumentRun {
-  sizePt?: number
-  color?: string
-  font?: string
-}
+export type SlideRun = DocumentRun
 
 export interface SlideParagraph {
   runs: SlideRun[]
@@ -9526,6 +9929,16 @@ export const READ_DOCUMENT_ROWS_MAX = 1000
 export const READ_DOCUMENT_COLUMNS_MAX = 128
 /** Longest `path` argument read_document accepts, in characters. */
 export const READ_DOCUMENT_PATH_MAX_CHARS = 1024
+/**
+ * read_document `view`: 'text' (default) or 'styles', a bounded summary of the file's formatting (docx style names in
+ * use with counts, page size and margins, headers / footers; pptx slide size, layouts with placeholder kinds, theme
+ * fonts and colours; xlsx per sheet column widths, frozen panes, number formats, tables, defined names and, for the
+ * sheet window, each cell's bold / fill / number format). Same cap and fencing as text; every name is data.
+ */
+export const READ_DOCUMENT_VIEWS = ['text', 'styles'] as const
+export type ReadDocumentView = (typeof READ_DOCUMENT_VIEWS)[number]
+/** Cells whose formatting one 'styles' view lists at most (the sheet window is cut to this). */
+export const READ_DOCUMENT_STYLE_CELLS_MAX = 2000
 
 /**
  * edit_document (harness tool; main process only, never IPC): change an existing .xlsx, .docx or .pptx file in place.
@@ -9557,28 +9970,48 @@ export type DocumentEditCell = string | number | boolean | null | { formula: str
  * letter ("C") or a 1-based number. Sheets are named exactly.
  */
 export type DocumentEditOperation =
-  // xlsx
+  // xlsx (an overwritten cell keeps its style; appended rows copy the style of the row above unless `plain`)
   | { op: 'set_cells'; sheet: string; start: string; values: DocumentEditCell[][] }
-  | { op: 'append_rows'; sheet: string; rows: DocumentEditCell[][] }
+  | { op: 'append_rows'; sheet: string; rows: DocumentEditCell[][]; plain?: boolean }
   | { op: 'add_sheet'; name: string; index?: number }
   | { op: 'rename_sheet'; sheet: string; name: string }
   | { op: 'delete_sheet'; sheet: string }
   | { op: 'set_number_format'; sheet: string; range: string; format: string }
   | { op: 'set_column_width'; sheet: string; column: string | number; width: number }
-  // docx and pptx
-  | { op: 'replace_text'; find: string; replace: string; slide?: number; expectCount?: number }
+  | { op: 'set_style'; sheet: string; range: string; style: DocumentCellStyle }
+  /** Copies the cell formats of `from` onto `to` on one sheet; a smaller `from` repeats across `to` (Format Painter). Values stay. */
+  | { op: 'copy_format'; sheet: string; from: string; to: string }
+  // docx and pptx (docx `scope`: 'all' (default) also searches headers, footers, footnotes and endnotes; 'body' only the body)
+  | { op: 'replace_text'; find: string; replace: string; slide?: number; expectCount?: number; scope?: 'body' | 'all' }
   // docx
   | { op: 'append_markdown'; markdown: string }
   | { op: 'insert_markdown_after_heading'; heading: string; markdown: string; occurrence?: number }
+  /** An existing paragraph style (name or id) on every body paragraph containing `find`, or on one heading (`heading`, `occurrence`). */
+  | { op: 'set_paragraph_style'; style: string; find?: string; heading?: string; occurrence?: number; expectCount?: number }
   // pptx
   | { op: 'append_slides'; slides: SlideInput[] }
   | { op: 'delete_slide'; slide: number }
   | { op: 'set_notes'; slide: number; notes: string }
 
+/**
+ * edit_document set_style: a small closed set; a field left out is unchanged. Colours are `#rrggbb` (OUTPUT_COLOR_RE);
+ * `fill: null` removes the fill. Border presets: none, all (thin on every edge of every cell), outline (thin around the
+ * range), bottom (thin under each cell).
+ */
+export interface DocumentCellStyle {
+  bold?: boolean
+  italic?: boolean
+  color?: string
+  fill?: string | null
+  align?: 'left' | 'center' | 'right'
+  wrap?: boolean
+  border?: 'none' | 'all' | 'outline' | 'bottom'
+}
+
 export type DocumentEditOpName = DocumentEditOperation['op']
 export const DOCUMENT_EDIT_OPS: Record<'xlsx' | 'docx' | 'pptx', readonly DocumentEditOpName[]> = {
-  xlsx: ['set_cells', 'append_rows', 'add_sheet', 'rename_sheet', 'delete_sheet', 'set_number_format', 'set_column_width'],
-  docx: ['replace_text', 'append_markdown', 'insert_markdown_after_heading'],
+  xlsx: ['set_cells', 'append_rows', 'add_sheet', 'rename_sheet', 'delete_sheet', 'set_number_format', 'set_column_width', 'set_style', 'copy_format'],
+  docx: ['replace_text', 'append_markdown', 'insert_markdown_after_heading', 'set_paragraph_style'],
   pptx: ['replace_text', 'append_slides', 'delete_slide', 'set_notes']
 }
 
@@ -9726,6 +10159,15 @@ export interface Schedule {
   budgetUsd?: number
   /** Disable after this instant (epoch ms). */
   expiresAt?: number
+  /**
+   * App redesign F5 A4: skills and tools (MCP servers, connectors) from the app-wide library this schedule uses, at most
+   * SCHEDULE_USES_MAX, unique. Team targets only (an ask target refuses them on save). Applied when the schedule fires:
+   * an item the target project has linked (SkillSpec / McpServerSpec `libraryId`), enabled and granted to a role of the
+   * run is named to the run; anything else (gone from the library, not linked, disabled, not granted) is left out with a
+   * main-written note in the history entry and the run's prompt. A schedule never links, grants or enables anything.
+   * Absent = none.
+   */
+  uses?: ScheduleUse[]
   // ---- main-owned from here on; ignored on save ----
   state: ScheduleState
   /** Why the state is 'error' or 'done', one plain sentence. */
@@ -9773,7 +10215,19 @@ export interface ScheduleHistoryEntry {
   /** Filled when the run ends: how it ended and what it cost (null = unknown). */
   outcome?: 'finished' | 'error' | 'stopped' | 'needs-you'
   costUsd?: number | null
+  /**
+   * App redesign F5 A4: main-written plain sentences about Schedule.uses items this run could not use (at most
+   * SCHEDULE_USES_MAX). Absent = none left out.
+   */
+  notes?: string[]
 }
+
+/** App redesign F5 A4: one library item a schedule uses. 'skill' = SkillLibraryEntry.id; 'mcp' = McpLibraryEntry.id (tools and connectors). */
+export interface ScheduleUse {
+  kind: 'skill' | 'mcp'
+  libraryId: string
+}
+export const SCHEDULE_USES_MAX = 12
 
 /** schedules:save input. No id = create. `null` clears an optional field on update. */
 export interface ScheduleSaveInput {
@@ -9788,8 +10242,54 @@ export interface ScheduleSaveInput {
   permissionMode?: PermissionMode | null
   budgetUsd?: number | null
   expiresAt?: number | null
+  /** App redesign F5 A4 (Schedule.uses). Desktop saves only; an agent's proposal never sets or changes it. `null` clears. */
+  uses?: ScheduleUse[] | null
   /** Refuse when the stored schedule changed since the form loaded it. */
   expectedUpdatedAt?: number
+}
+
+// ---- App redesign F5 A3: draft a schedule from a sentence (one-shot, desktop only, saves nothing) ----
+
+/** Longest sentence a schedule draft or a to-do break-down takes. */
+export const DRAFT_TEXT_MAX_CHARS = 2000
+/** A schedule draft or a to-do break-down that has not answered after this is stopped (ms). */
+export const DRAFT_TIMEOUT_MS = 120_000
+/** Longest summary sentence a schedule draft returns. */
+export const SCHEDULE_DRAFT_SUMMARY_MAX_CHARS = 300
+
+/** drafts.schedule input. */
+export interface ScheduleDraftInput {
+  /** What the user wants, 1..DRAFT_TEXT_MAX_CHARS. Sent to the model as data. */
+  text: string
+  /**
+   * Who the schedule runs as, chosen by the user (the model never picks a target or a project). A team target names a
+   * stored project: the draft runs on that project's connection and its daily / monthly caps apply. An ask target drafts
+   * on Chat's connection (Chat has no caps).
+   */
+  target: ScheduleTarget
+  /** Caller-chosen id (1..64 of [A-Za-z0-9_-]) for drafts.cancel. Missing = cannot be cancelled. */
+  requestId?: string
+}
+
+/** drafts.schedule result. Nothing is saved: the user saves `draft` with schedules.save. */
+export interface ScheduleDraftResult {
+  /**
+   * No id, enabled true, target exactly as asked. Checked as a user's schedules.save would check it (timing, name, prompt,
+   * folder, mode: never 'bypassPermissions', never wider than the target's; a project target is the asked project). The
+   * model sets name, prompt, timing and (team targets) uses only; modelSelection, budgetUsd and expiresAt are never set,
+   * permissionMode only to narrow (a target whose own mode is bypass gets 'default' and a note).
+   */
+  draft: ScheduleSaveInput
+  /** The model's one-sentence description of what runs, plain text (cleaned, at most SCHEDULE_DRAFT_SUMMARY_MAX_CHARS). Untrusted. */
+  summary: string
+  /** Next run times (epoch ms), at most 3, computed by main from draft.timing. */
+  nextRuns: number[]
+  /** Main-written sentences about what main dropped or changed in the model's answer (unknown library ids, a narrowed mode). */
+  notes: string[]
+  /** What the draft call cost in USD; null = not priced (show "Not priced", never $0). */
+  costUsd: number | null
+  /** The model that answered, when known. */
+  model?: string
 }
 
 /** Push on SCHEDULES_IPC.schedulesChanged (every window). */
@@ -10319,11 +10819,25 @@ export interface TodoItem {
   editedBy: 'user' | 'agent'
   /** Who set the current status. */
   statusBy: 'user' | 'agent'
-  /** Filled by main for agent-created items: the conversation it came from. */
+  /** Filled by main for agent-created items and accepted team suggestions: the conversation it came from. */
   source?: { runId: string; agentId?: string; roleName?: string }
   /** Runs the user started from this item, newest first, at most TODO_STARTED_RUNS_MAX. */
   startedRunIds?: string[]
+  /**
+   * App redesign F5 A6: how the item came onto the list. Main-owned: written on create, never read from any input, never
+   * changed afterwards. Absent on items stored before it existed: read `createdBy` ('user' -> 'user', 'agent' -> 'agent').
+   */
+  origin?: TodoOrigin
 }
+
+/**
+ * App redesign F5 A6. 'user': typed by the user. 'agent': added by an agent's todo_list `add` during a run. 'assistant-draft':
+ * a "Break it down" draft item (drafts.todos) the user accepted through todos.save `fromDraft`; createdBy 'user', and
+ * todoStartPrompt fences its detail as notes. 'team-suggestion': an agent's todo_list `propose` the user accepted
+ * (todoSuggestions.accept); createdBy 'agent' (todoStartPrompt fences its detail), editedBy and statusBy 'user' (no later run
+ * may rewrite text the user approved), `source` from the suggestion.
+ */
+export type TodoOrigin = 'user' | 'agent' | 'assistant-draft' | 'team-suggestion'
 
 /** todos:save input. No id = create (scope required). With id: only the given fields change. */
 export interface TodoSaveInput {
@@ -10335,13 +10849,82 @@ export interface TodoSaveInput {
   status?: TodoStatus
   /** Refuse when the stored item changed since it was loaded. */
   expectedUpdatedAt?: number
+  /**
+   * App redesign F5 A6, create only: the TodoDraftItem.draftId of a "Break it down" item being accepted. When main issued
+   * that id for this scope, it has not been used and has not expired, the item is stored with origin 'assistant-draft' and
+   * the id is spent; any other value is ignored and the item is an ordinary user item. It only marks, never grants.
+   */
+  fromDraft?: string
 }
 
-/** Push on TODOS_IPC.todosChanged (every window). */
+/** Push on TODOS_IPC.todosChanged (every window). Ids only, never text. */
 export interface TodosChangedEvent {
   scope: TodoScope
   ids: string[]
   removed?: string[]
+  /** App redesign F5 A7: suggestions added (ids). Reload todoSuggestions.list(scope). */
+  suggestionIds?: string[]
+  /** App redesign F5 A7: suggestions gone (accepted, dismissed or removed with the list). */
+  suggestionsRemoved?: string[]
+}
+
+// ---- App redesign F5 A5: break a goal into to-do drafts (one-shot, desktop only, saves nothing) ----
+
+/** Most items one break-down returns. */
+export const TODO_BREAKDOWN_MAX_ITEMS = 8
+/** Longest one-line reason a drafted item carries. */
+export const TODO_DRAFT_WHY_MAX_CHARS = 200
+
+/** drafts.todos input. */
+export interface TodoBreakDownInput {
+  /** The list the drafts are for: its project's connection answers and its daily / monthly caps apply (Chat: none). */
+  scope: TodoScope
+  /** The goal, 1..DRAFT_TEXT_MAX_CHARS. Sent to the model as data. */
+  goal: string
+  /** As ScheduleDraftInput.requestId. */
+  requestId?: string
+}
+
+/** One drafted to-do. Text is model output: cleaned like a to-do (cleanTodoText) and shown as plain text. */
+export interface TodoDraftItem {
+  /** Main-issued ('tdr_<hex>'); pass it as TodoSaveInput.fromDraft when the user accepts the item. Single use, about 24 h, lost on restart. */
+  draftId: string
+  /** 1..TODO_TITLE_MAX_CHARS, one line. */
+  title: string
+  /** One line of why, at most TODO_DRAFT_WHY_MAX_CHARS. Absent when the model gave none. */
+  why?: string
+}
+
+/** drafts.todos result. Nothing is saved: the renderer saves each accepted item with todos.save({ scope, title, fromDraft }). */
+export interface TodoBreakDownResult {
+  /** 0..TODO_BREAKDOWN_MAX_ITEMS. Items equal (case-insensitive) to an open item on the list are left out with a note. */
+  items: TodoDraftItem[]
+  /** Main-written sentences about what was dropped (duplicates, empty or over-long items, items past the cap). */
+  notes: string[]
+  /** null = not priced. */
+  costUsd: number | null
+  model?: string
+}
+
+// ---- App redesign F5 A7: team suggestions ----
+
+/** Suggestions kept per list; a propose past it is refused. */
+export const TODO_SUGGESTIONS_MAX_PER_SCOPE = 20
+
+/**
+ * A to-do an agent proposed (todo_list `propose`) that waits for the user. Not on the list: accepting writes a TodoItem
+ * (origin 'team-suggestion'), dismissing drops it. Kept in `<data>/todos.json` beside the lists; removed with the list.
+ * Title and detail are agent text: untrusted, plain text.
+ */
+export interface TodoSuggestion {
+  /** 'tsg_<hex>', main-owned. */
+  id: string
+  scope: TodoScope
+  title: string
+  detail?: string
+  createdAt: number
+  /** The run and agent that proposed it (main-filled). */
+  source: { runId: string; agentId?: string; roleName?: string }
 }
 
 export const TODOS_MAX_PER_SCOPE = 200
@@ -10354,8 +10937,9 @@ export const TODO_RUN_WRITES_MAX = 30
 export const TODO_TOOL_LIST_MAX = 50
 
 /**
- * Harness tool name (harnessTools.ts). One tool with `action: 'list' | 'add' | 'complete' | 'reopen' | 'update'`;
- * agents never remove items.
+ * Harness tool name (harnessTools.ts). One tool with `action: 'list' | 'add' | 'propose' | 'complete' | 'reopen' |
+ * 'update'`; agents never remove items. `add` writes to the list (the user asked for it); `propose` (App redesign F5 A7)
+ * only records a TodoSuggestion for the user to accept or dismiss.
  */
 export const TODO_TOOL = 'todo_list'
 
@@ -10680,7 +11264,21 @@ export const OVERHAUL_IPC = {
   skillsDuplicate: 'skills:duplicate',
   skillsExport: 'skills:export',
   maintFinishedCopiesSize: 'maintenance:finishedCopiesSize',
-  maintDeleteBranch: 'maintenance:deleteBranch'
+  maintDeleteBranch: 'maintenance:deleteBranch',
+  /** App redesign F5 A2: window.orgai.runs.setEffort (SetRunEffortInput). */
+  runsSetEffort: 'runs:setEffort',
+  /** App redesign F5 A3: window.orgai.drafts.schedule (ScheduleDraftInput). Spends; saves nothing. */
+  draftsSchedule: 'drafts:schedule',
+  /** App redesign F5 A5: window.orgai.drafts.todos (TodoBreakDownInput). Spends; saves nothing. */
+  draftsTodos: 'drafts:todos',
+  /** App redesign F5 A3 / A5: window.orgai.drafts.cancel(requestId). */
+  draftsCancel: 'drafts:cancel',
+  /** App redesign F5 A7: window.orgai.todoSuggestions.list(scope). */
+  todoSuggestionsList: 'todos:suggestions',
+  /** App redesign F5 A7: window.orgai.todoSuggestions.accept({ scope, id }). */
+  todoSuggestionsAccept: 'todos:acceptSuggestion',
+  /** App redesign F5 A7: window.orgai.todoSuggestions.dismiss({ scope, id }). */
+  todoSuggestionsDismiss: 'todos:dismissSuggestion'
 } as const
 
 /** window.orgai additions of this section (declaration-merged into OrgAIApi). */
@@ -10738,5 +11336,24 @@ export interface OrgAIApi {
     reportProblem(): Promise<void>
     /** Opens the bundled third-party licences file. Resolves to '' or an error sentence. */
     openLicences(): Promise<string>
+  }
+  /**
+   * App redesign F5 A3 / A5: one-shot model calls that return drafts and save nothing. Each spends: refused with a plain
+   * sentence when the project's daily or monthly cap is reached, when the model has no known price while the project has
+   * any spending limit, while another draft of the same kind is running, or after DRAFT_TIMEOUT_MS. Desktop window only.
+   */
+  drafts: {
+    schedule(input: ScheduleDraftInput): Promise<ScheduleDraftResult>
+    todos(input: TodoBreakDownInput): Promise<TodoBreakDownResult>
+    /** Stop a running draft by its requestId; the call rejects with "Stopped.". Resolves false when none was running. */
+    cancel(requestId: string): Promise<boolean>
+  }
+  /** App redesign F5 A7: team suggestions (TodoSuggestion). Desktop window only. */
+  todoSuggestions: {
+    /** Newest first. */
+    list(scope: TodoScope): Promise<TodoSuggestion[]>
+    /** Writes it to the list as an open item (origin 'team-suggestion'; the list cap applies) and drops the suggestion. */
+    accept(input: { scope: TodoScope; id: string }): Promise<TodoItem>
+    dismiss(input: { scope: TodoScope; id: string }): Promise<void>
   }
 }

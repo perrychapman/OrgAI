@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CodexEventMapper, NETWORK_TOOLS, ThrottledPartial, canonicalNetworkTool, contentText, fileChangeTargets, fileChanges, parseJsonl, type CodexUpdate } from './codexEvents'
+import { resolve, sep } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { activityKindFor, resetActivityKindsForTest } from './activity'
+import { CodexEventMapper, NETWORK_TOOLS, ThrottledPartial, canonicalNetworkTool, contentText, fileChangeTargets, fileChanges, imageViewMedia, parseJsonl, type CodexUpdate } from './codexEvents'
 import { parseNotification } from './codexProtocol'
 
 describe('returned media', () => {
@@ -14,9 +16,39 @@ describe('returned media', () => {
       { type: 'text', text: 'Before' }, { type: 'media', media: expect.objectContaining({ kind: 'image' }) }, { type: 'text', text: 'After' }, { type: 'media', media: expect.objectContaining({ kind: 'unsupported' }) }
     ] })])
   })
-  it('shows native imageView as unavailable without reading its arbitrary path', () => {
-    const updates = new CodexEventMapper().handle('item/completed', { threadId: 't', item: { type: 'imageView', id: 'i', path: 'C:/private/secret.png' } })
-    expect(updates).toEqual([{ type: 'media', threadId: 't', media: expect.objectContaining({ kind: 'unsupported', reason: expect.any(String) }) }])
+  const project = resolve('project')
+  const report = resolve(project, 'report')
+  it('forwards only bounded completed imageView paths for the session to resolve', () => {
+    const mapper = new CodexEventMapper()
+    const params = { threadId: 't', item: { type: 'imageView', id: 'i', path: 'assets/image.png' } }
+    expect(mapper.handle('item/started', params)).toEqual([])
+    expect(mapper.handle('item/completed', params)).toEqual([{ type: 'imageView', threadId: 't', path: 'assets/image.png' }])
+    expect(mapper.handle('item/completed', { ...params, item: { ...params.item, path: 'a'.repeat(4097) } }))
+      .toEqual([{ type: 'imageView', threadId: 't', path: undefined }])
+    expect(mapper.item('i')).toBeUndefined()
+  })
+  it('makes absolute and agent-relative paths slash-separated project-relative references', () => {
+    expect(imageViewMedia(resolve(project, 'assets', 'image.png'), report, project))
+      .toEqual({ kind: 'local', path: 'assets/image.png' })
+    expect(imageViewMedia(`assets${sep}image.png`, report, project))
+      .toEqual({ kind: 'local', path: 'report/assets/image.png' })
+  })
+  it('rejects a case-distinct project sibling', () => {
+    const sibling = resolve(project, '..', 'PROJECT', 'image.png')
+    expect(imageViewMedia(sibling, report, project).kind).toBe('unsupported')
+  })
+  it.each([
+    undefined, '', project, `${project}-sibling${sep}secret.png`, '../image.png', 'assets/../image.png',
+    '.hidden/image.png', 'assets/.hidden.png', 'image.png:stream', 'https://example.com/image.png',
+    'image\0.png', 'a'.repeat(4097), 'a'.repeat(4096)
+  ])('uses a path-free unavailable message for invalid imageView input %#', path => {
+    expect(imageViewMedia(path, report, project))
+      .toEqual({ kind: 'unsupported', reason: 'Media unavailable: unsupported format, source, or size.' })
+  })
+  it('refuses relative imageView paths when the agent cwd is hidden or outside the project', () => {
+    for (const cwd of [resolve(project, '.hidden'), resolve(project, '..', 'outside')]) {
+      expect(imageViewMedia('image.png', cwd, project).kind).toBe('unsupported')
+    }
   })
   it('retains structured-only MCP result JSON', () => {
     const updates = new CodexEventMapper().handle('item/completed', { threadId: 't', item: { type: 'mcpToolCall', id: 'json', status: 'completed', result: { structuredContent: { count: 3 } } } })
@@ -210,6 +242,19 @@ describe('parsing', () => {
     expect(JSON.stringify(started)).toContain('"movePath":"/home/u/.bashrc"')
     const done = m.handle('item/completed', { threadId: 't', turnId: 'u', item: { type: 'fileChange', id: 'mv', status: 'completed', changes: [{ path: '/r/a.md', kind: { type: 'update', move_path: '/home/u/.bashrc' }, diff: '' }] } })
     expect(JSON.stringify(done)).toContain('update a.md -> .bashrc')
+  })
+})
+
+describe('multi-file change activity', () => {
+  beforeEach(() => resetActivityKindsForTest())
+
+  it('keeps the text and is recorded as an edit', () => {
+    const m = new CodexEventMapper()
+    const changes = [1, 2, 3].map((i) => ({ path: `/r/f${i}.ts`, kind: 'update', diff: '' }))
+    const ups = m.handle('item/started', { threadId: 't', turnId: 'u', item: { type: 'fileChange', id: 'mf', status: 'inProgress', changes } })
+    const tool = ups.find((u): u is Extract<CodexUpdate, { type: 'toolUse' }> => u.type === 'toolUse')!
+    expect(tool.activity).toBe('Editing 3 files')
+    expect(activityKindFor({ activity: tool.activity, state: 'tool' })).toBe('edit')
   })
 })
 

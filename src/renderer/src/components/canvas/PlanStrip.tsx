@@ -1,10 +1,7 @@
 import type { ReactElement } from 'react'
 import type { PlanStep, RunPlan } from '@shared/types'
 import { planProgress } from '../../lib/layout'
-import '../../styles/canvas-chrome.css'
-
-/** More steps than this and the strip shows "Step k of n · title" over one compact bar instead of a label per step. */
-export const PLAN_STRIP_LABELLED_MAX = 6
+import { Meter } from '../charts'
 
 /** The step the strip talks about: the one in progress, else the first blocked or pending one, else the last. */
 export function currentStepIndex(steps: readonly Pick<PlanStep, 'status'>[]): number {
@@ -22,48 +19,38 @@ export function planStripSummary(plan: RunPlan): string {
   return `Plan: ${done} of ${total} ${total === 1 ? 'step' : 'steps'} done${tail}`
 }
 
-function Segment({ step }: { step: PlanStep }): ReactElement {
-  return <span className="plan-strip-seg" data-status={step.status} />
-}
-
 /**
- * The glass strip along the bottom of the run canvas: the plan as segments, one per step (done green, in progress cyan
- * with a sheen, blocked amber, pending sunk). Up to six steps each carry their "n · title" label with the current one
- * emphasised; with more it reads "Step k of n · title" over a compact bar. The whole strip is one button that calls
- * `onOpenPlan` (the Plan tab). Renders nothing without a plan. The sheen stops under reduced motion and Pause motion.
+ * The glass strip along the bottom of the run canvas (Live.md 3.5, the reference's og-planstrip): "Step 2 of 4" (or "All 4
+ * steps done", "Blocked"), the step's title, the chart kit's stepped meter and "Plan". The whole strip is one button that
+ * calls `onOpenPlan` (the Plan tab). Renders nothing without a plan. The test id and data-plan-status are kept.
  */
 export function PlanStrip({ plan, onOpenPlan }: { plan: RunPlan | undefined; onOpenPlan: () => void }): ReactElement | null {
   if (!plan || plan.steps.length === 0) return null
   const steps = plan.steps
   const cur = currentStepIndex(steps)
-  const compact = steps.length > PLAN_STRIP_LABELLED_MAX
-  const summary = planStripSummary(plan)
+  const { done, total } = planProgress(plan)
+  const allDone = done === total
+  const lead = allDone ? `All ${total} ${total === 1 ? 'step' : 'steps'} done` : plan.status === 'done' ? 'Plan done' : plan.status === 'blocked' ? 'Blocked' : `Step ${cur + 1} of ${total}`
   return (
-    <button type="button" className="plan-strip" data-testid="plan-strip" data-compact={compact || undefined} data-plan-status={plan.status} onClick={onOpenPlan} title="Show the plan">
-      <span className="sr-only">{summary}. Show the plan.</span>
-      {compact ? (
-        <span className="plan-strip-compact" aria-hidden="true">
-          <span className="plan-strip-now">
-            Step {cur + 1} of {steps.length} · {steps[cur].title}
-          </span>
-          <span className="plan-strip-bar" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
-            {steps.map((s) => (
-              <Segment key={s.id} step={s} />
-            ))}
-          </span>
-        </span>
-      ) : (
-        <span className="plan-strip-steps" aria-hidden="true" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
-          {steps.map((s, i) => (
-            <span key={s.id} className="plan-strip-step" data-status={s.status} data-now={i === cur || undefined}>
-              <Segment step={s} />
-              <span className="plan-strip-label">
-                {i + 1} · {s.title}
-              </span>
-            </span>
-          ))}
+    <button type="button" className="plan-strip" data-testid="plan-strip" data-plan-status={plan.status} onClick={onOpenPlan} title="Show the plan">
+      <span className="sr-only">
+        {plan.status === 'blocked' ? 'Plan blocked. ' : ''}
+        {planStripSummary(plan)}. Show the plan.
+      </span>
+      <b className="plan-strip-lead" aria-hidden="true">
+        {lead}
+      </b>
+      {!allDone && (
+        <span className="plan-strip-title" aria-hidden="true">
+          {steps[cur]?.title}
         </span>
       )}
+      <span className="plan-strip-meter" aria-hidden="true">
+        <Meter value={null} steps={{ done, total }} label={lead} draw={false} />
+      </span>
+      <span className="plan-strip-link" aria-hidden="true">
+        Plan
+      </span>
     </button>
   )
 }

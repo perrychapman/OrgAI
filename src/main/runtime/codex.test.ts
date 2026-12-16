@@ -1,18 +1,31 @@
 import { execFileSync } from 'node:child_process'
+import { once } from 'node:events'
+import { createServer as createHttpServer } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentInstance, RunEvent } from '@shared/types'
-import { EDIT_DOCUMENT_TOOL, READ_DOCUMENT_TOOL } from '@shared/types'
-import { CodexAdapter, codexFolderTrust, codexModelFor, codexWritableRoots, offerableByRealPath, type CodexServerLike } from './codex'
+import { EDIT_DOCUMENT_TOOL, OUTPUT_TOOLS, READ_DOCUMENT_TOOL } from '@shared/types'
+import { CodexAdapter, codexFolderTrust, codexModelFor, codexWritableRoots, type CodexServerLike } from './codex'
+import { isGrantableDirectory } from './allowedDirectories'
+
+/** The 8.3 short spelling of an existing folder on win32, or null when the volume makes none (or on error). */
+function shortNameOf(dir: string): string | null {
+  try {
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(New-Object -ComObject Scripting.FileSystemObject).GetFolder('${dir.replace(/'/g, "''")}').ShortPath`], { encoding: 'utf8' }).trim()
+    return /~\d/.test(out) ? out : null
+  } catch {
+    return null
+  }
+}
 import { CodexRpcError } from './codexAppServer'
 import { folderTrustEntry } from './codexProtocol'
 import { NATIVE_RULE_NOTE } from './codexAgents'
 import { clearNativeCatalogMemory, isNativeCatalogRejected, type NativeCatalogInput, type NativeCatalogResult } from './codexNativeCatalog'
 import { acquireCodexStartLock, codexStartLockKey, codexStartLockState, type CodexAppServerOptions } from './codexAppServer'
 import { fakeCtx, project, role, runSummary } from './testHelpers'
-import { ROOT_AGENT_ID, type RuntimeContext, type RuntimeSession } from './types'
+import { ROOT_AGENT_ID, type RunConnection, type RuntimeContext, type RuntimeSession } from './types'
 import { PermissionModeRefusal } from './permissionModeRefusal'
 import { buildRolePrompt, todosText } from './prompts'
 import { RESUME_TEXT } from './runManager'
@@ -176,6 +189,41 @@ describe('CodexAdapter session', () => {
     await session.stop()
     await expect(fetch(base + '/responses', { method: 'POST', body: '{}' })).rejects.toThrow()
   })
+  it('names the proxy connection and the allowlisted code in a run-log warning for an in-stream error event (issue #76)', async () => {
+    // Loopback fake proxy: HTTP 200 with a Responses SSE stream that fails.
+    let code: unknown = 'context_length_exceeded'
+    const proxy = createHttpServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.end(`data: ${JSON.stringify({ type: 'response.failed', response: { error: { code, message: 'configured upstream text https://proxy.internal' } } })}\n\n`)
+    })
+    proxy.listen(0, '127.0.0.1')
+    await once(proxy, 'listening')
+    try {
+      const upstream = `http://127.0.0.1:${(proxy.address() as { port: number }).port}/v1`
+      const { adapter, servers } = setup()
+      const ctx = ctxFor({ connection: { connection: 'proxy-0a1b2c3d', name: 'Team LiteLLM', adapter: 'codex', codexAuth: 'apiKey', apiKey: 'fake-key', openaiBaseUrl: upstream }, autoContinue: false })
+      session = await adapter.start(ctx)
+      await vi.waitFor(() => expect(servers).toHaveLength(1))
+      const s = servers[0]!
+      // The fake app-server stands in for Codex: it posts to the gateway the launch config points it at.
+      const base = JSON.parse(s.options.config!.find(line => line.startsWith('model_providers.orgai.base_url='))!.split('=').slice(1).join('=')) as string
+      const post = async () => { const r = await fetch(base + '/responses', { method: 'POST', body: '{"model":"m","input":[]}' }); return r.text() }
+      expect(await post()).toContain('"code":"context_length_exceeded","message":"Provider request failed."')
+      code = 'secret_code configured upstream text'
+      expect(await post()).toContain('"code":"api_error"')
+      const warns = () => ctx.events.flatMap(e => e.type === 'log' && e.level === 'warn' ? [e.message] : [])
+      await vi.waitFor(() => expect(warns().filter(line => line.startsWith('The proxy connection'))).toHaveLength(2))
+      const user = warns().filter(line => line.startsWith('The proxy connection'))
+      expect(user[0]).toBe('The proxy connection Team LiteLLM answered with error code context_length_exceeded. The conversation is longer than the model accepts: start a new session or pick a model with a larger context window.')
+      expect(user[1]).toMatch(/^The proxy connection Team LiteLLM answered with an error inside its response and gave no error code OrgAI recognises\./)
+      expect(warns().filter(line => line.includes('(upstream-error-event, context_length_exceeded) on responses'))).toHaveLength(1)
+      const serialized = JSON.stringify(ctx.events)
+      for (const secret of ['configured upstream text', 'proxy.internal', 'secret_code', 'fake-key', upstream]) expect(serialized).not.toContain(secret)
+    } finally {
+      proxy.closeAllConnections()
+      proxy.close()
+    }
+  })
   it('surfaces the installed metadata fallback warning once without changing the exact model id', async () => {
     const { adapter, servers } = setup()
     const ctx = ctxFor({ roles: [role({ id: 'lead', slug: 'lead', model: 'us.openai.gpt-6.1-terra' })], autoContinue: false })
@@ -192,7 +240,7 @@ describe('CodexAdapter session', () => {
     expect(s.of('thread/start')[0]!.params.model).toBe('us.openai.gpt-6.1-terra')
     expect(ctx.events.some(e => e.type === 'run.status' && e.status === 'error')).toBe(false)
   })
-  it('forwards MCP media parts and native imageView fallback from the app-server', async () => {
+  it('forwards MCP media parts and emits standalone local references or fallbacks for native imageView', async () => {
     const { adapter, servers } = setup()
     const ctx = ctxFor({ autoContinue: false })
     session = await adapter.start(ctx)
@@ -201,13 +249,17 @@ describe('CodexAdapter session', () => {
     s.push('item/completed', { threadId: 'th-1', item: { type: 'mcpToolCall', id: 'media-tool', status: 'completed', result: { content: [
       { type: 'text', text: 'Returned media' }, { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=' }
     ] } } })
-    s.push('item/completed', { threadId: 'th-1', item: { type: 'imageView', id: 'native-image', path: 'C:/private/image.png' } })
-    await vi.waitFor(() => expect(ctx.events.some(e => e.type === 'transcript' && e.entry.block.kind === 'media')).toBe(true))
+    s.push('item/completed', { threadId: 'th-1', item: { type: 'imageView', id: 'local-image', path: join(dir, 'assets', 'image.png') } })
+    s.push('item/completed', { threadId: 'th-1', item: { type: 'imageView', id: 'outside-image', path: join(dir, '..', 'private', 'image.png') } })
+    await vi.waitFor(() => expect(ctx.events.filter(e => e.type === 'transcript' && e.entry.block.kind === 'media')).toHaveLength(2))
     const blocks = ctx.events.flatMap(e => e.type === 'transcript' ? [e.entry.block] : [])
     expect(blocks).toContainEqual(expect.objectContaining({ kind: 'tool_result', toolUseId: 'media-tool', parts: [
       { type: 'text', text: 'Returned media' }, { type: 'media', media: expect.objectContaining({ kind: 'image' }) }
     ] }))
-    expect(blocks).toContainEqual({ kind: 'media', media: expect.objectContaining({ kind: 'unsupported' }) })
+    expect(blocks.filter(b => b.kind === 'media')).toEqual([
+      { kind: 'media', media: { kind: 'local', path: 'assets/image.png' } },
+      { kind: 'media', media: { kind: 'unsupported', reason: 'Media unavailable: unsupported format, source, or size.' } }
+    ])
   })
   it('maps a contextCompaction item to agent.compacted on the thread\'s agent, with the window Codex reported (compaction investigation 2026-11-10)', async () => {
     const { adapter, servers } = setup()
@@ -259,6 +311,57 @@ describe('CodexAdapter session', () => {
     ]) } } })
     await session.stop()
     await expect(session.switchModel!({ model: 'gpt-next' })).rejects.toThrow('not live')
+  })
+  it('setEffort (F5 A2): the next root turn/start carries the effort, report threads keep theirs, refusals change nothing', async () => {
+    let pending = 0
+    const { adapter, servers } = setup()
+    const ctx = ctxFor({ autoContinue: false, pendingInteractions: () => pending })
+    session = await adapter.start(ctx)
+    const s = servers[0]!
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+    // A work run's root with no effort of its own starts at medium (turnEffort).
+    expect(s.turnStarts('th-1')[0].params.effort).toBe('medium')
+    // Refused while the root turn runs, with a card pending, and for an effort Codex does not take.
+    await expect(session.setEffort!('high')).rejects.toThrow('idle')
+    s.push('turn/completed', turnDone('th-1', 'tu-1'))
+    await vi.waitFor(() => expect(session!.settlement!()).toMatchObject({ rootIdle: true, quiescent: true }))
+    pending = 1
+    await expect(session.setEffort!('high')).rejects.toThrow('decision cards')
+    pending = 0
+    await expect(session.setEffort!('max')).rejects.toThrow('low, medium or high')
+    // A refusal left the next turn's effort as it was.
+    await session.send('First')
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(2))
+    expect(s.turnStarts('th-1')[1].params.effort).toBeUndefined()
+    s.push('turn/completed', turnDone('th-1', 'tu-2'))
+    await vi.waitFor(() => expect(session!.settlement!()).toMatchObject({ rootIdle: true, quiescent: true }))
+    // Applied at idle: nothing is sent now, the thread stays, the next root turn/start carries it.
+    const requests = s.requests.length
+    const before = session.settlement!()
+    await session.setEffort!('high')
+    expect(s.requests).toHaveLength(requests)
+    expect(session.settlement!()).toEqual(before)
+    expect(ctx.events.some((e) => e.type === 'run.effort')).toBe(false)
+    await session.send('Second')
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(3))
+    expect(s.turnStarts('th-1')[2].params).toMatchObject({ threadId: 'th-1', effort: 'high' })
+    expect(s.of('thread/start')).toHaveLength(1)
+    // A report spawned after the change runs on its own effort (role engineer has none: the work-run default), not the root's.
+    const spawn = await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-3', callId: 'c-spawn', namespace: null, tool: 'spawn_report', arguments: { role: 'engineer', brief: 'Build it' } })
+    expect(spawn).toMatchObject({ success: true })
+    await vi.waitFor(() => expect(s.turnStarts('th-2')).toHaveLength(1))
+    expect(s.turnStarts('th-2')[0].params.effort).toBe('medium')
+    // Refused while that report is live (the root's turn has ended).
+    s.push('turn/completed', turnDone('th-1', 'tu-3'))
+    await vi.waitFor(() => expect(session!.settlement!().rootIdle).toBe(true))
+    await expect(session.setEffort!('low')).rejects.toThrow('idle')
+    // The report's hand-back turn on the root still carries 'high'.
+    s.push('item/completed', agentMessage('th-2', 'm1', 'Built'))
+    s.push('turn/completed', turnDone('th-2', 'tu-4'))
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(4))
+    expect(s.turnStarts('th-1')[3].params.effort).toBe('high')
+    await session.stop()
+    await expect(session.setEffort!('low')).rejects.toThrow('not live')
   })
   describe('live permission mode (setPermissionMode)', () => {
     const idleRoot = async (s: FakeServer) => {
@@ -804,7 +907,7 @@ describe('CodexAdapter session', () => {
   })
 
   describe('to-dos prompt paragraph', () => {
-    const todos = { scope: 'chat' as const, list: () => [], add: vi.fn(), setStatus: vi.fn(), update: vi.fn() }
+    const todos = { scope: 'chat' as const, list: () => [], add: vi.fn(), propose: vi.fn(), setStatus: vi.fn(), update: vi.fn() }
     const instructionsOf = async (over: Partial<RuntimeContext>): Promise<string[]> => {
       const { adapter, servers } = setup()
       session = await adapter.start(ctxFor({ project: project({ path: dir, isolateWriters: false }), autoContinue: false, ...over }))
@@ -1048,6 +1151,37 @@ describe('CodexAdapter session', () => {
     expect(seen).toEqual([
       { args: { path: 'a.docx', operations: ops }, caller: { agentId: ROOT_AGENT_ID, roleId: 'r-lead', cwd: dir } },
       { args: { path: 'a.docx', operations: ops }, caller: { agentId: expect.stringMatching(/^cx/), roleId: 'r-rev', cwd: dir } }
+    ])
+  })
+
+  it('produce_output callers carry the working folder only when the call has a template', async () => {
+    const seen: { args: unknown; caller: unknown }[] = []
+    vi.mocked(harnessToolsFor).mockImplementationOnce((c, h) => [
+      ...harnessToolsActual.harnessToolsFor(c, h).filter((t) => t.name !== OUTPUT_TOOLS.produce),
+      {
+        name: OUTPUT_TOOLS.produce,
+        description: 'stub',
+        audience: 'all',
+        inputSchema: z.object({ template: z.string().optional() }),
+        call: async (a: unknown, caller?: unknown) => (seen.push({ args: a, caller }), 'made')
+      }
+    ])
+    const { adapter, servers } = setup()
+    session = await adapter.start(ctxFor())
+    const s = servers[0]!
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+    await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-1', callId: 'c-spawn', namespace: null, tool: 'spawn_report', arguments: { role: 'reviewer', brief: 'Look' } })
+    const produce = (thread: string, callId: string, args: Record<string, unknown>) =>
+      s.ask('item/tool/call', { threadId: thread, turnId: 'tu', callId, namespace: null, tool: OUTPUT_TOOLS.produce, arguments: args })
+    await produce('th-1', 'c-1', { template: 't.docx' })
+    await produce('th-2', 'c-2', { template: 't.docx' })
+    await produce('th-1', 'c-3', {})
+    await produce('th-1', 'c-4', { template: '' })
+    expect(seen.map((x) => x.caller)).toEqual([
+      { agentId: ROOT_AGENT_ID, roleId: 'r-lead', cwd: dir },
+      { agentId: expect.stringMatching(/^cx/), roleId: 'r-rev', cwd: dir },
+      { agentId: ROOT_AGENT_ID, roleId: 'r-lead' },
+      { agentId: ROOT_AGENT_ID, roleId: 'r-lead' }
     ])
   })
 
@@ -1387,6 +1521,29 @@ describe('CodexAdapter session', () => {
         expect(ctx.requestPermission).toHaveBeenCalledTimes(2)
       })
 
+      it('a folder added mid-run applies at once to cd rules and accept-edits file changes; writable_roots keep the start list', async () => {
+        const dirs: string[] = []
+        const acc = await started('acceptEdits', { allowedDirectories: () => dirs, allowedRules: () => ['Bash(npm test:*)'] })
+        expect((acc.s.options.config ?? []).join('\n')).not.toContain('writable_roots')
+        change(acc.s, join(other, 'x.ts'))
+        await acc.s.ask('item/fileChange/requestApproval', edit)
+        expect(acc.ctx.requestPermission).toHaveBeenCalledTimes(1)
+        await acc.s.ask('item/commandExecution/requestApproval', cmd(`cd ${other} && npm test`))
+        expect(acc.ctx.requestPermission).toHaveBeenCalledTimes(2)
+        dirs.push(other)
+        change(acc.s, join(other, 'y.ts'), 'f2')
+        expect(await acc.s.ask('item/fileChange/requestApproval', { ...edit, itemId: 'f2' })).toEqual({ decision: 'accept' })
+        expect(await acc.s.ask('item/commandExecution/requestApproval', cmd(`cd ${other} && npm test`))).toEqual({ decision: 'accept' })
+        expect(acc.ctx.requestPermission).toHaveBeenCalledTimes(2)
+        // Protected segments and paths outside still ask; the running app-server's writable roots are unchanged.
+        change(acc.s, join(other, '.git', 'config'), 'f3')
+        await acc.s.ask('item/fileChange/requestApproval', { ...edit, itemId: 'f3' })
+        change(acc.s, join(other, '..', 'elsewhere.ts'), 'f4')
+        await acc.s.ask('item/fileChange/requestApproval', { ...edit, itemId: 'f4' })
+        expect(acc.ctx.requestPermission).toHaveBeenCalledTimes(4)
+        expect((acc.s.options.config ?? []).join('\n')).not.toContain('writable_roots')
+      })
+
       it('accepts a file change inside the project only in acceptEdits mode', async () => {
         const inside = await started('acceptEdits')
         change(inside.s, join(dir, 'src', 'a.ts'))
@@ -1489,6 +1646,48 @@ describe('CodexAdapter session', () => {
         expect(ctx.requestPermission).toHaveBeenCalledTimes(2)
       })
 
+      it('a card-granted session folder the user then removes (revokedDirectories) is no longer free for cd or accept-edits; added back, free again (review M2)', async () => {
+        const revoked: string[] = []
+        const allowed: string[] = []
+        const { ctx, s } = await started('default', { allowedRules: () => ['Bash(npm test:*)'], allowedDirectories: () => allowed, revokedDirectories: () => revoked })
+        change(s, join(other, 'x.ts'))
+        ;(ctx.requestPermission as any).mockResolvedValueOnce({ behavior: 'allow', scope: 'session' })
+        await s.ask('item/fileChange/requestApproval', edit)
+        expect(ctx.requestPermission).toHaveBeenCalledWith(expect.objectContaining({ suggestions: expect.arrayContaining([expect.objectContaining({ type: 'addDirectories', directories: [other] })]) }))
+        expect((session as any).sessionDirs).toEqual([other])
+        // Granted: an edit under it (accept-edits now on) and a cd into it need no card.
+        change(s, join(other, 'y.ts'), 'f2')
+        expect(await s.ask('item/fileChange/requestApproval', { ...edit, itemId: 'f2' })).toEqual({ decision: 'accept' })
+        expect(await s.ask('item/commandExecution/requestApproval', cmd(`cd ${other} && npm test`))).toEqual({ decision: 'accept' })
+        expect(ctx.requestPermission).toHaveBeenCalledTimes(1)
+        // The user removes the folder (RunManager lists it as revoked): both ask again; the project stays free.
+        revoked.push(other)
+        change(s, join(other, 'z.ts'), 'f3')
+        ;(ctx.requestPermission as any).mockResolvedValueOnce({ behavior: 'deny', message: 'no' })
+        expect(await s.ask('item/fileChange/requestApproval', { ...edit, itemId: 'f3' })).toEqual({ decision: 'decline' })
+        expect(ctx.requestPermission).toHaveBeenCalledTimes(2)
+        ;(ctx.requestPermission as any).mockResolvedValueOnce({ behavior: 'deny', message: 'no' })
+        await s.ask('item/commandExecution/requestApproval', cmd(`cd ${join(other, 'sub')} && npm test`))
+        expect(ctx.requestPermission).toHaveBeenCalledTimes(3)
+        expect((session as any).editPathsFree([join(other, 'z.ts')])).toBe(false)
+        expect((session as any).editPathsFree([join(dir, 'a.ts')])).toBe(true)
+        // A still-allowed folder containing it keeps it free (keep wins).
+        allowed.push(other)
+        expect((session as any).editPathsFree([join(other, 'z.ts')])).toBe(true)
+        allowed.length = 0
+        // A revokedDirectories that throws frees no session folder (fails closed).
+        const live = (ctx as any).revokedDirectories
+        ;(ctx as any).revokedDirectories = () => { throw new Error('boom') }
+        expect((session as any).editPathsFree([join(other, 'z.ts')])).toBe(false)
+        ;(ctx as any).revokedDirectories = live
+        // Added back (RunManager takes it off the list): free again, read live.
+        revoked.length = 0
+        change(s, join(other, 'w.ts'), 'f4')
+        expect(await s.ask('item/fileChange/requestApproval', { ...edit, itemId: 'f4' })).toEqual({ decision: 'accept' })
+        expect(await s.ask('item/commandExecution/requestApproval', cmd(`cd ${other} && npm test`))).toEqual({ decision: 'accept' })
+        expect(ctx.requestPermission).toHaveBeenCalledTimes(3)
+      })
+
       it('project scope saves the folders and mode through the context hooks', async () => {
         const allowDirectories = vi.fn((d: string[]) => d)
         const acceptEditsForProject = vi.fn(() => true)
@@ -1498,6 +1697,56 @@ describe('CodexAdapter session', () => {
         await s.ask('item/fileChange/requestApproval', edit)
         expect(allowDirectories).toHaveBeenCalledWith([expect.stringContaining(other.slice(-12))])
         expect(acceptEditsForProject).toHaveBeenCalledTimes(1)
+      })
+
+      describe('folder offer review N1: only grantable folders become session or saved folders', () => {
+        // An edit card for `file`, answered with `scope`; returns the card, the session folders and the save hook.
+        async function grant(file: string, scope: 'session' | 'project') {
+          const allowDirectories = vi.fn((d: string[]) => d)
+          const { ctx, s } = await started('default', { allowDirectories })
+          change(s, file)
+          ;(ctx.requestPermission as any).mockResolvedValueOnce({ behavior: 'allow', scope })
+          await s.ask('item/fileChange/requestApproval', edit)
+          expect(ctx.requestPermission).toHaveBeenCalledTimes(1)
+          const card = (ctx.requestPermission as any).mock.calls[0][0] as { suggestions?: { type: string; directories?: string[] }[] }
+          const dirs = [...((session as any).sessionDirs as string[])]
+          await session?.stop()
+          return { card, dirs, allowDirectories }
+        }
+
+        it.skipIf(process.platform !== 'win32')('a trailing-dot spelling of Documents\\PowerShell is not a session folder', async () => {
+          mkdirSync(join(other, 'Documents', 'PowerShell'), { recursive: true })
+          const { dirs } = await grant(`${other}\\Documents.\\PowerShell\\Microsoft.PowerShell_profile.ps1`, 'session')
+          expect(dirs).toEqual([])
+        })
+
+        it.skipIf(process.platform !== 'win32')('an 8.3 spelling of Documents\\PowerShell is not a session folder', async () => {
+          mkdirSync(join(other, 'Documents', 'PowerShell'), { recursive: true })
+          const folder = shortNameOf(join(other, 'Documents', 'PowerShell')) ?? `${other}\\DOCUME~1\\POWERS~1`
+          expect(folder).toMatch(/~\d/)
+          const { dirs } = await grant(`${folder}\\Microsoft.PowerShell_profile.ps1`, 'session')
+          expect(dirs).toEqual([])
+        })
+
+        it('a junction to a folder holding PowerShell is offered by its typed spelling but neither granted nor saved', async () => {
+          const target = join(other, 'docs')
+          mkdirSync(join(target, 'PowerShell'), { recursive: true })
+          const link = join(other, 'innocent')
+          symlinkSync(target, link, 'junction')
+          const session = await grant(join(link, 'x.ps1'), 'session')
+          // The lexical rule lets the card offer it; the grant-time check (isGrantableDirectory) refuses it.
+          expect(session.card.suggestions).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'addDirectories', directories: [link] })]))
+          expect(session.dirs).toEqual([])
+          const saved = await grant(join(link, 'x.ps1'), 'project')
+          expect(saved.dirs).toEqual([])
+          expect(saved.allowDirectories).not.toHaveBeenCalled()
+        })
+
+        it('a plain real temp folder still becomes a session folder (no regression)', async () => {
+          const { card, dirs } = await grant(join(other, 'x.ts'), 'session')
+          expect(card.suggestions).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'addDirectories', directories: [other] })]))
+          expect(dirs).toEqual([other])
+        })
       })
     })
 
@@ -3255,7 +3504,7 @@ describe('Codex app-server start lock (one start at a time per CODEX_HOME)', () 
   })
 })
 
-describe('offerableByRealPath (session folders, reviewer-3 M3)', () => {
+describe('isGrantableDirectory for Codex session folders (reviewer-3 M3, review N1)', () => {
   it('refuses a link whose real path is a credential folder under home, keeps a plain folder', () => {
     const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-realpath-')))
     try {
@@ -3267,9 +3516,9 @@ describe('offerableByRealPath (session folders, reviewer-3 M3)', () => {
       const link = join(base, 'innocent')
       symlinkSync(ssh, link, process.platform === 'win32' ? 'junction' : 'dir')
       const opts = { home }
-      expect(offerableByRealPath(link, opts)).toBe(false)
-      expect(offerableByRealPath(join(link, 'not-yet'), opts)).toBe(false)
-      expect(offerableByRealPath(notes, opts)).toBe(true)
+      expect(isGrantableDirectory(link, opts)).toBe(false)
+      expect(isGrantableDirectory(join(link, 'not-yet'), opts)).toBe(false)
+      expect(isGrantableDirectory(notes, opts)).toBe(true)
     } finally {
       rmSync(base, { recursive: true, force: true })
     }
@@ -3277,6 +3526,11 @@ describe('offerableByRealPath (session folders, reviewer-3 M3)', () => {
 })
 
 describe('codexModelFor', () => {
+  const proxy: RunConnection = {
+    connection: 'proxy-0a1b2c3d', adapter: 'codex', codexAuth: 'apiKey', apiKey: 'fake-key',
+    openaiBaseUrl: 'https://gateway.example.com/v1', models: ['sonnet', 'opus', 'Deep', 'inherit', '--flag']
+  }
+
   it('drops inherit and bare Claude aliases, keeps real model ids', () => {
     expect(codexModelFor('inherit')).toBeUndefined()
     expect(codexModelFor('opus')).toBeUndefined()
@@ -3290,6 +3544,50 @@ describe('codexModelFor', () => {
     for (const bad of ['--some-cli-flag', '-m', 'a b', 'new\nline', 'bell\u0007', 'caf\u00e9', 'x'.repeat(201)]) expect(codexModelFor(bad), JSON.stringify(bad)).toBeUndefined()
     expect(codexModelFor(42 as unknown as string)).toBeUndefined()
     expect(codexModelFor(' gpt-5.1 ')).toBe('gpt-5.1')
+  })
+
+  it('requires exact catalog membership on an authenticated Codex proxy even if a builtin catalog lists the alias', () => {
+    expect(codexModelFor('sonnet', proxy)).toBe('sonnet')
+    expect(codexModelFor('SONNET', proxy)).toBeUndefined()
+    expect(codexModelFor('haiku', proxy)).toBeUndefined()
+    expect(codexModelFor('sonnet', { ...proxy, models: undefined })).toBeUndefined()
+    for (const model of ['Deep', 'inherit', '--flag']) expect(codexModelFor(model, proxy)).toBeUndefined()
+    expect(codexModelFor('sonnet', { ...proxy, adapter: 'claude' })).toBeUndefined()
+    expect(codexModelFor('sonnet', { ...proxy, openaiBaseUrl: undefined })).toBeUndefined()
+    expect(codexModelFor('sonnet', { ...proxy, apiKey: undefined })).toBeUndefined()
+    expect(codexModelFor('sonnet', { ...proxy, connection: 'openai' })).toBeUndefined()
+    expect(codexModelFor('sonnet', { ...proxy, connection: 'anthropic' })).toBeUndefined()
+  })
+
+  it('sends catalogued proxy aliases on root and report threads', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orgai-codex-alias-'))
+    const { adapter, servers } = setup()
+    const p = project({ path: dir, isolateWriters: false })
+    p.provider = { ...p.provider, connection: proxy.connection }
+    p.roles = p.roles.map((r) => r.reportsTo === null ? { ...r, model: 'sonnet' } : r.slug === 'engineer' ? { ...r, model: 'opus' } : r)
+    const session = await adapter.start(fakeCtx({ project: p, roles: p.roles, connection: proxy, continuationDelayMs: 5 }))
+    try {
+      await vi.waitFor(() => expect(servers[0]?.turnStarts('th-1')).toHaveLength(1))
+      const s = servers[0]
+      expect(s.of('thread/start')[0].params).toMatchObject({ model: 'sonnet' })
+      const spawn = await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-1', callId: 'c-spawn', namespace: null, tool: 'spawn_report', arguments: { role: 'engineer', brief: 'Build it' } })
+      expect(spawn).toMatchObject({ success: true })
+      expect(s.of('thread/start')[1].params).toMatchObject({ model: 'opus' })
+    } finally {
+      await session.stop()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it.each([['sonnet'], [undefined]])('sends completion model %s using only the selected proxy catalog', async (expected) => {
+    let server!: FakeServer
+    const adapter = new CodexAdapter({ createServer: (o) => (server = new FakeServer(o)), completionConnection: () => proxy })
+    const connection = expected ? proxy : { ...proxy, connection: 'proxy-1234abcd', models: ['gemini-flash'] }
+    const promise = adapter.complete({ system: 's', prompt: 'p', model: 'sonnet', connection })
+    await vi.waitFor(() => expect(server?.of('turn/start')).toHaveLength(1))
+    expect(server.of('thread/start')[0].params.model).toBe(expected)
+    server.push('turn/completed', turnDone('th-1', 'tu-1'))
+    await promise
   })
 
   it('never sends an invalid role model in thread/start, and logs it', async () => {

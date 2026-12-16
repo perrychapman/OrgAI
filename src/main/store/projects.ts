@@ -1,9 +1,10 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, posix, win32, type PlatformPath } from 'node:path'
-import type { AppSettings, ConnectionId, Project, ProjectCreateInput, ProjectPathCheck, Role } from '@shared/types'
+import type { AppSettings, ConnectionId, Project, ProjectCreateInput, ProjectPathCheck, Role, RunProviderModel, RunProviderRoleModel } from '@shared/types'
 import { hiddenCharIn } from '../capabilities/sanitize'
-import { HARNESS_PROJECT_ID, PROJECT_CLIENT_MAX_CHARS, PROJECT_MAX_AGENTS_PER_RUN_LIMIT, PROJECT_TEST_COMMAND_MAX_CHARS, ROLE_MAX_CONCURRENT_LIMIT, PROJECT_ALLOWED_DIRECTORIES_MAX, PROJECT_ALLOWED_DIRECTORY_MAX_CHARS, isModelTier, isProjectKind, isReviewPolicy, isStaffingGoal, isStaffingMode, isVirtualProjectId } from '@shared/types'
+import { HARNESS_PROJECT_ID, PROJECT_CLIENT_MAX_CHARS, PROJECT_MAX_AGENTS_PER_RUN_LIMIT, PROJECT_TEST_COMMAND_MAX_CHARS, ROLE_MAX_CONCURRENT_LIMIT, PROJECT_ALLOWED_DIRECTORIES_MAX, PROJECT_ALLOWED_DIRECTORY_MAX_CHARS, isEffort, isModelTier, isProjectKind, isReviewPolicy, isStaffingGoal, isStaffingMode, isVirtualProjectId } from '@shared/types'
 import { cleanRequiredReports, cleanRoleStaffing, isConnectionId, isSafeId, modelForTier, newProject, preferEverydayNearLimit, projectConnection, storedSkillEvaluation, teamReviewOf, type TierContext } from '@shared/defaults'
+import { runProviderModelId } from '@shared/projectRunProvider'
 import { migrateProject } from '../connections/remap'
 import { validModelId } from '../connections/codexAccount'
 import { isInsideEither, pathKey, samePath } from '../quick/scratch'
@@ -28,6 +29,24 @@ export function acceptableRoleModel(model: unknown): boolean {
   return model === 'inherit' || isModelTier(model) || validModelId(model)
 }
 
+function cleanRunProviderModels(project: Project): Project['runProviderModels'] {
+  if (!Array.isArray(project.runProviderModels)) return undefined
+  const roles = new Set(project.roles.flatMap((role) => typeof role?.id === 'string' ? [role.id] : []))
+  const records = new Map<string, RunProviderRoleModel>()
+  for (const raw of project.runProviderModels) {
+    if (!raw || typeof raw !== 'object' || !roles.has(raw.roleId) || !isConnectionId(raw.connection)) continue
+    const choice: RunProviderModel = {}
+    if (typeof raw.model === 'string' && (raw.model === 'inherit' || validModelId(raw.model))) choice.model = raw.model
+    if (choice.model && choice.model !== 'inherit' && isModelTier(raw.tier)) choice.tier = raw.tier
+    if (raw.effort === null || isEffort(raw.effort)) choice.effort = raw.effort
+    if (raw.maxEffort === null || isEffort(raw.maxEffort)) choice.maxEffort = raw.maxEffort
+    if (!Object.keys(choice).length) continue
+    const id = runProviderModelId(raw.roleId, raw.connection)
+    records.set(id, { id, roleId: raw.roleId, connection: raw.connection, ...choice })
+  }
+  return records.size ? [...records.values()] : undefined
+}
+
 /**
  * Replace every Role.model that fails acceptableRoleModel (a hand-edited projects.json or a compromised renderer could
  * store '--some-cli-flag', which would become the CLI's --model argument): the role's tier through the project's
@@ -40,6 +59,15 @@ export function sanitizeRoleModels(
 ): { project: Project; changed: boolean } {
   if (!project || !Array.isArray(project.roles)) return { project, changed: false }
   let changed = false
+  if (Object.hasOwn(project, 'runProviderModels')) {
+    const choices = cleanRunProviderModels(project)
+    if (JSON.stringify(choices) !== JSON.stringify(project.runProviderModels) || !choices) {
+      project = { ...project }
+      if (choices) project.runProviderModels = choices
+      else delete project.runProviderModels
+      changed = true
+    }
+  }
   const roles = project.roles.map((role): Role => {
     // Role.connection stays as saved when it names a connection id; anything else is dropped (never resolved or filled).
     if (role && typeof role === 'object' && Object.hasOwn(role, 'connection') && !(typeof role.connection === 'string' && isConnectionId(role.connection))) {
@@ -537,6 +565,13 @@ function withCleanAllowedDirectories(project: Project, dataDir: string, home: st
     delete next.knowledgeAutoContext
     changed = true
   }
+  // Project.showThinking (display preference) is a boolean or unset; anything else is dropped (unset = hidden). Never filled in here.
+  if ('showThinking' in project && typeof project.showThinking !== 'boolean') {
+    console.debug('showThinking: dropped a value that is not true or false')
+    next = { ...next }
+    delete next.showThinking
+    changed = true
+  }
   // Project.folderConfigTrust (folder config gate): rebuilt when present, junk fails closed to 'untrusted'. Never
   // added to a project without it: projects stored before the gate stay 'none' (no gate) on purpose.
   if ('folderConfigTrust' in project) {
@@ -643,6 +678,7 @@ const VERSIONS_KEPT = 8
 
 export class ProjectStore {
   private saveHook?: ProjectSaveHook
+  private modelReadView?: (project: Project) => Project
   private file: string
   private projects: Project[] = []
   /** Format version of the loaded projects.json; a missing file is current. */
@@ -836,14 +872,20 @@ export class ProjectStore {
     this.saveHook = hook
   }
 
+  /** Hide confirmed credential-bearing model references from consumers while keeping the saved chart intact. */
+  setModelReadView(view: (project: Project) => Project): void {
+    this.modelReadView = view
+  }
+
   list(): Project[] {
     this.fresh()
-    return [...this.projects].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    return this.projects.map((p) => this.modelReadView?.(p) ?? p).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }
 
   get(id: string): Project | null {
     this.fresh()
-    return this.projects.find((p) => p.id === id) ?? null
+    const project = this.projects.find((p) => p.id === id)
+    return project ? this.modelReadView?.(project) ?? project : null
   }
 
   /**
@@ -973,7 +1015,7 @@ export class ProjectStore {
       this.persist()
     })
     this.remember(updated)
-    return updated
+    return this.modelReadView?.(updated) ?? updated
   }
 
   /**

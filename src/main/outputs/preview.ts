@@ -15,6 +15,8 @@ import {
   OUTPUT_PREVIEW_TEXT_MAX_BYTES
 } from '@shared/types'
 import { htmlToBlocks } from './htmlBlocks'
+import { previewPdfFile } from './pdfPreview'
+import { addDocxPreviewMetadata, docxPreviewWireRoom } from './docxPreviewMetadata'
 import { previewPptxFile } from './pptxPreview'
 import { svgProblem } from './writers'
 import { zipInfo, zipMaxSize, zipProblem, zipSumSizes, zipVerifyEntries } from './zipGuard'
@@ -256,7 +258,7 @@ export function isImagePart(name: string, folder: string): boolean {
   return /^[a-zA-Z0-9]+\.[a-zA-Z0-9]{3,4}$/.test(n.slice(folder.length))
 }
 
-// mammoth's own part lookup is private API (pinned: package.json has mammoth 1.13.0 exactly, and previewBounds.test.ts asserts
+// mammoth's own part lookup is private API (pinned: package.json has mammoth 1.13.1 exactly, and previewBounds.test.ts asserts
 // _findPartPaths exists and answers these keys, so an upgrade fails loudly). It is the one place that knows which parts mammoth reads.
 const PART_KEYS = ['mainDocument', 'comments', 'endnotes', 'footnotes', 'numbering', 'styles'] as const
 const NOT_WORD = 'its parts are not laid out like a Word document'
@@ -267,7 +269,7 @@ function relsOf(part: string): string {
 }
 
 /** The parts mammoth will read (its own lookup), their rels, the package rels, content types and style map; or a refusal. */
-async function docxParts(buf: Buffer): Promise<{ names: Set<string> } | { problem: string }> {
+async function docxParts(buf: Buffer): Promise<{ names: Set<string>; paths: Record<string, string> } | { problem: string }> {
   const paths = await _findPartPaths(await openArrayBuffer(buf))
   const names = new Set<string>(['_rels/.rels', '[Content_Types].xml', 'mammoth/style-map'])
   for (const k of PART_KEYS) {
@@ -280,7 +282,7 @@ async function docxParts(buf: Buffer): Promise<{ names: Set<string> } | { proble
     names.add(part)
     names.add(relsOf(part))
   }
-  return { names }
+  return { names, paths }
 }
 
 /** previewDocx with the document.xml threshold as a parameter (exported for tests and measurement). */
@@ -328,10 +330,15 @@ export async function previewDocxBuffer(buf: Buffer, maxXmlBytes: number = DOCX_
     })
     // externalFileAccess: false always: a linked external file must never be read (CVE-2025-11849). includeEmbeddedStyleMap:
     // false means the embedded style map is ignored, not unread (mammoth always reads mammoth/style-map; it is in the sum).
-    const r = await mammoth.convertToHtml({ buffer: buf }, { externalFileAccess: false, includeEmbeddedStyleMap: false, convertImage } as Parameters<typeof mammoth.convertToHtml>[1])
+    const r = await mammoth.convertToHtml({ buffer: buf }, {
+      externalFileAccess: false,
+      includeEmbeddedStyleMap: false,
+      convertImage
+    } as Parameters<typeof mammoth.convertToHtml>[1])
     const { blocks, truncated } = htmlToBlocks(r.value)
     if (!blocks.length) return none('This document has no text to show.')
-    return { kind: 'document', blocks, ...(truncated ? { truncated: true as const } : {}) }
+    const metadata = await addDocxPreviewMetadata(buf, parts.paths, blocks, truncated)
+    return { kind: 'document', blocks, ...metadata, ...(truncated ? { truncated: true as const } : {}) }
   } catch (e) {
     return none(`OrgAI could not read this document: ${(e as Error).message}`)
   }
@@ -340,13 +347,17 @@ export async function previewDocxBuffer(buf: Buffer, maxXmlBytes: number = DOCX_
 // ---------- entry ----------
 
 /** The preview of the file at `path` as `kind`. Never throws. */
-export async function previewFile(path: string, kind: OutputKind): Promise<OutputPreview> {
+export async function previewFile(path: string, kind: OutputKind, options?: { viewer: true }): Promise<OutputPreview> {
+  if (kind === 'pdf') return previewPdfFile(path)
   try {
     const st = lstatSync(path)
     if (st.isSymbolicLink() || !st.isFile()) return none('That file is not a regular file, so OrgAI does not preview it.')
     switch (kind) {
-      case 'docx':
-        return await previewDocx(path)
+      case 'docx': {
+        const preview = await previewDocx(path)
+        if (options?.viewer && preview.kind === 'document' && docxPreviewWireRoom(preview.blocks) <= 0) return none(DOCX_TOO_LARGE)
+        return preview
+      }
       case 'xlsx':
         return await previewXlsx(path)
       case 'pptx':

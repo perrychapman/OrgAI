@@ -19,7 +19,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { _electron as electron } from 'playwright-core'
-import { APP_DIR, SHOTS_DIR, appEnv, TMP, check, cleanup, createProject, electronBinary, endSession as endSessionLib, finish, log, makeFixtureRepo, openAppSettings, openProject, openTeam, projectTab, scaleApp, scalePage, setReduceMotion, sleep, t, checkRadio, domPollWaits } from './lib.mjs'
+import { clickLayoutToggle, APP_DIR, SHOTS_DIR, appEnv, TMP, check, cleanup, createProject, electronBinary, endSession as endSessionLib, finish, log, makeFixtureRepo, openAppSettings, openProject, openTeam, projectTab, scaleApp, scalePage, setReduceMotion, sleep, t, checkRadio, domPollWaits } from './lib.mjs'
 // A run of 40 to 122 agents leaves the renderer busy for many seconds (a normal desktop: about 20 s to end the large team; a
 // two-core runner with the renderer throttled three times: over 30 s, the click's default budget). Every click that starts
 // or ends such a run waits for the renderer to answer instead of timing out at the default.
@@ -70,7 +70,7 @@ await page.addInitScript(() => {
   window.__cspViolations = []
   document.addEventListener('securitypolicyviolation', (e) => window.__cspViolations.push(`${e.violatedDirective} ${e.blockedURI}`))
 })
-await page.waitForSelector('.sidebar', { timeout: t(60_000) })
+await page.waitForSelector('#sidebar', { timeout: t(60_000) })
 // E2E_CPU_THROTTLE=3 slows the renderer's main thread three times. The software GPU process is not slowed by it: to starve
 // that one too, run the script under `start /affinity 5 /wait /b node e2e/factory-floor.mjs` on Windows (two cores).
 if (Number(process.env.E2E_CPU_THROTTLE) > 1) {
@@ -262,7 +262,7 @@ const startLiveRun = async (prompt, metaTimeout = 60_000) => {
             metas: [...document.querySelectorAll('[data-testid=run-meta]')].map((x) => (x.getClientRects().length ? 'shown' : 'hidden')),
             metaBox: box ? [Math.round(box.width), Math.round(box.height)] : null,
             metaVisibility: m ? getComputedStyle(m).visibility : null,
-            frameWidth: Math.round(document.querySelector('.canvas-frame')?.getBoundingClientRect().width ?? 0),
+            frameWidth: Math.round(document.querySelector('.live-canvas')?.getBoundingClientRect().width ?? 0),
             window: [innerWidth, innerHeight],
             hidden: document.hidden,
             workers: document.querySelectorAll('[data-testid=factory-worker]').length,
@@ -1059,11 +1059,10 @@ try {
   }
   /** Switch to the conversation and back through the run layout toggle (the scene unmounts and mounts again). */
   const viaConversation = async () => {
-    const toggle = page.locator('[data-testid=run-layout-toggle]')
-    await toggle.click()
+    await clickLayoutToggle(page)
     await page.locator('[data-testid=factory-scene]').first().waitFor({ state: 'detached', timeout: t(10_000) }).catch(() => {})
     await page.locator('[data-testid=run-conversation]').first().waitFor({ timeout: t(10_000) }).catch(() => {})
-    await toggle.click()
+    await clickLayoutToggle(page)
     await scene('live').waitFor({ timeout: t(20_000) })
     return untilState((s) => s.mode === 'live', 20_000)
   }

@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import type { ConnectorInfo } from '@shared/types'
-import { CONNECTORS, connectorEase } from '@shared/connectors'
+import { CONNECTORS, connectorEase, githubConnector } from '@shared/connectors'
 import type { UserConnectorDef } from './mcpScope'
 import {
   accessOptionCount,
+  accessSummary,
   accessWords,
+  hasSignInVariant,
+  signOutConsequence,
+  splitVariantText,
+  variantGroups,
+  variantConsentNotice,
   canAddPreset,
   clampText,
   customNote,
@@ -177,6 +183,55 @@ describe('noteForUser', () => {
     const out = noteForUser(['The server includes write tools.', 'Slack documents that redirect URLs must use HTTPS. Unverified.', 'Unverified: the token response shape.'], 'Slack')
     expect(out).toEqual(["Slack may refuse OrgAI's sign-in address or need an admin's approval.", 'The server includes write tools.'])
     expect(noteForUser(undefined, 'X')).toEqual([])
+  })
+})
+
+describe('GitHub with a sign-in variant in the dialog', () => {
+  const withSignIn = githubConnector('Ov23liAbCdEf123')
+  const without = githubConnector('')
+
+  it('strict notes keep one plain organisation sentence and drop every maintainer note', () => {
+    const out = noteForUser(withSignIn.notes, 'GitHub', { strict: true })
+    expect(out).toEqual(["If your organisation's repositories are missing, an organisation owner may need to approve OrgAI's GitHub app."])
+    expect(out.join(' ')).not.toMatch(/unverified|integration guide|scope|header|safeStorage/i)
+    // The catalogue notes themselves are untouched.
+    expect(withSignIn.notes?.some((n) => /Unverified until it is tried live/.test(n))).toBe(true)
+  })
+  it('without the sign-in variant the notes are filtered as before', () => {
+    const before = noteForUser(without.notes, 'GitHub')
+    expect(before.some((n) => /integration guide/.test(n))).toBe(true)
+  })
+  it('groups the six choices under three plain headings, only when a sign-in variant exists', () => {
+    const groups = variantGroups(withSignIn)
+    expect(groups?.map((g) => [g.key, g.title, g.variants.map((v) => v.id)])).toEqual([
+      ['signIn', 'Sign in with GitHub', ['signin-readonly', 'signin-full']],
+      ['token', 'Paste a token', ['readonly', 'full']],
+      ['ownApp', 'Use your own GitHub app', ['app-readonly', 'app-full']]
+    ])
+    expect(groups?.find((g) => g.key === 'ownApp')?.line).toBe('For organisations that register their own app.')
+    expect(variantGroups(without)).toBeNull()
+    expect(hasSignInVariant(withSignIn)).toBe(true)
+    expect(hasSignInVariant(without)).toBe(false)
+  })
+  it('the read-only sign-in says plainly that GitHub is asked for write permission and OrgAI limits it', () => {
+    const v = withSignIn.variants.find((x) => x.id === 'signin-readonly')
+    const t = splitVariantText(v?.description)
+    expect(t.main).toMatch(/permission that includes writing/)
+    expect(t.main).toMatch(/limits this connection to reading/)
+    expect(t.main).not.toMatch(/scope|header|X-MCP-Readonly|enforced/i)
+    expect(t.detail).toMatch(/header OrgAI sends \(X-MCP-Readonly\)/)
+    expect(splitVariantText('one line')).toEqual({ main: 'one line' })
+    expect(splitVariantText(undefined)).toEqual({ main: '' })
+  })
+  it('the access in words and the sign-out sentence', () => {
+    expect(accessSummary({ readOnly: true })).toBe('Read-only')
+    expect(accessSummary({ readOnly: false })).toBe('Read and write')
+    expect(signOutConsequence([], 'GitHub')).toBe('This signs OrgAI out of GitHub on this computer. Your GitHub account is not changed. No project uses it right now.')
+    expect(signOutConsequence([{ projectName: 'Acme' }], 'GitHub')).toMatch(/Acme will lose access/)
+  })
+  it('setup lines no longer say "Connect"', () => {
+    expect(withSignIn.setup[0]).toMatch(/^Sign in with GitHub: OrgAI shows a short code/)
+    expect(withSignIn.setup.join(' ')).not.toMatch(/Connect,/)
   })
 })
 
@@ -394,5 +449,19 @@ describe('preset draft', () => {
     const errs = validatePreset(d)
     const order = presetErrorOrder(d)
     expect(order.find((k) => errs[k])).toBe('name')
+  })
+})
+
+describe('variantConsentNotice', () => {
+  const gh = githubConnector('Ov23liAbCdEf123')
+  const v = (id: string) => gh.variants.find((x) => x.id === id)!
+  it('says so for a read-only choice whose scopes can write, from the catalogue data', () => {
+    expect(variantConsentNotice(v('signin-readonly'), 'GitHub')).toBe("GitHub's sign-in screen will say OrgAI can write. OrgAI turns the write tools off for this connection.")
+    expect(variantConsentNotice(v('app-readonly'), 'GitHub')).not.toBeNull()
+  })
+  it('says nothing for a full-access choice, a token, or read-only scopes', () => {
+    expect(variantConsentNotice(v('signin-full'), 'GitHub')).toBeNull()
+    expect(variantConsentNotice(v('readonly'), 'GitHub')).toBeNull()
+    for (const c of CONNECTORS) for (const x of c.variants) if (x.readOnly && x.auth.kind === 'oauthClient' && x.auth.scopes?.every((s) => /readonly$/.test(s))) expect(variantConsentNotice(x, c.name)).toBeNull()
   })
 })

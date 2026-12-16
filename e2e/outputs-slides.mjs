@@ -134,7 +134,7 @@ try {
   async function openDeck() {
     await projectTab(page, 'Live').click()
     await page.locator('[data-testid=run-meta]').waitFor({ timeout: 15_000 })
-    const railed = page.locator('aside.side-panel[data-collapsed=true]')
+    const railed = page.locator('aside.live-dock[data-collapsed=true]')
     if (await railed.count()) {
       await railed.getByRole('button', { name: /^Show run panel/ }).click()
       await sleep(400)
@@ -150,23 +150,44 @@ try {
 
   // `panel` = the detail column: the stage, Previous / Next, the counter and the caption only (the filmstrip and the speaker
   // notes are the Larger view's). Otherwise the Larger view with its strip (`wideExpected`: the vertical one).
-  async function slideChecks(label, scope, wideExpected, panel = false) {
+  async function slideChecks(label, scope, wideExpected, panel = false, first = false) {
     const root = scope.locator('[data-testid=output-slides]').first()
     await root.waitFor({ timeout: 15_000 })
     check((await root.getAttribute('data-state')) === 'ready', `${label}: the viewer is ready`)
     const strip = root.locator('[data-testid=slide-strip]')
     if (panel) {
       check((await strip.count()) === 0 && (await root.locator('[data-testid=slide-notes]').count()) === 0, `${label}: the panel has no filmstrip and no speaker notes`)
-      // The stage is the first thing in the preview and as wide as it (nothing of the viewer pushes it down), keeps the slide's
+      // The stage starts at the main content box and fills its width, keeps the slide's
       // shape, and at 1600x1000 sits wholly in the window with Previous / Next. At 1024x640 how far down it starts is the
       // detail head's doing (the run tab's panel is also only about 245 px wide): reported, not asserted.
-      const st = await root.locator('[data-testid=slide-stage]').boundingBox()
-      const pv = await scope.locator('[data-testid=output-preview]').first().boundingBox()
+      await settleMotion(page)
+      const { st, main, paperBox, content } = await root.evaluate((el) => {
+        const stage = el.querySelector('[data-testid=slide-stage]')
+        const paper = stage.querySelector('.slide-paper')
+        const main = stage.closest('.slide-main')
+        const box = (node) => {
+          const r = node.getBoundingClientRect()
+          return { x: r.x, y: r.y, width: r.width, height: r.height }
+        }
+        const inner = (node) => {
+          const r = box(node)
+          const s = getComputedStyle(node)
+          const n = (name) => parseFloat(s[name]) || 0
+          const left = n('borderLeftWidth') + n('paddingLeft')
+          const right = n('borderRightWidth') + n('paddingRight')
+          const top = n('borderTopWidth') + n('paddingTop')
+          const bottom = n('borderBottomWidth') + n('paddingBottom')
+          return { x: r.x + left, y: r.y + top, width: r.width - left - right, height: r.height - top - bottom }
+        }
+        return { st: box(stage), main: inner(main), paperBox: box(paper), content: inner(stage) }
+      })
       const win = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }))
-      check(!!st && !!pv && Math.abs(st.y - pv.y) <= 1 && st.width >= pv.width - 2 && st.width >= 200, `${label}: the stage opens the preview and is as wide as the panel`, JSON.stringify({ st, pv }))
-      const ratio = st ? st.width / st.height : 0
-      check(Math.abs(ratio - 16 / 9) < 0.08, `${label}: the stage keeps the slide's 16:9 shape`, String(ratio))
-      const bar = await root.locator('[data-testid=slide-next]').boundingBox()
+      check(Math.abs(st.y - main.y) <= 1 && Math.abs(st.x - main.x) <= 1 && Math.abs(st.width - main.width) <= 1 && st.width >= 200, `${label}: the stage opens and fills the main content width`, JSON.stringify({ st, main }))
+      const ratio = paperBox ? paperBox.width / paperBox.height : 0
+      check(Math.abs(ratio - 16 / 9) < 0.02, `${label}: the slide paper keeps its 16:9 shape`, String(ratio))
+      const fitWidth = Math.min(content.width, content.height * 16 / 9)
+      check(paperBox.width > 100 && Math.abs(paperBox.width - fitWidth) <= 1 && paperBox.x >= content.x - 1 && paperBox.y >= content.y - 1 && paperBox.x + paperBox.width <= content.x + content.width + 1 && paperBox.y + paperBox.height <= content.y + content.height + 1 && Math.abs((paperBox.x + paperBox.width / 2) - (content.x + content.width / 2)) <= 1 && Math.abs((paperBox.y + paperBox.height / 2) - (content.y + content.height / 2)) <= 1, `${label}: the slide paper is centered and fits the stage content`, JSON.stringify({ content, paperBox, fitWidth }))
+      const bar = await scope.locator('[data-testid=slide-next]').boundingBox()
       if (win.h >= 1000) {
         check(!!st && st.y + st.height <= win.h && st.y >= 0, `${label}: the stage is wholly above the fold`, JSON.stringify({ st, win }))
         check(!!st && !!bar && bar.y + bar.height <= win.h, `${label}: Previous / Next are above the fold too`, JSON.stringify({ bar, win }))
@@ -185,8 +206,11 @@ try {
       const names = await strip.locator('[data-testid=slide-thumb]').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')))
       check(names[0] === 'Slide 1: Client deck' && names[2] === 'Slide 3: Two columns', `${label}: thumbnails are named with number and title`, names.join(' | '))
     }
-    const counter = root.locator('[data-testid=slide-counter]')
-    check(clean(await counter.innerText()) === 'Slide 1 of 5', `${label}: the counter starts at slide 1`)
+    const counter = scope.locator('[data-testid=slide-counter]')
+    check(clean(await counter.innerText()) === (first ? 'Slide 1 of 5' : 'Slide 3 of 5'), `${label}: the selected slide is retained`)
+    await root.locator('[data-testid=slide-stage]').focus()
+    await page.keyboard.press('Home')
+    check(clean(await counter.innerText()) === 'Slide 1 of 5', `${label}: Home selects slide 1`)
     // Title drawn from runs, paper stays light.
     const stage = root.locator('[data-testid=slide-stage]')
     check(/Client deck/.test(await stage.innerText()), `${label}: the title is drawn from its runs`)
@@ -221,16 +245,16 @@ try {
     await page.keyboard.press('PageUp')
     check(clean(await counter.innerText()) === 'Slide 2 of 5', `${label}: PageUp on the stage moves back`)
     // Image slide.
-    await root.locator('[data-testid=slide-next]').click()
-    await root.locator('[data-testid=slide-next]').click()
+    await scope.locator('[data-testid=slide-next]').click()
+    await scope.locator('[data-testid=slide-next]').click()
     const imgs = await stage.locator('img').count()
     const placeholders = await stage.locator('.slide-placeholder').count()
     check(imgs + placeholders >= 1, `${label}: the picture slide draws an image or a placeholder`, `img ${imgs}, placeholder ${placeholders}`)
     if (imgs === 0) console.log('NOTE the image slide showed a placeholder, not the png')
     // Speaker notes: closed, then open on slide 3 (index 2).
-    await root.locator('[data-testid=slide-prev]').click()
-    await root.locator('[data-testid=slide-prev]').click()
-    await root.locator('[data-testid=slide-next]').click()
+    await scope.locator('[data-testid=slide-prev]').click()
+    await scope.locator('[data-testid=slide-prev]').click()
+    await scope.locator('[data-testid=slide-next]').click()
     if (!panel) {
       const notesBtn = root.locator('[data-testid=slide-notes] button')
       check((await notesBtn.getAttribute('aria-expanded')) === 'false', `${label}: speaker notes start closed`)
@@ -239,7 +263,8 @@ try {
       await notesBtn.click()
     }
     check(clean(await root.locator('[data-testid=slide-fidelity]').innerText()) === 'Preview. Open in PowerPoint for the exact look.', `${label}: the fidelity caption is shown`)
-    check((await running(root)) === '', `${label}: nothing animates`, await running(root))
+    await settleMotion(page)
+    check((await running(root)) === '', `${label}: nothing animates after the slide change`, await running(root))
   }
 
   const combos = [
@@ -248,32 +273,109 @@ try {
     { w: 1024, h: 640, theme: 'dark' },
     { w: 1024, h: 640, theme: 'light' }
   ]
-  for (const c of combos) {
+  for (const [i, c] of combos.entries()) {
     const label = `slides ${c.w}x${c.h} ${c.theme}`
     await setSize(c.w, c.h)
     await setTheme(c.theme)
     try {
       await openDeck()
       const detail = page.locator('[data-testid=output-detail]').first()
-      await slideChecks(`${label} panel`, detail, false, true)
+      await slideChecks(`${label} panel`, detail, false, true, i === 0)
       await noScroll(`${label} panel`)
       await screenshot(page, `outputs-slides-${c.w}-${c.theme}-panel`)
-      // The Larger view: vertical strip, fidelity caption, focus on the selected thumb.
-      await detail.locator('[data-testid=output-detail-expand], [data-testid=output-pane-expand]').click()
-      const dlg = page.locator('[data-testid=output-dialog]')
-      await dlg.waitFor({ state: 'visible', timeout: 5000 })
-      await sleep(400)
-      check(await until(() => page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'slide-thumb')), `${label}: the Larger view focuses the selected thumb`, await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 120)))
-      await slideChecks(`${label} larger`, dlg, true)
+      const sheet = page.locator('[data-testid=output-pane]')
+      const expand = sheet.locator('[data-testid=output-pane-expand]')
+      const beside = (await sheet.getAttribute('data-mode')) === 'beside'
+      const selected = clean(await sheet.locator('[data-testid=slide-counter]').innerText())
+      if (beside) await expand.click()
+      check(await until(async () => (await sheet.getAttribute('data-mode')) === 'takeover'), `${label}: Larger uses the whole stage`)
+      check((await page.locator('[data-testid=output-dialog]').count()) === 0 && clean(await sheet.locator('[data-testid=slide-counter]').innerText()) === selected, `${label}: Larger preserves the slide in the same sheet`)
       await noScroll(`${label} larger`)
-      const box = await dlg.locator('[data-testid=slide-stage]').boundingBox()
-      const paperBox = await dlg.locator('[data-testid=slide-stage] .slide-paper').boundingBox()
-      check(!!box && !!paperBox && paperBox.height <= box.height + 1 && paperBox.width <= box.width + 1, `${label}: the slide fits its stage in the Larger view`, JSON.stringify({ box, paperBox }))
+      await settleMotion(page)
+      const { box, paperBox } = await sheet.locator('[data-testid=slide-stage]').evaluate((stage) => {
+        const rect = (el) => {
+          const r = el.getBoundingClientRect()
+          return { x: r.x, y: r.y, width: r.width, height: r.height }
+        }
+        return { box: rect(stage), paperBox: rect(stage.querySelector('.slide-paper')) }
+      })
+      check(!!box && !!paperBox && paperBox.height <= box.height + 1 && paperBox.width <= box.width + 1, `${label}: the slide fits the larger sheet`, JSON.stringify({ box, paperBox }))
       await screenshot(page, `outputs-slides-${c.w}-${c.theme}-larger`)
-      await page.keyboard.press('Escape')
-      await dlg.waitFor({ state: 'hidden', timeout: 5000 })
+      if (beside) {
+        await expand.click()
+        check(await until(async () => (await sheet.getAttribute('data-mode')) === 'beside'), `${label}: the same control restores the beside sheet`)
+      }
     } catch (e) {
       check(false, `${label}: slide checks`, e.message.split('\n')[0])
+      await page.keyboard.press('Escape').catch(() => {})
+    }
+  }
+  // The Files page's deck (docs/design/app-design-system/pages/Files.md section 3 "Deck"): one bar (Previous, counter, Next,
+  // Slide / Grid, Speaker notes, Revise this slide, Present), the thumbnails in a row under the stage, the grid of all slides,
+  // and Present: a modal slide show that Escape always leaves, giving focus back to Present.
+  for (const c of [
+    { w: 1600, h: 1000, theme: 'dark' },
+    { w: 1024, h: 640, theme: 'light' }
+  ]) {
+    const label = `slides Files ${c.w}x${c.h} ${c.theme}`
+    await setSize(c.w, c.h)
+    await setTheme(c.theme)
+    try {
+      await page.locator('[data-testid=tab-outputs]').click()
+      const viewer = page.locator('[data-testid=outputs-detail]')
+      const root = viewer.locator('[data-testid=output-slides][data-layout=files]')
+      await root.waitFor({ timeout: 15_000 })
+      const bar = root.locator('[data-testid=output-pv-bar]')
+      check((await bar.getAttribute('role')) === 'toolbar' && (await bar.getAttribute('aria-label')) === 'Slide controls', `${label}: the deck bar is a named toolbar`)
+      const ids = ['slide-prev', 'slide-counter', 'slide-next', 'slide-view', 'slide-notes-toggle', 'slide-revise', 'slide-present']
+      const have = await Promise.all(ids.map(async (id) => (await bar.locator(`[data-testid=${id}]`).count()) === 1))
+      check(have.every(Boolean), `${label}: the bar has Previous, the counter, Next, Slide / Grid, Speaker notes, Revise this slide and Present`, ids.filter((_, i) => !have[i]).join(','))
+      const strip = root.locator('[data-testid=slide-strip]')
+      check((await strip.getAttribute('aria-orientation')) === 'horizontal' && (await strip.locator('[data-testid=slide-thumb]').count()) === 5, `${label}: five thumbnails in a row`)
+      const sb = await strip.boundingBox()
+      const st = await root.locator('[data-testid=slide-stage]').boundingBox()
+      check(!!sb && !!st && sb.y >= st.y + st.height - 1, `${label}: the thumbnails sit under the stage`, JSON.stringify({ sb, st }))
+      const paper = await root.locator('[data-testid=slide-stage] .slide-paper').evaluate((el) => getComputedStyle(el).backgroundColor)
+      check(paper === 'rgb(255, 255, 255)', `${label}: the slide paper is white`, paper)
+      // Speaker notes from the bar.
+      const notes = bar.locator('[data-testid=slide-notes-toggle]')
+      check((await notes.getAttribute('aria-pressed')) === 'false', `${label}: speaker notes start closed`)
+      await notes.click()
+      check((await root.locator('[data-testid=slide-notes-body]').count()) === 1 && (await notes.getAttribute('aria-pressed')) === 'true', `${label}: Speaker notes opens the notes`)
+      await notes.click()
+      // Grid: all slides; a pick goes back to Slide on that slide.
+      await bar.locator('[data-testid=slide-view] label', { hasText: 'Grid' }).click()
+      const grid = root.locator('[data-testid=slide-grid]')
+      await grid.waitFor({ timeout: 5000 })
+      check((await grid.locator('[data-testid=slide-grid-item]').count()) === 5, `${label}: the grid shows every slide`)
+      await grid.locator('[data-testid=slide-grid-item][data-n="3"]').click()
+      check(await until(() => root.locator('[data-testid=slide-counter]').innerText().then((s) => clean(s) === 'Slide 3 of 5')), `${label}: a grid pick shows that slide`)
+      check(await until(() => page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'slide-stage')), `${label}: focus lands on the stage after a grid pick`)
+      // Present: a modal, keys move, Escape leaves and focus returns to Present.
+      await bar.locator('[data-testid=slide-present]').click()
+      const show = page.locator('[data-testid=slide-present-dialog]')
+      await show.waitFor({ state: 'visible', timeout: 5000 })
+      check(await until(() => page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'slide-present-stage')), `${label}: Present focuses the slide`)
+      const counter = show.locator('[data-testid=slide-present-counter]')
+      check(clean(await counter.innerText()) === 'Slide 3 of 5', `${label}: Present starts on the shown slide`)
+      await page.keyboard.press('ArrowRight')
+      check(clean(await counter.innerText()) === 'Slide 4 of 5', `${label}: ArrowRight goes on in Present`)
+      await page.keyboard.press('Home')
+      check(clean(await counter.innerText()) === 'Slide 1 of 5', `${label}: Home goes to the first slide`)
+      await settleMotion(page)
+      const pb = await show.boundingBox()
+      const win = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }))
+      check(!!pb && pb.width >= win.w - 40 && pb.height >= win.h - 40, `${label}: Present fills the window`, JSON.stringify({ pb, win }))
+      await page.keyboard.press('Escape')
+      await show.waitFor({ state: 'hidden', timeout: 5000 })
+      check(await until(() => page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'slide-present' && document.activeElement?.tagName === 'BUTTON')), `${label}: Escape leaves Present and focus returns to Present`)
+      check(clean(await root.locator('[data-testid=slide-counter]').innerText()) === 'Slide 1 of 5', `${label}: the viewer follows the slide Present ended on`)
+      await settleMotion(page)
+      check((await running(root)) === '', `${label}: nothing animates after leaving Present`, await running(root))
+      await noScroll(`${label}`)
+      await screenshot(page, `outputs-slides-files-${c.w}-${c.theme}`)
+    } catch (e) {
+      check(false, `${label}: Files deck checks`, e.message.split('\n')[0])
       await page.keyboard.press('Escape').catch(() => {})
     }
   }

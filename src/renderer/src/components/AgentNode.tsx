@@ -17,9 +17,20 @@ import { activeRun, useAppStore } from '../store/useAppStore'
 import { connectionTag, connectionTagTitle } from '../lib/roleConnection'
 import { agentStaffingView, assignmentOf } from '../lib/runStaffing'
 import { modelLabel } from '../lib/assistantModels'
+import { ActivityIcon } from './ui/ActivityIcon'
+import { Status, StatusDot, STATUS_WORDS, type StatusState } from './ui/Status'
+import { kindIcon } from '../lib/liveStream'
+import { stoppedAtLimit } from '../lib/runHold'
 
-/** `arrived`: new since the canvas was shown (pops in once). `breathe`: its phase slot when it is one of the first 12 working nodes. */
-export type AgentFlowNode = Node<{ agent: AgentInstance; color: string; isRoot: boolean; arrived?: boolean; breathe?: number }, 'agent'>
+/**
+ * `arrived`: new since the canvas was shown (pops in once). `breathe`: its phase slot when it is one of the first 12 working
+ * nodes. `needs`: a decision of this agent waits on the user. `volume`: the many-agents layout's compact forms (Live.md N5):
+ * 'root' and 'lead' are small cards with a tally, 'report' is one row in its lead's column (its line enters at the left).
+ */
+export type AgentFlowNode = Node<
+  { agent: AgentInstance; color: string; isRoot: boolean; arrived?: boolean; breathe?: number; needs?: boolean; volume?: 'root' | 'lead' | 'report'; tally?: string },
+  'agent'
+>
 
 
 /** A label that clips in the middle: the head takes the ellipsis, the last characters stay (see splitLabelTail). */
@@ -58,7 +69,7 @@ const DELEGATION_BADGE_TEST_ID: Record<DelegationBadgeKind, string> = {
 }
 
 function AgentNodeView({ id, data, selected }: NodeProps<AgentFlowNode>): ReactElement {
-  const { agent, color, isRoot, arrived, breathe } = data
+  const { agent, color, isRoot, arrived, breathe, needs, volume, tally } = data
   const [, tick] = useState(0)
   const live = !agent.endedAt
 
@@ -88,7 +99,11 @@ function AgentNodeView({ id, data, selected }: NodeProps<AgentFlowNode>): ReactE
   // The root is the orchestrator: it speaks the answer, so it is never flagged.
   const noResult = agentNoResult(agent, isRoot)
   // An idle run is not a pending decision: the root waits for a reply, "Waiting for you" is for a card (lib/agentActivity.ts).
-  const activity = streaming ? partial.replace(/\s+/g, ' ').trim().slice(0, 80) || 'Writing…' : nodeActivity(agent, { isRoot })
+  // A run stopped at a spending limit (a budget or spend-limit hold on an ended session) ends its agent in 'error' with the
+  // provider's raw words ("max budget usd"). The card says what happened: Stopped at its spending limit (walk M4).
+  const limitStop = useAppStore((s) => stoppedAtLimit(activeRun(s)?.summary))
+  const atLimit = limitStop && agent.state === 'error'
+  const activity = streaming ? partial.replace(/\s+/g, ' ').trim().slice(0, 80) || 'Writing…' : atLimit ? 'Stopped at its spending limit' : nodeActivity(agent, { isRoot })
 
   const { layout, nodeStyle } = useCanvasOptions()
   useHandleRefresh(id, layout, nodeStyle)
@@ -106,7 +121,7 @@ function AgentNodeView({ id, data, selected }: NodeProps<AgentFlowNode>): ReactE
           <Icon icon={Check} size="xs" label="Finished" />
         </div>}
       {agent.state === 'error' && <div className="badge">
-          <Icon icon={TriangleAlert} size="xs" label="Failed" />
+          <Icon icon={TriangleAlert} size="xs" label={atLimit ? 'Stopped' : 'Failed'} />
         </div>}
     </>
   )
@@ -133,16 +148,98 @@ function AgentNodeView({ id, data, selected }: NodeProps<AgentFlowNode>): ReactE
     .filter(Boolean)
     .join('\n')
 
+  // The card (Live.md 3.5, orgai.css .og-node): mark, name, model, the status word, the activity line with its kind icon, the
+  // running bar (only on the first 12 working cards), then tokens and time. The many-agents forms (N5) are one or two lines.
+  const working = streaming || isWorkingAgent(agent.state)
+  const statusState: StatusState = needs ? 'needs' : agent.state === 'error' ? (atLimit ? 'stopped' : 'failed') : agent.state === 'done' ? 'done' : working ? 'working' : 'idle'
+  const actKind = kindIcon(agent.activityKind)
+  // Keep the distinguishing number visible when sibling handles share a long prefix.
+  const numbered = agent.handle?.match(/^(.+)(-\d+)$/)
+  const actText = needs && !streaming ? `Asked: ${activity.replace(/^Needs approval:\s*/i, '')}` : agent.state === 'done' && agent.activity ? `Last: ${activity}` : activity
+  const cardBody = (
+    <>
+      <span className="node-mark" aria-hidden="true">{initials(agent.name)}</span>
+      <span className="node-name" title={agent.name}>
+        {agent.name}
+      </span>
+      <span className="node-model">
+        <span title={agent.handle ? `Handle ${agent.handle} (role ${agent.roleSlug})` : undefined}>
+          {numbered ? <><span className="node-handle-prefix">{numbered[1]}</span>{numbered[2]}</> : agent.handle ?? agent.roleSlug}
+        </span>
+        {shortModel && <span title={modelTip}> · {shortModel}</span>}
+        {staffing && (
+          <span className="agent-staffing-chip" data-testid="agent-staffing" title={`${staffing.reason}\nModel: ${staffing.model}`}>
+            {staffing.label}
+          </span>
+        )}
+        {onTag && (
+          <span className="agent-connection" data-testid="agent-connection" data-connection={agent.connection} title={onTitle}>
+            {onTag}
+          </span>
+        )}
+      </span>
+      <span className="node-status">
+        <Status state={statusState} />
+      </span>
+      <span className="node-act" title={actText}>
+        <ActivityIcon kind={actKind} bare />
+        <span className="node-act-text">{actText}</span>
+      </span>
+      <span className={`node-pulse${working && breathe !== undefined ? ' is-on motion-sheen' : ''}`} aria-hidden="true" />
+      {delegationKinds.length > 0 && (
+        <span className="node-badges">
+          {delegationKinds.map((k) => (
+            <Badge key={k} tone={k === 'failed' ? 'danger' : k === 'corrected' ? 'info' : 'attention'} testId={DELEGATION_BADGE_TEST_ID[k]}>
+              {DELEGATION_BADGE_LABEL[k]}
+            </Badge>
+          ))}
+        </span>
+      )}
+      {agent.worktree && (
+        <span className={`worktree wt-${agent.worktree.status}`} title={`${agent.worktree.branch} · ${agent.worktree.path}`}>
+          {worktreeText}
+        </span>
+      )}
+      <span className="node-foot">
+        <span>
+          {tokensText}
+          {hasCost && (
+            <>
+              {' · '}
+              <Cost value={costInput} labelled />
+            </>
+          )}
+        </span>
+        <span>{formatElapsed(agent.startedAt, agent.endedAt)}</span>
+      </span>
+    </>
+  )
+  // Many agents (N5): the lead agent and each lead are a small card with a tally; a report is one row.
+  const volumeBody = (
+    <>
+      <span className="node-mark" aria-hidden="true">{initials(agent.name)}</span>
+      <span className="node-name" title={agent.name}>
+        {label}
+      </span>
+      <StatusDot state={statusState} label={STATUS_WORDS[statusState]} />
+      <span className="node-act" title={volume === 'report' ? actText : (tally ?? actText)}>
+        {volume === 'report' ? (agent.state === 'done' ? '' : actText) : (tally ?? actText)}
+      </span>
+      <span className="sr-only">{[staffing ? `${staffing.label}, ${staffing.reason}` : '', worktreeText, onTag ? `runs on ${onTag}` : '', `${tokensText}`].filter(Boolean).join(', ')}</span>
+    </>
+  )
+
   return (
     <div
-      className={`agent-node state-${agent.state} ${selected ? 'selected' : ''} ${noResult ? 'no-result' : ''} ${isRoot ? 'is-root' : ''} ${arrived ? 'motion-pop' : ''}`}
+      className={`agent-node state-${agent.state} ${selected ? 'selected' : ''} ${noResult ? 'no-result' : ''} ${isRoot ? 'is-root' : ''} ${arrived ? 'motion-pop' : ''}${needs ? ' is-needs' : ''}${working ? ' is-working' : ''}`}
       data-style={nodeStyle}
+      data-volume={volume}
       data-label={station ? geo.label : undefined}
       data-breathe={breathe !== undefined ? '' : undefined}
       style={{ ['--role' as string]: color, ...(breathe !== undefined ? { ['--i' as string]: breathe } : {}), ...(station ? { width: geo.width, height: geo.height } : {}) }}
       title={compact ? compactTip : noResult ? 'Ended without a result: its tokens produced nothing' : undefined}
     >
-      {!isRoot && <Handle type="target" position={sides.target as Position} {...hs(sides.target)} />}
+      {!isRoot && <Handle type="target" position={(volume === 'report' ? 'left' : sides.target) as Position} {...hs(sides.target)} />}
       {station && (
         <>
           <div className="station" style={{ left: geo.cx - geo.r, top: geo.cy - geo.r }}>
@@ -171,62 +268,23 @@ function AgentNodeView({ id, data, selected }: NodeProps<AgentFlowNode>): ReactE
           </div>
         </>
       )}
-      {!station && !hex && <div className="head">
-        <div className="avatar-wrap">
-          <div className="avatar" aria-hidden={compact ? 'true' : undefined}>{initials(agent.name)}</div>
-          <div className="ring" />
-          {badges}
+      {compact && !station && !hex && (
+        <div className="head">
+          <div className="avatar-wrap">
+            <div className="avatar" aria-hidden="true">{initials(agent.name)}</div>
+            <div className="ring" />
+            {badges}
+          </div>
+          <div className="title">
+            <div className="name">
+              <ClippedLabel label={label} />
+            </div>
+            {/* The tooltip is not read by keyboard or screen-reader users: say what the card would show. */}
+            <span className="sr-only">{[activity, staffing ? `${staffing.label}, ${staffing.reason}` : '', worktreeText, onTag ? `runs on ${onTag}` : ''].filter(Boolean).join(', ')}</span>
+          </div>
         </div>
-        <div className="title">
-          <div className="name" title={compact ? undefined : agent.name}>
-            {compact ? <ClippedLabel label={label} /> : agent.name}
-          </div>
-          {/* The tooltip is not read by keyboard or screen-reader users: say what the card would show. */}
-          {compact && <span className="sr-only">{[activity, staffing ? `${staffing.label}, ${staffing.reason}` : '', worktreeText, onTag ? `runs on ${onTag}` : ''].filter(Boolean).join(', ')}</span>}
-          {!compact && (
-            <div className="sub">
-              <span title={agent.handle ? `Handle ${agent.handle} (role ${agent.roleSlug})` : undefined}>{agent.handle ?? agent.roleSlug}</span>
-              {shortModel && <span title={modelTip}>· {shortModel}</span>}
-              {staffing && (
-                <span className="agent-staffing-chip" data-testid="agent-staffing" title={`${staffing.reason}\nModel: ${staffing.model}`}>
-                  {staffing.label}
-                </span>
-              )}
-              {onTag && (
-                <span className="agent-connection" data-testid="agent-connection" data-connection={agent.connection} title={onTitle}>
-                  {onTag}
-                </span>
-              )}
-            </div>
-          )}
-        </div>
-        {!compact && <span className="state-dot" aria-hidden="true" />}
-      </div>}
-      {!compact && (
-        <>
-          <div className={`activity ${streaming || isWorkingAgent(agent.state) ? 'working' : ''}`} title={activity}>
-            {activity}
-          </div>
-          {delegationKinds.length > 0 && (
-            <div className="row gap-1" style={{ flexWrap: 'wrap' }}>
-              {delegationKinds.map((k) => (
-                <Badge key={k} tone={k === 'failed' ? 'danger' : k === 'corrected' ? 'info' : 'attention'} testId={DELEGATION_BADGE_TEST_ID[k]}>
-                  {DELEGATION_BADGE_LABEL[k]}
-                </Badge>
-              ))}
-            </div>
-          )}
-          {agent.worktree && (
-            <div className={`worktree wt-${agent.worktree.status}`} title={`${agent.worktree.branch} · ${agent.worktree.path}`}>
-              {worktreeText}
-            </div>
-          )}
-          <div className="foot">
-            <span>{tokensText}</span>
-            {hasCost ? <Cost value={costInput} labelled /> : <span>{formatElapsed(agent.startedAt, agent.endedAt)}</span>}
-          </div>
-        </>
       )}
+      {!compact && (volume ? volumeBody : cardBody)}
       {compact && delegationKinds.length > 0 && (
         <span className="sr-only">
           {delegationKinds.map((k) => (

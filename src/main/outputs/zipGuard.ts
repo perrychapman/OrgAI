@@ -77,6 +77,13 @@ export function zipEntryNames(buf: Buffer): string[] {
   return problem ? [] : names
 }
 
+/** Declared uncompressed sizes from the already-validated central directory, in one pass. */
+export function zipEntrySizes(buf: Buffer): ReadonlyMap<string, number> {
+  const sizes = new Map<string, number>()
+  const problem = scan(buf, () => {}, (entry) => sizes.set(entry.name, entry.usize))
+  return problem ? new Map() : sizes
+}
+
 interface CenEntry {
   name: string
   usize: number
@@ -103,6 +110,9 @@ export function zipVerifyEntries(buf: Buffer): string | null {
   const names = new Set<string>()
   const lower = new Set<string>()
   for (const e of entries) {
+    // JSZip removes dot segments and internal empty segments. Refuse any name it could alias.
+    const components = e.name.split('/')
+    if (components.some((part, i) => part === '.' || part === '..' || (!part && i > 0 && i < components.length - 1))) return NAME_MISMATCH
     const key = e.name.replace(/^\/+/, '')
     if (names.has(key) || lower.has(key.toLowerCase())) return bad
     names.add(key)

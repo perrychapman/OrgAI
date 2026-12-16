@@ -5,7 +5,6 @@ import { openNewProject, useAppStore } from '../store/useAppStore'
 import { navigationFor, type NavigationPlan, type NavTarget } from './appNavigate'
 import { announceMenu, menuStateFor, openKeyboardShortcuts } from './menuActions'
 import { focusPaneHeading, requestAppSettingsSection, requestProjectSettingsSection } from './settingsTarget'
-import { openSettingsAdvanced } from '../components/settings/SettingsAdvanced'
 import { scrollWithin } from './scrollWithin'
 
 /**
@@ -131,10 +130,6 @@ async function perform(plan: Extract<NavigationPlan, { ok: true }>, event: AppNa
       requestAppSettingsSection(t.target)
       st.setView('appSettings')
       window.dispatchEvent(new Event('orgai:settings-section'))
-      if (t.advanced) {
-        await nextFrame()
-        openSettingsAdvanced(t.advanced)
-      }
       break
     case 'assistant':
       await st.openAssistant(t.id, { fresh: true })
@@ -165,10 +160,6 @@ async function perform(plan: Extract<NavigationPlan, { ok: true }>, event: AppNa
       if (t.pane) useAppStore.getState().setProjectSettingsPane(pid, t.pane)
       useAppStore.getState().setView(t.view)
       if (t.section) requestProjectSettingsSection(t.section)
-      if (t.advanced) {
-        await nextFrame()
-        openSettingsAdvanced(t.advanced)
-      }
       break
     }
   }

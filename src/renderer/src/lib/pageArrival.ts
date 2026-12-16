@@ -4,7 +4,7 @@
  * without a data change skips the staging; the page appears at rest. Pure memory here; the hook is usePageArrival.ts.
  */
 
-export type ArrivalPage = 'dashboard' | 'usage'
+export type ArrivalPage = 'dashboard' | 'usage' | 'project' | 'engagement' | 'trends' | 'runUsage'
 
 /** From navigation to rest: the hero rises, six bands stagger, charts draw. Classes drop after this. */
 export const ARRIVAL_REST_MS = 800

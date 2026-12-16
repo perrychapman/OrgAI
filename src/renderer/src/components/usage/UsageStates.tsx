@@ -5,7 +5,7 @@ import { Button } from '../ui/Button'
 import { EmptyState } from '../ui/EmptyState'
 import type { EmptyModel } from '../../lib/usagePage'
 
-/** No run has ever spent tokens: the whole page is this (11). Filters are hidden. */
+/** No run has ever spent tokens: the whole page is this, a designed state (no context row, no empty charts). */
 export function EmptyAll({ onDashboard }: { onDashboard: () => void }): ReactElement {
   return (
     <EmptyState
@@ -22,8 +22,8 @@ export function EmptyAll({ onDashboard }: { onDashboard: () => void }): ReactEle
   )
 }
 
-/** Runs exist, none under the filters (11): the cause, then the way out. The filter bar and chips stay. */
-export function EmptyFiltered({ model, onClear, onUseThirtyDays }: { model: EmptyModel; onClear: () => void; onUseThirtyDays: () => void }): ReactElement {
+/** Runs exist, none under the filters: the cause, then the way out. The context row and chips stay. */
+export function EmptyFiltered({ model, onClear, onUseMonth }: { model: EmptyModel; onClear: () => void; onUseMonth: () => void }): ReactElement {
   return (
     <EmptyState
       icon={ChartColumn}
@@ -38,9 +38,9 @@ export function EmptyFiltered({ model, onClear, onUseThirtyDays }: { model: Empt
               Clear all filters
             </Button>
           )}
-          {model.canUseThirtyDays && (
-            <Button onClick={onUseThirtyDays} testId="usage-empty-30">
-              Use 30 days
+          {model.canUseMonth && (
+            <Button onClick={onUseMonth} testId="usage-empty-month">
+              Use Month
             </Button>
           )}
         </>
@@ -49,7 +49,7 @@ export function EmptyFiltered({ model, onClear, onUseThirtyDays }: { model: Empt
   )
 }
 
-/** A load that failed with nothing to show: a danger banner in place of the panels (10). */
+/** A load that failed with nothing to show: a danger banner in place of the cards. */
 export function LoadError({ message, onRetry }: { message: string; onRetry: () => void }): ReactElement {
   return (
     <Banner
@@ -84,17 +84,18 @@ export function RefreshFailed({ text, onRetry }: { text: string; onRetry: () => 
   )
 }
 
-/** First-load placeholders at the heights of the loaded page, so nothing moves when data arrives. */
+/** First-load placeholders sized to the grid (hero and limits, four stat cards, the chart pair), so nothing jumps. */
 export function LoadingSkeleton(): ReactElement {
   return (
-    <div className="usage-skeleton" aria-hidden="true" data-testid="usage-skeleton">
-      <div className="skeleton usage-sk-summary" />
-      <div className="usage-sk-hero">
-        <div className="skeleton usage-sk-spend" />
-        <div className="skeleton usage-sk-where" />
-      </div>
-      <div className="skeleton usage-sk-eff" />
-      <div className="skeleton usage-sk-table" />
+    <div className="ui-grid usage-skeleton" aria-hidden="true" data-testid="usage-skeleton">
+      <div className="c8 skeleton usage-sk-hero" />
+      <div className="c4 skeleton usage-sk-hero" />
+      <div className="c3 skeleton usage-sk-stat" />
+      <div className="c3 skeleton usage-sk-stat" />
+      <div className="c3 skeleton usage-sk-stat" />
+      <div className="c3 skeleton usage-sk-stat" />
+      <div className="c8 skeleton usage-sk-chart" />
+      <div className="c4 skeleton usage-sk-chart" />
     </div>
   )
 }

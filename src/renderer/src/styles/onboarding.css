@@ -1,4 +1,7 @@
-/* First launch (ui-overhaul Welcome board) and the shell team's onboarding notices. Tokens only. */
+/* First launch (ui-overhaul Welcome board) and the shell team's onboarding notices. Tokens only.
+   What is left after P11: the first-launch rules (components/dashboard/FirstLaunch.tsx, P1) and the folder review rules
+   (components/settings/FolderTrustSection.tsx, P15). The New project form's rules moved to new-project.css; this file is
+   removed once P1 and P15 have rebuilt those two (CSS-MIGRATION.md, onboarding.css "Replace"). */
 
 .dash-first.welcome {
   flex-direction: row;
@@ -302,88 +305,6 @@
   flex: 1 1 auto;
   font-size: var(--text-small);
   color: var(--text-tertiary);
-}
-
-/* New project or engagement (ui-overhaul NewProject board): the two kinds look separate. Code is violet with a
-   monospace title (the workbench look), Engagement is coral --eng with a serif title. */
-.project-form .project-kind-option {
-  background: var(--glass);
-  border-color: var(--glass-line);
-  border-radius: var(--radius-lg);
-  padding: var(--space-3) var(--space-4);
-  transition:
-    border-color var(--dur-fast) var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-out);
-}
-.project-form .project-kind-option[data-kind='code'] .project-kind-title {
-  font-family: var(--font-mono);
-  font-size: var(--text-small);
-  letter-spacing: 0;
-}
-.project-form .project-kind-option[data-kind='engagement'] .project-kind-title {
-  font-family: var(--font-serif);
-  font-size: var(--text-title-sm);
-  line-height: var(--text-title-sm-lh);
-}
-.project-form .project-kind-option[data-kind='engagement'] input {
-  accent-color: var(--eng);
-}
-.project-form .project-kind-option[data-kind='code']:has(input:checked) {
-  border-color: var(--accent);
-  background: var(--accent-faint);
-  box-shadow: 0 0 0 1px var(--accent);
-}
-.project-form .project-kind-option[data-kind='engagement']:has(input:checked) {
-  border-color: var(--eng-line);
-  background: var(--eng-soft);
-  box-shadow: 0 0 0 1px var(--eng-line);
-}
-.project-kind-diff {
-  margin-top: var(--space-2);
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-}
-.project-kind-diff summary {
-  width: fit-content;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-.project-kind-diff summary:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-  border-radius: var(--radius-sm);
-}
-.project-kind-diff table {
-  width: 100%;
-  margin-top: var(--space-2);
-  border-collapse: collapse;
-  table-layout: fixed;
-}
-.project-kind-diff th,
-.project-kind-diff td {
-  padding: var(--space-1h) var(--space-2);
-  border-top: 1px solid var(--border-subtle);
-  text-align: left;
-  vertical-align: top;
-}
-.project-kind-diff thead th,
-.project-kind-diff thead td {
-  border-top: 0;
-}
-.project-kind-diff thead th {
-  font-weight: var(--weight-semibold);
-}
-.project-kind-diff thead th:nth-child(2) {
-  font-family: var(--font-mono);
-  color: var(--accent-text);
-}
-.project-kind-diff thead th:nth-child(3) {
-  font-family: var(--font-serif);
-  color: var(--eng);
-}
-.project-kind-diff tbody th {
-  font-weight: var(--weight-medium);
-  color: var(--text-secondary);
 }
 
 /* Folder settings review (ui-overhaul Trust board): mono path, a "What it would set up" label, glass item rows. */

@@ -1,8 +1,8 @@
-// Token-free (mock adapter). The Assistants group: sidebar rows, virtual-project topbar and tabs, the three start pages,
-// Ctrl+Shift+N, the Projects view entry points, App settings > General > Advanced rows, and (when the main-process handlers for
-// runs.startQuick / skills.startAssist are merged) the Chat, MCP assistant and Skill assistant runs end to end.
+// Token-free (mock adapter). Chat and the two helpers as one screen each (P4, views/ChatView.tsx): sidebar rows, the top bar
+// (no project tabs), the new-session screens with their three selectors, Ctrl+Shift+N, the Projects view entry points, App
+// settings > General > Advanced rows, and the Chat, Tools helper and Skills helper sessions end to end, opened in place.
 import path from 'node:path'
-import { TMP, check, cleanup, createProject, deleteProject, endSession, finish, gotoProjects, launch, log, makeFixtureRepo, openAppSettings, openProject, openTeam, projectTab, removeFixture, sleep, teamPanelTab, windowShift } from './lib.mjs'
+import { clickLayoutToggle, TMP, check, cleanup, createProject, deleteProject, endSession, finish, gotoProjects, launch, log, makeFixtureRepo, openAppSettings, openProject, openTeam, projectTab, removeFixture, sleep, t, teamPanelTab, windowShift } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const NAME = 'E2E assistants (orgai test)'
@@ -24,7 +24,7 @@ const setTheme = async (theme) => {
   }, theme)
   await sleep(600)
 }
-const sidebarWidth = () => page.evaluate(() => Math.round(document.querySelector('.sidebar')?.getBoundingClientRect().width ?? 0))
+const sidebarWidth = () => page.evaluate(() => Math.round(document.querySelector('#sidebar')?.getBoundingClientRect().width ?? 0))
 const row = (id) => page.locator(`[data-testid=nav-assistant][data-id=${id}]`)
 const visible = async (sel) => (await page.locator(sel).count()) > 0 && (await page.locator(sel).first().isVisible())
 /** State of a switch whatever its markup (input, button role=switch, or a wrapper holding one). */
@@ -59,27 +59,22 @@ async function checkSidebar(tag) {
 }
 
 /**
- * A Chat, MCP assistant or Skill assistant session in the conversation layout: no run side panel (no landmark, rail or
- * resize handle), one column, and the panel's other tabs in a strip above the conversation. Every tab opens; Conversation
- * comes back; the strip follows the Tabs keyboard pattern. `must` lists tab test ids that have to be there.
+ * A Chat, Tools helper or Skills helper session on its one screen (P4, views/ChatView.tsx): no project tabs, no run strip,
+ * no canvas, no side panel; the conversation with the stage tabs it kept (Usage, Logs, Plan) in the column, and the box
+ * under it. Every tab opens; Conversation comes back; the strip follows the Tabs keyboard pattern. `must` lists tab test ids.
  */
 async function checkStageTabs(label, must) {
-  const shape = await page.evaluate(() => {
-    const body = document.querySelector('.run-body')
-    const r = (sel) => document.querySelector(sel)?.getBoundingClientRect()
-    return {
-      flag: body?.getAttribute('data-side-panel') ?? null,
-      panels: document.querySelectorAll('.run-body aside.side-panel, aside[aria-label="run panel"]').length,
-      rails: document.querySelectorAll('.run-body .side-rail').length,
-      handles: document.querySelectorAll('[data-testid=side-panel-resize]').length,
-      // The frame, not the stage: a wide frame puts an open decision tray beside the stage (an existing layout).
-      stage: Math.round(r('.run-body > .canvas-frame')?.width ?? 0),
-      body: Math.round(r('.run-body')?.width ?? 0),
-      tabs: [...document.querySelectorAll('[data-testid=run-stage-tabs] [role=tablist] [role=tab]')].map((t) => t.getAttribute('data-testid'))
-    }
-  })
-  check(shape.flag === 'none' && shape.panels === 0 && shape.rails === 0 && shape.handles === 0, `${label}: no run side panel, rail or resize handle`, JSON.stringify(shape))
-  check(shape.stage > 0 && shape.body - shape.stage <= 2, `${label}: the conversation frame takes the full width`, JSON.stringify(shape))
+  const shape = await page.evaluate(() => ({
+    thread: !!document.querySelector('[data-testid=chat-thread]'),
+    runBody: document.querySelectorAll('.live-split').length,
+    panels: document.querySelectorAll('aside.live-dock, aside[aria-label="run panel"]').length,
+    canvas: document.querySelectorAll('.react-flow').length,
+    strip: document.querySelectorAll('[data-testid=run-strip], .run-tablist').length,
+    projectTabs: document.querySelectorAll('[data-testid=tab-live], [data-testid=tab-history]').length,
+    toggle: document.querySelectorAll('[data-testid=run-layout-toggle]').length,
+    tabs: [...document.querySelectorAll('[data-testid=chat-thread] [data-testid=run-stage-tabs] [role=tablist] [role=tab]')].map((t) => t.getAttribute('data-testid'))
+  }))
+  check(shape.thread && shape.runBody === 0 && shape.panels === 0 && shape.canvas === 0 && shape.strip === 0 && shape.projectTabs === 0 && shape.toggle === 0, `${label}: the session opens in place, with no run strip, project tabs, canvas, layout toggle or side panel`, JSON.stringify(shape))
   check(shape.tabs[0] === 'run-tab-conversation' && must.every((t) => shape.tabs.includes(t)), `${label}: the stage tab strip starts with Conversation and has ${must.join(', ')}`, JSON.stringify(shape.tabs))
   check(!shape.tabs.includes('side-tab-transcript') && !shape.tabs.includes('side-tab-outputs') && !shape.tabs.includes('side-tab-knowledge'), `${label}: no Transcript, Outputs or Knowledge tab`, JSON.stringify(shape.tabs))
   for (const id of shape.tabs.slice(1)) {
@@ -88,7 +83,7 @@ async function checkStageTabs(label, must) {
     const open = await page.evaluate((tid) => {
       const tab = document.querySelector(`[data-testid=run-stage-tabs] [data-testid=${tid}]`)
       const panel = tab ? document.getElementById(tab.getAttribute('aria-controls') ?? '') : null
-      return { selected: tab?.getAttribute('aria-selected') === 'true', panel: !!panel && panel.getBoundingClientRect().height > 0, conversation: (document.querySelector('[data-testid=conversation-transcript]')?.getClientRects().length ?? 0) > 0, composer: !!document.querySelector('.run-body .live-composer-bar') }
+      return { selected: tab?.getAttribute('aria-selected') === 'true', panel: !!panel && panel.getBoundingClientRect().height > 0, conversation: (document.querySelector('[data-testid=conversation-transcript]')?.getClientRects().length ?? 0) > 0, composer: !!document.querySelector('.chat-live-box [data-testid=live-settings-bar]') }
     }, id)
     check(open.selected && open.panel && !open.conversation && open.composer, `${label}: the ${id} tab opens in the stage, the composer stays`, JSON.stringify(open))
   }
@@ -106,13 +101,13 @@ async function checkStageTabs(label, must) {
   check((await conv.getAttribute('aria-selected')) === 'true', `${label}: Home returns to Conversation`)
 }
 
-/** Opens an assistant on its start page: the row returns to the last viewed tab (ended or not), "+" starts fresh. */
+/** Opens an assistant on its new-session screen: the row returns to the last viewed session (ended or not), New chat / New session starts fresh. */
 async function openAssistant(id) {
   await row(id).click()
   const start = page.locator(`[data-testid=assistant-start-${id}]`)
-  await page.waitForFunction((sel) => !!document.querySelector(sel) || !!document.querySelector('.run-tablist .run-tab-wrap.selected:not([data-run="new"])'), `[data-testid=assistant-start-${id}]`, { timeout: 10_000 }).catch(() => {})
-  if (!(await start.count()) && (await page.locator('.run-tab-new').count())) await page.locator('.run-tab-new').click()
-  await start.waitFor({ timeout: 10_000 }).catch(() => {})
+  await page.waitForFunction((sel) => !!document.querySelector(sel) || !!document.querySelector('[data-testid=chat-thread]'), `[data-testid=assistant-start-${id}]`, { timeout: t(10_000) }).catch(() => {})
+  if (!(await start.count()) && (await page.locator('[data-testid=assistant-new]').count())) await page.locator('[data-testid=assistant-new]').click()
+  await start.waitFor({ timeout: t(10_000) }).catch(() => {})
   await sleep(300)
 }
 
@@ -121,17 +116,17 @@ try {
   await setSize(1600, 1000)
   await gotoProjects(page)
   check(await visible('[data-testid=dash-start-choice]'), 'first launch shows the start choice')
-  check((await page.locator('[data-testid=dashboard] form.project-form').count()) === 1, 'first launch shows the inline project form')
+  check((await page.locator('[data-testid=dashboard] [data-testid=new-project-form]').count()) === 1, 'first launch shows the inline project form')
   await shot('projects-empty-1600x1000')
   await page.locator('[data-testid=dash-start-choice]').getByRole('radio', { name: 'Chat now' }).check({ force: true })
   check(await visible('[data-testid=empty-chat-now]'), 'choosing Chat now shows the Chat now button')
-  await page.locator('[data-testid=empty-chat-now]').click({ timeout: 3000 }).catch(() => {})
+  await page.locator('[data-testid=empty-chat-now]').click({ timeout: t(3000) }).catch(() => {})
   check(await visible('[data-testid=assistant-start-quick]'), 'Chat now opens the Chat start page')
 
   await createProject(page, { path: repo, name: NAME })
   await gotoProjects(page)
   check(await visible('[data-testid=projects-new-chat]'), 'the Dashboard header has "New chat"')
-  await page.locator('[data-testid=projects-new-chat]').click({ timeout: 3000 }).catch(() => {})
+  await page.locator('[data-testid=projects-new-chat]').click({ timeout: t(3000) }).catch(() => {})
   check(await visible('[data-testid=assistant-start-quick]'), 'New chat opens the Chat start page')
   await gotoProjects(page)
   await page.keyboard.press('Control+Shift+N')
@@ -164,26 +159,41 @@ try {
       for (const id of IDS) {
         const label = LABELS[id]
         await openAssistant(id)
-        check((await page.locator('main .topbar h1').first().innerText().catch(() => '')).trim() === label, `topbar h1 is "${label}" ${tag}`)
-        check((await page.locator('[data-testid=tab-live]').count()) === 1 && (await page.locator('[data-testid=tab-history]').count()) === 1, `${label} has Live and History tabs ${tag}`)
+        check((await page.locator('main h1').first().innerText().catch(() => '')).trim() === label, `top bar h1 is "${label}" ${tag}`)
+        check((await page.locator('[data-testid=tab-live], [data-testid=tab-history], [data-testid=tab-todos]').count()) === 0, `${label} has no project tabs (one screen) ${tag}`)
         check((await page.locator('[data-testid=tab-team]').count()) === 0 && (await page.locator('[data-testid=tab-settings]').count()) === 0, `${label} has no Team or Settings tab ${tag}`)
+        check((await page.locator('[data-testid=assistant-new]').innerText().catch(() => '')).trim() === (id === 'quick' ? 'New chat' : 'New session'), `${label} top bar has "${id === 'quick' ? 'New chat' : 'New session'}" ${tag}`)
+        check((await page.locator('[data-testid=assistant-todos]').count()) === (id === 'quick' ? 1 : 0), `${label} ${id === 'quick' ? 'has' : 'has no'} a To-dos button ${tag}`)
         check((await page.locator('[data-testid=project-folder]').count()) === 0, `${label} shows no folder chip ${tag}`)
         check((await page.title()).startsWith(label), `document.title starts with "${label}" ${tag}`, await page.title())
-        check(await visible(`[data-testid=assistant-start-${id}]`), `${label} start page is visible ${tag}`)
+        check(await visible(`[data-testid=assistant-start-${id}]`), `${label} new-session screen is visible ${tag}`)
         const ov = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }))
-        check(ov.sw <= ov.cw, `no horizontal scroll on the ${label} start page ${tag}`, JSON.stringify(ov))
+        check(ov.sw <= ov.cw, `no horizontal scroll on the ${label} new-session screen ${tag}`, JSON.stringify(ov))
+        // The three selectors before the first message; a helper shows Permissions as a static chip, never a menu.
+        check((await page.locator(`[data-testid=assistant-start-${id}] [data-testid=run-model-change]`).count()) === 1 && (await page.locator(`[data-testid=assistant-start-${id}] [data-testid=run-effort-change]`).count()) === 1, `${label} offers Model and Effort before the first message ${tag}`)
+        if (id === 'quick') check((await page.locator('[data-testid=assistant-start-quick] [data-testid=run-permission-change]').count()) === 1, `Chat offers Permissions before the first message ${tag}`)
+        else check((await page.locator(`[data-testid=assistant-start-${id}] [data-testid=run-permission-change]`).count()) === 0 && (await page.locator(`[data-testid=assistant-start-${id}] [data-testid=run-permission-static]`).count()) === 1, `${label} shows Permissions as a static chip, no selector ${tag}`)
+        if (id !== 'quick') {
+          const note = page.locator(`[data-testid=assistant-start-${id}] [data-testid=helper-mode-note]`)
+          check((await note.isVisible()) && /keeps its own permission mode.*cannot change it here/.test((await note.innerText()).replace(/\s+/g, ' ')), `${label} says in view, not only in a hover title, that its permission mode is its own and cannot be changed ${tag}`)
+        }
+        check((await page.locator(`[data-testid=assistant-start-${id}] [data-testid=chat-example]`).count()) === 3, `${label} shows three suggestion chips ${tag}`)
+        const fitStart = await page.evaluate((sel) => {
+          const box = document.querySelector(`${sel} .composer`)?.getBoundingClientRect()
+          const d = document.scrollingElement
+          return { boxIn: !!box && box.top >= 0 && box.bottom <= innerHeight, pageScroll: d ? d.scrollHeight - d.clientHeight : 0 }
+        }, `[data-testid=assistant-start-${id}]`)
+        check(fitStart.boxIn && fitStart.pageScroll <= 1, `${label} box is in view without page scroll ${tag}`, JSON.stringify(fitStart))
         await shot(`start-${id}-${w}x${h}-${theme}`)
 
         if (id === 'quick') {
           check(!(await visible('[data-testid=chat-folder-input]')), `the folder field is collapsed on first load ${tag}`)
-          check(await visible('[data-testid=chat-folder-toggle]'), `chat-folder-toggle is visible ${tag}`)
-          check((await page.locator('[data-testid=chat-summary]').innerText().catch(() => '')).startsWith('Runs on '), `the scratch summary shows with the folder collapsed ${tag}`)
-          check((await page.locator('[data-testid=chat-folder-toggle]').getAttribute('aria-expanded')) === 'false', `chat-folder-toggle is aria-expanded=false ${tag}`)
-          await page.locator('[data-testid=chat-folder-toggle]').click()
+          check(await visible('[data-testid=chat-options-toggle]'), `chat-options-toggle is visible ${tag}`)
+          check((await page.locator('[data-testid=chat-summary]').innerText().catch(() => '')).startsWith('Scratch area. One assistant.'), `the scratch summary shows with the options collapsed ${tag}`)
+          check((await page.locator('[data-testid=chat-options-toggle]').getAttribute('aria-expanded')) === 'false', `chat-options-toggle is aria-expanded=false ${tag}`)
+          await page.locator('[data-testid=chat-options-toggle]').click()
           check(await visible('[data-testid=chat-folder-input]'), `the toggle opens the folder field ${tag}`)
           check((await page.locator('[data-testid=chat-folder-input]').getAttribute('placeholder').catch(() => '')) === 'No folder (a scratch area)', `chat-folder-input says "No folder (a scratch area)" ${tag}`)
-          await page.locator('[data-testid=chat-folder-toggle]').click()
-          check(!(await visible('[data-testid=chat-folder-input]')), `the toggle closes an empty folder field ${tag}`)
           const st = await switchState('[data-testid=chat-allow-edits]')
           check(!!st && !st.disabled && !st.checked, `chat-allow-edits is an enabled, unchecked switch for scratch ${tag}`, JSON.stringify(st))
           const edits = await page.locator('[data-testid=chat-allow-edits]').evaluate((el) => ({
@@ -195,61 +205,53 @@ try {
           check(!edits.native && edits.tab >= 0 && edits.hint === 'Changes happen in a private scratch folder. Changes and commands ask you first.' && edits.label === 'Let it make changes', `scratch edits switch is focusable, named and described ${tag}`, JSON.stringify(edits))
           check((await page.locator('[data-testid=chat-asks-line]').count()) === 0, `the safety fact is not repeated as a separate asks line ${tag}`)
           const scratchSummary = await page.locator('[data-testid=chat-summary]').innerText().catch(() => '')
-          check(/^Runs on .*Counts toward your usage\./.test(scratchSummary) || /^Runs on .*Mock run, no tokens\./.test(scratchSummary), `chat-summary scratch copy ${tag}`, scratchSummary)
-          // M6: composer, Start and the trust line are in view without scrolling the page.
-          const fit = await page.evaluate(() => {
-            const pane = document.querySelector('[data-testid=assistant-start-quick]')
-            const comp = pane?.querySelector('.composer')
-            const send = pane?.querySelector('.composer button.btn.primary, .composer button[type=submit]')
-            const r = pane?.getBoundingClientRect()
-            const c = comp?.getBoundingClientRect()
-            return { paneBottom: r ? Math.round(r.bottom) : 0, compBottom: c ? Math.round(c.bottom) : 0, scroll: pane ? pane.scrollHeight - pane.clientHeight : -1, send: !!send }
-          })
-          check(fit.scroll <= 1 && fit.compBottom <= fit.paneBottom, `Chat start page fits without scrolling ${tag}`, JSON.stringify(fit))
+          check(/Counts toward your usage\.$/.test(scratchSummary) || /Mock run, no tokens\.$/.test(scratchSummary), `chat-summary scratch copy ends with the cost sentence ${tag}`, scratchSummary)
           const team = page.locator('[data-testid=chat-team]')
-          check((await team.count()) === 1, `chat-team disclosure exists ${tag}`)
-          if (await team.count()) {
-            await team.locator('summary').click().catch(() => {})
-            check(await team.getByRole('radio', { name: 'One assistant' }).isChecked().catch(() => false), `"One assistant" is selected in Team ${tag}`)
-            await team.locator('summary').click().catch(() => {})
-          }
-          const summaryText = await page.locator('[data-testid=chat-summary]').innerText().catch(() => '')
-          check(summaryText.includes(' via '), `chat-summary names the connection ("via") ${tag}`, summaryText)
-          check(!summaryText.includes('Defaults'), `chat-summary has no Defaults pointer ${tag}`, summaryText)
+          check((await team.count()) === 1, `chat-team choice exists in the options ${tag}`)
+          check(await team.getByRole('radio', { name: 'One assistant' }).isChecked().catch(() => false), `"One assistant" is selected in Team ${tag}`)
+          // The open options still leave the box in view without page scroll.
+          const fit = await page.evaluate(() => {
+            const c = document.querySelector('[data-testid=assistant-start-quick] .composer')?.getBoundingClientRect()
+            const d = document.scrollingElement
+            return { compIn: !!c && c.top >= 0 && c.bottom <= innerHeight, pageScroll: d ? d.scrollHeight - d.clientHeight : 0 }
+          })
+          check(fit.compIn && fit.pageScroll <= 1, `Chat new-chat screen with the options open fits without page scroll ${tag}`, JSON.stringify(fit))
+          await page.locator('[data-testid=chat-options-toggle]').click()
+          check(!(await visible('[data-testid=chat-folder-input]')), `the toggle closes the options with no folder typed ${tag}`)
           check(await visible('[data-testid=chat-model-change]'), `chat-model-change link is visible ${tag}`)
+          check((await page.locator('[data-testid=assistant-start-quick] .composer .btn.primary').innerText().catch(() => '')).trim() === 'Send', `the Chat primary button reads Send ${tag}`)
         } else if (id === 'harness') {
-          check((await page.locator('textarea[data-testid=assistant-instruction]').count()) === 1, `MCP start page has the instruction textarea ${tag}`)
+          check((await page.locator('textarea[data-testid=assistant-instruction]').count()) === 1, `Tools helper box has the instruction field ${tag}`)
           const st = await switchState('[data-testid=mcp-allow-build]')
           check(!!st && !st.checked, `mcp-allow-build switch exists and is off ${tag}`, JSON.stringify(st))
-          check(await visible('[data-testid=assistant-start]'), `MCP start page has a Start button ${tag}`)
-          check(((await page.locator('[data-testid=assistant-model-line]').innerText().catch(() => '')).includes(' via ')), `MCP assistant model line names the connection ${tag}`)
+          check(await visible('[data-testid=assistant-start]'), `Tools helper box has a Send button ${tag}`)
+          check(((await page.locator('[data-testid=run-model-current]').innerText().catch(() => '')).includes(' · ')), `Tools helper model selector names the model and the connection ${tag}`)
           const buildLabel = await page.locator('[data-testid=mcp-allow-build]').getAttribute('aria-label')
           check(/data folder/.test(buildLabel ?? ''), `mcp-allow-build names where it builds ${tag}`, buildLabel ?? '')
         } else {
-          check((await page.locator('textarea[data-testid=assistant-instruction]').count()) === 1, `Skill start page has the instruction textarea ${tag}`)
-          check(await visible('[data-testid=assistant-start]'), `Skill start page has a Start button ${tag}`)
+          check((await page.locator('textarea[data-testid=assistant-instruction]').count()) === 1, `Skills helper box has the instruction field ${tag}`)
+          check(await visible('[data-testid=assistant-start]'), `Skills helper box has a Send button ${tag}`)
         }
       }
 
-      // chat-model-change lands on App settings > General with Advanced open and the "Assistant models" heading focused
+      // chat-model-change lands on App settings > General (rows always visible) and the "Assistant models" heading focused
       await openAssistant('quick')
       await page.locator('[data-testid=chat-model-change]').click().catch(() => {})
       await sleep(700)
-      check(await visible('[data-testid=settings-advanced][data-pane=app-general] [data-testid=skill-assist-model-row-select]'), `chat-model-change opens General with Advanced open (${tag})`)
       const focusedHeading = await page.evaluate(() => (document.activeElement?.textContent ?? '').trim())
-      check(/Assistant models/i.test(focusedHeading), `focus is on the Assistant models group heading ${tag}`, focusedHeading)
+      check(/Assistant models/i.test(focusedHeading), `focus is on the Assistant models row title ${tag}`, focusedHeading)
+      check(await visible('[data-testid=assistant-models-choose]'), `chat-model-change opens General with Assistant models > Choose in view (${tag})`)
       // N1: the deep link scrolls only the settings scroller, never the window or the app shell (checked after the
       // 900 ms re-land too).
       await sleep(800)
       let shift = await windowShift(page)
       check(shift.ok, `chat-model-change leaves the window unshifted ${tag}`, JSON.stringify(shift))
-      // The MCP and Skill assistant start pages' "Change in App settings" (AssistantModelLine).
+      // The helpers' "Change the default model" (the old model line's "Change in App settings").
       for (const id of ['harness', 'skills']) {
         await openAssistant(id)
-        const line = page.locator(`[data-testid=assistant-start-${id}] [data-testid=assistant-model-line]`)
-        const lineText = await line.innerText().catch(() => '')
-        check(/Runs on .+ tier \(.+\) via /.test(lineText), `${LABELS[id]} model line names the resolved model and the connection ${tag}`, lineText)
-        await line.getByRole('button', { name: 'Change in App settings' }).click().catch(() => {})
+        const current = await page.locator(`[data-testid=assistant-start-${id}] [data-testid=run-model-current]`).innerText().catch(() => '')
+        check(/\S · \S/.test(current), `${LABELS[id]} model selector names the default model and the connection ${tag}`, current)
+        await page.locator(`[data-testid=assistant-start-${id}] [data-testid=assistant-model-change]`).click().catch(() => {})
         await sleep(1500)
         const hd = await page.evaluate(() => (document.activeElement?.textContent ?? '').trim())
         check(/Assistant models/i.test(hd), `${LABELS[id]} model link focuses the Assistant models heading ${tag}`, hd)
@@ -266,7 +268,7 @@ try {
         await page.locator('[data-testid=add-service-assist]').click().catch(() => {})
         const hint = page.locator('[data-testid=mcp-assist-model-hint]')
         const hintText = await hint.innerText().catch(() => '')
-        check(/Runs on .+ tier \(.+\) via /.test(hintText), `MCP assist dialog hint names the resolved model and the connection ${tag}`, hintText)
+        check(/Runs on (Most capable|Advanced|Standard|Fast) \(.+\) via /.test(hintText), `MCP assist dialog hint names the resolved model and the connection ${tag}`, hintText)
         await hint.getByRole('button', { name: 'Change in App settings' }).click().catch(() => {})
         await sleep(1500)
         const hd = await page.evaluate(() => (document.activeElement?.textContent ?? '').trim())
@@ -275,16 +277,17 @@ try {
         check(shift.ok, `MCP assist dialog link leaves the window unshifted ${tag}`, JSON.stringify(shift))
       }
 
-      // App settings > General > Advanced: the assistant model rows
+      // App settings > General: the assistant model rows
       await openAppSettings(page)
       await page.getByRole('tab', { name: 'General', exact: true }).click().catch(() => {})
+      await sleep(700)
+      await page.locator('[data-testid=assistant-models-choose]').click().catch(() => {})
       await sleep(400)
-      const adv = page.locator('[data-testid=settings-advanced][data-pane=app-general]')
-      if ((await adv.count()) && !(await adv.evaluate((d) => d.open).catch(() => false))) await adv.locator('summary').click().catch(() => {})
-      await sleep(300)
-      check(await visible('[data-testid=skill-assist-model-row-select]'), `General > Advanced has the Skill assistant model row ${tag}`)
-      check(await visible('[data-testid=quick-run-model-row-select]'), `General > Advanced has the Chat model row ${tag}`)
+      check(await visible('[data-testid=skill-assist-model-row-select]'), `General > Assistant models has the Skill assistant model row ${tag}`)
+      check(await visible('[data-testid=quick-run-model-row-select]'), `General > Assistant models has the Chat model row ${tag}`)
       await shot(`general-advanced-${w}x${h}-${theme}`)
+      await page.keyboard.press('Escape')
+      await sleep(300)
     }
   }
 
@@ -299,7 +302,7 @@ try {
   check(!!proxyId, 'a mock proxy was created and connected through IPC', String(proxyId))
   try {
     await page.reload()
-    await page.waitForSelector('.sidebar', { timeout: 30_000 })
+    await page.waitForSelector('#sidebar', { timeout: t(30_000) })
     for (const [w, h] of [[1024, 640], [1600, 1000]]) {
       await setSize(w, h)
       for (const theme of ['dark', 'light']) {
@@ -307,16 +310,13 @@ try {
         const tag = `at ${w}x${h} ${theme}`
         await openAppSettings(page)
         await page.getByRole('tab', { name: 'General', exact: true }).click().catch(() => {})
-        await sleep(400)
-        const adv = page.locator('[data-testid=settings-advanced][data-pane=app-general]')
-        if ((await adv.count()) && !(await adv.evaluate((d) => d.open).catch(() => false))) await adv.locator('summary').click().catch(() => {})
-        await sleep(600)
+        await sleep(1000)
+        await page.locator('[data-testid=assistant-models-choose]').click()
+        await page.locator('[data-testid=assistant-models-dialog]').waitFor({ timeout: 5_000 })
         for (const rowId of ['setup-model-row', 'mcp-assist-model-row', 'skill-assist-model-row', 'quick-run-model-row']) {
           const sel = page.locator(`[data-testid=${rowId}-select]`)
-          if (!(await sel.count())) {
-            log(`SKIP ${rowId}-select absent`)
-            continue
-          }
+          check((await sel.count()) === 1, `${rowId}-select is in the Assistant models pop-up ${tag}`)
+          if (!(await sel.count())) continue
           const groups = await sel.evaluate((s) => [...s.querySelectorAll('optgroup')].map((g) => ({ label: g.label, options: [...g.querySelectorAll('option')].map((o) => o.textContent ?? '') })))
           const labels = groups.map((g) => g.label)
           check(labels[0] === 'Tiers' && labels.includes('Anthropic') && labels.includes(PROXY_NAME), `${rowId} lists a group per connection, tiers first ${tag}`, labels.join(' | '))
@@ -324,6 +324,8 @@ try {
           check(!!px && px.options.some((o) => / · GPT$/.test(o)) && px.options.some((o) => / · Other$/.test(o)) && px.options.some((o) => / · Claude$/.test(o)), `${rowId} proxy group names each model's family ${tag}`, JSON.stringify(px?.options))
           check(!!px && px.options.every((o) => !o.includes(PROXY_NAME)), `${rowId} does not repeat the proxy name on each option ${tag}`)
         }
+        await page.keyboard.press('Escape')
+        await sleep(300)
       }
     }
     // Pick a non-Claude model for an assistant, make the proxy the default, and read the "Runs on" line.
@@ -332,17 +334,21 @@ try {
     await openAppSettings(page)
     await page.getByRole('tab', { name: 'General', exact: true }).click().catch(() => {})
     await sleep(400)
+    await page.locator('[data-testid=assistant-models-choose]').click()
     const skillSel = page.locator('[data-testid=skill-assist-model-row-select]')
     await skillSel.selectOption('gpt-6-sol')
     await sleep(900)
+    await page.keyboard.press('Escape')
+    await sleep(300)
     const saved = await page.evaluate(async () => (await window.orgai.settings.get()).skillAssistModel)
     check(saved === 'gpt-6-sol', 'picking a GPT model saves it for the Skill assistant', String(saved))
     await page.evaluate((id) => window.orgai.connections.setDefault(id), proxyId)
     await sleep(900)
     await openAssistant('skills')
-    const line = await page.locator('[data-testid=assistant-start-skills] [data-testid=assistant-model-line]').innerText().catch(() => '')
-    check(new RegExp(`Runs on .*gpt.*6.* via ${PROXY_NAME}`, 'i').test(line), 'the model line names the proxy by its own name', line)
-    check(!/LiteLLM/.test(line), 'the model line never says LiteLLM for a named proxy', line)
+    await page.waitForFunction((name) => (document.querySelector('[data-testid=assistant-start-skills] [data-testid=run-model-current]')?.textContent ?? '').includes(name), PROXY_NAME, { timeout: t(10_000) }).catch(() => {})
+    const line = await page.locator('[data-testid=assistant-start-skills] [data-testid=run-model-current]').innerText().catch(() => '')
+    check(new RegExp(`gpt.*6.* · ${PROXY_NAME}`, 'i').test(line), 'the Skills helper model selector names the proxy by its own name', line)
+    check(!/LiteLLM/.test(line), 'the model selector never says LiteLLM for a named proxy', line)
     await shot('assistant-model-proxy')
   } finally {
     await page.evaluate(async (id) => {
@@ -376,29 +382,64 @@ try {
       log(`SKIP (runtime not merged): ${s}`)
   } else {
     log('runtime probe:', probe.slice(0, 160))
+    // Choices before the first message (F5 A1): choosing never sends; Send starts with them, recorded on the run.
+    {
+      await openAssistant('quick')
+      const field = page.locator('[data-testid=assistant-start-quick] .composer textarea')
+      await field.fill('Start with my choices.')
+      await page.locator('[data-testid=assistant-start-quick] [data-testid=run-model-change]').click()
+      const other = page.locator('[data-testid=run-model-choice][aria-selected=false]').first()
+      await other.waitFor({ timeout: t(10_000) }).catch(() => {})
+      const pickedModel = await other.getAttribute('value').catch(() => null)
+      if (pickedModel) await other.click()
+      await page.locator('[data-testid=assistant-start-quick] [data-testid=run-effort-change]').click()
+      await page.locator('[data-testid=run-effort-picker] [role=option]').filter({ hasText: 'High' }).first().click().catch(() => {})
+      await page.locator('[data-testid=assistant-start-quick] [data-testid=run-permission-change]').click()
+      const planOption = page.locator('[data-testid=run-permission-picker] [role=option][data-value=plan]')
+      await planOption.waitFor({ timeout: t(5000) }).catch(() => {})
+      const modes = await page.locator('[data-testid=run-permission-picker] [role=option]').evaluateAll((els) => els.map((e) => e.getAttribute('data-value'))).catch(() => [])
+      check(modes.join() === 'default,dontAsk,plan', 'the Chat Permissions menu offers only Ask before risky actions, Never ask and Plan only', modes.join())
+      await planOption.click().catch(() => {})
+      await sleep(400)
+      check((await page.locator('[data-testid=chat-thread]').count()) === 0 && (await field.inputValue()) === 'Start with my choices.', 'choosing model, effort and permissions sends nothing and keeps the draft')
+      check((await page.locator('[data-testid=assistant-start-quick] [data-testid=run-permission-current]').innerText().catch(() => '')).includes('Plan only'), 'the Permissions selector shows Plan only after choosing it')
+      await field.press('Enter')
+      await page.locator('[data-testid=chat-thread]').waitFor({ timeout: t(20_000) }).catch(() => {})
+      const runId = await page.locator('[data-testid=chat-thread]').getAttribute('data-run').catch(() => null)
+      const rec = runId ? await page.evaluate((id) => window.orgai.runs.get(id), runId) : null
+      check(!!rec && (!pickedModel || rec.summary.modelSelection?.model === pickedModel), 'the chosen start model is the run\'s model', JSON.stringify(rec?.summary.modelSelection))
+      check(!!rec && rec.summary.permissionMode === 'plan' && rec.summary.rootEffort === 'high', 'the chosen permission mode and effort are recorded on the run', JSON.stringify({ mode: rec?.summary.permissionMode, effort: rec?.summary.rootEffort }))
+      await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: t(60_000) }).catch(() => {})
+      await endSession(page)
+    }
+
     // Chat
     await openAssistant('quick')
     const ta = page.locator('[data-testid=assistant-start-quick] .composer textarea')
     await ta.fill('Say hello in one short sentence.')
     await ta.press('Enter')
-    await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: 20_000 }).catch(() => {})
-    check((await page.locator('.run-tab[aria-selected=true]').count()) === 1, 'Chat run starts and a run tab appears')
-    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: 60_000 }).catch(() => {})
+    await page.locator('[data-testid=chat-thread]').waitFor({ timeout: t(20_000) }).catch(() => {})
+    check((await page.locator('[data-testid=chat-thread]').count()) === 1, 'Chat run starts and the conversation opens in place')
+    check((await page.locator('main h1').first().innerText().catch(() => '')).trim() === 'Chat', 'the top bar stays "Chat" when the conversation opens')
+    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: t(60_000) }).catch(() => {})
     check((await page.getByText('Your turn. Reply or ask a follow-up.').count()) > 0, 'Chat run reaches Idle with the follow-up label')
     await shot('chat-idle-1600x1000')
     const idleChip = page.locator('[data-testid=run-meta-access]')
     check((await idleChip.getAttribute('data-state').catch(() => null)) === 'asks' && ((await idleChip.innerText().catch(() => '')) || '').trim().startsWith('asks first'), 'a scratch Chat started with edits off shows the "asks first" chip')
+    check((await page.locator('[data-testid=chat-thread] [data-testid=run-permission-change]').count()) === 1, 'the live Chat box has the Permissions selector')
 
-    // Conversation layout (H1): a one-assistant chat shows its transcript as the stage, the reply and the composer
-    // fit at 1024x640 without page scroll, and the toolbar toggle swaps to the canvas and back.
-    const toggle = page.locator('[data-testid=run-layout-toggle]')
-    check(await visible('[data-testid=run-conversation]'), 'a one-assistant chat opens in the conversation layout')
-    check((await page.locator('.run-body').first().getAttribute('data-layout').catch(() => null)) === 'conversation', 'the layout toggle reports the conversation layout')
+    // One screen: the conversation in place, with the stage tabs it kept; the reply and the box fit at 1024x640.
+    check(await visible('[data-testid=run-conversation]'), 'a one-assistant chat shows the conversation')
     await checkStageTabs('Chat at 1600x1000', ['side-tab-usage', 'side-tab-logs'])
     check((await page.locator('[data-testid=run-stage-tabs] [data-testid=side-tab-plan]').count()) === 0, 'a Chat without a plan has no Plan tab in the stage strip')
     // Show thinking: at the right end of the strip, on Conversation only.
     const thinkingBox = page.locator('[data-testid=run-stage-tabs] [data-testid=run-stage-show-thinking]')
     check((await thinkingBox.count()) === 1 && (await page.getByText('Show thinking', { exact: true }).count()) === 1, 'Show thinking is in the strip while Conversation is selected')
+    // Owner, 2026-12-13: Chat keeps the toggle but as the kit Switch, like every other on/off control, not a checkbox.
+    check((await thinkingBox.getAttribute('role')) === 'switch' && (await thinkingBox.getAttribute('aria-checked')) === 'false' && (await page.locator('[data-testid=run-stage-tabs] input[type=checkbox]').count()) === 0, 'Chat Show thinking is a switch (off), not a checkbox')
+    await thinkingBox.click()
+    check((await thinkingBox.getAttribute('aria-checked')) === 'true', 'the Chat Show thinking switch turns on')
+    await thinkingBox.click()
     await page.locator('[data-testid=run-stage-tabs] [data-testid=side-tab-usage]').click()
     await sleep(200)
     check((await page.locator('[data-testid=run-stage-show-thinking]').count()) === 0, 'Show thinking is gone on the Usage tab')
@@ -411,9 +452,9 @@ try {
       await sleep(500)
       await checkStageTabs(`Chat at 1024x640 ${theme}`, ['side-tab-usage', 'side-tab-logs'])
       const bar = await page.evaluate(() => {
-        const row = document.querySelector('.run-stage-tabs-row')?.getBoundingClientRect()
-        const box = document.querySelector('[data-testid=run-stage-show-thinking]')?.closest('.run-stage-thinking')?.getBoundingClientRect()
-        const bar = document.querySelector('.run-stage-tabs-bar')
+        const row = document.querySelector('.live-tabs-row')?.getBoundingClientRect()
+        const box = document.querySelector('[data-testid=run-stage-show-thinking]')?.closest('.live-tabs-tools')?.getBoundingClientRect()
+        const bar = document.querySelector('.live-tabs')
         return { fits: !!row && !!box && box.right <= row.right + 1 && box.left >= row.left, noScroll: !!bar && bar.scrollWidth <= bar.clientWidth + 1 }
       })
       check(bar.fits && bar.noScroll, `the strip with Show thinking does not overflow at 1024x640 (${theme})`, JSON.stringify(bar))
@@ -422,14 +463,14 @@ try {
         const doc = document.scrollingElement
         const reply = [...document.querySelectorAll('[data-testid=run-conversation] *')].filter((el) => el.children.length === 0 && /I can see \d+ OrgAI project/.test(el.textContent ?? '')).pop()
         const r = reply?.getBoundingClientRect()
-        const c = document.querySelector('.run-body .composer')?.getBoundingClientRect()
+        const c = document.querySelector('.chat-live-box .composer')?.getBoundingClientRect()
         return {
           pageScroll: doc ? doc.scrollHeight - doc.clientHeight : 0,
           reply: r ? r.height > 0 && r.top >= 0 && r.bottom <= vh : false,
           composer: c ? c.top >= 0 && c.bottom <= vh : false
         }
       })
-      check(fit.pageScroll <= 1 && fit.reply && fit.composer, `conversation shows the mock reply and the composer at 1024x640 without page scroll (${theme})`, JSON.stringify(fit))
+      check(fit.pageScroll <= 1 && fit.reply && fit.composer, `conversation shows the mock reply and the box at 1024x640 without page scroll (${theme})`, JSON.stringify(fit))
       await shot(`chat-conversation-1024x640-${theme}`)
       await setSize(1600, 1000)
       await sleep(400)
@@ -437,16 +478,24 @@ try {
     }
     await setTheme('dark')
     // Sending from another stage tab brings the conversation back, so the reply is seen.
+    const liveField = page.locator('.chat-live-box .composer textarea')
+    const shortHeight = await liveField.evaluate(el => el.clientHeight)
+    await liveField.fill('A longer message in Chat.\n'.repeat(8))
+    await sleep(450)
+    check(await liveField.evaluate((el, h) => el.clientHeight > h && el.scrollHeight <= el.clientHeight + 1 &&
+      getComputedStyle(el).scrollbarWidth === 'none', shortHeight), 'Chat expands the entire draft without an internal scrollbar')
+    await liveField.fill('')
+    await sleep(400)
     await page.locator('[data-testid=run-stage-tabs] [data-testid=side-tab-usage]').click()
-    await page.locator('.run-body .composer textarea').fill('One more short sentence, please.')
-    await page.locator('.run-body .composer textarea').press('Enter')
+    await liveField.fill('One more short sentence, please.')
+    await liveField.press('Enter')
     await sleep(600)
     check((await page.locator('[data-testid=run-stage-tabs] [data-testid=run-tab-conversation]').getAttribute('aria-selected')) === 'true' && (await visible('[data-testid=conversation-transcript]')), 'a send from the Usage tab returns the stage to Conversation')
-    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: 60_000 }).catch(() => {})
+    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: t(60_000) }).catch(() => {})
     // New-reply cue: send, move to Usage before the reply lands; Conversation is marked and named, one cue, cleared on selecting it.
     const convTab = page.locator('[data-testid=run-stage-tabs] [data-testid=run-tab-conversation]')
-    await page.locator('.run-body .composer textarea').fill('And one more, briefly.')
-    await page.locator('.run-body .composer textarea').press('Enter')
+    await liveField.fill('And one more, briefly.')
+    await liveField.press('Enter')
     await page.locator('[data-testid=run-stage-tabs] [data-testid=side-tab-usage]').click()
     await sleep(2500)
     const cued = (await convTab.getAttribute('aria-label')) === 'Conversation, new reply' && (await page.locator('[data-testid=run-tab-conversation-dot]').count()) === 1
@@ -458,55 +507,64 @@ try {
       await sleep(300)
       check((await convTab.getAttribute('aria-label')) === null && (await page.locator('[data-testid=run-tab-conversation-dot]').count()) === 0, 'selecting Conversation clears the new-reply cue')
     }
-    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: 60_000 }).catch(() => {})
-    await toggle.click()
-    await sleep(500)
-    check((await page.locator('.run-body').first().getAttribute('data-layout')) === 'canvas' && (await page.locator('.react-flow').count()) > 0 && !(await visible('[data-testid=run-conversation]')), '"Show agents" switches to the canvas')
-    check((await toggle.getAttribute('aria-label')) === 'Show conversation', 'the toggle then reads "Show conversation"')
-    check((await page.locator('.run-body aside.side-panel').count()) === 1 && (await page.locator('[data-testid=run-stage-tabs]').count()) === 0, 'on the canvas a Chat keeps the run side panel (a selected agent is read there)')
-    await toggle.click()
-    await sleep(400)
-    check(await visible('[data-testid=run-conversation]'), '"Show conversation" switches back')
-    check((await page.locator('.run-body aside.side-panel').count()) === 0 && (await page.locator('[data-testid=run-stage-tabs]').count()) === 1, 'back in the conversation the side panel is gone again, no stale layout')
-    const focusAfter = await page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? document.activeElement?.tagName)
-    check(focusAfter === 'run-layout-toggle', 'focus stays on the layout toggle across the switch', String(focusAfter))
+    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: t(60_000) }).catch(() => {})
+    // Choosing an effort never sends: the draft stays and no new message appears.
+    await liveField.fill('Unsent while choosing.')
+    const userRows = () => page.locator('[data-testid=conversation-transcript]').getByText(/^(One more short sentence|And one more|Unsent while choosing)/).count()
+    const rowsBefore = await userRows()
+    await page.locator('[data-testid=chat-thread] [data-testid=run-effort-change]').click()
+    const effortOption = page.locator('[data-testid=run-effort-picker] [role=option]:not([aria-selected=true])').first()
+    await effortOption.waitFor({ timeout: t(5000) }).catch(() => {})
+    if (await effortOption.count()) await effortOption.click()
+    await sleep(1200)
+    check((await liveField.inputValue()) === 'Unsent while choosing.', 'choosing an effort keeps the draft unsent')
+    check((await userRows()) === rowsBefore, 'choosing an effort sends no message', `${rowsBefore} -> ${await userRows()}`)
+    await liveField.fill('')
 
     await endSession(page)
-    const endedChain = await page.locator('.run-tablist .run-tab-wrap.selected').first().getAttribute('data-chain').catch(() => null)
-    check((await page.locator('.run-tablist .run-tab-wrap.selected:not([data-run="new"])').count()) === 1, 'the Chat tab stays after End session')
+    check((await page.locator('[data-testid=chat-thread]').count()) === 1, 'the chat stays open in place after End session')
+    const endedRun = await page.locator('[data-testid=chat-thread]').getAttribute('data-run').catch(() => null)
     const save = page.locator('[data-testid=run-save-as-project]')
     const saveOff = (await save.getAttribute('aria-disabled').catch(() => null)) === 'true' || (await save.isDisabled().catch(() => false))
     check((await save.count()) === 1 && saveOff, 'Save as project is disabled for a scratch chat')
     check(/scratch/i.test((await save.locator('xpath=..').getAttribute('title').catch(() => '')) ?? ''), 'the disabled Save as project explains why')
     const looks = await save.evaluate((el) => ({ disabled: el.disabled, opacity: Number(getComputedStyle(el).opacity) }))
     check(looks.disabled || looks.opacity < 1, 'the disabled Save as project looks disabled', JSON.stringify(looks))
-    check((await page.locator('.run-tab-new').getAttribute('aria-label')) === 'New chat', 'the "+" tab reads "New chat" on Chat')
-    check(!/unattended/i.test(await page.locator('[data-testid=run-meta]').innerText().catch(() => '')), 'Chat run metadata has no "unattended"')
-    await page.locator('[data-testid=tab-history]').click()
+    check(!/unattended/i.test(await page.locator('[data-testid=chat-thread]').innerText().catch(() => '')), 'the Chat conversation says nothing about "unattended"')
+
+    // An ended Chat: the sidebar row returns to it (the last viewed session), not the greeting.
+    await gotoProjects(page)
+    await row('quick').click()
+    await sleep(800)
+    check(!(await visible('[data-testid=assistant-start-quick]')), 'Chat sidebar row after an ended chat returns to it, not the greeting')
+    const backRun = await page.locator('[data-testid=chat-thread]').getAttribute('data-run').catch(() => null)
+    check(!!endedRun && backRun === endedRun, 'the ended chat is the one shown after leave and return', `${endedRun} -> ${backRun}`)
+
+    // "‹ Chats" returns to the greeting with that chat on top of Recent chats; "All chats" opens History for Chat.
+    await page.locator('[data-testid=assistant-back]').click()
+    await page.locator('[data-testid=assistant-start-quick]').waitFor({ timeout: t(5000) }).catch(() => {})
+    check((await page.locator('[data-testid=assistant-recent-row]').count()) >= 1, '"‹ Chats" shows the greeting with Recent chats')
+    const topRow = ((await page.locator('[data-testid=assistant-recent-row]').first().innerText().catch(() => '')) || '').trim()
+    check(/hello/i.test(topRow), 'the chat just left is the top row', topRow)
+    await sleep(300)
+    check(await page.evaluate(() => !!document.activeElement?.closest('[data-testid=assistant-start-quick] .composer')), 'after "‹ Chats" focus is in the box')
+    await page.locator('[data-testid=assistant-all-sessions]').click()
     await sleep(800)
     check(((await page.locator('[data-testid=history-folder]').first().innerText().catch(() => '')) || '').trim() === 'Scratch', 'Chat History shows "Scratch" in history-folder')
     check((await page.getByRole('radio', { name: 'Run', exact: true }).count()) === 0, 'Chat History has no kind filter chips')
     await page.locator('[data-testid=history-more]').first().click()
     const histSave = page.locator('[data-testid=history-save-as-project]').first()
-    await histSave.waitFor({ timeout: 5000 }).catch(() => {})
+    await histSave.waitFor({ timeout: t(5000) }).catch(() => {})
     check((await histSave.count()) === 1 && (await histSave.getAttribute('aria-disabled')) === 'true', 'the scratch chat row in History has a disabled Save as project in its More menu')
     await page.keyboard.press('Escape')
     await shot('chat-history-1600x1000')
-
-    // An ended Chat: its tab stays, and the sidebar row returns to it (the last viewed tab), not the start page.
-    await gotoProjects(page)
-    await row('quick').click()
-    await sleep(600)
-    check(!(await visible('[data-testid=assistant-start-quick]')), 'Chat sidebar row after an ended chat returns to its tab, not the start page')
-    const backChain = await page.locator('.run-tablist .run-tab-wrap.selected').first().getAttribute('data-chain').catch(() => null)
-    check(!!endedChain && backChain === endedChain, 'the ended chat tab is the selected tab after leave and return', `${endedChain} -> ${backChain}`)
 
     // Save as project from a chat in a real folder: typed path, then the action is gone once the project exists.
     const chatRepo = makeFixtureRepo('chat-promote')
     const chatProject = path.basename(chatRepo)
     await openAssistant('quick')
     const folderInput = page.locator('[data-testid=chat-folder-input]')
-    await page.locator('[data-testid=chat-folder-toggle]').click()
+    await page.locator('[data-testid=chat-options-toggle]').click()
     await folderInput.fill(path.join(TMP, 'orgai-e2e-no-such-folder-xyz'))
     await sleep(900)
     check(await visible('[data-testid=chat-folder-error]'), 'a typed folder that does not exist shows an error')
@@ -520,33 +578,33 @@ try {
     await sleep(900)
     check(!(await visible('[data-testid=chat-folder-error]')), 'a valid typed folder clears the error')
     check(await visible('[data-testid=chat-folder-input]'), 'a typed folder keeps the folder field open')
-    check((await page.locator('[data-testid=chat-folder-toggle]').getAttribute('aria-expanded')) === 'true', 'the toggle reads expanded while a folder is typed')
+    check((await page.locator('[data-testid=chat-options-toggle]').getAttribute('aria-expanded')) === 'true', 'the toggle reads expanded while a folder is typed')
     check((await switchState('[data-testid=chat-allow-edits]'))?.disabled === false, 'a folder keeps the edits switch enabled')
     const folderSummary = await page.locator('[data-testid=chat-summary]').innerText().catch(() => '')
-    check(folderSummary.startsWith(`Works in ${chatProject}. Runs on `), 'chat-summary folder copy', folderSummary)
+    check(folderSummary.startsWith(`Works in ${chatProject}. One assistant.`), 'chat-summary folder copy', folderSummary)
     await page.locator('[data-testid=chat-allow-edits]').click()
     const onSummary = await page.locator('[data-testid=chat-summary]').innerText().catch(() => '')
-    check(onSummary.startsWith(`Works in ${chatProject}. Runs on `), 'chat-summary folder copy with edits on', onSummary)
+    check(onSummary.startsWith(`Works in ${chatProject}. `), 'chat-summary folder copy with edits on', onSummary)
     await page.locator('[data-testid=chat-allow-edits]').click()
     await setSize(1024, 640)
     const fitWithFolder = await page.evaluate(() => {
-      const pane = document.querySelector('[data-testid=assistant-start-quick]')
-      const c = pane?.querySelector('.composer')?.getBoundingClientRect()
-      return { scroll: pane ? pane.scrollHeight - pane.clientHeight : -1, over: c && pane ? Math.round(c.bottom - pane.getBoundingClientRect().bottom) : 0 }
+      const c = document.querySelector('[data-testid=assistant-start-quick] .composer')?.getBoundingClientRect()
+      const d = document.scrollingElement
+      return { compIn: !!c && c.top >= 0 && c.bottom <= innerHeight, pageScroll: d ? d.scrollHeight - d.clientHeight : 0 }
     })
-    check(fitWithFolder.scroll <= 1 && fitWithFolder.over <= 0, 'Chat start page with a folder chosen fits at 1024x640', JSON.stringify(fitWithFolder))
+    check(fitWithFolder.compIn && fitWithFolder.pageScroll <= 1, 'Chat new-chat screen with a folder chosen fits at 1024x640', JSON.stringify(fitWithFolder))
     await shot('start-quick-folder-1024x640')
     await setSize(1600, 1000)
     await page.locator('[data-testid=assistant-start-quick] .composer textarea').fill('Say hello in one short sentence.')
     await page.locator('[data-testid=assistant-start-quick] .composer textarea').press('Enter')
-    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: 60_000 }).catch(() => {})
+    await page.getByText('Your turn. Reply or ask a follow-up.').first().waitFor({ timeout: t(60_000) }).catch(() => {})
     await endSession(page)
     const promote = page.locator('[data-testid=run-save-as-project]')
     check((await promote.count()) === 1 && !(await promote.isDisabled()), 'Save as project is enabled for a chat in a folder')
     await promote.click()
     check((await page.locator('[data-testid=save-as-project-permissions-note]').innerText().catch(() => '')).trim() === 'Permissions you gave this chat do not carry over.', 'Save as project says permissions do not carry over')
     await page.locator('[data-testid=save-as-project-confirm]').click()
-    await page.locator('[data-testid=save-as-project-dialog]').waitFor({ state: 'detached', timeout: 15_000 }).catch(() => {})
+    await page.locator('[data-testid=save-as-project-dialog]').waitFor({ state: 'detached', timeout: t(15_000) }).catch(() => {})
     await sleep(800)
     check((await page.locator('main .topbar h1').first().innerText().catch(() => '')).trim() === chatProject, 'the new project is selected after Save as project', await page.locator('main .topbar h1').first().innerText().catch(() => ''))
     check((await page.locator('[data-testid=run-save-as-project]').count()) === 0, 'Save as project is gone from the run strip once the run moved')
@@ -566,7 +624,7 @@ try {
       const box = page.locator('[data-testid=assistant-start-quick] .composer textarea')
       await box.fill(prompt)
       await box.press('Enter')
-      await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: 20_000 }).catch(() => {})
+      await page.locator('[data-testid=chat-thread]').waitFor({ timeout: t(20_000) }).catch(() => {})
     }
     const pageScroll = () => page.evaluate(() => { const d = document.scrollingElement; return d ? d.scrollHeight - d.clientHeight : 0 })
     const cardGeometry = async (selector, tag) => {
@@ -587,7 +645,7 @@ try {
       return false
     }
     // Any open decision card; the Chat-specific copy is checked separately (it needs the card branch).
-    const waitCard = () => page.locator('article.decision-card').first().waitFor({ timeout: 30_000 }).then(() => true, () => false)
+    const waitCard = () => page.locator('article.decision-card').first().waitFor({ timeout: t(30_000) }).then(() => true, () => false)
     const dismissLabel = (re) => page.getByRole('button', { name: re })
 
     // A. Allow for session by keyboard, then the command card.
@@ -618,16 +676,16 @@ try {
     await sleep(300)
     check(await tabTo('Allow for session'), 'Allow for session is reachable with Tab')
     await page.keyboard.press('Enter')
-    await page.locator('[data-testid=run-meta-access][data-state=session]').waitFor({ timeout: 10_000 }).catch(() => {})
+    await page.locator('[data-testid=run-meta-access][data-state=session]').waitFor({ timeout: t(10_000) }).catch(() => {})
     check((await chip.getAttribute('data-state').catch(() => null)) === 'session' && ((await chip.innerText().catch(() => '')) || '').trim().startsWith('changes allowed this session'), 'the chip turns to "changes allowed this session"')
-    const said = await page.locator('[data-testid=tray-announce]').filter({ hasText: 'Changes allowed for the rest of this chat.' }).first().waitFor({ timeout: 3000 }).then(() => true, () => false)
+    const said = await page.locator('[data-testid=tray-announce]').filter({ hasText: 'Changes allowed for the rest of this chat.' }).first().waitFor({ timeout: t(3000) }).then(() => true, () => false)
     check(said, 'the chip change is announced through tray-announce')
-    await page.getByText('I wrote notes.md.').first().waitFor({ timeout: 20_000 }).catch(() => {})
+    await page.getByText('I wrote notes.md.').first().waitFor({ timeout: t(20_000) }).catch(() => {})
     check((await page.getByText(/You allowed/).count()) > 0, 'a transcript row says "You allowed ..."')
     check((await page.getByText('I wrote notes.md.').count()) > 0, 'after Allow the mock says "I wrote notes.md."')
     check(await waitCard(), 'the npm test command card follows')
     await dismissLabel(/^Allow once$/).first().click()
-    await page.getByText(/npm test passed\./).first().waitFor({ timeout: 20_000 }).catch(() => {})
+    await page.getByText(/npm test passed\./).first().waitFor({ timeout: t(20_000) }).catch(() => {})
     check((await page.getByText(/npm test passed\./).count()) > 0, 'after Allow once the mock reports "npm test passed."')
     await endSession(page)
 
@@ -637,7 +695,7 @@ try {
     await startChat('[mock:chat-edit] create notes')
     check(await waitCard(), 'a second Chat raises the edit card')
     await dismissLabel(/^Deny$/).first().click()
-    await page.getByText('I did not change anything.').first().waitFor({ timeout: 20_000 }).catch(() => {})
+    await page.getByText('I did not change anything.').first().waitFor({ timeout: t(20_000) }).catch(() => {})
     check((await page.getByText('I did not change anything.').count()) > 0, 'after Deny the mock says "I did not change anything."')
     await sleep(1500)
     check((await page.locator('[data-testid=perm-location]').count()) === 0, 'no second card appears after Deny')
@@ -648,7 +706,7 @@ try {
     await setTheme('light')
     await setSize(1024, 640)
     await startChat('[mock:chat-mcp] add a server')
-    await page.locator('[data-testid=mcp-install-card]').first().waitFor({ timeout: 30_000 }).catch(() => {})
+    await page.locator('[data-testid=mcp-install-card]').first().waitFor({ timeout: t(30_000) }).catch(() => {})
     check((await page.locator('[data-testid=mcp-install-card]').count()) === 1, 'a Chat install request raises mcp-install-card')
     check(/^Add a server:/.test((await page.locator('[data-testid=mcp-install-card] h3, [data-testid=mcp-install-card] [data-testid=decision-title]').first().innerText().catch(() => '')).trim()) || (await page.locator('[data-testid=mcp-install-card]').first().innerText().catch(() => '')).includes('Add a server:'), 'the install card title starts "Add a server:"')
     check((await page.locator('[data-testid=mcp-install-run-only]').innerText().catch(() => '')).trim() === 'For this chat only. It is not added to your library.', 'the install card says it is for this chat only')
@@ -672,29 +730,26 @@ try {
     // Falls back to the current card's button until the card branch lands (its testid is checked above).
     const approve = (await page.locator('[data-testid=mcp-install-approve]').count()) ? page.locator('[data-testid=mcp-install-approve]') : page.locator('article.decision-card').getByRole('button', { name: /^(Approve|Add)/ }).first()
     await approve.click()
-    await page.getByText('The server was added for this chat.').first().waitFor({ timeout: 20_000 }).catch(() => {})
+    await page.getByText('The server was added for this chat.').first().waitFor({ timeout: t(20_000) }).catch(() => {})
     check((await page.getByText('The server was added for this chat.').count()) > 0, 'after "Add for this chat" the mock says "The server was added for this chat."')
     await endSession(page)
     await setTheme('dark')
     await setSize(1600, 1000)
 
-    // Default-team chat: more than one agent, so it opens on the canvas and the toolbar toggle shows the conversation.
+    // Default-team chat: chosen in the options under the box; on the one Chat screen it is the conversation too (no canvas;
+    // owner decision recorded in impl/P4.md).
     await openAssistant('quick')
-    await page.locator('[data-testid=chat-team] summary').click()
+    await page.locator('[data-testid=chat-options-toggle]').click()
     await page.getByRole('radio', { name: 'Use the app’s default team' }).check()
+    check((await page.locator('[data-testid=chat-summary]').innerText().catch(() => '')).includes('default team'), 'the summary line names the default team')
     const dta = page.locator('[data-testid=assistant-start-quick] .composer textarea')
     await dta.fill('Say hello in one short sentence.')
     await dta.press('Enter')
-    await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: 20_000 }).catch(() => {})
-    await page.locator('.run-body').first().waitFor({ timeout: 10_000 }).catch(() => {})
+    await page.locator('[data-testid=chat-thread]').waitFor({ timeout: t(20_000) }).catch(() => {})
     await sleep(800)
     await shot('default-team-chat')
-    check((await page.locator('.run-body').first().getAttribute('data-layout').catch(() => null)) === 'canvas', 'a default-team chat opens in the canvas layout', await page.locator('.run-tab').allInnerTexts().then((t) => t.join(' | ')).catch(() => ''))
-    check((await page.locator('.react-flow').count()) > 0 && !(await visible('[data-testid=run-conversation]')), 'a default-team chat shows the canvas, not the conversation')
-    await page.locator('[data-testid=run-layout-toggle]').click()
-    await sleep(500)
-    check(await visible('[data-testid=run-conversation]'), 'the layout toggle shows the conversation for a default-team chat')
-    check((await page.locator('.run-body aside.side-panel').count()) === 0 && (await page.locator('[data-testid=run-stage-tabs]').count()) === 1, 'a default-team chat in the conversation has no side panel either')
+    check(await visible('[data-testid=run-conversation]'), 'a default-team chat opens in place as the conversation')
+    check((await page.locator('.react-flow').count()) === 0 && (await page.locator('aside.live-dock').count()) === 0, 'a default-team chat has no canvas and no side panel on the Chat screen')
     await endSession(page)
 
     // A team work run of a stored project: the panel exists only on the canvas; in "Show conversation" the stage strip
@@ -702,21 +757,22 @@ try {
     await openProject(page, NAME)
     await projectTab(page, 'Live').click()
     if (!(await page.locator('.new-run').count())) await page.keyboard.press('Control+t')
-    await page.locator('.new-run').waitFor({ timeout: 10_000 })
+    await page.locator('.new-run').waitFor({ timeout: t(10_000) })
     await page.locator('.composer textarea').fill('Say hello in one short sentence.')
     await page.locator('.composer .btn.primary').click()
-    await page.locator('.run-body').first().waitFor({ timeout: 20_000 })
+    await page.locator('.live-split').first().waitFor({ timeout: t(20_000) })
     await sleep(800)
-    check((await page.locator('.run-body').first().getAttribute('data-layout')) === 'canvas', 'a team work run opens on the canvas')
-    check((await page.locator('.run-body aside.side-panel').count()) === 1 && (await page.locator('[data-testid=run-stage-tabs]').count()) === 0, 'a team work run on the canvas has the run side panel and no stage strip')
-    check((await page.locator('.run-body aside.side-panel [data-testid=side-tab-transcript]').count()) === 1 && (await page.locator('.run-body aside.side-panel [data-testid=side-tab-outputs]').count()) === 1, 'the canvas panel has Transcript and Outputs tabs')
-    await page.locator('[data-testid=run-layout-toggle]').click()
+    check((await page.locator('.live-split').first().getAttribute('data-layout')) === 'canvas', 'a team work run opens on the canvas')
+    check((await page.locator('.live-split aside.live-dock').count()) === 1 && (await page.locator('[data-testid=run-stage-tabs]').count()) === 0, 'a team work run on the canvas has the run side panel and no stage strip')
+    check((await page.locator('.live-split aside.live-dock [data-testid=side-tab-transcript]').count()) === 1 && (await page.locator('.live-split aside.live-dock [data-testid=side-tab-outputs]').count()) === 1, 'the canvas panel has Transcript and Outputs tabs')
+    await clickLayoutToggle(page)
     await sleep(500)
     check(await visible('[data-testid=run-conversation]'), '"Show conversation" shows the conversation of a team work run')
     const workShape = await page.evaluate(() => ({
-      flag: document.querySelector('.run-body')?.getAttribute('data-side-panel') ?? null,
-      panels: document.querySelectorAll('.run-body aside.side-panel, aside[aria-label="run panel"]').length,
-      rails: document.querySelectorAll('.run-body .side-rail').length,
+      // P12: the split carries data-dock (open / hidden / rail) only while a run panel exists.
+      flag: document.querySelector('.live-split')?.getAttribute('data-dock') ?? 'none',
+      panels: document.querySelectorAll('.live-split aside.live-dock, aside[aria-label="run panel"]').length,
+      rails: document.querySelectorAll('.live-split .live-dock-rail').length,
       handles: document.querySelectorAll('[data-testid=side-panel-resize]').length,
       tabs: [...document.querySelectorAll('[data-testid=run-stage-tabs] [role=tablist] [role=tab]')].map((t) => t.getAttribute('data-testid'))
     }))
@@ -734,10 +790,10 @@ try {
     check(outputsFit.open && outputsFit.over <= 1 && outputsFit.inside, 'the Outputs tab opens in the stage without horizontal overflow', JSON.stringify(outputsFit))
     await setSize(1600, 1000)
     await page.locator('[data-testid=run-stage-tabs] [data-testid=run-tab-conversation]').click()
-    await page.locator('[data-testid=run-layout-toggle]').click()
+    await clickLayoutToggle(page)
     await sleep(500)
-    check((await page.locator('.run-body').first().getAttribute('data-layout')) === 'canvas' && (await page.locator('.run-body aside.side-panel').count()) === 1 && (await page.locator('[data-testid=run-stage-tabs]').count()) === 0, 'back on the canvas the team work run has its panel again')
-    const backPanel = await page.evaluate(() => ({ rails: document.querySelectorAll('.run-body .side-rail').length, tabs: document.querySelectorAll('.run-body aside.side-panel [role=tab]').length }))
+    check((await page.locator('.live-split').first().getAttribute('data-layout')) === 'canvas' && (await page.locator('.live-split aside.live-dock').count()) === 1 && (await page.locator('[data-testid=run-stage-tabs]').count()) === 0, 'back on the canvas the team work run has its panel again')
+    const backPanel = await page.evaluate(() => ({ rails: document.querySelectorAll('.live-split .live-dock-rail').length, tabs: document.querySelectorAll('.live-split aside.live-dock [role=tab]').length }))
     check(backPanel.rails === 0 && backPanel.tabs > 0, 'back on the canvas with an agent selected the panel is open, not the rail (1600x1000)', JSON.stringify(backPanel))
     await endSession(page)
 
@@ -747,13 +803,15 @@ try {
     await teamPanelTab(page, 'Catalog').click()
     await page.locator('[data-testid=skill-ask-assistant]').click()
     const pitem = page.locator('[data-testid=proposal-skill-item]').first()
-    await pitem.waitFor({ timeout: 60_000 }).catch(() => {})
+    await pitem.waitFor({ timeout: t(60_000) }).catch(() => {})
     check((await page.locator('main .topbar h1').first().innerText().catch(() => '')).trim() === NAME, 'the project Skill assistant opens in the project it was asked from')
     check((await page.locator('[data-testid=tab-live]').getAttribute('aria-selected')) === 'true', 'the project Skill assistant opens on the Live tab')
     check((await pitem.count()) > 0, 'the project Skill assistant raises a proposal')
     const roleText = await pitem.locator('.skill-prop-roles').innerText().catch(() => '')
     check(/Who loads it:\s*\S/.test(roleText), 'the project skill proposal says who loads it', roleText)
-    await checkStageTabs('project Skill assistant', ['side-tab-usage', 'side-tab-logs'])
+    // A project-scope helper session stays in its project's run view (P12's), in the conversation layout with the stage strip.
+    const projectTabs = await page.evaluate(() => [...document.querySelectorAll('.live-split [data-testid=run-stage-tabs] [role=tablist] [role=tab]')].map((t) => t.getAttribute('data-testid')))
+    check(projectTabs[0] === 'run-tab-conversation' && ['side-tab-usage', 'side-tab-logs'].every((t) => projectTabs.includes(t)) && (await page.locator('.live-split aside.live-dock').count()) === 0, 'the project Skill assistant shows its conversation with the stage strip in the project run view', JSON.stringify(projectTabs))
     await endSession(page)
 
     // Skill assistant
@@ -761,18 +819,20 @@ try {
     await page.locator('textarea[data-testid=assistant-instruction]').fill('Make my agents better at writing release notes.')
     await page.locator('[data-testid=assistant-start]').click()
     const item = page.locator('[data-testid=proposal-skill-item]').first()
-    await item.waitFor({ timeout: 60_000 }).catch(() => {})
+    await item.waitFor({ timeout: t(60_000) }).catch(() => {})
     check((await item.count()) > 0, 'Skill assistant raises a proposal with proposal-skill-item')
     if (await item.count()) {
       await shot('skill-proposal-1600x1000')
       await checkStageTabs('Skill assistant', ['side-tab-usage', 'side-tab-logs'])
-      check((await page.locator('.run-tab-new').getAttribute('aria-label')) === 'New session', 'the "+" tab reads "New session" on the Skill assistant')
-      check(!/unattended/i.test(await page.locator('[data-testid=run-meta]').innerText().catch(() => '')), 'Skill assistant run metadata has no "unattended"')
+      check((await page.locator('[data-testid=assistant-new]').innerText().catch(() => '')).trim() === 'New session', 'the top bar reads "New session" on the Skills helper')
+      check(!/unattended/i.test(await page.locator('[data-testid=chat-thread]').innerText().catch(() => '')), 'the Skills helper session says nothing about "unattended"')
+      check((await page.locator('[data-testid=chat-thread] [data-testid=run-permission-change]').count()) === 0 && (await page.locator('[data-testid=chat-thread] [data-testid=run-permission-static]').count()) === 1, 'a live Skills helper session shows Permissions as a static chip, no selector')
+      check(await page.locator('[data-testid=chat-thread] [data-testid=helper-mode-note]').isVisible().catch(() => false), 'a live Skills helper session also says in view that its permission mode cannot be changed here')
       const card = page.locator('article.decision-card', { has: page.locator('[data-testid=proposal-skill-item]') }).first()
       await card.getByRole('button', { name: 'Approve' }).click()
       // Wait for the card to resolve and the link to appear (a fixed 2 s was too short on the loaded macOS runner).
-      await page.locator('[data-testid=proposal-skill-item]').first().waitFor({ state: 'detached', timeout: 30_000 }).catch(() => {})
-      await page.locator('[data-testid=proposal-next-skills]').first().waitFor({ state: 'visible', timeout: 30_000 }).catch(() => {})
+      await page.locator('[data-testid=proposal-skill-item]').first().waitFor({ state: 'detached', timeout: t(30_000) }).catch(() => {})
+      await page.locator('[data-testid=proposal-next-skills]').first().waitFor({ state: 'visible', timeout: t(30_000) }).catch(() => {})
       check((await page.locator('[data-testid=proposal-skill-item]').count()) === 0, 'approving the skills proposal resolves the card')
       check(await visible('[data-testid=proposal-next-skills]'), 'an approved library skills proposal leaves a link to the Skill library')
     }
@@ -784,13 +844,14 @@ try {
     await openAssistant('harness')
     await page.locator('textarea[data-testid=assistant-instruction]').fill('Connect a docs search server.')
     await page.locator('[data-testid=assistant-start]').click()
-    await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: 20_000 }).catch(() => {})
+    await page.locator('[data-testid=chat-thread]').waitFor({ timeout: t(20_000) }).catch(() => {})
     check((await page.locator('[data-testid=run-meta-workspace]').count()) === 0, 'an MCP assistant run without the build switch shows no workspace chip')
-    check((await page.locator('.run-tab[aria-selected=true]').count()) === 1, 'MCP assistant run opens a tab in the main window')
+    check((await page.locator('[data-testid=chat-thread]').count()) === 1, 'the Tools helper session opens in place in the main window')
     check(app.windows().length === 1, 'the MCP assistant opens no new window', String(app.windows().length))
-    check((await page.locator('.run-tab-new').getAttribute('aria-label')) === 'New session', 'the "+" tab reads "New session" on the MCP assistant')
-    check(!/unattended/i.test(await page.locator('[data-testid=run-meta]').innerText().catch(() => '')), 'MCP assistant run metadata has no "unattended"')
-    await page.locator('[data-testid=run-conversation]').waitFor({ timeout: 10_000 }).catch(() => {})
+    check((await page.locator('[data-testid=assistant-new]').innerText().catch(() => '')).trim() === 'New session', 'the top bar reads "New session" on the Tools helper')
+    check(!/unattended/i.test(await page.locator('[data-testid=chat-thread]').innerText().catch(() => '')), 'the Tools helper session says nothing about "unattended"')
+    check((await page.locator('[data-testid=chat-thread] [data-testid=run-permission-change]').count()) === 0, 'a live Tools helper session shows no Permissions selector')
+    await page.locator('[data-testid=run-conversation]').waitFor({ timeout: t(10_000) }).catch(() => {})
     await checkStageTabs('MCP assistant', ['side-tab-usage', 'side-tab-logs'])
     await endSession(page)
     // Build switch on: the run strip names the workspace.
@@ -799,7 +860,7 @@ try {
     check((await switchState('[data-testid=mcp-allow-build]'))?.checked === true, 'the MCP build switch turns on')
     await page.locator('textarea[data-testid=assistant-instruction]').fill('Build a tiny docs server.')
     await page.locator('[data-testid=assistant-start]').click()
-    await page.locator('[data-testid=run-meta-workspace]').first().waitFor({ timeout: 20_000 }).catch(() => {})
+    await page.locator('[data-testid=run-meta-workspace]').first().waitFor({ timeout: t(20_000) }).catch(() => {})
     check(await visible('[data-testid=run-meta-workspace]'), 'an MCP assistant run with the build switch on shows run-meta-workspace')
     await endSession(page)
     // An ended MCP run: the sidebar row returns to its tab (sessions never have to be ended, tabs never close on their
@@ -807,7 +868,7 @@ try {
     await gotoProjects(page)
     await row('harness').click()
     await sleep(800)
-    check(!(await visible('[data-testid=assistant-start-harness]')) && (await page.locator('.run-tablist .run-tab-wrap.selected:not([data-run="new"])').count()) === 1, 'MCP assistant sidebar row after an ended run returns to its tab')
+    check(!(await visible('[data-testid=assistant-start-harness]')) && (await page.locator('[data-testid=chat-thread]').count()) === 1, 'Tools helper sidebar row after an ended run returns to that session')
     await gotoProjects(page)
     await openAppSettings(page)
     await page.getByRole('tab', { name: 'Tools and services', exact: true }).click()

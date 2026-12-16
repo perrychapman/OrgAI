@@ -65,7 +65,7 @@ export interface ChannelJsonFields {
 }
 
 /**
- * The 12 main -> renderer push channels (cli-spec 3.3(3)). They carry no request; Wave 1 routes them through
+ * The 18 main -> renderer push channels (cli-spec 3.3(3)). They carry no request; Wave 1 routes them through
  * host.subscribe / runs:subscribe (or keeps them desktop-only).
  */
 export const PUSH_CHANNELS: readonly string[] = [
@@ -80,6 +80,7 @@ export const PUSH_CHANNELS: readonly string[] = [
   IPC.appFocusRun,
   IPC.menuAction,
   IPC.projectsCloneProgress,
+  IPC.mcpDeviceSignIn,
   TEAM_FILES_IPC.teamFilesChanged,
   IPC.appNavigate,
   OUTPUTS_IPC.outputsChanged,
@@ -118,6 +119,7 @@ const SETTINGS_CLEARABLE: readonly FieldPath[] = [
   'defaultMaxBudgetUsd',
   'skillAssistModel',
   'quickRunModel',
+  'projectRunProvider',
   'notifications',
   'communityPrices',
   // The Dashboard greeting name: an own undefined clears it (cleanDisplayName).
@@ -152,6 +154,7 @@ const PROJECT_CLEARABLE: readonly FieldPath[] = [
   'autoContinue',
   'maxAutoContinues',
   'runMessaging',
+  'showThinking',
   'mcpServers',
   'plugins',
   'skills',
@@ -289,6 +292,7 @@ export const CHANNEL_JSON_FIELDS: Readonly<Record<string, ChannelJsonFields>> = 
   'projects:folderConfig': {}, // folderConfigProjectArg + folderConfigReview
   'projects:setFolderConfigTrust': {}, // folderConfigTrustArgs + applyFolderConfigTrust (desktop only)
   'projects:commitActivity': { note: 'Desktop only.' }, // -> ProjectCommitActivity[]
+  'runs:previewMedia': { note: 'Desktop only.' },
   // ---- team files (TEAM_FILES_IPC; teamFilesArgs) ----
   'teamFiles:status': {}, // may write the files on the first call of a code project
   'teamFiles:listAttention': {},

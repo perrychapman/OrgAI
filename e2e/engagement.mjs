@@ -78,11 +78,12 @@ const waitForClient = async (expected, name = AUDIT) => {
   }
   return false
 }
+// The folder cards are always on the Permissions pane (P15: no "Rules and folders you allowed" disclosure).
 const openSummary = async () => {
-  const toggle = page.locator('[data-testid=permissions-summary-toggle]')
-  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
   await page.locator('[data-testid=reference-folder-input]').waitFor({ state: 'visible' })
 }
+/** The count badge of a folder card ("reference" or "allowed"). */
+const folderCount = async (kind) => clean(await page.locator(`[data-testid=${kind}-folders-section] .ui-count`).innerText().catch(() => ''))
 
 try {
   // ---- First launch: the kind choice is empty and the submit explains it ----
@@ -92,7 +93,7 @@ try {
     check((await form.locator('[data-testid=project-kind-option]').count()) === 2 && checkedKinds === 0, 'first launch: two kind cards, none chosen')
     check(await form.locator('button[type=submit]').isDisabled(), 'first launch: submit is disabled until a kind is chosen')
     check(/Choose what this project is for\./.test(await form.innerText()), 'first launch: the submit says why it is disabled')
-    check(clean(await form.locator('fieldset.project-kind legend').innerText()) === 'What is this project for?', 'the kind fieldset is named "What is this project for?"')
+    check(clean(await form.locator('[data-testid=project-kind] legend').innerText()) === 'What is this project for?', 'the kind fieldset is named "What is this project for?"')
     check((await form.getByLabel('Name', { exact: true }).count()) === 0, 'first launch: no name or folder fields before a kind is chosen')
     await shot('first-launch')
     await checkRadio(form.locator('[data-testid=project-kind-option][data-kind=engagement] input[type=radio]'), 'the Engagement kind')
@@ -160,7 +161,7 @@ try {
   check(clean(await page.locator('[data-testid=project-client]').first().innerText()) === 'Acme Corp', 'topbar shows the client after the name')
   await openSettingsPane('Basics')
   const kindLine = page.locator('[data-testid=project-kind-line]')
-  check(clean(await kindLine.innerText()) === 'Kind: Engagement' && (await kindLine.getAttribute('data-kind')) === 'engagement', 'General: "Kind: Engagement"')
+  check(clean(await kindLine.innerText()) === 'Engagement' && (await kindLine.getAttribute('data-kind')) === 'engagement', 'General: "Kind: Engagement"')
   const clientInput = page.locator('[data-testid=project-client-input]')
   check((await clientInput.inputValue()) === 'Acme Corp', 'General: the client field holds the saved client')
   await clientInput.fill('Acme Corporation')
@@ -168,7 +169,7 @@ try {
   check(await waitForClient('Acme Corporation'), 'editing the client saves it')
   check(clean(await page.locator('[data-testid=project-client]').first().innerText()) === 'Acme Corporation', 'the topbar follows the edited client')
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, AUDIT)
   await openSettingsPane('Basics')
   check((await page.locator('[data-testid=project-client-input]').inputValue()) === 'Acme Corporation', 'the edited client survives a reload')
@@ -187,26 +188,28 @@ try {
   check((await page.locator('[data-testid=reference-folders-section]').count()) === 1, 'Permissions: Reference folders card present')
   const refCardTop = await page.evaluate(() => document.querySelector('[data-testid=reference-folders-section]').getBoundingClientRect().top)
   const allowedCardTop = await page.evaluate(() => document.querySelector('[data-testid=allowed-folders-section]').getBoundingClientRect().top)
-  check(refCardTop < allowedCardTop, 'Reference folders sits above Allowed folders')
+  const refCardLeft = await page.evaluate(() => document.querySelector('[data-testid=reference-folders-section]').getBoundingClientRect().left)
+  const allowedCardLeft = await page.evaluate(() => document.querySelector('[data-testid=allowed-folders-section]').getBoundingClientRect().left)
+  check(refCardTop < allowedCardTop || (refCardTop === allowedCardTop && refCardLeft < allowedCardLeft), 'Reference folders comes before Allowed folders')
   const row = page.locator('[data-testid=reference-folder-row]').first()
   await row.waitFor()
   check(clean(await row.locator('[data-testid=reference-folder-access]').innerText()) === 'Read only', 'the reference folder row says Read only')
   check(clean(await row.innerText()).includes('acme-shared-docs'), 'the reference folder created with the project is listed')
-  check(/1 reference folder\b/.test(clean(await page.locator('[data-testid=permissions-summary]').innerText())), 'summary counts 1 reference folder')
-  check(/Saved in OrgAI for this project\./.test(await page.locator('#settings-section-permissions').innerText()), 'rules panel says "Saved in OrgAI for this project."')
+  check((await folderCount('reference')) === '1', 'the Reference folders card counts 1 folder')
+  check(/Saved in OrgAI for this project\./.test(await page.locator('[data-testid=rules-section]').innerText()), 'rules panel says "Saved in OrgAI for this project."')
   await shot('settings-permissions-dark')
   await page.locator('[data-testid=reference-folder-allow-changes]').first().click()
   await page.locator('[data-testid=allowed-folder-row]').first().waitFor()
   const moved = await findProject(page, AUDIT)
   check((moved.referenceDirectories ?? []).length === 0 && (moved.allowedDirectories ?? []).length === 1, 'Allow changes moves the folder to Allowed')
   check(clean(await page.locator('[data-testid=allowed-folder-row] [data-testid=allowed-folder-access]').first().innerText()) === 'Can change', 'the moved row says Can change')
-  const summaryMoved = clean(await page.locator('[data-testid=permissions-summary]').innerText())
-  check(/1 folder you allowed/.test(summaryMoved) && !/reference folder/.test(summaryMoved), 'summary counts the allowed folder only', summaryMoved)
+  const countsMoved = `${await folderCount('reference')}/${await folderCount('allowed')}`
+  check(countsMoved === '0/1', 'the card counts follow the move: 0 reference, 1 allowed', countsMoved)
   await page.locator('[data-testid=allowed-folder-make-readonly]').first().click()
   await page.locator('[data-testid=reference-folder-row]').first().waitFor()
   const back = await findProject(page, AUDIT)
   check((back.referenceDirectories ?? []).length === 1 && (back.allowedDirectories ?? []).length === 0, 'Make read only moves it back')
-  check(/1 reference folder\b/.test(clean(await page.locator('[data-testid=permissions-summary]').innerText())), 'summary is back to 1 reference folder')
+  check((await folderCount('reference')) === '1' && (await folderCount('allowed')) === '0', 'the card counts are back to 1 reference folder')
 
   // The settings cards refuse a folder inside the working folder too.
   {
@@ -231,21 +234,22 @@ try {
   await openProject(page, CODE)
   check((await page.locator('[data-testid=project-client]').count()) === 0, 'code: no topbar client')
   await openSettingsPane('Basics')
-  check(clean(await page.locator('[data-testid=project-kind-line]').innerText()) === 'Kind: Code project', 'General: "Kind: Code project"')
+  check(clean(await page.locator('[data-testid=project-kind-line]').innerText()) === 'Code project', 'Basics: the Kind row reads "Code project"')
   check((await page.locator('[data-testid=project-client-input]').count()) === 0, 'code: no client field')
   await openSettingsPane('Maintenance')
   check((await page.locator('[data-testid=maintenance-engagement-line]').count()) === 0 && (await page.getByRole('button', { name: 'Remove OrgAI files from repository' }).count()) === 1, 'code: Maintenance keeps Remove OrgAI files and has no engagement line')
 
   // ---- Sidebar grouping, wide ----
   await gotoProjects(page)
-  const groups = page.locator('.sidebar [data-testid=nav-client-group]')
+  const groups = page.locator('#sidebar [data-testid=nav-client-group]')
   check((await groups.count()) === 2, 'sidebar: two client headers for two clients (case-insensitive merge)', String(await groups.count()))
-  const acme = page.locator('.sidebar [data-testid=nav-client-group][data-client="Acme Corp"]')
-  check(clean(await acme.innerText()).startsWith('Acme Corp (2)'), 'the header reads "<Client> (N)"', clean(await acme.innerText().catch(() => '')))
+  const acme = page.locator('#sidebar [data-testid=nav-client-group][data-client="Acme Corp" i]')
+  // The header shows the first-seen spelling in the saved order (the sidebar order is stable now), so compare without case.
+  check(clean(await acme.innerText()).toLowerCase().startsWith('acme corp (2)'), 'the header reads "<Client> (N)"', clean(await acme.innerText().catch(() => '')))
   check((await acme.getAttribute('aria-expanded')) === 'true', 'headers start expanded')
-  check(clean(await page.locator('.sidebar [data-testid=nav-client-code-label]').innerText().catch(() => '')) === 'Code', 'code projects sit under a quiet "Code" label')
-  const auditRow = page.locator(`.sidebar [data-testid=nav-project][data-name="${AUDIT}"]`)
-  const taxRow = page.locator(`.sidebar [data-testid=nav-project][data-name="${TAX}"]`)
+  check(clean(await page.locator('#sidebar [data-testid=nav-client-code-label]').innerText().catch(() => '')) === 'Code projects', 'code projects sit under the "Code projects" group label')
+  const auditRow = page.locator(`#sidebar [data-testid=nav-project][data-name="${AUDIT}"]`)
+  const taxRow = page.locator(`#sidebar [data-testid=nav-project][data-name="${TAX}"]`)
   check((await auditRow.isVisible()) && (await taxRow.isVisible()), 'rows under an expanded header are visible')
   await shot('sidebar-grouped-dark')
   await acme.click()
@@ -257,17 +261,17 @@ try {
   const stored = await page.evaluate(() => localStorage.getItem('orgai.sidebarClientGroups'))
   check(!!stored && stored.includes('acme corp'), 'collapse state is stored in orgai.sidebarClientGroups', String(stored))
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
-  check((await page.locator('.sidebar [data-testid=nav-client-group][data-client="Acme Corp"]').getAttribute('aria-expanded')) === 'false', 'collapse state survives a reload')
-  await page.locator('.sidebar [data-testid=nav-client-group][data-client="Acme Corp"]').focus()
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
+  check((await page.locator('#sidebar [data-testid=nav-client-group][data-client="Acme Corp" i]').getAttribute('aria-expanded')) === 'false', 'collapse state survives a reload')
+  await page.locator('#sidebar [data-testid=nav-client-group][data-client="Acme Corp" i]').focus()
   await page.keyboard.press('Enter')
   await auditRow.waitFor({ state: 'visible', timeout: 3000 }).catch(() => {})
-  check((await page.locator('.sidebar [data-testid=nav-client-group][data-client="Acme Corp"]').getAttribute('aria-expanded')) === 'true' && (await auditRow.isVisible()), 'Enter on a focused header expands it again')
+  check((await page.locator('#sidebar [data-testid=nav-client-group][data-client="Acme Corp" i]').getAttribute('aria-expanded')) === 'true' && (await auditRow.isVisible()), 'Enter on a focused header expands it again')
 
   // Engagement rows carry a kind mark; code rows do not.
   check((await auditRow.getAttribute('data-kind')) === 'engagement' && (await auditRow.locator('[data-testid=nav-kind-mark]').count()) === 1, 'sidebar: an engagement row has data-kind=engagement and a kind mark')
   check(clean(await auditRow.locator('[data-testid=nav-kind-mark] [role=img]').getAttribute('aria-label')) === 'Engagement', 'sidebar: the kind mark is labelled "Engagement"')
-  const codeRow = page.locator(`.sidebar [data-testid=nav-project][data-name="${CODE}"]`)
+  const codeRow = page.locator(`#sidebar [data-testid=nav-project][data-name="${CODE}"]`)
   check((await codeRow.getAttribute('data-kind')) === null && (await codeRow.locator('[data-testid=nav-kind-mark]').count()) === 0, 'sidebar: a code row has no kind mark')
 
   // One client plus a code project still shows headers (the engagements are told apart from code).
@@ -278,13 +282,13 @@ try {
   await page.locator('[data-testid=project-client-input]').press('Tab')
   await waitForClient('Acme Corp', BIRCH)
   await sleep(300)
-  check((await page.locator('.sidebar [data-testid=nav-client-group]').count()) === 1 && clean(await page.locator('.sidebar [data-testid=nav-client-code-label]').innerText().catch(() => '')) === 'Code', 'sidebar: one client plus a code project shows a client header and the Code label')
+  check((await page.locator('#sidebar [data-testid=nav-client-group]').count()) === 0 && clean(await page.locator('#sidebar [data-testid=nav-client-code-label]').innerText().catch(() => '')) === 'Code projects' && (await page.locator('#sidebar nav[aria-label=Engagements] [data-testid=nav-project]').count()) >= 2, 'sidebar: one client plus a code project shows no client header (the Engagements group is flat) and the Code projects label')
   await shot('sidebar-one-client-dark')
   await page.locator('[data-testid=project-client-input]').fill(taxClient)
   await page.locator('[data-testid=project-client-input]').press('Tab')
   await waitForClient(taxClient, BIRCH)
   await sleep(300)
-  check((await page.locator('.sidebar [data-testid=nav-client-group]').count()) === 2, 'sidebar: the second client is back, two headers again')
+  check((await page.locator('#sidebar [data-testid=nav-client-group]').count()) === 2, 'sidebar: the second client is back, two headers again')
 
   // ---- Dashboard tile ----
   await gotoProjects(page)
@@ -293,7 +297,7 @@ try {
   check((await page.locator(`[data-testid=project-tile][data-name="${CODE}"] [data-testid=tile-client]`).count()) === 0, 'a code tile has no client line')
 
   // ---- Reference folders in a run: shell card (Allow once and Deny only) and the edit refusal row ----
-  const CARD = 'section.frame-tray article.decision-card[data-kind="permission"]'
+  const CARD = '[data-testid=decisions] article.decision-card[data-kind="permission"]'
   const startRun = async (text) => {
     await projectTab(page, 'Live').click()
     if (!(await page.locator('.new-run').count())) {
@@ -337,12 +341,8 @@ try {
 
     await openProject(page, AUDIT)
     await startRun(`Edit the client brief [mock:reference-edit] ${tag}`)
-    // The refusal is on the report's transcript: let the finished report's group open, then select its node.
-    await page.locator('[data-testid=done-group]').first().waitFor({ timeout: 15_000 }).catch(() => {})
-    await page.locator('[data-testid=done-group]').first().click().catch(() => {})
-    await sleep(400)
-    await page.locator('.side-panel, aside').getByText('specialist-1', { exact: true }).first().click().catch(() => {})
-    await sleep(400)
+    // One finished report stays on the chart. Select it to read its own transcript.
+    await page.locator('.react-flow__node[data-id="mock-reference-report"] .agent-node.state-done').click({ timeout: 15_000 })
     const refused = await page.getByText(/Refused: .* is in a reference folder \(read only\)/).first().waitFor({ state: 'attached', timeout: 15_000 }).then(() => true).catch(() => false)
     check(refused, `${tag}: an edit under a reference folder leaves a "Refused:" harness row`)
     check((await page.locator(CARD).count()) === 0, `${tag}: the edit refusal raises no card`)
@@ -358,18 +358,18 @@ try {
       await setTheme(theme)
       await gotoProjects(page)
       const rail = w < 1180
-      const headerCount = await page.locator('.sidebar [data-testid=nav-client-group]').count()
-      const dividers = await page.locator('.sidebar hr.nav-client-divider').count()
+      const headerCount = await page.locator('#sidebar [data-testid=nav-client-group]').count()
+      const dividers = await page.locator('#sidebar hr.ui-nav-divider').count()
       check(rail ? headerCount === 0 && dividers >= 1 : headerCount === 2 && dividers === 0, `${tag}: sidebar ${rail ? 'rail has dividers and no headers' : 'shows client headers'}`, `headers ${headerCount}, dividers ${dividers}`)
-      const marks = await page.locator('.sidebar [data-testid=nav-project][data-kind=engagement]').count()
-      const codeMarks = await page.locator(`.sidebar [data-testid=nav-project][data-name="${CODE}"][data-kind]`).count()
+      const marks = await page.locator('#sidebar [data-testid=nav-project][data-kind=engagement]').count()
+      const codeMarks = await page.locator(`#sidebar [data-testid=nav-project][data-name="${CODE}"][data-kind]`).count()
       check(marks >= 3 && codeMarks === 0, `${tag}: engagement rows are marked in the ${rail ? 'rail' : 'list'}, the code row is not`, `${marks} marked, ${codeMarks} code marked`)
       if (rail) {
-        const t = (await page.locator(`.sidebar [data-testid=nav-project][data-name="${AUDIT}"]`).getAttribute('title')) ?? ''
-        const lbl = (await page.locator(`.sidebar [data-testid=nav-project][data-name="${AUDIT}"]`).getAttribute('aria-label')) ?? ''
+        const t = (await page.locator(`#sidebar [data-testid=nav-project][data-name="${AUDIT}"]`).getAttribute('title')) ?? ''
+        const lbl = (await page.locator(`#sidebar [data-testid=nav-project][data-name="${AUDIT}"]`).getAttribute('aria-label')) ?? ''
         check(t.startsWith(`${AUDIT} · Engagement`) && /engagement$/.test(lbl), `${tag}: the rail tooltip and name say Engagement`, `${t} | ${lbl}`)
       } else {
-        check((await page.locator('.sidebar [data-testid=nav-kind-mark]').first().isVisible()), `${tag}: the kind mark is visible`)
+        check((await page.locator('#sidebar [data-testid=nav-kind-mark]').first().isVisible()), `${tag}: the kind mark is visible`)
       }
       const tileBox = await page.evaluate((n) => {
         const t = document.querySelector(`[data-testid=project-tile][data-name="${n}"]`)
@@ -404,11 +404,11 @@ try {
       await form.waitFor({ state: 'hidden' }).catch(() => {})
 
       if (!rail) await openProject(page, AUDIT)
-      else await page.locator(`.sidebar [data-testid=nav-project][data-name="${AUDIT}"]`).first().click()
+      else await page.locator(`#sidebar [data-testid=nav-project][data-name="${AUDIT}"]`).first().click()
       await page.waitForSelector('[data-testid=dashboard]', { state: 'detached', timeout: 10_000 })
       const topbar = await page.evaluate(() => {
         const c = document.querySelector('[data-testid=project-client]')
-        const bar = document.querySelector('.project-topbar')
+        const bar = document.querySelector('main .ui-top')
         if (!c || !bar) return null
         const cr = c.getBoundingClientRect()
         const br = bar.getBoundingClientRect()
@@ -426,18 +426,18 @@ try {
   // ---- The sidebar name opens Home, a run row opens that run (an engagement and a code project, a live run present). ----
   await setSize(1600, 1000)
   await setTheme('dark')
-  const nameRow = (n) => page.locator(`.sidebar [data-testid=nav-project][data-name="${n}"]`).first()
+  const nameRow = (n) => page.locator(`#sidebar [data-testid=nav-project][data-name="${n}"]`).first()
   const navTab = (id) => page.locator(`[data-testid=tab-${id}]`).first().getAttribute('aria-selected')
   const auditPid = (await findProject(page, AUDIT)).id
   await page.evaluate((id) => window.orgai.runs.start({ projectId: id, prompt: 'Sidebar navigation probe' }), auditPid)
-  await page.locator(`.sidebar [data-testid=nav-run]`).first().waitFor({ state: 'attached', timeout: t(15_000) })
+  await page.locator(`#sidebar [data-testid=nav-run]`).first().waitFor({ state: 'attached', timeout: t(15_000) })
   await nameRow(CODE).click()
   check(await until(async () => (await page.locator('[data-testid=project-home]').count()) === 1, 10_000), 'sidebar: the code project name opens its Home')
   await nameRow(AUDIT).click()
   check(await until(async () => (await page.locator('[data-testid=engagement-home]').count()) === 1 && (await navTab('home')) === 'true', 10_000), 'sidebar: the engagement name opens its Home although a run is live')
   await sleep(500)
   check((await page.locator('[data-testid=engagement-home]').count()) === 1, 'sidebar: Home stays shown once the project has settled')
-  await page.locator('.sidebar [data-testid=nav-run]').first().click()
+  await page.locator('#sidebar [data-testid=nav-run]').first().click()
   check(await until(async () => (await page.locator('[data-testid=engagement-home]').count()) === 0 && (await navTab('live')) === 'true', 10_000), 'sidebar: a run row opens that run, not Home')
   await nameRow(AUDIT).focus()
   await page.keyboard.press('Enter')

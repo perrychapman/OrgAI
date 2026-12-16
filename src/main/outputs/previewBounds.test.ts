@@ -133,7 +133,7 @@ describe('docx parts come from mammoth\'s own lookup (M1, M3, M4)', () => {
     z.file(mainPath, body(para('Hello')))
     return deflated(z)
   }
-  it('mammoth._findPartPaths exists (private API, mammoth 1.13.0 pinned) and answers the expected keys', async () => {
+  it('mammoth._findPartPaths exists (private API, mammoth 1.13.1 pinned) and answers the expected keys', async () => {
     const { _findPartPaths } = await import('mammoth/lib/docx/docx-reader.js')
     const { openArrayBuffer } = await import('mammoth/lib/zipfile.js')
     const buf = await miniDocx({ docRels: rels([{ type: 'styles', target: 'styles.xml' }]), extra: { 'word/styles.xml': '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>' } })
@@ -141,7 +141,7 @@ describe('docx parts come from mammoth\'s own lookup (M1, M3, M4)', () => {
     expect(Object.keys(paths).sort()).toEqual(['comments', 'endnotes', 'footnotes', 'mainDocument', 'numbering', 'styles'])
     expect(paths.mainDocument).toBe('word/document.xml')
     expect(paths.styles).toBe('word/styles.xml')
-    expect(JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')).dependencies.mammoth).toBe('1.13.0')
+    expect(JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')).dependencies.mammoth).toBe('1.13.1')
   })
   it('a main part named word/document2.xml previews and is counted', async () => {
     const p = f('d2.docx', await withPackageRels(pkgRels(`${DOC_REL}/officeDocument`, 'word/document2.xml'), 'word/document2.xml'))

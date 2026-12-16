@@ -1,34 +1,17 @@
-/* Desktop updater UI: App settings > About > Updates and the sidebar notice (docs/agent-notes/updates.md "Renderer"). Tokens only. */
+/* Desktop updater UI (docs/agent-notes/updates.md "Renderer"): what the About > Updates card needs beyond the setting
+   rows (status lines, download progress, release notes), and the sidebar notice (the shell's; it moves with F6). Tokens only. */
 
-.updates-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-.updates-status p {
-  margin: 0;
-}
 .updates-status {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
-}
-/* A newer version is waiting (About board hero): accent border and a soft accent glow, no motion. */
-.updates-card.is-ready {
-  border-color: var(--accent);
-  box-shadow: var(--elev-2);
-}
-.updates-card.is-ready .updates-line {
-  font-family: var(--font-display, inherit);
-  font-size: var(--text-title);
-  line-height: var(--text-title-lh);
-  font-weight: var(--weight-semibold);
+  gap: var(--space-0h);
 }
 .updates-line {
-  color: var(--text-primary);
-  font-size: var(--text-title-sm);
-  line-height: var(--text-title-sm-lh);
+  color: var(--text-secondary);
   overflow-wrap: anywhere;
+}
+.updates-checked {
+  color: var(--text-tertiary);
 }
 .updates-progress {
   display: flex;
@@ -43,27 +26,20 @@
 }
 .updates-progress-text {
   flex: none;
-  font-variant-numeric: tabular-nums;
-}
-.updates-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-.updates-feedback {
-  margin: 0;
-  color: var(--text-secondary);
   font-size: var(--text-small);
-  line-height: var(--text-small-lh);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 .updates-notes-block {
   display: flex;
   flex-direction: column;
   gap: var(--space-1h);
 }
-.updates-notes-block .settings-group-title {
+.updates-notes-title {
   margin: 0;
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
 }
 /* Untrusted release notes: plain text, wrapped, in a bounded scroller. */
 .updates-notes {
@@ -89,9 +65,6 @@
   margin-top: auto;
   flex: none;
 }
-.update-notice-slot + .sidebar-footer {
-  margin-top: 0;
-}
 .update-notice {
   display: flex;
   align-items: center;
@@ -111,15 +84,4 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.sidebar[data-collapsed='true'] .update-notice-slot {
-  display: flex;
-  justify-content: center;
-  padding-block: var(--space-1);
-}
-.sidebar[data-collapsed='true'] .update-notice-slot:not(:has(.icon-btn)) {
-  padding: 0;
-}
-.sidebar[data-collapsed='true'] .update-notice-slot .icon-btn {
-  color: var(--accent-text);
 }

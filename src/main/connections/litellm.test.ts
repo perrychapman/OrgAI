@@ -11,6 +11,7 @@ import {
   buildLiteLLMModels,
   fetchLiteLLMKeyInfo,
   fetchLiteLLMModels,
+  fetchProxyModels,
   fetchLiteLLMSpend,
   keyHash,
   normalizeBaseUrl,
@@ -25,6 +26,67 @@ import {
 
 const fx = (name: string): unknown => JSON.parse(readFileSync(join(__dirname, 'fixtures', name), 'utf8'))
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+
+it('rejects raw credential echoes across catalog discovery paths', async () => {
+  const key = 'abc'
+  const hash = keyHash(key).toUpperCase()
+  const list = { data: [{ id: 'safe' }, { id: `x${key}x` }, { id: 'owner', owned_by: hash }, { id: 'abacus', owned_by: `x${key}x` }] }
+  const info = { data: [
+    { model_name: 'safe', litellm_params: { model: `${'x'.repeat(210)}${hash}` } },
+    { model_name: 'abacus', litellm_params: { model: `x${key}x` } }
+  ] }
+  const fake = async (url: string | URL | Request): Promise<Response> => json(String(url).includes('/model/info') ? info : list)
+  for (const result of [
+    await fetchLiteLLMModels('https://proxy.example.com', key, fake),
+    await fetchProxyModels('https://proxy.example.com/v1/models', key, fake, { kind: 'litellm', connection: 'test', baseUrl: 'https://proxy.example.com' }),
+    await fetchProxyModels('https://proxy.example.com/v1/models', key, fake, { kind: 'litellm', connection: 'test', listOnly: true })
+  ]) {
+    expect(result.map((model) => model.id)).toEqual(['safe', 'owner', 'abacus'])
+    expect(JSON.stringify(result)).not.toContain(key)
+    expect(JSON.stringify(result)).not.toContain(hash)
+    expect(result.every((model) => model.ownedBy === undefined && model.upstream === undefined)).toBe(true)
+  }
+})
+
+it('keeps a safe ID if its derived label would echo the key', async () => {
+  const key = 'Claude Sonnet 4.5'
+  const id = 'claude-sonnet-4-5'
+  const fake = async () => json({ data: [{ id }] })
+  const opts = { kind: 'litellm', connection: 'test', listOnly: true } as const
+  for (const models of [
+    await fetchLiteLLMModels('https://proxy.example.com', key, fake),
+    await fetchProxyModels('https://proxy.example.com/v1/models', key, fake, opts)
+  ]) {
+    expect(models).toMatchObject([{ id, label: id }])
+    expect(JSON.stringify(models)).not.toContain(key)
+  }
+})
+
+it('omits numeric context and price echoes while retaining safe numbers and selected IDs', async () => {
+  const key = '0.001234'
+  const list = { data: [{ id: 'safe', model_name: `ignored-${key}` }, { id: 'safe-price' }, { id: 'safe-number' }] }
+  const info = { data: [
+    { model_name: 'safe', model_info: { max_input_tokens: 0.001234, input_cost_per_token: key } },
+    { model_name: 'safe-price', model_info: { input_cost_per_token: '1.234e-3' } },
+    { model_name: 'safe-number', model_info: { max_input_tokens: 12340, input_cost_per_token: 0.00001234 } }
+  ] }
+  const fake = async (url: string | URL | Request): Promise<Response> => json(String(url).includes('/model/info') ? info : list)
+  const models = await fetchProxyModels('https://proxy.example.com/v1/models', key, fake, {
+    kind: 'litellm', connection: 'test', baseUrl: 'https://proxy.example.com'
+  })
+  expect(models.map((model) => model.id)).toEqual(['safe', 'safe-price', 'safe-number'])
+  expect(models[0]).not.toHaveProperty('contextWindow')
+  expect(models[0]).not.toHaveProperty('price')
+  expect(models[1]).not.toHaveProperty('price')
+  expect(models[2]).toMatchObject({ contextWindow: 12340, price: { inputPerToken: 0.00001234 } })
+})
+
+it('redacts case-insensitive key hashes from proxy catalog errors', async () => {
+  const key = 'fake-provider-key'
+  const hash = keyHash(key).toUpperCase()
+  const fake = async () => json({ error: { message: `Refused ${hash}` } }, 500)
+  await expect(fetchLiteLLMModels('https://proxy.example.com', key, fake)).rejects.toThrow('Refused ***')
+})
 
 describe('normalizeBaseUrl', () => {
   it('accepts https and localhost http, strips trailing slashes', () => {
@@ -41,6 +103,20 @@ describe('normalizeBaseUrl', () => {
     expect(() => normalizeBaseUrl('nope')).toThrow(/not a valid URL/)
     expect(() => normalizeBaseUrl('  ')).toThrow(/empty/)
   })
+})
+
+it('does not publish aliases or duration strings that echo the raw or hashed key', async () => {
+  const key = 'sk-fake-proxy-spend-key'
+  for (const probe of [fetchLiteLLMKeyInfo, fetchLiteLLMSpend]) {
+    for (const echoed of [key, keyHash(key).toUpperCase()]) {
+      const fetch = async (input: string | URL | Request) => String(input).endsWith('/key/info')
+        ? json({ info: { spend: 2, max_budget: 10, key_alias: echoed, budget_duration: echoed } })
+        : json({ results: [] })
+      const spend = await probe('https://proxy.example.com', key, fetch)
+      expect(spend).toMatchObject({ usd: 2, budgetUsd: 10, keyAlias: null, budgetDuration: null })
+      expect(JSON.stringify(spend)).not.toContain(echoed)
+    }
+  }
 })
 
 describe('parsing', () => {
@@ -87,7 +163,7 @@ describe('parseKeyInfo', () => {
   it('reads the wrapped /key/info shape', () => {
     expect(
       parseKeyInfo({ key: 'sk-hash', info: { spend: 4.5, max_budget: 20, budget_duration: '30d', budget_reset_at: '2026-11-30T00:00:00Z', key_alias: 'me', models: [] } })
-    ).toEqual({ usd: 4.5, budgetUsd: 20, resetsAt: Date.parse('2026-11-30T00:00:00Z'), budgetDuration: '30d', keyAlias: 'me', totalUsd: null })
+    ).toEqual({ usd: 4.5, budgetUsd: 20, resetsAt: Date.parse('2026-11-30T00:00:00Z'), budgetDuration: '30d', keyAlias: null, totalUsd: null })
   })
   it('reads the lifetime total_spend into totalUsd, null when absent or invalid', () => {
     expect(parseKeyInfo({ info: { spend: 1, total_spend: 12.5 } })?.totalUsd).toBe(12.5)
@@ -417,7 +493,7 @@ describe('spendPeriods', () => {
 describe('fetchLiteLLMSpend', () => {
   const BASE = 'http://localhost:4000'
   const keyInfo = { key: 'hashed', info: { spend: 1.25, max_budget: 10, budget_duration: '30d', budget_reset_at: '2026-11-30T00:00:00Z', key_alias: 'team-a', total_spend: 42 } }
-  const KEY_INFO = { usd: 1.25, budgetUsd: 10, resetsAt: Date.parse('2026-11-30T00:00:00Z'), budgetDuration: '30d', keyAlias: 'team-a', totalUsd: 42 }
+  const KEY_INFO = { usd: 1.25, budgetUsd: 10, resetsAt: Date.parse('2026-11-30T00:00:00Z'), budgetDuration: '30d', keyAlias: null, totalUsd: 42 }
   const FIXTURE_PERIODS = { day: { usd: 0.5, since: Date.UTC(2026, 10, 4) }, week: { usd: 6.75, since: Date.UTC(2026, 10, 2) }, month: { usd: 8.25, since: Date.UTC(2026, 10, 1) } }
   type Route = (url: string) => Response | Promise<Response>
   const proxy = (aggregated: Route, paginated: Route = () => json({}, 404), info: Route = () => json(keyInfo)) =>

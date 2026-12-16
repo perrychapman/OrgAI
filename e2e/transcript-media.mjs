@@ -1,8 +1,13 @@
 // Token-free mock transcript media walkthrough. Run npm run build first.
-import { check, endSession, finish, launch, sleep } from './lib.mjs'
+import fs from 'node:fs'
+import path from 'node:path'
+import { TMP, check, endSession, finish, launch, sleep } from './lib.mjs'
 import { checkTranscriptOverlap } from './transcript-overlap.mjs'
 
 process.env.ORGAI_MOCK = '1'
+const script = path.join(fs.mkdtempSync(path.join(TMP, 'transcript-work-')), 'script.json')
+fs.writeFileSync(script, '{}')
+process.env.ORGAI_MOCK_SCRIPT = script
 const { app, page, shot } = await launch({ shotPrefix: 'transcript-media' })
 page.setDefaultTimeout(5000)
 
@@ -37,6 +42,17 @@ try {
         const summary = summaries.nth(i)
         if (!(await summary.locator('..').evaluate((el) => el.open))) await summary.click()
       }
+      const audio = transcript.locator('audio[controls]').first()
+      await audio.waitFor()
+      if (width === 1024 && theme === 'dark') {
+        await audio.evaluate(async el => {
+          el.muted = true
+          await el.play()
+        })
+        await page.waitForFunction(() => document.querySelector('[data-testid=transcript-media] audio')?.ended, null, { timeout: 10000 })
+        check(await audio.evaluate(el => el.currentTime > 0 && !el.error), 'the returned WAV decodes and plays to completion')
+      }
+      check(await audio.evaluate(el => el.currentSrc.startsWith('data:audio/wav;') || el.src.startsWith('data:audio/wav;')), `inline audio controls ${tag}`)
       const before = transcript.getByText('Before the image.', { exact: true }).first()
       const after = transcript.getByText('After the image.', { exact: true }).first()
       check(await before.count() === 1 && await after.count() === 1, `mixed text is present ${tag}`)
@@ -70,8 +86,10 @@ try {
     }
   }
   await endSession(page)
-  await page.locator('[data-testid=tab-history]').click()
-  await page.locator('.run-row .run-open').first().click()
+  // Chat is one screen (P4): "‹ Chats", then "All chats" opens History for Chat.
+  await page.locator('[data-testid=assistant-back]').click()
+  await page.locator('[data-testid=assistant-all-sessions]').click()
+  await page.locator('[data-testid=history-row-open]').first().click()
   await page.getByText('MOCK_MEDIA_DONE', { exact: false }).first().waitFor({ timeout: 20000 })
   const historicalUserImage = page.locator('.entry.user img[alt="user-image.png"]')
   await historicalUserImage.first().waitFor({ timeout: 10000 }).catch(() => {})
@@ -79,7 +97,17 @@ try {
   check(await page.locator('[data-testid=transcript-media]').count() >= 1, 'assistant media survives history reopen')
   check(await page.locator('details > summary').filter({ hasText: /media item/i }).count() >= 2, 'paired tool media remains discoverable in history')
   // Messages sent one after another never draw over each other (e2e/transcript-overlap.mjs).
-  await checkTranscriptOverlap({ app, page, shot })
+  fs.writeFileSync(script, JSON.stringify({ delayMs: 0, work: [
+    ...Array.from({ length: 165 }, (_, i) => ({ type: 'transcript', block: { kind: 'text', text: 'History row ' + i } })),
+    { type: 'spawn', id: 'reader', description: 'Read project' },
+    { type: 'text', agent: 'reader', text: 'Private reader progress' },
+    { type: 'finish', id: 'reader', result: 'Project reviewed' },
+    { type: 'transcript', block: { kind: 'media', media: { kind: 'local', path: 'local-preview.png' } } },
+    { type: 'text', text: '![Project preview](local-preview.png) ![Missing](missing.png) ![External](https://example.invalid/photo.png)' },
+    { type: 'harness', name: 'register_output', args: { path: 'local-preview.png', title: 'Local preview', kind: 'image' } },
+    { type: 'text', text: 'History complete' }
+  ] }))
+  await checkTranscriptOverlap({ app, page, shot, script })
 } catch (error) {
   check(false, 'transcript media walkthrough completed', error.stack ?? String(error))
   await shot('failure').catch(() => {})

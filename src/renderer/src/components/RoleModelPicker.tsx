@@ -1,18 +1,19 @@
 import type { ReactElement } from 'react'
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Effort, ModelTier, Project, Role } from '@shared/types'
 import { MODEL_TIER_OPTIONS } from '@shared/types'
 import { adapterForProject, adapterOnConnection, modelFamily, projectConnection, roleConnection, roleTierContext } from '@shared/defaults'
 import { useAppStore } from '../store/useAppStore'
 import { Button } from './ui/Button'
+import { ChoiceCards } from './ui/ChoiceCards'
 import { ModelSelect, type ModelGroup } from './ui/ModelSelect'
 import { connectionLabel, isProxyId } from '../lib/connectionLabel'
 import { roleTier } from '../lib/remap'
 import { PLAIN_TIER_ORDER } from '../lib/tierWords'
 import { connectionsViewOf, isPinned, isWriterRole, ownConnection, rootRunsOnLine, roleProblems, runsOnDefaultText, runsOnHintText, runsOnOptions, showRunsOn } from '../lib/roleConnection'
-import { useFrameAnnounce } from './layout/CanvasFrame'
 import { APP_SETTINGS_SECTIONS, requestAppSettingsSection } from '../lib/settingsTarget'
 import { TIER_LABEL, applyExactModel, applyModelChoice, effortView, exactModelGroups, exactModelValue, roleModelChoice, tierOptionLabel } from '../lib/roleModels'
+import { TIER_COST_RANK, TIER_USE, choiceControl } from './team/rolePanel'
 
 /** Resolve the tier a role effectively has: its own, or through ancestors when it inherits. */
 function resolveTier(project: Project, role: Role): { tier?: ModelTier; model?: string } {
@@ -27,11 +28,20 @@ function resolveTier(project: Project, role: Role): { tier?: ModelTier; model?: 
 }
 
 /**
- * The role's full model controls, the body of the panel's "Choose an exact model" reveal: Runs on, one Model select
- * (Inherit or a tier, labelled "Standard (sonnet)"), the exact model and the effort. The tier choice itself is the
- * segmented `RoleTierChoice` above the reveal. The Model select lists no bare concrete id.
+ * The Model tab's rows under the tier cards (TeamRole.md 3.3): Model (Inherit or a tier, the only place to choose
+ * Inherit), Exact model, Runs on and Effort. Effort is a segmented row when it has five options or fewer (Codex), a
+ * selector when it has more (Claude). Every choice writes the same Role fields as before and applies at once; nothing here
+ * raises a tier or an effort on its own.
  */
-export default function RoleModelPicker({ project, role }: { project: Project; role: Role }): ReactElement {
+type ModelEdit = (choice: Pick<Role, 'model' | 'tier'>) => void
+
+export default function RoleModelPicker({ project, role, appProvider, onModelChange, onEffortChange }: {
+  project: Project
+  role: Role
+  appProvider?: boolean
+  onModelChange: ModelEdit
+  onEffortChange: (effort: Effort | undefined) => void
+}): ReactElement {
   const updateRoles = useAppStore((s) => s.updateRoles)
   const setView = useAppStore((s) => s.setView)
   // Everything below follows the ROLE's connection: its own when pinned, else the project's (the root is always the project's).
@@ -69,21 +79,23 @@ export default function RoleModelPicker({ project, role }: { project: Project; r
   const [movedNote, setMovedNote] = useState<{ roleId: string; text: string } | null>(null)
   const moved = movedNote?.roleId === role.id ? movedNote.text : null
   const writer = isWriterRole(role)
-  // A change of Runs on is said through the frame's polite announcer; outside a frame a local status region says it.
-  const frameAnnounce = useFrameAnnounce()
+  // A change of Runs on is said through a polite status region of its own.
   const [said, setSaid] = useState('')
-  const say = (text: string): void => {
-    if (frameAnnounce) frameAnnounce(text)
-    else setSaid(text)
-  }
+  const runsOnId = `role-runs-on-${role.id}`
   const runsOnSelect = runsOn ? (
-    <div className="field role-runs-on">
-      <label htmlFor={`role-runs-on-${role.id}`}>Runs on</label>
+    <div className="role-trow role-runs-on">
+      <span className="role-trow-text">
+        <label className="role-trow-label" htmlFor={runsOnId}>
+          Runs on
+        </label>
+        <span className="ui-hint">{appProvider ? 'Selected in App settings > AI providers.' : 'The connection this role uses.'}</span>
+      </span>
       <select
-        id={`role-runs-on-${role.id}`}
+        id={runsOnId}
         className="select"
         data-testid="role-runs-on"
-        value={ownConnection(role) ?? ''}
+        value={appProvider ? connection : ownConnection(role) ?? ''}
+        disabled={appProvider}
         aria-describedby={problem || pinned || moved ? `role-runs-on-hint-${role.id}` : undefined}
         aria-invalid={problem ? true : undefined}
         onChange={(e) => {
@@ -116,36 +128,39 @@ export default function RoleModelPicker({ project, role }: { project: Project; r
           )
           setMovedNote(note ? { roleId: role.id, text: note } : null)
           const after = roleConnection(next === undefined ? { ...role, connection: undefined } : { ...role, connection: next }, project)
-          say(`${after !== base ? runsOnHintText(after, writer) : runsOnDefaultText(base)}${note ? ` ${note}` : ''}`)
+          setSaid(`${after !== base ? runsOnHintText(after, writer) : runsOnDefaultText(base)}${note ? ` ${note}` : ''}`)
         }}
       >
-        {runsOnOptions(role, project, list).map((o) => (
+        {(appProvider ? [{ value: connection, label: connectionLabel(connection), disabled: false }] : runsOnOptions(role, project, list)).map((o) => (
           <option key={o.value} value={o.value} disabled={o.disabled}>
             {o.label}
           </option>
         ))}
       </select>
       {problem ? (
-        <span className="hint invalid-text" id={`role-runs-on-hint-${role.id}`} data-testid="role-runs-on-problem">
+        <span className="ui-hint invalid-text role-trow-note" id={`role-runs-on-hint-${role.id}`} data-testid="role-runs-on-problem">
           {problem.text}
         </span>
       ) : pinned || moved ? (
-        <span className="hint" id={`role-runs-on-hint-${role.id}`} data-testid="role-runs-on-hint">
+        <span className="ui-hint role-trow-note" id={`role-runs-on-hint-${role.id}`} data-testid="role-runs-on-hint">
           {pinned ? runsOnHintText(connection, writer) : ''}
           {moved ? `${pinned ? ' ' : ''}${moved}` : ''}
         </span>
       ) : null}
-      {!frameAnnounce && (
-        <span className="sr-only" role="status" aria-live="polite" data-testid="role-runs-on-status">
-          {said}
-        </span>
-      )}
+      <span className="sr-only" role="status" aria-live="polite" data-testid="role-runs-on-status">
+        {said}
+      </span>
     </div>
   ) : null
-  const rootLine = isRoot ? (
-    <p className="hint" data-testid="role-runs-on-root">
-      {rootRunsOnLine(base)}
-    </p>
+  const rootLine = isRoot || (appProvider && !runsOn) ? (
+    <div className="role-trow">
+      <span className="role-trow-text">
+        <span className="role-trow-label">Runs on</span>
+        <span className="ui-hint" data-testid="role-runs-on-root">
+          {appProvider ? `${connectionLabel(connection)} for new team runs. Change it in App settings > AI providers.` : rootRunsOnLine(base)}
+        </span>
+      </span>
+    </div>
   ) : null
 
   const choice = roleModelChoice(role, tierModels)
@@ -161,100 +176,119 @@ export default function RoleModelPicker({ project, role }: { project: Project; r
       ? `Uses ${resolved.tier ? TIER_LABEL[resolved.tier] : 'the connection default'}${resolved.tier && tierModels[resolved.tier] ? ` (${tierModels[resolved.tier]})` : ''} from ${isRoot ? 'the connection' : 'its parent'}.`
       : undefined
 
-  const write = (w: { model: string; tier: ModelTier | undefined }): void => {
-    updateRoles(project.id, (roles) => roles.map((r) => (r.id === role.id ? { ...r, model: w.model, tier: w.tier } : r)))
-  }
   const pick = (value: string): void => {
     const w = applyModelChoice(value, tierModels)
-    if (w) write(w)
+    if (w) onModelChange(w)
   }
 
   if (!connected && connectionsLoaded) {
     return (
-      <div className="role-model-field stack-2">
+      <div className="role-model-field" data-state="not-connected">
         {runsOnSelect}
         {rootLine}
-        <div className="field">
-        <label htmlFor={`role-model-disabled-${role.id}`}>Model</label>
-        <select id={`role-model-disabled-${role.id}`} className="select" disabled value={role.model} data-testid="role-model">
-          <option value={role.model}>{role.model === 'inherit' ? 'Inherit' : 'Custom'}</option>
-        </select>
-        {!info ? (
-          <span className="hint">Choose another Runs on to pick a model.</span>
-        ) : (
-          <>
-        <span className="hint">Connect {connectionLabel(connection)} to choose a model.</span>
-        <Button
-          size="sm"
-          onClick={() => {
-            requestAppSettingsSection(APP_SETTINGS_SECTIONS.connections)
-            setView('appSettings')
-          }}
-        >
-          Open connections
-        </Button>
-          </>
-        )}
+        <div className="role-trow is-select">
+          <ModelSelect label="Model" value={role.model} groups={[{ options: [{ value: role.model, label: role.model === 'inherit' ? 'Inherit' : 'Custom' }] }]} disabled onChange={() => undefined} testId="role-model" />
+          <span className="ui-hint role-trow-note">{!info ? 'Choose another Runs on to pick a model.' : `Connect ${connectionLabel(connection)} to choose a model.`}</span>
+          {info && (
+            <span className="role-trow-note">
+              <Button
+                size="sm"
+                onClick={() => {
+                  requestAppSettingsSection(APP_SETTINGS_SECTIONS.connections)
+                  setView('appSettings')
+                }}
+              >
+                Open connections
+              </Button>
+            </span>
+          )}
         </div>
       </div>
     )
   }
 
   const effort = effortView(role.effort, adapter, connectionLabel(connection))
+  const setEffort = (v: string): void => onEffortChange((v || undefined) as Effort | undefined)
   // Only a custom role shows a pinned id; tier and inherit roles read "Not set" (ux-review-config-2 N3).
   const exact = exactModelValue(role, tierModels)
   const stale = exact !== '' && !!catalog && !catalog.some((m) => m.id === exact)
-
   const name = connectionLabel(connection)
-  const exactSelect = catalog ? (
-    <ModelSelect
-      label="Exact model"
-      value={exact}
-      groups={exactModelGroups(catalog, proxy, exact)}
-      invalid={stale}
-      message={stale ? `Not available on ${name}. Choose another model or Not set.` : undefined}
-      description={proxy ? `Any model ${name} serves.` : 'Pins this role to one model.'}
-      onChange={(v) => write(applyExactModel(v, tierModels, role))}
-      testId="role-exact-model"
-    />
-  ) : null
+  const effortId = `role-effort-${role.id}`
 
   return (
-    <div className="role-model-field stack-2">
-      {runsOnSelect}
-      {rootLine}
+    <div className="role-model-field">
       {error ? (
-        <div className="field">
-          <span className="hint invalid-text">Could not load models</span>
+        <div className="role-trow">
+          <span className="role-trow-text">
+            <span className="role-trow-label">Model</span>
+            <span className="ui-hint invalid-text">Could not load models</span>
+          </span>
           <Button size="sm" variant="ghost" onClick={() => void loadModels(connection)}>
             Retry
           </Button>
         </div>
       ) : !catalog ? (
-        <div className="skeleton" aria-busy="true" />
+        <div className="role-trow">
+          <span className="role-trow-text">
+            <span className="role-trow-label">Model</span>
+          </span>
+          <div className="skeleton role-skel" aria-busy="true" />
+        </div>
       ) : (
-        <ModelSelect label="Model" value={choice} groups={groups} description={description} onChange={pick} testId="role-model" />
+        <div className="role-trow is-select">
+          <ModelSelect label="Model" value={choice} groups={groups} description={description} onChange={pick} testId="role-model" />
+        </div>
       )}
-
-      {exactSelect}
-      <div className="field">
-        <label htmlFor={`role-effort-${role.id}`}>Effort</label>
-        <select
-          id={`role-effort-${role.id}`}
-          className="select"
-          value={role.effort ?? ''}
-          aria-describedby={effort.note ? `role-effort-note-${role.id}` : undefined}
-          data-testid="role-effort"
-          onChange={(e) => updateRoles(project.id, (roles) => roles.map((r) => (r.id === role.id ? { ...r, effort: (e.target.value || undefined) as Effort | undefined } : r)))}
-        >
-          {effort.options.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
+      {catalog && (
+        <div className="role-trow is-select">
+          <ModelSelect
+            label="Exact model"
+            value={exact}
+            groups={exactModelGroups(catalog, proxy, exact)}
+            invalid={stale}
+            message={stale ? `Not available on ${name}. Choose another model or Not set.` : undefined}
+            description={proxy ? `Any model ${name} serves.` : 'Leave it on Not set to follow the tier.'}
+            onChange={(v) => onModelChange(applyExactModel(v, tierModels, role))}
+            testId="role-exact-model"
+          />
+        </div>
+      )}
+      {runsOnSelect}
+      {rootLine}
+      <div className="role-trow">
+        <span className="role-trow-text">
+          {choiceControl(effort.options.length) === 'segmented' ? (
+            // A radiogroup is named by aria-labelledby; a label element cannot point at it.
+            <span className="role-trow-label" id={`${effortId}-label`}>
+              Effort
+            </span>
+          ) : (
+            <label className="role-trow-label" htmlFor={effortId} id={`${effortId}-label`}>
+              Effort
+            </label>
+          )}
+          <span className="ui-hint">How hard it thinks. Default lets OrgAI choose per task.</span>
+        </span>
+        {choiceControl(effort.options.length) === 'segmented' ? (
+          <div className="seg size-sm" role="radiogroup" aria-labelledby={`${effortId}-label`} id={effortId} data-testid="role-effort" aria-describedby={effort.note ? `role-effort-note-${role.id}` : undefined}>
+            {effort.options.map((o) => (
+              <label key={o.value} className={`seg-item ${(role.effort ?? '') === o.value ? 'on' : ''}`}>
+                <input type="radio" name={`role-effort-${role.id}`} value={o.value} checked={(role.effort ?? '') === o.value} data-testid={`role-effort-${o.value || 'default'}`} onChange={() => setEffort(o.value)} />
+                {o.label}
+              </label>
+            ))}
+          </div>
+        ) : (
+          <select id={effortId} className="select" value={role.effort ?? ''} aria-describedby={effort.note ? `role-effort-note-${role.id}` : undefined} data-testid="role-effort" onChange={(e) => setEffort(e.target.value)}>
+            {effort.options.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        )}
         {effort.note && (
-          <span className="hint" id={`role-effort-note-${role.id}`} data-testid="role-effort-unsupported">
+          <span className="ui-hint role-trow-note" id={`role-effort-note-${role.id}`} data-testid="role-effort-unsupported">
             {effort.note}
           </span>
         )}
@@ -264,14 +298,12 @@ export default function RoleModelPicker({ project, role }: { project: Project; r
 }
 
 /**
- * The role panel's Model choice (UI overhaul, Team board): the tiers its connection maps, as one radio group in plain
- * words (Fast, Standard, Advanced, Most capable). Nothing is checked while the role inherits or pins an exact model;
- * "Choose an exact model" below holds Inherit and the exact ids. Hidden until the connection is connected and its models
- * are loaded, because no tier maps before that.
+ * The Model tab's tier cards (`.og-tier-card`, TeamRole.md 3.3): the tiers the role's connection maps, cheapest first, each
+ * with the exact model it resolves to, a one-line use and a relative cost rank (1 to 4 marks; a rank, never a price, so
+ * unknown cost is never shown as zero). Nothing is checked while the role inherits or pins an exact model. Hidden until
+ * the connection is connected and its models are loaded, because no tier maps before that. Picking applies at once.
  */
-export function RoleTierChoice({ project, role }: { project: Project; role: Role }): ReactElement | null {
-  const updateRoles = useAppStore((s) => s.updateRoles)
-  const name = useId()
+export function RoleTierChoice({ project, role, onModelChange }: { project: Project; role: Role; onModelChange: ModelEdit }): ReactElement | null {
   const connection = roleConnection(role, project)
   const list = useAppStore((s) => s.connections)
   const catalog = useAppStore((s) => s.models[connection])
@@ -282,23 +314,15 @@ export function RoleTierChoice({ project, role }: { project: Project; role: Role
   if (!connected || !catalog || tiers.length === 0) return null
   const choice = roleModelChoice(role, tierModels)
   return (
-    <div className="re-tiers" role="radiogroup" aria-label="Model" data-testid="role-model-tiers" style={{ ['--tiers' as string]: tiers.length }}>
-      {tiers.map((t) => (
-        <label key={t} className={`re-tier${choice === t ? ' on' : ''}`} title={`${TIER_LABEL[t]} (${tierModels[t]})`}>
-          <input
-            type="radio"
-            name={name}
-            value={t}
-            checked={choice === t}
-            data-testid={`role-model-tier-${t}`}
-            onChange={() => {
-              const w = applyModelChoice(t, tierModels)
-              if (w) updateRoles(project.id, (roles) => roles.map((r) => (r.id === role.id ? { ...r, model: w.model, tier: w.tier } : r)))
-            }}
-          />
-          {TIER_LABEL[t]}
-        </label>
-      ))}
-    </div>
+    <ChoiceCards
+      label="Model tier"
+      testId="role-model-tiers"
+      value={tiers.includes(choice as ModelTier) ? (choice as ModelTier) : null}
+      options={tiers.map((t) => ({ value: t, label: TIER_LABEL[t], detail: tierModels[t], note: TIER_USE[t], costMarks: TIER_COST_RANK[t], testId: `role-model-tier-${t}` }))}
+      onChange={(t) => {
+        const w = applyModelChoice(t, tierModels)
+        if (w) onModelChange(w)
+      }}
+    />
   )
 }

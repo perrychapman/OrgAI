@@ -4,7 +4,10 @@
 // (a `[mock:schedule]` Chat run raises the proposal-schedules card; Approve saves it, Not now saves nothing), a due-time
 // fire (`[mock:schedule-once]` fires 10 s ahead; ORGAI_SCHEDULE_TEST_TICK_MS shortens the scheduler's wake interval),
 // Pause all (banner, a due slot is recorded as skipped and does not start, Run now still works) and persistence (restart
-// on the same data dir: schedules and history are back, no slot fires twice). Waits on conditions, not fixed sleeps.
+// on the same data dir: schedules and history are back, no slot fires twice). App redesign P5: the page is a table with
+// a detail card (row actions live in the detail card), an ask box that drafts a schedule on the mock adapter
+// (`[mock:schedule-draft]` and its -wide, -dense, -junk, -fail variants), Create from a draft, Undo, the library
+// pop-up and Schedule.uses (saved on a team schedule, refused on a Chat one). Waits on conditions, not fixed sleeps.
 // A check on a known integration defect logs KNOWN: and is skipped so the rest still runs.
 import { TMP, check, createProject, endSession, finish, launch, log, makeFixtureRepo, openProject, projectTab, relaunch, removeFixture, sleep, t } from './lib.mjs'
 
@@ -28,7 +31,8 @@ const visible = async (sel) => (await page.locator(sel).count()) > 0 && (await p
 // nothing. The menu is opened once; a second click would close it again.
 const metaChip = async (id) => {
   const chip = page.locator(`[data-testid=${id}]:visible`)
-  const more = T('run-meta-more')
+  // Live.md 3.3: the Scheduled fact is a row of the Run details popover (opens Schedules); open it once when it is not shown.
+  const more = T('run-details')
   const end = Date.now() + t(8000)
   while (Date.now() < end) {
     if ((await chip.count()) > 0) break
@@ -38,9 +42,26 @@ const metaChip = async (id) => {
   return chip.first()
 }
 const closeMetaMenu = async () => {
-  if (await T('run-meta-more-panel').isVisible().catch(() => false)) await page.keyboard.press('Escape')
+  if (await T('run-details-panel').isVisible().catch(() => false)) await page.keyboard.press('Escape')
 }
-const row = (name) => T('schedule-row').filter({ has: page.locator('.schedule-row-name', { hasText: name }) })
+const row = (name) => T('schedule-row').filter({ has: page.locator('[data-testid=schedule-select]', { hasText: name }) })
+/** Select a schedule's row and return the detail card showing it (the row's actions live there). */
+async function pick(name) {
+  const r = row(name)
+  await r.first().waitFor({ timeout: t(10_000) })
+  await r.first().locator('[data-testid=schedule-select]').click()
+  const id = await r.first().getAttribute('data-schedule-id')
+  const d = page.locator(`[data-testid=schedule-detail][data-schedule-id="${id}"]`)
+  await d.waitFor({ timeout: t(5000) })
+  return d
+}
+/** The same for a schedule id. */
+async function pickId(id) {
+  await page.locator(`[data-testid=schedule-row][data-schedule-id="${id}"] [data-testid=schedule-select]`).click()
+  const d = page.locator(`[data-testid=schedule-detail][data-schedule-id="${id}"]`)
+  await d.waitFor({ timeout: t(5000) })
+  return d
+}
 /** Poll `fn` until it returns a truthy value (returned) or the deadline passes (null). */
 async function until(fn, ms = 20_000, every = 250) {
   const end = Date.now() + t(ms)
@@ -86,7 +107,8 @@ async function startChat(prompt) {
   await T('assistant-start-quick').waitFor({ timeout: t(10_000) })
   await startField().fill(prompt)
   await startField().press('Enter')
-  await page.locator('.run-tab[aria-selected=true]').first().waitFor({ timeout: t(20_000) })
+  // Chat is one screen (P4): the conversation opens in place.
+  await page.locator('[data-testid=chat-thread]').first().waitFor({ timeout: t(20_000) })
 }
 
 /**
@@ -102,7 +124,7 @@ async function awaitSchedulesCard(ms = 40_000) {
   if (await visible('[data-testid=proposal-schedules]')) return
   const diag = await page
     .evaluate(async () => {
-      const tab = document.querySelector('.run-tab[aria-selected=true]')
+      const tab = document.querySelector('.run-tab[aria-selected=true], [data-testid=chat-status]')
       const scheduled = !!document.querySelector('[data-testid=run-meta-scheduled]')
       const cards = Array.from(document.querySelectorAll('.decision-card')).map((c) => ({ kind: c.getAttribute('data-kind'), expanded: c.getAttribute('data-expanded') }))
       return { tab: tab?.textContent?.slice(0, 80), scheduledRun: scheduled, cards, main: (document.querySelector('#main-content')?.textContent ?? '').slice(-300) }
@@ -144,6 +166,10 @@ try {
   check(await visible('[data-testid=schedules-new]'), '1 the New schedule button is in the page header')
   check(!(await visible('[data-testid=schedules-empty-new]')), '1 the empty state does not repeat the New schedule button')
   check(!(await visible('[data-testid=schedules-paused-banner]')), '1 no paused banner on a fresh data dir')
+  check(await visible('[data-testid=schedules-ask]'), '1 the ask box shows with no schedules')
+  check(/uses the model/.test(await T('schedules-ask-hint').innerText()) && /Nothing is scheduled until you create it/.test(await T('schedules-ask-hint').innerText()), '1 the ask box says before the press that drafting uses the model and that nothing is scheduled until Create')
+  check(await T('schedules-draft').isDisabled(), '1 Draft schedule is off while the box is empty')
+  check(/each run spends/.test(await T('schedules-context').innerText()) || /No schedules yet|0 schedules/.test(await T('schedules-context').innerText()), '1 the context row sums up the page', clean(await T('schedules-context').innerText()))
   await shot('empty')
 
   // ---------- 2. Form create and validation ----------
@@ -199,7 +225,7 @@ try {
   await shot('row-created')
 
   // ---------- 3. Run now ----------
-  await rowA.locator('[data-testid=schedule-run-now]').click()
+  await (await pick('E2E nightly team')).locator('[data-testid=schedule-run-now]').click()
   const startedA = await until(async () => (await history(idA)).some((h) => h.result === 'started' && h.trigger === 'manual'), 20_000)
   check(!!startedA, '3 Run now records a started history entry with trigger manual', JSON.stringify(await history(idA)))
   // Opening the page peeks at history (runInsights.scheduleHistory): the unread count must not move.
@@ -211,25 +237,30 @@ try {
   const unreadAfter = await unreadOf()
   check(unreadBefore === unreadAfter, '3 loading the page and the history peek leave the unread count unchanged', `${unreadBefore} -> ${unreadAfter}`)
   const cost = rowA.locator('[data-testid=schedule-cost]')
-  check((await cost.count()) === 1 && /a week|unknown|unavailable|…/.test(clean(await cost.innerText())), '3 the row shows a weekly cost or says it is unknown', clean(await cost.innerText().catch(() => '')))
+  check((await cost.count()) === 1 && /a week|unknown|unavailable|…/i.test(clean(await cost.innerText())), '3 the row shows a weekly cost or says it is unknown', clean(await cost.innerText().catch(() => '')))
   check((await T('schedules-cost').count()) === 1, '3 the header shows the weekly cost')
   if ((await cost.getAttribute('data-known')) === 'false') check(!/\$0\.00/.test(clean(await cost.innerText())), '3 an unknown cost is not drawn as $0')
   check((await rowA.locator('[data-testid=schedule-runbars]').count()) === 1, '3 the row has a last-runs readout')
-  await rowA.locator('[data-testid=schedule-history-toggle]').click()
-  await rowA.locator('[data-testid=schedule-history-row]').first().waitFor({ timeout: t(10_000) }).catch(() => {})
-  const hrow = rowA.locator('[data-testid=schedule-history-row]').first()
+  const detA = await pick('E2E nightly team')
+  await detA.locator('[data-testid=schedule-history-toggle]').click()
+  await detA.locator('[data-testid=schedule-history-row]').first().waitFor({ timeout: t(10_000) }).catch(() => {})
+  const hrow = detA.locator('[data-testid=schedule-history-row]').first()
   check((await hrow.getAttribute('data-result')) === 'started', '3 the history row is a started row', String(await hrow.getAttribute('data-result')))
   check(/Run now/.test(await hrow.innerText()), '3 the history row reads trigger "Run now"', clean(await hrow.innerText()))
   check(/Started/.test(await hrow.innerText()), '3 the history row reads Started')
   const ended = await until(async () => (await history(idA)).find((h) => h.runId && h.outcome), 90_000, 500)
   check(!!ended, '3 the started run gets an outcome in the history (finished / stopped / needs-you)', JSON.stringify(await history(idA)))
   if (ended) {
-    const shown = await until(async () => /Finished|Stopped|Failed|Needs you/.test(await rowA.locator('[data-testid=schedule-history-row]').first().innerText()), 10_000)
-    check(!!shown, '3 the history row shows the outcome in words without reopening', clean(await rowA.locator('[data-testid=schedule-history-row]').first().innerText()))
+    const shown = await until(async () => /Finished|Stopped|Failed|Needs you/.test(await detA.locator('[data-testid=schedule-history-row]').first().innerText()), 10_000)
+    check(!!shown, '3 the history row shows the outcome in words without reopening', clean(await detA.locator('[data-testid=schedule-history-row]').first().innerText()))
     log('info: run outcome', ended.outcome, 'cost', String(ended.costUsd))
   }
-  check(/Finished|Stopped|Needs you|Failed/.test(clean(await rowA.locator('[data-testid=schedule-last]').innerText())) || true, '3 (info) last result: ' + clean(await rowA.locator('[data-testid=schedule-last]').innerText()))
-  await rowA.locator('[data-testid=schedule-history-open]').first().click()
+  check(/Finished|Stopped|Needs you|Failed/.test(clean(await detA.locator('[data-testid=schedule-last]').innerText())) || true, '3 (info) last result: ' + clean(await detA.locator('[data-testid=schedule-last]').innerText()))
+  const strip = rowA.locator('[data-testid=schedule-runbars]')
+  await until(async () => (await strip.getAttribute('data-status')) === 'ok', 10_000, 200)
+  const stripLabel = (await strip.locator('[role=img]').getAttribute('aria-label').catch(() => '')) ?? ''
+  check((await strip.getAttribute('data-status')) === 'ok' && /Last 1 run\./.test(stripLabel) && /finished|stopped|needed you|still running|failed/.test(stripLabel), '3 the Last runs outcome strip names each run in words', stripLabel)
+  await detA.locator('[data-testid=schedule-history-open]').first().click()
   await page.waitForSelector('[data-testid=run-meta]', { timeout: t(20_000) }).catch(() => {})
   check(await visible('[data-testid=run-meta]'), '3 Open run opens the run view')
   const metaLabel = clean(await (await metaChip('run-meta-scheduled')).innerText().catch(() => ''))
@@ -247,25 +278,26 @@ try {
 
   // ---------- 4. Pause / Resume, Edit, Delete ----------
   await goSchedules()
-  await rowA.locator('[data-testid=schedule-toggle]').click()
+  const det4 = await pick('E2E nightly team')
+  await det4.locator('[data-testid=schedule-toggle]').click()
   await until(async () => (await rowA.getAttribute('data-state')) === 'Paused', 10_000)
   check((await rowA.getAttribute('data-state')) === 'Paused', '4 Pause moves the row to Paused', String(await rowA.getAttribute('data-state')))
-  const sw = () => rowA.locator('[data-testid=schedule-toggle]')
+  const sw = () => det4.locator('[data-testid=schedule-toggle]')
   await until(async () => (await sw().getAttribute('aria-checked')) === 'false', 10_000, 100)
   check((await sw().getAttribute('role')) === 'switch' && (await sw().getAttribute('aria-checked')) === 'false', '4 the switch is off while paused')
   check(/, off$/.test((await sw().getAttribute('aria-label')) ?? ''), '4 the switch is named "<name>, off"', String(await sw().getAttribute('aria-label')))
   check((await list())[0].enabled === false, '4 the stored schedule is disabled')
-  await rowA.locator('[data-testid=schedule-toggle]').click()
+  await sw().click()
   await until(async () => (await rowA.getAttribute('data-state')) === 'Active', 10_000)
   check((await rowA.getAttribute('data-state')) === 'Active', '4 Resume moves the row back to Active')
   await until(async () => (await sw().getAttribute('aria-checked')) === 'true', 10_000, 100)
   check((await sw().getAttribute('aria-checked')) === 'true' && /, on$/.test((await sw().getAttribute('aria-label')) ?? ''), '4 the switch is on again, named "<name>, on"')
-  check(await visible('[data-testid=schedule-week]') && (await T('schedule-week-day').count()) === 7, '4 the week strip shows seven days')
+  check(await visible('[data-testid=schedule-week]') && (await T('schedule-week-day').count()) === 7, '4 the detail card shows this week as seven days')
   check(/\bon\b/.test(await T('schedules-summary').innerText()), '4 the header summarises how many are on', clean(await T('schedules-summary').innerText()))
   check((await T('schedule-detail').count()) === 1, '4 one detail panel shows the selected schedule')
 
   const beforeNext = clean(await rowA.locator('[data-testid=schedule-next]').innerText())
-  await rowA.locator('[data-testid=schedule-edit]').click()
+  await (await pick('E2E nightly team')).locator('[data-testid=schedule-edit]').click()
   await T('schedule-editor').waitFor({ timeout: t(10_000) })
   // The editor fills its fields in an effect after it opens: wait for the stored values before reading them.
   await until(async () => (await T('schedule-field-name').inputValue()) === 'E2E nightly team' && (await T('schedule-field-time').inputValue()) === '09:30', 10_000, 100)
@@ -286,7 +318,7 @@ try {
   await goSchedules()
   await until(async () => (await row('E2E throwaway').count()) === 1, 10_000)
   check((await row('E2E throwaway').count()) === 1, '4 a second schedule shows in the list (live push or reload)')
-  await row('E2E throwaway').locator('[data-testid=schedule-delete]').click()
+  await (await pick('E2E throwaway')).locator('[data-testid=schedule-delete]').click()
   await T('schedule-delete-confirm').waitFor({ timeout: t(5000) })
   check(await visible('[data-testid=schedule-delete-confirm]'), '4 Delete asks for confirmation')
   check((await row('E2E throwaway').count()) === 1, '4 the row stays until the confirm')
@@ -313,16 +345,19 @@ try {
   check(/Chat/.test(await rowB.locator('[data-testid=schedule-target]').innerText()), '5 the row target reads Chat', clean(await rowB.locator('[data-testid=schedule-target]').innerText()))
   const idB = (await list()).find((s) => s.name === 'E2E chat ask')?.id
   check((await list()).find((s) => s.id === idB)?.target.kind === 'ask', '5 the stored target kind is ask')
-  await rowB.locator('[data-testid=schedule-run-now]').click()
+  const detB = await pick('E2E chat ask')
+  check(/Chat schedule/.test(await detB.locator('[data-testid=schedule-detail-uses]').innerText()), '5 a Chat schedule says it uses nothing from the library')
+  await detB.locator('[data-testid=schedule-run-now]').click()
   const startedB = await until(async () => (await history(idB)).find((h) => h.result === 'started'), 20_000)
   check(!!startedB && startedB.trigger === 'manual', '5 Run now on the Chat schedule starts a run', JSON.stringify(await history(idB)))
   if (startedB) {
     const rec = await page.evaluate((rid) => window.orgai.runs.get(rid), startedB.runId)
     check(!!rec?.summary?.quick && rec.summary.scheduleId === idB, '5 the started run is a Chat (quick) run carrying the scheduleId', JSON.stringify({ quick: !!rec?.summary?.quick, sid: rec?.summary?.scheduleId }))
-    await rowB.locator('[data-testid=schedule-history-toggle]').click()
-    await rowB.locator('[data-testid=schedule-history-open]').first().waitFor({ timeout: t(10_000) }).catch(() => {})
-    await rowB.locator('[data-testid=schedule-history-open]').first().click()
-    await page.waitForSelector('[data-testid=run-meta]', { timeout: t(20_000) }).catch(() => {})
+    await detB.locator('[data-testid=schedule-history-toggle]').click()
+    await detB.locator('[data-testid=schedule-history-open]').first().waitFor({ timeout: t(10_000) }).catch(() => {})
+    await detB.locator('[data-testid=schedule-history-open]').first().click()
+    // A Chat run opens on the Chat screen (P4), whose header carries the Scheduled chip.
+    await page.waitForSelector('[data-testid=run-meta], [data-testid=chat-thread]', { timeout: t(20_000) }).catch(() => {})
     const chatChip = await metaChip('run-meta-scheduled')
     check(await chatChip.isVisible().catch(() => false), '5 the Chat run meta shows the Scheduled label (in the row or its "more" menu)')
     check(/Scheduled: E2E chat ask/.test(clean(await chatChip.innerText().catch(() => ''))), '5 the label names the Chat schedule')
@@ -331,6 +366,194 @@ try {
   }
   await endSession(page).catch(() => {})
   await until(async () => (await history(idB)).some((h) => h.outcome), 60_000, 500)
+
+  // ---------- 10. Draft schedule, Create, Undo, the library pop-up and uses (app redesign P5, F5 A3 / A4) ----------
+  {
+    await goSchedules()
+    // A skill and a tool in the app-wide library (no project links them), so the mock draft offers them as uses.
+    const lib = await page.evaluate(async () => {
+      const skills = await window.orgai.skillLibrary.create({ name: 'release-notes-e2e', description: 'Use when writing the release notes for the week.', body: '# Release notes\n\nWrite them.' })
+      const mcp = await window.orgai.mcpLibrary.upsert({ id: 'lib-sched-e2e', name: 'sched-tool-e2e', transport: 'stdio', command: 'node', args: ['tool.js'], source: 'user', addedAt: new Date().toISOString() })
+      const s = (Array.isArray(skills) ? skills : await window.orgai.skillLibrary.list()).find((x) => x.entry.name === 'release-notes-e2e')
+      return { skillId: s?.entry.id ?? null, mcpCount: Array.isArray(mcp) ? mcp.length : 0 }
+    })
+    check(!!lib.skillId && lib.mcpCount >= 1, '10 seed: a skill and a tool are in the library', JSON.stringify(lib))
+    await page.reload()
+    await page.waitForSelector('#sidebar', { timeout: t(60_000) })
+    await goSchedules()
+    const countBefore = (await list()).length
+    const ask = T('schedules-ask-input')
+    const draftWith = async (text) => {
+      await T('schedules-draft-error').locator('button').first().click().catch(() => {})
+      await ask.fill(text)
+      await T('schedules-draft').click()
+      await until(async () => (await T('schedules-draft-card').count()) > 0 || (await T('schedules-draft-error').count()) > 0, 20_000, 100)
+    }
+    check((await T('schedules-ask-target').innerText()).includes(PROJECT), '10 the draft runs as the project team by default (the user picks the target)', clean(await T('schedules-ask-target').innerText()))
+
+    // Failures: main's sentence, nothing drafted, nothing stored.
+    for (const [marker, re] of [
+      ['[mock:schedule-draft-junk]', /could not be read/],
+      ['[mock:schedule-draft-fail]', /did not answer/],
+      ['[mock:schedule-draft-dense]', /could not be used/]
+    ]) {
+      await draftWith(`Every minute please ${marker}`)
+      const err = clean(await T('schedules-draft-error').innerText().catch(() => ''))
+      check(re.test(err) && /Nothing was drafted/.test(err), `10 ${marker} shows main's sentence and drafts nothing`, err)
+      check((await T('schedules-draft-card').count()) === 0, `10 ${marker} shows no draft card`)
+      check((await list()).length === countBefore, `10 ${marker} stores nothing`)
+    }
+
+    // -wide: main drops bypass, the other target, the budget, the model and the unknown id, and notes it.
+    await draftWith('Every Monday summarise support [mock:schedule-draft-wide]')
+    check((await T('schedules-draft-card').count()) === 1, '10 -wide still drafts (main cleaned it)')
+    const wideMode = clean(await T('schedules-draft-mode').innerText().catch(() => ''))
+    check(!/Bypass/i.test(wideMode), '10 -wide: the draft is never Bypass', wideMode)
+    check((await T('schedules-draft-target').innerText()).includes(PROJECT), '10 -wide: the target is the one asked, not the model\'s', clean(await T('schedules-draft-target').innerText()))
+    check(/project's own limit/.test(await T('schedules-draft-limit').innerText()), '10 -wide: no budget is carried', clean(await T('schedules-draft-limit').innerText()))
+    check((await T('schedules-draft-notes').count()) === 1 && (await T('schedules-draft-notes').locator('li').count()) >= 1, '10 -wide: main\'s notes show', clean(await T('schedules-draft-notes').innerText().catch(() => '')))
+    await T('schedules-draft-discard').click()
+    await T('schedules-draft-card').waitFor({ state: 'detached', timeout: t(5000) }).catch(() => {})
+    check((await T('schedules-draft-card').count()) === 0 && (await list()).length === countBefore, '10 Discard drops the draft and stores nothing')
+
+    // A held Ctrl+Enter drafts once: a repeated keydown is swallowed.
+    await ask.fill('Every Monday at 9 summarise support [mock:schedule-draft]')
+    await ask.evaluate((el) => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, repeat: true, bubbles: true })))
+    await sleep(400)
+    check((await T('schedules-drafting').count()) === 0 && (await T('schedules-draft-card').count()) === 0, '10 a repeated Ctrl+Enter keydown does not draft')
+    await ask.focus()
+    await page.keyboard.press('Control+Enter')
+    await T('schedules-draft-card').waitFor({ timeout: t(20_000) }).catch(() => {})
+    check((await T('schedules-draft-card').count()) === 1, '10 Ctrl+Enter drafts')
+    check((await T('schedules-draft-error').count()) === 0, '10 one draft only: no "already being made" refusal')
+    const live = clean(await T('schedules-live').innerText())
+    check(/Draft ready/.test(live), '10 the live region says Draft ready', live)
+    check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'schedules-draft-name'), '10 focus moves to the draft name (it was in the ask box)')
+    check((await T('schedules-draft-name').inputValue()) === 'Monday support summary', '10 the drafted name shows in an editable field')
+    const draftCost = clean(await T('schedules-draft-cost').innerText())
+    check(/^by the assistant · (Not priced|\$\d)/.test(draftCost), '10 the draft cost reads a figure or Not priced (null is never $0)', draftCost)
+    check((await T('schedules-draft-day').innerText()).includes('Monday') && (await T('schedules-draft-time').innerText()).includes('09:00'), '10 the sentence shows Monday at 09:00', clean(await T('schedules-draft-sentence').innerText()))
+    check((await T('schedules-draft-next').locator('.ui-chip').count()) === 3, '10 three next runs')
+    const usesChips = T('schedules-draft-uses').locator('li')
+    check((await usesChips.count()) === 2, '10 the draft names the library skill and tool it uses', clean(await T('schedules-draft-uses').innerText().catch(() => '')))
+    check((await T('schedules-draft-uses').innerText()).includes('release-notes-e2e'), '10 library names are shown as text')
+    check((await list()).length === countBefore, '10 a draft is not a schedule: nothing stored yet')
+    // Model text stays text.
+    check((await T('schedules-draft-summary').locator('*').count()) === 0, '10 the summary is plain text')
+
+    // Inline buttons: day and limit apply at once and show the value that is saved.
+    await T('schedules-draft-day').click()
+    await page.locator('[role=option]', { hasText: 'Weekdays' }).first().click()
+    check(/weekday/.test(await T('schedules-draft-day').innerText()), '10 the day button applies at once', clean(await T('schedules-draft-day').innerText()))
+    await T('schedules-draft-limit').click()
+    await page.locator('[role=option]', { hasText: 'Stop at $2.00 a run' }).first().click()
+    check(/\$2\.00/.test(await T('schedules-draft-limit').innerText()), '10 the limit button applies at once', clean(await T('schedules-draft-limit').innerText()))
+    // Runs as Chat is not offered while uses are chosen, and says why.
+    await T('schedules-draft-target').click()
+    const chatOpt = page.locator('[role=option]', { hasText: 'One assistant in Chat' }).first()
+    check((await chatOpt.getAttribute('aria-disabled')) === 'true', '10 Runs as Chat is disabled while library items are chosen')
+    await page.keyboard.press('Escape')
+
+    // The library pop-up: open, toggle, Connected only, Done (focus back to Add from library).
+    await T('schedules-draft-add').click()
+    await T('schedule-library-body').waitFor({ timeout: t(5000) })
+    check(/left out when it runs/.test(await T('schedule-library-note').innerText()) && /Nothing is linked, installed or turned on/.test(await T('schedule-library-note').innerText()), '10 the pop-up says items the project does not give are left out, and that nothing is linked or turned on')
+    check((await T('schedule-library-count').innerText()).includes('2 in use'), '10 the pop-up counts the uses', clean(await T('schedule-library-count').innerText()))
+    const skillTile = page.locator(`[data-testid=schedule-library-tile][data-kind=skill]`).first()
+    check((await skillTile.getAttribute('aria-pressed')) === 'true', '10 an added item is a pressed button')
+    check((await skillTile.locator('[data-testid=schedule-library-not-in-project]').count()) === 1, '10 a skill the project does not give says it is left out')
+    await skillTile.click()
+    check((await skillTile.getAttribute('aria-pressed')) === 'false' && (await T('schedule-library-count').innerText()).includes('1 in use'), '10 clicking a tile removes it at once')
+    await skillTile.click()
+    await T('schedule-library-connected').click()
+    check((await T('schedule-library-connected').getAttribute('aria-pressed')) === 'true', '10 Connected only toggles')
+    await T('schedule-library-connected').click()
+    await T('schedule-library-done').click()
+    await T('schedule-library-body').waitFor({ state: 'detached', timeout: t(5000) }).catch(() => {})
+    await until(async () => page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'schedules-draft-add'), 3000, 50)
+    check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'schedules-draft-add'), '10 Done returns focus to Add from library')
+
+    // Edit details opens the editor prefilled with the draft; Cancel keeps the draft.
+    await T('schedules-draft-edit').click()
+    await T('schedule-editor').waitFor({ timeout: t(10_000) })
+    await until(async () => (await T('schedule-field-name').inputValue()) === 'Monday support summary', 5000, 100)
+    check((await T('schedule-field-name').inputValue()) === 'Monday support summary', '10 Edit details opens the editor with the draft')
+    check((await T('schedule-editor-uses').locator('li').count()) === 2, '10 the editor carries the draft uses')
+    check((await T('schedule-field-budget').inputValue()) === '2', '10 the editor carries the chosen limit')
+    await T('schedule-cancel').click()
+    await T('schedule-editor').waitFor({ state: 'hidden', timeout: t(10_000) }).catch(() => {})
+    check((await T('schedules-draft-card').count()) === 1 && (await list()).length === countBefore, '10 cancelling the editor keeps the draft and stores nothing')
+
+    // Create: the same schedules.save; the notice, the New row, the stored uses.
+    // Walk 5 M5: a per-run figure on the draft is the project's estimate; the schedule made from it shows an estimate, not "unknown".
+    await until(async () => !/Estimating/.test(clean(await T('schedules-draft-estimate').innerText().catch(() => 'Estimating'))), 8000, 150)
+    const draftEstimate = clean(await T('schedules-draft-estimate').innerText().catch(() => ''))
+    await T('schedules-draft-create').click()
+    await T('schedules-created').waitFor({ timeout: t(10_000) }).catch(() => {})
+    const made = (await list()).find((s) => s.name === 'Monday support summary')
+    check(!!made && (await list()).length === countBefore + 1, '10 Create stores exactly one schedule')
+    check(made?.uses?.length === 2 && made.uses.some((u) => u.kind === 'skill') && made.uses.some((u) => u.kind === 'mcp'), '10 the schedule stores its uses', JSON.stringify(made?.uses))
+    check(made?.budgetUsd === 2 && made?.timing.days?.length === 5, '10 the inline choices are what was saved', JSON.stringify({ b: made?.budgetUsd, t: made?.timing }))
+    check(made?.permissionMode !== 'bypassPermissions', '10 the created schedule is not Bypass')
+    check(/Scheduled/.test(await T('schedules-created').innerText()) && (await T('schedules-created').innerText()).includes('Monday support summary'), '10 the Scheduled notice names it', clean(await T('schedules-created').innerText()))
+    const newRow = page.locator(`[data-testid=schedule-row][data-schedule-id="${made?.id}"]`)
+    check((await newRow.locator('[data-testid=schedule-new-tag]').count()) === 1, '10 the new row carries the New tag')
+    check((await newRow.locator('[data-testid=schedule-uses] li').count()) === 2, '10 the table shows its uses')
+    const detNew = page.locator(`[data-testid=schedule-detail][data-schedule-id="${made?.id}"]`)
+    check((await detNew.count()) === 1 && /skill/.test(await detNew.locator('[data-testid=schedule-detail-uses]').innerText()), '10 the detail card shows the uses with their kind')
+    await until(async () => page.evaluate((id) => document.activeElement?.closest('[data-testid=schedule-row]')?.getAttribute('data-schedule-id') === id, made?.id), 3000, 50)
+    check(await page.evaluate((id) => document.activeElement?.closest('[data-testid=schedule-row]')?.getAttribute('data-schedule-id') === id, made?.id), '10 focus lands on the new row')
+    if (/ a run/.test(draftEstimate)) {
+      const newCost = newRow.locator('[data-testid=schedule-cost]')
+      await until(async () => (await newCost.getAttribute('data-known')) === 'true', 8000, 150)
+      check((await newCost.getAttribute('data-known')) === 'true' && /^~\$/.test(clean(await newCost.innerText())), '10 a draft that quoted a per-run estimate gives a schedule that shows an estimated weekly cost', clean(await newCost.innerText()))
+      check(/Estimated/.test(clean(await detNew.locator('[data-testid=schedule-detail-cost-note]').innerText().catch(() => ''))), '10 the detail card says the figure is an estimate', draftEstimate)
+    } else log('info: the draft had no per-run estimate here (' + draftEstimate + '), so the created schedule keeps Unknown')
+    await shot('draft-created')
+    // Undo removes exactly the schedule just created.
+    await T('schedules-undo').click()
+    await until(async () => !(await list()).some((s) => s.id === made?.id), 10_000)
+    check(!(await list()).some((s) => s.id === made?.id) && (await list()).length === countBefore, '10 Undo removes exactly the schedule just created')
+    await until(async () => /removed/.test(clean(await T('schedules-live').innerText())), 5000, 100)
+    check(/removed/.test(clean(await T('schedules-live').innerText())), '10 Undo says so', clean(await T('schedules-live').innerText()))
+    check((await T('schedules-created').count()) === 0, '10 the notice goes with Undo')
+
+    // A Chat draft: no uses, and it says why.
+    await T('schedules-ask-target').click()
+    await page.locator('[role=option]', { hasText: 'One assistant in Chat' }).first().click()
+    await draftWith('Every Monday summarise support [mock:schedule-draft]')
+    check((await T('schedules-draft-uses-chat').count()) === 1, '10 a Chat draft says a Chat schedule cannot use library items')
+    check((await T('schedules-draft-add').count()) === 0, '10 a Chat draft offers no Add from library')
+    await T('schedules-draft-discard').click()
+    // Uses refused on a Chat schedule by main.
+    const refused = await page.evaluate(async (sid) => {
+      try {
+        await window.orgai.schedules.save({ name: 'E2E chat uses', prompt: 'x', target: { kind: 'ask' }, timing: { kind: 'daily', time: '05:00' }, enabled: true, uses: [{ kind: 'skill', libraryId: sid }] })
+        return 'saved'
+      } catch (e) {
+        return String(e?.message ?? e)
+      }
+    }, lib.skillId)
+    check(refused !== 'saved' && /Chat schedule/.test(refused), '10 main refuses uses on a Chat schedule', refused)
+    check(!(await list()).some((s) => s.name === 'E2E chat uses'), '10 the refused Chat schedule is not stored')
+    await T('schedules-ask-target').click()
+    await page.locator('[role=option]', { hasText: PROJECT }).first().click()
+
+    // Uses on edit: the editor's library pop-up adds the skill to the team schedule.
+    await (await pick('E2E nightly team')).locator('[data-testid=schedule-edit]').click()
+    await T('schedule-editor').waitFor({ timeout: t(10_000) })
+    await until(async () => (await T('schedule-field-name').inputValue()) === 'E2E nightly team', 5000, 100)
+    await T('schedule-field-uses-add').click()
+    await T('schedule-library-body').waitFor({ timeout: t(5000) })
+    await page.locator('[data-testid=schedule-library-tile][data-kind=skill]').first().click()
+    await T('schedule-library-done').click()
+    await T('schedule-library-body').waitFor({ state: 'detached', timeout: t(5000) }).catch(() => {})
+    await T('schedule-save').click()
+    await T('schedule-editor').waitFor({ state: 'hidden', timeout: t(10_000) }).catch(() => {})
+    const edited = await until(async () => (await list()).find((s) => s.name === 'E2E nightly team' && s.uses?.length === 1), 10_000)
+    check(!!edited && edited.uses[0].kind === 'skill', '10 Edit saves the uses chosen in the editor', JSON.stringify(edited?.uses))
+    await shot('uses-edited')
+  }
 
   // ---------- 6. Conversation path ----------
   await goSchedules()
@@ -376,7 +599,7 @@ try {
   check((await row('Nightly PR monitor').count()) === 1, '6 the page still lists exactly one "Nightly PR monitor"')
 
   // Delete the Chat-made one so later names stay unambiguous.
-  await row('Nightly PR monitor').locator('[data-testid=schedule-delete]').click()
+  await (await pick('Nightly PR monitor')).locator('[data-testid=schedule-delete]').click()
   await T('schedule-delete-confirm').click()
   await until(async () => (await row('Nightly PR monitor').count()) === 0, 10_000)
   check((await row('Nightly PR monitor').count()) === 0, '6 (cleanup) the Chat-made schedule is deleted')
@@ -409,9 +632,12 @@ try {
     await until(async () => (await row('E2E nightly team').count()) === 1, 5000)
     // The earlier manual run parked on a permission card; it would block a new one (previous-running), so end it.
     await stopScheduledRuns()
-    await rowA.locator('[data-testid=schedule-run-now]').click()
+    await (await pick('E2E nightly team')).locator('[data-testid=schedule-run-now]').click()
     const runNowPaused = await until(async () => (await history(idA)).filter((h) => h.result === 'started').length > runsBefore, 20_000)
     check(!!runNowPaused, '8 Run now still starts a run while all schedules are paused', JSON.stringify((await history(idA)).slice(0, 2)))
+    // Section 10 gave this schedule a library skill the project does not link: the run leaves it out with a note.
+    const newest = (await history(idA)).filter((h) => h.result === 'started').sort((a, b) => b.at - a.at)[0]
+    check(Array.isArray(newest?.notes) && newest.notes.length > 0, '8 a use the project does not give its team is left out with a note in the history', JSON.stringify(newest?.notes ?? null))
     // The due slot passes while paused: one skipped paused-globally entry, no run.
     const skipped = await until(async () => (await history(once1.id)).find((h) => h.result === 'skipped'), 40_000, 400)
     check(!!skipped && skipped.reason === 'paused-globally', '8 a due schedule is recorded as skipped paused-globally while paused', JSON.stringify(await history(once1.id)))
@@ -455,7 +681,7 @@ try {
     void r2
     const r2row = page.locator(`[data-testid=schedule-row][data-schedule-id="${once2.id}"]`)
     check((await r2row.getAttribute('data-state')) === 'Done', '7 the row chip reads Done', String(await r2row.getAttribute('data-state')))
-    check((await r2row.locator('[data-testid=schedule-toggle]').count()) === 0, '7 a Done schedule offers no Resume')
+    check((await (await pickId(once2.id)).locator('[data-testid=schedule-toggle]').count()) === 0, '7 a Done schedule offers no Resume')
     await shot('done-row')
   }
   await endSession(page).catch(() => {})
@@ -468,7 +694,7 @@ try {
       await window.orgai.projects.save({ ...p, permissionMode: 'acceptEdits' })
     }, PROJECT)
     await page.reload()
-    await page.waitForSelector('.sidebar', { timeout: t(60_000) })
+    await page.waitForSelector('#sidebar', { timeout: t(60_000) })
     await openProject(page, PROJECT)
     await projectTab(page, 'Live').click()
     if (!(await page.locator('.new-run').count())) await page.keyboard.press('Control+t')
@@ -478,10 +704,14 @@ try {
     const chooseMode = async (mode) => {
       await NRT('run-permission-change').click()
       await NRT('run-permission-picker').waitFor({ state: 'visible' })
-      await page.locator(`[data-testid=run-permission-choice][value="${mode}"]`).click()
+      // F7's Selector options carry the mode in data-value (impl/F7.md).
+      await page.locator(`[data-testid=run-permission-choice][data-value="${mode}"]`).click()
       if (await NRT('run-permission-confirm').isVisible().catch(() => false)) await NRT('run-permission-confirm').click()
     }
     await chooseMode('plan')
+    // P11: the Spending limit is a selector; "Custom" opens the amount field.
+    await NRT('new-run-limit-change').click()
+    await page.locator('[data-testid=new-run-limit-picker] [role=option][data-value="custom"]').click()
     await NRT('new-run-limit').fill('0.75')
     await NRT('new-run-schedule').click()
     await NRT('schedule-editor').waitFor({ timeout: t(10_000) })
@@ -541,9 +771,10 @@ try {
   check(same, '9 history entries and states are identical after the restart (no slot fired twice)', JSON.stringify({ before, after }).slice(0, 600))
   const onceDone = Object.values(after).filter((v) => v.state === 'done').length
   check(onceDone >= 1, '9 the Done once schedule is still Done', String(onceDone))
-  await row('E2E nightly team').locator('[data-testid=schedule-history-toggle]').click()
-  await row('E2E nightly team').locator('[data-testid=schedule-history-row]').first().waitFor({ timeout: t(10_000) }).catch(() => {})
-  check((await row('E2E nightly team').locator('[data-testid=schedule-history-row]').count()) >= 2, '9 the history table still shows its rows after the restart')
+  const det9 = await pick('E2E nightly team')
+  await det9.locator('[data-testid=schedule-history-toggle]').click()
+  await det9.locator('[data-testid=schedule-history-row]').first().waitFor({ timeout: t(10_000) }).catch(() => {})
+  check((await det9.locator('[data-testid=schedule-history-row]').count()) >= 2, '9 the history table still shows its rows after the restart')
   // A run that was live at quit: its outcome must not be left "Running" forever.
   const stuck = Object.keys(after).length ? await (async () => { for (const s of await list()) for (const h of await history(s.id)) if (h.result === 'started' && !h.outcome) return `${s.name}:${h.id}`; return null })() : null
   check(!stuck, '9 no started entry is left without an outcome after the restart', String(stuck))

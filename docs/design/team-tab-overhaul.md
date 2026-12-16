@@ -1,5 +1,7 @@
 # Team tab overhaul: build spec, phases 2 to 5
 
+> Screen note (app redesign, built 2026-12): the Team page was rebuilt (a context row, the chart, a slim Team assistant bar and a dock with a four-tab role panel). Where this document names controls, panes or layout of that screen, `docs/agent-notes/renderer.md` "App redesign (built 2026-12)" and `docs/design/app-design-system/impl/P10.md` say what is built; the behaviour rules here still hold.
+
 Status: phase 2 built (2026-11-19, see 1.14 "As built"); phases 3 to 5 spec only. Author: Product Designer. Builds on `docs/design/team-tab.md` (keep its vocabulary table: **Tools**, **Connections**, **Skills**) and on `docs/design/ux-review-team-tab-5.md` (the evidence; "shot N" and "Flow N" refer to it).
 
 Two things about the inputs:

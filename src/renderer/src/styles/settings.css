@@ -1,6 +1,121 @@
-/* ---------- Settings pages (App settings and project Settings): page frame, settings menu, sections, cards, rows ---------- */
-/* ui-overhaul settings boards: a glass settings menu (App and Project groups) beside the pane; glass group cards hold the
-   rows. Glass tokens come from tokens.css (ov-foundation); the fallbacks keep the old solid surfaces until they land. */
+/* ---------- Settings frame (F8, docs/design/app-design-system/impl/F8.md): both settings areas ---------- */
+/* Top bar (App settings only), then the context row (pane sentence, search, "Saved") that stays put, then the one
+   scroller with the page: the nav card in 3 columns and the pane in 9 (`.ui-grid`: 6 + 12 at 1100 px, one column at
+   760 px, where the nav card becomes a horizontal row). Section, card and row rules further down belong to P13 / P15. */
+.settings-frame {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.settings-loading {
+  padding: var(--space-6);
+  color: var(--text-tertiary);
+}
+.settings-loading.is-error {
+  color: var(--danger-text);
+}
+/* The context row sits above the scroller (and its search results drop over the page below it). */
+.settings-ctx-wrap {
+  flex: none;
+  position: relative;
+  z-index: var(--z-sheet);
+  width: 100%;
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: var(--space-2) var(--space-6) 0;
+}
+/* The pane's sentence is the area's h2 (the pane name is in an sr-only span before it): the deep-link focus target. */
+.settings-pane-title {
+  flex: 0 1 auto;
+  margin: 0;
+  font: inherit;
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+  font-weight: var(--weight-regular);
+  color: var(--text-secondary);
+  border-radius: var(--radius-xs);
+}
+.settings-pane-title:focus {
+  outline: none;
+}
+.settings-pane-title:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 4px;
+}
+.settings-search {
+  position: relative;
+  flex: 0 1 260px;
+  min-width: 180px;
+}
+.settings-search > .ui-search {
+  width: 100%;
+}
+.settings-search-pop {
+  position: absolute;
+  z-index: var(--z-popover);
+  top: calc(100% + var(--space-1));
+  left: 0;
+  width: max(100%, 320px);
+  max-width: min(420px, calc(100vw - var(--space-8)));
+  padding: var(--space-1);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--glass-line, var(--border-default));
+  /* Solid, so the nav card and the pane never show through the results. */
+  background: var(--surface-2);
+  box-shadow: var(--elev-2);
+}
+.settings-search-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 360px;
+  overflow: auto;
+}
+.settings-search-hit {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.settings-search-hit:hover,
+.settings-search-hit:focus-visible {
+  background: var(--field-bg);
+}
+.settings-search-hit:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.settings-search-label {
+  font-weight: var(--weight-semibold);
+}
+.settings-search-where {
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.settings-search-empty {
+  margin: 0;
+  overflow-wrap: anywhere;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+/* "Saved": a failure keeps its whole message, wrapped, instead of running off the row. */
+.settings-saved.is-error {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 420px;
+}
+/* The one scroller of a settings area. */
 .settings-scroll {
   flex: 1;
   container-type: inline-size;
@@ -10,60 +125,41 @@
   overflow: auto;
   /* Panes with and without a scrollbar lay out at the same width, so tiles and cards do not jump between them. */
   scrollbar-gutter: stable;
-  padding: var(--space-4);
   /* Contain absolutely positioned descendants (sr-only live regions, native inputs) so they never extend the window. */
   position: relative;
 }
-.settings-loading {
-  padding: var(--space-6);
-  color: var(--text-tertiary);
-}
-.settings-loading.is-error {
-  color: var(--danger-text);
-}
-.settings-page-title {
-  margin: 0 0 var(--space-4);
-  font-family: var(--font-display, inherit);
-  font-size: var(--text-title-lg);
-  line-height: var(--text-title-lg-lh);
-  font-weight: var(--weight-semibold);
-}
-.settings-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-4);
+.settings-grid-frame {
   align-items: start;
 }
-
-/* Settings menu. Narrow: a scrolling glass strip, groups side by side, the active tab underlined. */
-.settings-nav {
-  display: flex;
-  align-items: stretch;
-  gap: var(--space-3);
+/* The nav card stays in view while the pane scrolls on tall windows (as the old rail did); short windows let it scroll. */
+.settings-navcell {
   position: sticky;
-  top: calc(var(--space-4) * -1);
+  top: var(--space-3);
   z-index: var(--z-sticky);
-  padding: var(--space-1) var(--space-2);
-  overflow-x: auto;
-  scrollbar-width: none;
-  background: var(--glass-strong, var(--surface-1));
-  -webkit-backdrop-filter: var(--glass-blur, none);
-  backdrop-filter: var(--glass-blur, none);
-  border: 1px solid var(--glass-line, var(--border-subtle));
-  border-radius: var(--radius-xl);
 }
-.settings-nav::-webkit-scrollbar {
-  display: none;
+/* The kit stacks a 3-column cell above a 9-column one at 1100 px or less (kit/frame.css). The app's smallest window is 1024 px
+   wide, so there the nav stays beside the pane (stacked it took 40% of a 1024x640 screen before the first card); only below
+   that, the 760 px emulated case, does it stack as the one-row strip further down. */
+@media (min-width: 761px) and (max-width: 1100px) {
+  .ui-grid.settings-grid-frame > .c3 {
+    grid-column: span 3;
+  }
+  .ui-grid.settings-grid-frame > .c9 {
+    grid-column: span 9;
+  }
 }
-.settings-nav-group {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  flex: none;
+@media (max-height: 820px) {
+  .settings-navcell {
+    position: static;
+  }
 }
-.settings-nav-head {
-  flex: none;
-  padding: 0 var(--space-2);
+.settings-navcard {
+  gap: var(--space-0h);
+  padding: var(--space-2);
+}
+.settings-navcard-label {
+  margin: 0;
+  padding: var(--space-2) var(--space-3) var(--space-1);
   font-size: var(--text-caption);
   line-height: var(--text-caption-lh);
   font-weight: var(--weight-semibold);
@@ -71,23 +167,20 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 220px;
 }
-.settings-nav-tabs,
-.settings-nav-links {
+/* Positioned, so a tab's offsetLeft is measured from the list (keeping the active tab in view in the row form). */
+.settings-navcard-tabs {
+  position: relative;
   display: flex;
+  flex-direction: column;
   gap: var(--space-0h);
-  margin: 0;
-  padding: 0;
-  list-style: none;
 }
-.settings-nav-item {
-  flex: none;
+.settings-navcard-tab {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
-  width: 100%;
+  flex: none;
   min-height: 32px;
+  padding: 0 var(--space-3);
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
@@ -95,118 +188,89 @@
   font: inherit;
   font-size: var(--text-body);
   font-weight: var(--weight-medium);
-  padding: 0 var(--space-3);
-  cursor: pointer;
   text-align: left;
   white-space: nowrap;
+  cursor: pointer;
 }
-.settings-nav-item:hover {
+.settings-navcard-tab:hover {
   color: var(--text-primary);
   background: var(--field-bg);
 }
-.settings-nav-item.active {
+/* Active: fill, weight and an accent edge, so it never reads by colour alone. */
+.settings-navcard-tab.is-active {
   color: var(--text-primary);
   font-weight: var(--weight-semibold);
   background: var(--field-bg);
-  box-shadow: inset 0 -2px 0 var(--accent);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
-.settings-nav-item:focus-visible {
+.settings-navcard-tab:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
-.settings-nav-item.is-link > span {
-  flex: 1 1 auto;
-}
-.settings-nav-link-icon {
-  flex: none;
-  color: var(--text-tertiary);
-}
-@container settings-page (min-width: 640px) {
-  .settings-layout {
-    grid-template-columns: minmax(190px, 220px) minmax(0, 1fr);
-    gap: var(--space-4);
-  }
-  .settings-nav {
-    flex-direction: column;
-    gap: var(--space-1);
-    top: 0;
-    padding: var(--space-2);
-    overflow: visible;
-  }
-  .settings-nav-group {
-    flex-direction: column;
-    align-items: stretch;
-    gap: var(--space-0h);
-  }
-  .settings-nav-head {
-    padding: var(--space-3) var(--space-3) var(--space-1);
-    max-width: none;
-  }
-  .settings-nav-tabs,
-  .settings-nav-links {
-    flex-direction: column;
-  }
-  .settings-nav-item.active {
-    box-shadow: none;
-  }
-  .settings-nav-item:focus-visible {
-    outline-offset: 0;
+@media (forced-colors: active) {
+  .settings-navcard-tab.is-active {
+    outline: 2px solid CanvasText;
+    outline-offset: -2px;
   }
 }
-/* Short windows: the rail (eleven tabs) and the gallery detail panels scroll with the page instead of sticking, so
-   nothing below the fold is pinned out of reach. */
-@media (max-height: 820px) {
-  .settings-nav {
-    position: static;
-  }
-  .settings-gallery > .settings-gallery-aside {
-    position: static;
-    max-height: none;
-    overflow: visible;
-  }
-}
-
-/* Content column (the tabpanel): a container for the sections' own container queries. */
-.settings-col {
+/* The pane (the tabpanel): a container for the sections' own container queries. */
+.settings-pane {
   container-type: inline-size;
   container-name: settings-col;
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
-  width: 100%;
-  max-width: 860px;
+  gap: var(--gutter);
   min-width: 0;
 }
-.settings-col.is-wide {
-  max-width: 1240px;
+.settings-pane-error {
+  margin: 0;
 }
-
-/* Pane header: scope caption, the h2 (tab label) and its one line; page actions to the right. */
-.settings-pane-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--space-2) var(--space-3);
-}
-.settings-pane-heading {
-  flex: 1 1 260px;
-  min-width: 0;
-}
-.settings-pane-scope {
+/* Frame blocks (SettingsBlocks.tsx): a card of rows with hairlines between them, a gallery card of tiles. */
+.settings-block-hint {
+  margin: 0;
   font-size: var(--text-small);
-  font-weight: var(--weight-semibold);
-  color: var(--text-tertiary);
-  overflow-wrap: anywhere;
-}
-.settings-pane-sub {
-  margin: var(--space-0h) 0 0;
-  font-size: var(--text-body);
   color: var(--text-secondary);
 }
-.settings-pane-actions {
+.settings-rows {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
+  flex-direction: column;
+  min-width: 0;
+}
+.settings-rows > * {
+  padding: var(--space-3) 0;
+  min-width: 0;
+}
+.settings-rows > * + * {
+  border-top: 1px solid var(--border-subtle);
+}
+@media (max-width: 760px) {
+  .settings-ctx-wrap {
+    padding-inline: 14px;
+  }
+  .settings-search {
+    flex: 1 1 100%;
+  }
+  .settings-navcell {
+    position: static;
+  }
+  /* The nav card becomes one row that scrolls sideways; the edges fade so a cut-off tab says there is more. */
+  .settings-navcard-tabs {
+    flex-direction: row;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-inline: var(--space-4);
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--space-4), #000 calc(100% - var(--space-4)), transparent);
+    mask-image: linear-gradient(to right, transparent, #000 var(--space-4), #000 calc(100% - var(--space-4)), transparent);
+  }
+  .settings-navcard-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .settings-navcard-tab {
+    min-height: 44px;
+  }
+  .settings-navcard-tab.is-active {
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
 }
 
 /* ---------- Section: title tier, lead, actions ---------- */
@@ -224,26 +288,9 @@
   justify-content: space-between;
   gap: var(--space-3);
 }
-/* Pane heading (h2, the tab name) is the first tier; section titles (h3) sit one tier below it. */
-.settings-pane-title {
-  margin: 0;
-  font-family: var(--font-display, inherit);
-  font-size: var(--text-display);
-  line-height: var(--text-display-lh);
-  font-weight: var(--weight-semibold);
-  color: var(--text-primary);
-  border-radius: var(--radius-xs);
-}
-.settings-pane-title:focus {
-  outline: none;
-}
-.settings-pane-title:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 4px;
-}
 .settings-section-title,
-.settings-col .section-head h2,
-.settings-col .section-head h3 {
+.settings-pane .section-head h2,
+.settings-pane .section-head h3 {
   margin: 0;
   font-family: var(--font-display, inherit);
   font-size: var(--text-title);
@@ -302,7 +349,7 @@
   border-radius: var(--radius-xl);
 }
 /* Sections with their own blocks (providers, tools, skills, templates) take the same glass inside settings. */
-.settings-col .card-block {
+.settings-pane .card-block {
   background: var(--glass, var(--surface-2));
   -webkit-backdrop-filter: var(--glass-blur, none);
   backdrop-filter: var(--glass-blur, none);
@@ -434,26 +481,22 @@
 }
 
 /* "Learn more": native disclosure under the description. */
-.setting-row-more,
-.rule-examples {
+.setting-row-more {
   margin-top: var(--space-1);
   font-size: var(--text-small);
   color: var(--text-secondary);
 }
-.setting-row-more > summary,
-.rule-examples > summary {
+.setting-row-more > summary {
   display: inline-block;
   cursor: pointer;
   color: var(--accent-text);
   border-radius: var(--radius-xs);
 }
-.setting-row-more > summary:focus-visible,
-.rule-examples > summary:focus-visible {
+.setting-row-more > summary:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
-.setting-row-more-body,
-.rule-examples-body {
+.setting-row-more-body {
   margin-top: var(--space-1);
   color: var(--text-secondary);
 }
@@ -470,126 +513,43 @@
   outline-offset: 2px;
 }
 
-/* ---------- Pane Advanced disclosure (SettingsAdvanced; config-review spec 2) ---------- */
-/* Last in the pane, after the normal section gap, with a hairline above. Styled like the row "Learn more". */
-.settings-advanced {
-  padding-top: var(--space-4);
+/* ---------- App panes (P13, pages/Settings.md parts 1 to 6): layout inside the frame's blocks only ---------- */
+/* Rows kept together inside a SettingsRowsCard (General > Advanced's two starting tiers): a hairline between them too. */
+.settings-rows-group > * + * {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
   border-top: 1px solid var(--border-subtle);
-  min-width: 0;
 }
-.settings-advanced > summary {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  list-style: none;
-  cursor: pointer;
-  font-size: var(--text-body);
-  line-height: var(--text-body-lh);
-  color: var(--text-secondary);
-  border-radius: var(--radius-xs);
+/* A live region that must stay mounted in a card of rows: it takes no room until it says something. */
+.settings-rows > .settings-rows-live:empty {
+  padding: 0;
+  border-top: 0;
 }
-.settings-advanced > summary::-webkit-details-marker {
-  display: none;
-}
-.settings-advanced > summary:hover {
-  color: var(--accent-text);
-}
-.settings-advanced > summary:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-.settings-advanced-chevron {
-  flex: none;
-  transition: rotate var(--dur-fast) var(--ease-out);
-}
-.settings-advanced[open] .settings-advanced-chevron {
-  rotate: 90deg;
-}
-.settings-advanced-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-6);
-  margin-top: var(--space-4);
-  min-width: 0;
-}
-/* Inside Advanced every heading is one tier: a section title (Connections: Costs, Model prices) reads like the group
-   captions of General and Limits (ux-review-config-2 N12). Levels stay h3 under the pane h2. */
-.settings-advanced-body .settings-section-title {
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-  font-weight: var(--weight-medium);
-  color: var(--text-secondary);
-}
-
-/* ---------- Legacy block helpers still used by sections not yet on SettingsCard ---------- */
-.settings-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-4);
-}
-@container settings-col (min-width: 560px) {
-  .settings-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-/* ---------- Accent swatches (App settings > Appearance) ---------- */
-.setting-row-control .accent-swatches + .input {
-  flex: none;
-  width: 96px;
-}
-.accent-swatches {
+/* Search and filter chips in a card's top row (Services, Skills, Templates). */
+.settings-list-tools {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
-}
-.accent-swatch {
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius-full);
-  border: 2px solid var(--border-default);
-  background: var(--swatch);
-  cursor: pointer;
-  padding: 0;
-}
-.accent-swatch:hover {
-  border-color: var(--border-strong);
-}
-.accent-swatch[aria-pressed='true'] {
-  border-color: var(--text-primary);
-  box-shadow: 0 0 0 2px var(--surface-0);
-}
-.accent-swatch.custom {
-  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  border-style: dashed;
-  background: transparent;
-  color: var(--text-secondary);
-}
-.accent-swatch.custom[aria-pressed='true'] {
-  border-style: solid;
-  color: var(--text-primary);
-}
-.accent-swatch:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-
-/* ---------- About ---------- */
-.about-list {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: var(--space-2) var(--space-4);
-  margin: 0;
-  align-items: center;
-}
-.about-list dt {
-  color: var(--text-faint);
-}
-.about-list dd {
-  margin: 0;
+  gap: var(--space-2) var(--space-3);
   min-width: 0;
+}
+.settings-list-tools > .ui-search {
+  flex: 0 1 260px;
+}
+.settings-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1h);
+  min-width: 0;
+}
+.settings-list-tools > .settings-block-hint {
+  margin-left: auto;
+}
+/* A second meta line (a description) held to one line. */
+.settings-clamp {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .about-path {
   display: flex;
@@ -597,89 +557,15 @@
   gap: var(--space-2);
   min-width: 0;
 }
-/* "Not sure where something is? Ask OrgAI about itself" (self-help). */
-.about-ask {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  margin: var(--space-4) 0 0;
-  font-size: var(--text-small);
-}
 
-/* ---------- Project pane additions: quiet line, card list, add row, danger text ---------- */
-.settings-quiet {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  color: var(--text-secondary);
-  font-size: var(--text-small);
-}
+/* Notes inside an older settings card (App settings sections not yet on F2 cards). */
 .settings-card > .settings-card-note {
   margin: 0;
   color: var(--text-secondary);
   font-size: var(--text-small);
 }
-.rules-ignored-title {
-  margin: 0 0 var(--space-1);
-  font-size: var(--text-body);
-  font-weight: 600;
-}
-.rules-ignored > .settings-card-note {
-  margin: 0 0 var(--space-2);
-  color: var(--text-secondary);
-  font-size: var(--text-small);
-}
-.rules-ignored > .settings-card-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.settings-card > .settings-card-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.settings-card-item {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-4);
-}
-.settings-card-item + .settings-card-item {
-  border-top: 1px solid var(--border-subtle);
-}
-.settings-card-add {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.settings-card-hint {
-  color: var(--text-tertiary);
-  font-size: var(--text-small);
-}
-.danger-zone-text {
-  margin: 0;
-  color: var(--text-primary);
-}
 
 /* ---------- Engagement plan and context notes (General, engagements only) ---------- */
-.settings-card > .plan-view {
-  max-height: var(--scroll-region-max);
-  overflow: auto;
-  border-radius: var(--radius-sm);
-}
-.plan-view:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
-}
-.settings-card > .plan-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
 .plan-status {
   display: block;
   color: var(--text-secondary);
@@ -702,12 +588,6 @@
   .plan-editor-field .textarea {
     min-height: 16lh;
   }
-}
-/* Context notes summary (knowledge.md section 9): one quiet line with the "Open Knowledge" link. */
-.knowledge-summary-line {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: var(--text-small);
 }
 .notes-add {
   display: flex;
@@ -805,41 +685,6 @@
     box-shadow: inset 0 0 0 2px transparent;
   }
 }
-.rule-examples-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-/* Connections: the default-connection row under a card's header (badge, how it was picked, one action). */
-.conn-card .conn-default {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-3);
-}
-.conn-card .conn-default-mode {
-  font-size: var(--text-small);
-  color: var(--text-tertiary);
-}
-.conn-card .conn-default-error {
-  flex: 1 1 100%;
-  margin: 0;
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  overflow-wrap: anywhere;
-}
-.conn-card .tier-head {
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-.conn-card .tier-head {
-  justify-content: flex-start;
-}
-.conn-card .tier-head > .btn {
-  margin-left: auto;
-}
 
 /* ---------- App settings > Terminal: the orgai command row (CliCommandRow) ---------- */
 .cli-shim {
@@ -860,9 +705,33 @@
   outline-offset: 2px;
   border-radius: 2px;
 }
+.cli-shim-about {
+  display: block;
+  margin-top: var(--space-1);
+}
 .cli-shim .setting-row-control {
   flex-wrap: wrap;
   justify-content: flex-end;
+}
+/* The old command found on this computer: its own sentence and its own button, below the install row. */
+.cli-old {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+.cli-old-text {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.cli-command-or {
+  flex: 0 0 100%;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
 }
 .cli-shim-btn {
   display: inline-flex;
@@ -898,6 +767,7 @@
 }
 .cli-command-copy {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
@@ -910,113 +780,6 @@
   max-height: 240px;
   overflow: auto;
   margin: 0;
-}
-
-/* ---------- Settings top bar: search and the autosave note ---------- */
-.settings-topbar {
-  flex-wrap: wrap;
-  row-gap: var(--space-2);
-}
-.settings-topbar h1 {
-  font-family: var(--font-display, inherit);
-}
-/* The top bar (glass, so its own stacking level) sits above the page below it: the search results drop over the menu and the
-   pane, not behind them. */
-.settings-topbar {
-  position: relative;
-  z-index: var(--z-sheet);
-}
-.settings-search {
-  position: relative;
-  flex: 1 1 200px;
-  max-width: 320px;
-  min-width: 160px;
-}
-.settings-search-icon {
-  position: absolute;
-  left: var(--space-3);
-  top: 50%;
-  translate: 0 -50%;
-  color: var(--text-tertiary);
-  pointer-events: none;
-}
-.settings-search-input {
-  width: 100%;
-  height: 34px;
-  padding: 0 var(--space-3) 0 calc(var(--space-3) + 20px);
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-default);
-  background: var(--glass, var(--field-bg));
-  -webkit-backdrop-filter: var(--glass-blur, none);
-  backdrop-filter: var(--glass-blur, none);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: var(--text-body);
-}
-.settings-search-input::placeholder {
-  color: var(--text-tertiary);
-}
-.settings-search-input:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
-}
-.settings-search-pop {
-  position: absolute;
-  z-index: var(--z-popover);
-  top: calc(100% + var(--space-1));
-  left: 0;
-  width: max(100%, 320px);
-  max-width: min(420px, calc(100vw - var(--space-8)));
-  padding: var(--space-1);
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--glass-line, var(--border-default));
-  /* Solid: it opens inside the glass top bar, whose own backdrop filter leaves nothing for this one to blur, so a see-through
-     panel let the menu and the pane show through the results. */
-  background: var(--surface-2);
-  box-shadow: var(--elev-2);
-}
-.settings-search-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  max-height: 360px;
-  overflow: auto;
-}
-.settings-search-hit {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  width: 100%;
-  padding: var(--space-2) var(--space-3);
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--text-primary);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.settings-search-hit:hover,
-.settings-search-hit:focus-visible {
-  background: var(--field-bg);
-}
-.settings-search-hit:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
-}
-.settings-search-label {
-  font-weight: var(--weight-semibold);
-}
-.settings-search-where {
-  font-size: var(--text-small);
-  color: var(--text-tertiary);
-}
-.settings-search-empty {
-  margin: 0;
-  overflow-wrap: anywhere;
-  padding: var(--space-2) var(--space-3);
-  font-size: var(--text-small);
-  color: var(--text-secondary);
 }
 
 /* A row's read-only value beside its action (General > AI provider), and a long path in a row. */
@@ -1040,958 +803,456 @@
   text-overflow: ellipsis;
 }
 
-/* ---------- Project > Permissions: "How much the team asks you" (ui-overhaul Settings board) ---------- */
-.perm-mode-card > .perm-mode-head {
+/* ---------- Project settings panes (P15, docs/design/app-design-system/impl/P15.md) ---------- */
+/* Each pane is a stack of F2 cards (SettingsRowsCard, ProjectCard). Lists run to the card edges like the boards. */
+.settings-quiet {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding-top: var(--space-3);
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
 }
-.perm-cards-block {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
+/* Rows in a card of rows: the row padding already gives the board's 52 px, and the label is 600 (.og-strong). */
+.settings-rows > .setting-row {
+  min-height: 0;
 }
-.perm-cards {
+.settings-rows .setting-row-title {
+  font-weight: var(--weight-semibold);
+}
+/* A live region or a closed confirm dialog inside a card of rows takes no row of its own. */
+.settings-rows > :is(:empty, dialog:not([open])) {
+  padding: 0;
+  border-top: 0;
+}
+.settings-bleed {
+  margin-inline: calc(-1 * var(--space-4));
+}
+.settings-plain-list:not(.ui-list):not(fieldset) {
+  margin: 0;
+  padding-left: var(--space-4);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  overflow-wrap: anywhere;
+}
+.ui-list.settings-plain-list,
+fieldset.settings-plain-list {
+  margin-block: 0;
+  padding-inline-start: 0;
+  list-style: none;
+}
+ul.settings-plain-ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.settings-dialog-subtitle {
+  margin: 0;
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.settings-skeleton {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
-  gap: var(--space-3);
+  gap: var(--space-2);
 }
-.perm-card {
-  position: relative;
+.settings-skeleton > .skeleton {
+  height: 44px;
+}
+/* A gallery card's full-width children (search row, group header, empty line) span every tile column. */
+.settings-tiles > .settings-tiles-full {
+  grid-column: 1 / -1;
+}
+.settings-tile-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.settings-tile-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--weight-semibold);
+}
+.settings-tile-line {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+.settings-tile-line.is-quiet {
+  color: var(--text-tertiary);
+}
+.settings-tile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: auto;
+  padding-top: var(--space-1);
+}
+/* About > Updates: the version row, then progress, feedback and the release notes under it. */
+.settings-row-block {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1h);
-  padding: var(--space-3);
-  border-radius: var(--radius-xl);
-  border: 1px solid var(--glass-line, var(--border-subtle));
-  background: var(--glass, var(--surface-2));
-  cursor: pointer;
-  transition:
-    border-color var(--dur-fast) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out);
+  gap: var(--space-3);
+  min-width: 0;
 }
-.perm-card:hover {
-  border-color: var(--border-strong);
+fieldset.settings-plain-list,
+fieldset.pconn-list {
+  border: 0;
+  min-width: 0;
 }
-.perm-card.is-on {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+/* A plain value on the right of a row (Kind, finished copies) and a short mono note in a card head. */
+.settings-value {
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
 }
-.perm-card.is-danger.is-on {
-  border-color: var(--danger-border);
-  background: var(--danger-soft);
+.settings-head-note {
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
 }
-/* Arrowed to, not saved yet: a dashed accent line (the saved card keeps its fill and "Current"). */
-.perm-card.is-pending {
-  border-style: dashed;
-  border-color: var(--accent);
+.settings-block-line {
+  margin: 0;
+  color: var(--text-primary);
 }
-.perm-pending {
+.settings-notes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.settings-notes > .settings-block-hint,
+.settings-notes > .setting-row-more {
+  margin: 0;
+}
+.settings-pane-note,
+.settings-pane-foot {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+.settings-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+/* The path of a project or a folder: plain text, wraps anywhere so its end is never cut; the full path is its title. */
+.settings-path-hint,
+.settings-path-title {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+}
+.settings-path-title {
+  color: var(--text-primary);
+}
+.settings-model-id,
+.settings-rule-code {
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}
+/* An add row: field, then its buttons (they wrap under the field in a narrow card). */
+.settings-add {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-lg);
-  background: var(--accent-soft);
-  font-size: var(--text-small);
 }
-.perm-pending-text {
-  flex: 1 1 200px;
+.settings-add > .input {
+  flex: 1 1 220px;
+  min-width: 0;
 }
-.perm-effects-caption {
-  caption-side: top;
-  text-align: left;
-  padding-bottom: var(--space-1h);
-  font-size: var(--text-small);
-  font-weight: var(--weight-semibold);
-  color: var(--text-secondary);
-}
-.perm-card-input {
-  position: absolute;
-  inset: 0;
-  margin: 0;
-  opacity: 0;
-  cursor: pointer;
-}
-.perm-card:has(.perm-card-input:focus-visible) {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-.perm-card-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  min-height: 20px;
-}
-.perm-card-current {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  font-size: var(--text-caption);
-  font-weight: var(--weight-semibold);
-  color: var(--accent-text);
-}
-.perm-card-desc {
+.settings-notices {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-1h);
-}
-/* Forced colours: the chosen card keeps a visible outline (the tint and border colour are dropped). */
-@media (forced-colors: active) {
-  .perm-card.is-on,
-  .appearance-mode.is-on {
-    outline: 3px solid Highlight;
-    outline-offset: 1px;
-  }
-}
-.perm-card-bars {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
   gap: var(--space-1);
-  width: 72px;
-}
-.perm-card-bars > span {
-  height: 5px;
-  border-radius: var(--radius-full);
-  background: var(--border-strong);
-}
-.perm-card-bars > span.is-lit {
-  background: var(--working, var(--accent));
-}
-.perm-card.is-danger .perm-card-bars > span.is-lit {
-  background: var(--danger-text);
-}
-.perm-card-title {
-  font-weight: var(--weight-semibold);
-}
-.perm-card-mode {
-  font-size: var(--text-caption);
-  color: var(--text-tertiary);
-}
-.perm-card-text {
-  font-size: var(--text-small);
-  color: var(--text-secondary);
-}
-.perm-card-rec,
-.perm-card-danger {
-  align-self: flex-start;
-  padding: var(--space-0h) var(--space-2);
-  border-radius: var(--radius-sm);
-  font-size: var(--text-caption);
-  font-weight: var(--weight-semibold);
-}
-.perm-card-rec {
-  color: var(--accent-text);
-  background: var(--accent-soft);
-}
-.perm-card-danger {
-  color: var(--danger-text);
-  background: var(--danger-soft);
-}
-.perm-more-toggle {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-1) 0;
-  border: 0;
-  background: transparent;
-  color: var(--text-tertiary);
-  font: inherit;
-  font-size: var(--text-small);
-  cursor: pointer;
-  border-radius: var(--radius-xs);
-}
-.perm-more-toggle:hover {
-  color: var(--accent-text);
-}
-.perm-more-toggle:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-.perm-more-chevron {
-  transition: rotate var(--dur-fast) var(--ease-out);
-}
-.perm-more-toggle[aria-expanded='true'] .perm-more-chevron {
-  rotate: 90deg;
-}
-.perm-effects {
-  padding: var(--space-1) var(--space-4);
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-subtle);
-  background: var(--field-bg);
-}
-.perm-effects table {
-  width: 100%;
-  border-collapse: collapse;
-}
-.perm-effects th,
-.perm-effects td {
-  padding: var(--space-2) 0;
-  text-align: left;
-  font-weight: var(--weight-regular);
-}
-.perm-effects tr + tr > * {
-  border-top: 1px solid var(--border-subtle);
-}
-.perm-effects td {
-  text-align: right;
-}
-.perm-outcome {
-  display: inline-flex;
-  align-items: center;
-  min-height: 24px;
-  padding: 0 var(--space-3);
-  border-radius: var(--radius-full);
-  font-size: var(--text-caption);
-  font-weight: var(--weight-semibold);
-  background: var(--surface-3);
-  color: var(--text-secondary);
-}
-.perm-outcome.is-ask,
-.perm-outcome.is-askSafe {
-  background: var(--warning-soft);
-  color: var(--warning-text);
-}
-.perm-outcome.is-go {
-  background: var(--success-soft);
-  color: var(--success-text);
-}
-.perm-outcome.is-check,
-.perm-outcome.is-goOrCheck {
-  background: var(--working-soft, var(--surface-3));
-  color: var(--working-text, var(--text-secondary));
-}
-.perm-outcome.is-unchecked {
-  background: var(--danger-soft);
-  color: var(--danger-text);
-}
-.perm-effects-note {
   margin: 0;
-  padding: var(--space-2) 0;
-  border-top: 1px solid var(--border-subtle);
-  font-size: var(--text-small);
-  color: var(--text-tertiary);
+  padding: 0;
+  list-style: none;
 }
-.perm-mode-now {
+/* Kept in the accessibility tree while empty, so the first notice is announced, but takes no space. */
+.settings-notices:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.settings-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+.settings-notice > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* Two folder cards side by side (one column under 700 px of pane). */
+.settings-pair {
+  --min: 320px;
+  gap: var(--gutter);
+  align-items: start;
+}
+.folder-access {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+/* Rows whose text may wrap (folder paths, rules, branch subjects): no ellipsis. */
+.settings-plain-list .ui-row-title,
+.settings-plain-list .ui-row-meta {
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+.settings-rule-meta {
   display: flex;
   flex-direction: column;
   gap: var(--space-0h);
-  margin: 0;
-  font-size: var(--text-small);
-  color: var(--text-secondary);
+  margin-top: var(--space-0h);
 }
-.perm-mode-default {
-  color: var(--text-tertiary);
+.settings-rule-warning {
+  display: block;
+  color: var(--warning-text);
 }
-
-/* ---------- Project > Spending limits: this month's spend (ui-overhaul Limits board hero) ---------- */
-.month-spend {
-  padding: var(--space-4);
-}
-.month-spend > .month-spend-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-3);
-  padding: 0;
-}
-.month-spend-text {
-  flex: 1 1 260px;
-  min-width: 0;
-}
-.month-spend-title {
-  font-family: var(--font-display, inherit);
-  font-size: var(--text-title);
-  line-height: var(--text-title-lh);
-  font-weight: var(--weight-semibold);
-}
-.month-spend-line {
-  font-size: var(--text-small);
-  color: var(--text-secondary);
-}
-
-/* ---------- App settings > Appearance (ui-overhaul Appearance board) ---------- */
-.appearance-layout {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-4);
-  align-items: flex-start;
-}
-.appearance-main {
-  flex: 999 1 420px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-.appearance-modes-card {
-  padding: var(--space-3);
-}
-.appearance-modes-card > * {
-  padding: 0;
-}
-.appearance-modes {
-  display: grid;
-  /* Three cards stay on one row down to the 1024 px window (two and one orphan looked unfinished). */
-  grid-template-columns: repeat(auto-fit, minmax(124px, 1fr));
-  gap: var(--space-3);
-}
-.appearance-mode {
-  position: relative;
+.settings-examples {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-2);
-  border-radius: var(--radius-xl);
-  border: 1.5px solid var(--border-subtle);
-  cursor: pointer;
-  transition:
-    border-color var(--dur-fast) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out);
 }
-.appearance-mode:hover {
-  border-color: var(--border-strong);
+.settings-examples[hidden] {
+  display: none;
 }
-.appearance-mode.is-on {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-.appearance-mode-input {
-  position: absolute;
-  opacity: 0;
-  inset: 0;
-  margin: 0;
-  cursor: pointer;
-}
-.appearance-mode:has(.appearance-mode-input:focus-visible) {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-/* Thumbnails show the mode itself, whatever the current theme is, so they mix from black and white. */
-.appearance-mode-art {
-  --art-ground: color-mix(in srgb, black 86%, var(--accent));
-  --art-pane: color-mix(in srgb, white 14%, transparent);
-  height: 76px;
-  border-radius: var(--radius-md);
-  background: var(--art-ground);
-  border: 1px solid var(--border-subtle);
-  padding: var(--space-2);
-  display: flex;
-  gap: var(--space-1h);
-}
-.appearance-mode[data-mode='light'] .appearance-mode-art {
-  --art-ground: color-mix(in srgb, white 92%, var(--accent));
-  --art-pane: color-mix(in srgb, black 10%, transparent);
-}
-.appearance-mode[data-mode='system'] .appearance-mode-art {
-  --art-pane: color-mix(in srgb, white 30%, color-mix(in srgb, black 30%, transparent));
-  background: linear-gradient(90deg, color-mix(in srgb, black 86%, var(--accent)) 50%, color-mix(in srgb, white 92%, var(--accent)) 50%);
-  /* Cover the border too: by default the gradient repeats under the right border and drew a dark line at the edge. */
-  background-origin: border-box;
-}
-.appearance-mode-pane {
-  width: 26%;
-  border-radius: var(--radius-sm);
-  background: var(--art-pane);
-}
-.appearance-mode-body {
-  flex: 1 1 0;
+.settings-subgroup {
   display: flex;
   flex-direction: column;
-  align-items: center;
   gap: var(--space-1);
-  padding-top: var(--space-1h);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
 }
-.appearance-mode-bar {
-  width: 44%;
-  height: 10px;
-  border-radius: var(--radius-xs);
-  background: var(--accent);
-}
-.appearance-mode-tiles {
-  display: flex;
-  gap: var(--space-1);
-  width: 100%;
-}
-.appearance-mode-tiles > span {
-  flex: 1 1 0;
-  height: 22px;
-  border-radius: var(--radius-sm);
-  background: var(--art-pane);
-}
-.appearance-mode-label {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  padding: 0 var(--space-1) var(--space-0h);
-}
-.appearance-mode-name {
-  flex: 1 1 auto;
+.settings-subgroup-title {
+  margin: 0;
+  font-size: var(--text-body);
   font-weight: var(--weight-semibold);
 }
-.appearance-mode-check {
-  flex: none;
-  color: var(--accent-text);
+.settings-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
 }
-.appearance-mode-note {
-  font-size: var(--text-caption);
-  color: var(--text-tertiary);
-}
-.appearance-preview {
+.settings-foot-text {
   flex: 1 1 240px;
-  max-width: 340px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  position: sticky;
-  top: 0;
-}
-.appearance-preview-panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3);
-  border-radius: var(--radius-xl);
-  border: 1px solid var(--glass-line, var(--border-subtle));
-  background: var(--glass, var(--surface-2));
-  -webkit-backdrop-filter: var(--glass-blur, none);
-  backdrop-filter: var(--glass-blur, none);
-}
-.appearance-preview-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-.appearance-preview-avatar {
-  flex: none;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-lg);
-  display: grid;
-  place-items: center;
-  background: var(--accent);
-  color: var(--text-on-accent);
-  font-weight: var(--weight-semibold);
-}
-.appearance-preview-who {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.appearance-preview-name {
-  font-weight: var(--weight-semibold);
-}
-.appearance-preview-doing {
-  font-size: var(--text-small);
   color: var(--text-secondary);
-}
-.appearance-preview-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1h) var(--space-2);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
   font-size: var(--text-small);
-}
-.appearance-preview-dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-full);
-  background: var(--text-tertiary);
-}
-.appearance-preview-row.is-working .appearance-preview-dot {
-  background: var(--working, var(--info));
-}
-.appearance-preview-row.is-working {
-  color: var(--working-text, var(--text-primary));
-}
-.appearance-preview-row.is-waiting {
-  background: var(--warning-soft);
-  border-color: var(--warning-border);
-  color: var(--warning-text);
-}
-.appearance-preview-row.is-waiting .appearance-preview-dot {
-  background: var(--warning-text);
-}
-.appearance-preview-row.is-done .appearance-preview-dot {
-  background: var(--success-text);
-}
-.appearance-preview-row.is-done {
-  color: var(--text-tertiary);
-}
-.appearance-preview-dot.is-live {
-  animation: appearance-live var(--dur-pulse) var(--ease-in-out) infinite;
-}
-@keyframes appearance-live {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .appearance-preview-dot.is-live {
-    animation: none;
-  }
-}
-:root[data-reduce-motion='on'] .appearance-preview-dot.is-live {
-  animation: none;
-}
-.appearance-preview-actions {
-  display: flex;
-  gap: var(--space-2);
-}
-.appearance-preview-btn {
-  height: 28px;
-  padding: 0 var(--space-3);
-  border-radius: var(--radius-md);
-  display: inline-flex;
-  align-items: center;
-  font-size: var(--text-small);
-  font-weight: var(--weight-semibold);
-  border: 1px solid var(--border-strong);
-}
-.appearance-preview-btn.is-primary {
-  background: var(--accent);
-  border-color: transparent;
-  color: var(--text-on-accent);
-}
-.appearance-preview-note {
-  margin: 0;
-  font-size: var(--text-caption);
-  color: var(--text-tertiary);
 }
 
-/* ---------- Gallery with a detail panel (SettingsGallery: Providers, Tools, Skills, Templates boards) ---------- */
-.settings-gallery {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: var(--space-4);
-  min-width: 0;
-}
-.settings-gallery-main {
-  flex: 999 1 460px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-.settings-gallery-tools {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-.settings-gallery-search {
-  flex: 1 1 180px;
-  max-width: 280px;
-}
-.settings-gallery-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1h);
-}
-.settings-gallery-toolbar {
-  margin-left: auto;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-.settings-gallery-sections {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-}
-.settings-gallery-section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.settings-gallery-section-head {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  font-size: var(--text-small);
-  color: var(--text-tertiary);
-}
-.settings-gallery-section-title {
-  flex: 1 1 auto;
-  margin: 0;
-  font-family: var(--font-sans);
-  font-size: var(--text-small);
-  font-weight: var(--weight-semibold);
-  color: var(--text-tertiary);
-}
-.settings-gallery-section-note {
-  font-weight: var(--weight-medium);
-}
-.settings-gallery-footnote {
-  margin: 0;
-  font-size: var(--text-small);
-}
-.settings-gallery-section-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-.settings-gallery-grid {
-  list-style: none;
+/* Models: the connection radios are rows; more than PCONN_LIST_ROWS scroll inside their own region. */
+.pconn-list {
   margin: 0;
   padding: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  gap: var(--space-3);
 }
-.settings-gallery-empty {
-  margin: 0;
-  color: var(--text-secondary);
-}
-.settings-gallery-tile {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  border-radius: var(--radius-xl);
-  border: 1.5px solid var(--glass-line);
-  min-width: 0;
-}
-/* Selected: accent line plus an inner ring, so it reads by weight and not by colour alone. */
-.settings-gallery-tile.is-selected {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
-.settings-gallery-tile.is-dashed {
-  border-style: dashed;
-  border-color: var(--border-strong);
-}
-.settings-gallery-tile.is-dashed.is-selected {
-  border-color: var(--accent);
-}
-.settings-gallery-tile.is-dimmed .settings-gallery-pick {
-  opacity: 0.6;
-}
-.settings-gallery-pick {
-  flex: 1 1 auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3);
-  border: 0;
-  border-radius: inherit;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  min-width: 0;
-}
-.settings-gallery-pick:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-.settings-gallery-tile.has-trailing .settings-gallery-tile-head {
-  padding-right: 44px;
-}
-.settings-gallery-trailing {
-  position: absolute;
-  top: var(--space-3);
-  right: var(--space-3);
-}
-.settings-gallery-tile-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
-}
-.settings-gallery-mark {
-  flex: none;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-lg);
-  background: var(--field-bg);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-primary);
-  font-family: var(--font-display);
-  font-size: var(--text-body);
-  font-weight: var(--weight-semibold);
-  display: grid;
-  place-items: center;
-  overflow: hidden;
-}
-.settings-gallery-mark.is-large {
-  width: 40px;
-  height: 40px;
-  font-size: var(--text-title);
-}
-.settings-gallery-names {
-  flex: 1 1 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-.settings-gallery-name {
-  font-size: var(--text-body);
-  font-weight: var(--weight-semibold);
-  color: var(--text-primary);
-  /* Two lines before the ellipsis (long skill, template and proxy names differ late); the full name is the title. */
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-}
-.settings-gallery-tag {
-  font-size: var(--text-small);
-  color: var(--text-tertiary);
-  overflow-wrap: anywhere;
-}
-.settings-gallery-summary {
-  font-size: var(--text-small);
-  color: var(--text-secondary);
-  overflow-wrap: anywhere;
-}
-.settings-gallery-status {
-  /* Pinned to the bottom of the tile so the status lines of tiles in one row line up. */
-  margin-top: auto;
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1h);
-  font-size: var(--text-small);
-  color: var(--text-secondary);
-}
-.settings-gallery-status.tone-warn {
-  color: var(--warning-text);
-}
-.settings-gallery-status.tone-danger {
-  color: var(--danger-text);
-}
-.settings-gallery-dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-full);
-  background: var(--border-strong);
-}
-.tone-ok > .settings-gallery-dot {
-  background: var(--success);
-}
-.tone-warn > .settings-gallery-dot {
-  background: var(--warning);
-}
-.tone-danger > .settings-gallery-dot {
-  background: var(--danger);
-}
-.tone-info > .settings-gallery-dot {
-  background: var(--accent);
-}
-.tone-working > .settings-gallery-dot {
-  background: var(--working);
-}
-
-/* The aside: sticky beside the grid when there is room, below it otherwise. */
-.settings-gallery-aside {
-  flex: 1 1 300px;
-  max-width: 400px;
-  min-width: 0;
-  position: sticky;
-  top: var(--space-4);
-  border-radius: var(--radius-xl);
-  padding: var(--space-4);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  scroll-margin-top: var(--space-4);
-  /* Tall content (a provider's sign-in form) scrolls inside the panel rather than past the window's bottom. */
-  max-height: calc(100vh - 140px);
+.pconn-list[data-scroll='true'] {
+  max-height: calc(5 * 56px);
   overflow-y: auto;
 }
-@container settings-col (max-width: 780px) {
-  .settings-gallery-aside {
-    position: static;
-    max-height: none;
-    overflow: visible;
-    max-width: none;
-  }
-}
-/* "Back to the list": only where the panel is stacked below the grid (see DetailBack). The base rule must come before the
-   container rule that shows it, or the later `display: none` wins. */
-.settings-detail-back {
-  display: none;
-  align-items: center;
-  gap: var(--space-1h);
-  align-self: flex-start;
-  min-height: var(--control-sm);
-  margin: calc(-1 * var(--space-1)) 0 calc(-1 * var(--space-2));
-  padding: 0 var(--space-2);
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--accent-text);
-  font: inherit;
-  font-size: var(--text-small);
+.pconn-row {
   cursor: pointer;
 }
-.settings-detail-back:hover {
-  background: var(--surface-2);
+.pconn-row.is-unavailable {
+  cursor: default;
 }
-.settings-detail-back:focus-visible {
+.pconn-row.is-unavailable .ui-row-title {
+  color: var(--text-secondary);
+}
+.pconn-row input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.pconn-row:has(input:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.pconn-list:disabled .pconn-row {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+/* "Apply this mapping?" per-tier lines (RemapPreviewDialog extra). */
+.remap-mapping {
+  margin-top: var(--space-3);
+}
+.remap-mapping-title {
+  margin: 0 0 var(--space-1);
+  font-weight: var(--weight-semibold);
+}
+.remap-mapping-list {
+  margin: 0 0 var(--space-2);
+  padding-left: var(--space-4);
+}
+.remap-routes {
+  margin-top: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+  list-style: none;
+  padding-left: 0;
+  color: var(--text-secondary);
+}
+
+/* Permissions: the mode tiles are one native radio group; the radio itself is visually hidden, its focus ring is the
+   tile's. Selected: the kit's accent edge (Tile is-selected); a mode arrowed to and not saved yet: a dashed edge. */
+.pmode-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.pmode-radios {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.pmode-tiles {
+  --min: 220px;
+}
+.pmode-tile {
+  position: relative;
+  cursor: pointer;
+}
+.pmode-tile:hover {
+  border-color: var(--border-strong);
+}
+.pmode-tile.is-pending {
+  border-style: dashed;
+  border-color: var(--accent-hover);
+}
+.pmode-input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+  inset: 0;
+  margin: 0;
+}
+.pmode-tile:has(.pmode-input:focus-visible) {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
-@container settings-col (max-width: 780px) {
-  .settings-detail-back {
-    display: inline-flex;
-  }
-}
-.settings-detail-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
-}
-.settings-detail-names {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.settings-detail-name {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: var(--text-title);
+.pmode-title {
   font-weight: var(--weight-semibold);
-  overflow-wrap: anywhere;
-}
-.settings-detail-tag {
-  font-size: var(--text-small);
-  color: var(--text-secondary);
-  overflow-wrap: anywhere;
-}
-.settings-detail-note {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-lg);
-  background: var(--field-bg);
-  font-size: var(--text-small);
   color: var(--text-primary);
 }
-.settings-detail-note > .settings-gallery-dot {
-  margin-top: 6px;
-}
-.settings-detail-note.tone-ok {
-  background: var(--success-soft);
-}
-.settings-detail-note.tone-warn {
-  background: var(--warning-soft);
-}
-.settings-detail-note.tone-danger {
-  background: var(--danger-soft);
-}
-.settings-detail-block {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1h);
-  min-width: 0;
-}
-.settings-detail-label {
+.pmode-desc {
   font-size: var(--text-small);
-  font-weight: var(--weight-semibold);
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
 }
-.settings-detail-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1h);
-}
-.settings-detail-list > li {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  font-size: var(--text-small);
-}
-.settings-detail-mark {
-  flex: none;
-  width: 12px;
-  font-weight: var(--weight-semibold);
-  color: var(--text-tertiary);
-}
-.mark-can .settings-detail-mark {
-  color: var(--success-text);
-}
-.mark-cannot .settings-detail-mark {
-  color: var(--danger-text);
-}
-.settings-detail-text {
-  flex: 1 1 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.settings-detail-side {
-  flex: none;
-  font-size: var(--text-caption);
-  color: var(--text-tertiary);
-}
-.settings-detail-facts {
-  margin: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1h);
-}
-.settings-detail-fact {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: var(--space-1) var(--space-3);
-  font-size: var(--text-small);
-}
-.settings-detail-fact > dt {
-  color: var(--text-tertiary);
-}
-.settings-detail-fact > dd {
-  margin: 0;
-  min-width: 0;
-  text-align: right;
-  overflow-wrap: anywhere;
-}
-.settings-detail-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1h);
-}
-.settings-detail-chip {
-  min-height: 26px;
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-md);
-  background: var(--field-bg);
-  font-size: var(--text-small);
+.pmode-danger {
   display: inline-flex;
   align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--danger-border, var(--danger));
+  border-radius: var(--radius-full);
+  color: var(--danger-text);
+  font-size: var(--text-caption);
 }
-.settings-detail-chip.is-empty {
-  color: var(--text-tertiary);
+.pmode-more {
+  align-self: flex-start;
 }
-.settings-detail-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
+.pmode-more-chevron {
+  transition: rotate var(--dur-fast) var(--ease-out);
+}
+.pmode-more[aria-expanded='true'] .pmode-more-chevron {
+  rotate: 90deg;
+}
+.pmode-outcome {
+  color: var(--text-secondary);
+  text-align: right;
+}
+.pmode-outcome.is-go,
+.pmode-outcome.is-goOrCheck,
+.pmode-outcome.is-check {
+  color: var(--text-primary);
+}
+.pmode-outcome.is-unchecked {
+  color: var(--danger-text);
+  font-weight: var(--weight-semibold);
 }
 @media (forced-colors: active) {
-  .settings-gallery-tile.is-selected {
+  .pmode-tile.ui-tile.is-selected {
     outline: 2px solid Highlight;
   }
+}
+
+/* Spending limits: this month's figure, the run line, the monthly meter. */
+.settings-spend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-6);
+}
+.settings-spend-figure {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.settings-spend-value {
+  font-family: var(--font-sans);
+  font-size: var(--text-stat, 24px);
+  line-height: 32px;
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+.settings-spend-meter {
+  flex: 1 1 240px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1h);
+  min-width: 0;
+}
+.settings-spend-meter-text {
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+
+/* Branches: a report branch is a row, with its diff under it. */
+.settings-branch + .settings-branch {
+  border-top: 1px solid var(--border-subtle);
+}
+.settings-branch > .ui-row {
+  border-top: 0;
+  align-items: flex-start;
+}
+.settings-branch-diff {
+  padding: 0 var(--space-4) var(--space-3);
+}
+.settings-notice-target:focus {
+  outline: none;
+}
+.settings-notice-target:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-lg);
+}
+
+/* Engagement plan (Basics, engagements only): the plan in a capped region, the editor across the card. */
+.plan-view {
+  max-height: var(--scroll-region-max);
+  overflow: auto;
+  border-radius: var(--radius-sm);
+}
+.plan-view:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }

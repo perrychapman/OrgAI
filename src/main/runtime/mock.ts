@@ -1,9 +1,9 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { validModelId } from '../connections/codexAccount'
 import { normalizeTranscriptContent, normalizeTranscriptMedia } from './transcriptMedia'
-import { dirname, join } from 'node:path'
-import type { AgentInstance, ConnectionId, Effort, ModelTier, ImageAttachment, McpServerSpec, PermissionMode, PermissionSuggestion, PluginSpec, ProviderId, Role, RunEvent, RunPlan, TokenUsage, TranscriptBlock, WorktreeStatus } from '@shared/types'
-import { CHAT_HARNESS_TOOLS, ENGAGEMENT_CONTEXT_TOOL, HARNESS_PROJECT_ID, KNOWLEDGE_FACT_MAX_CHARS, KNOWLEDGE_RECALL_TOOL, KNOWLEDGE_TOOL, MCP_HARNESS_TOOLS, OUTPUT_TOOLS, SKILLS_PROJECT_ID, SKILL_ASSIST_HARNESS_TOOLS, SKILL_HARNESS_TOOLS, SPAWN_TOOL } from '@shared/types'
+import { basename, dirname, join } from 'node:path'
+import type { AgentInstance, ChangedFileStat, ConnectionId, Effort, ModelTier, ImageAttachment, McpServerSpec, PermissionMode, PermissionSuggestion, PluginSpec, ProviderId, Role, RunEvent, RunPlan, TokenUsage, TranscriptBlock, WorktreeStatus } from '@shared/types'
+import { CHANGED_FILE_STATS_MAX, CHAT_HARNESS_TOOLS, ENGAGEMENT_CONTEXT_TOOL, HARNESS_PROJECT_ID, KNOWLEDGE_FACT_MAX_CHARS, KNOWLEDGE_RECALL_TOOL, KNOWLEDGE_TOOL, MCP_HARNESS_TOOLS, OUTPUT_TOOLS, SKILLS_PROJECT_ID, SKILL_ASSIST_HARNESS_TOOLS, SKILL_HARNESS_TOOLS, SPAWN_TOOL } from '@shared/types'
 import { cleanRequiredReports, effortOptionsFor, mcpServersForRole, newId, projectKindOf, settingTier, staffingGoalOf } from '@shared/defaults'
 import { PermissionModeRefusal } from './permissionModeRefusal'
 import { ROOT_AGENT_ID, isSetupLikeRun, type AdapterModelInfo,type BridgeSpawnResult, type CompletionInput, type ExecActivityReason, type PeerMessage, type RootTurnEnd, type RuntimeAdapter, type RuntimeContext, type RuntimeSession, type SessionSettlement } from './types'
@@ -23,8 +23,9 @@ import {
 } from './referenceDirectories'
 import { ContinuationDriver, PLAN_TOOLS, PROVIDER_RECOVERY_ACTIVITY, agentSlots, rootRoleNames, stepActivity } from './continuation'
 import { PROVIDER_FAILED_ACTIVITY, authFailureMessage, describeTool, harnessToolActivity } from './activity'
-import { EDIT_TOOLS, allowRuleStrings, applyAllowScope, chooseSuggestions, editTargetOf, isOfferableDirectory, listRules, suggestionLabels, type AllowScopePersist } from './permissionRules'
+import { EDIT_TOOLS, allowRuleStrings, applyAllowScope, chooseSuggestions, editTargetOf, listRules, suggestionLabels, type AllowScopePersist } from './permissionRules'
 import { isTrustRestrictedRun, isWorkspaceConfigPath } from '../quick/scratch'
+import { LIVE_FOLDER_READ_TOOLS, liveFolderCovers, unrevokedDirs } from './claudeLiveFolders'
 import { quickEditCard, quickEditFree } from './quickEditCard'
 import { composeFirstMessage, peerMessageText } from './prompts'
 import { staffingProfileDep, withRootStaffingBrief } from '../store/staffingProfile'
@@ -33,7 +34,9 @@ import { resolveParent } from './agentTree'
 import { HandleNamer, mapSendMessage, messageTranscriptText, spawnHandle } from './network'
 import { SHELL_TOOLS, isFreeCdTarget, matchOptionsFor, matchingRule, type MatchOptions } from './ruleMatch'
 import { countUsage, setModelTokens, usageOf } from './runUsage'
-import { cliProjectSettings, projectSettingsLoad } from './claude'
+import { cliProjectSettings, grantableSuggestions, projectSettingsLoad } from './claude'
+import { isGrantableDirectory } from './allowedDirectories'
+import { statFieldsOf, type ChangedFileStatFields } from './numstat'
 import { APP_REFERENCE_TOOL, OPEN_IN_APP_TOOL, PROPOSE_APP_SETTINGS_TOOL, PROPOSE_PROJECT_SETTINGS_TOOL, PROPOSE_SCHEDULE_TOOL } from '@shared/types'
 import { bridgedRolesOf, bridgedSpawnDenial } from './claude'
 import { BRIDGE_HARNESS_TOOLS, EDIT_DOCUMENT_TOOL, LIVE_RUN_CHANGE_WAIT_MS, READ_DOCUMENT_TOOL, TODO_TOOL, type DocumentEditOperation } from '@shared/types'
@@ -69,7 +72,8 @@ import {
  * runs `cd <project>/.claude/worktrees/agent-x && npm test` with a provider-style compound rule suggestion (the card
  * offers `Bash(npm test:*)`), a report edits `<parent of project>/sibling-notes/README.md` with setMode acceptEdits +
  * addDirectories suggestions, then the root runs `cd <project>/sub && npm test` (no card once `Bash(npm test:*)` is
- * granted; the free cd needs no rule). [mock:auto-denied] (autoDeniedSteps, tool steps with `autoDenied`): auto mode's
+ * granted; the free cd needs no rule). The sibling folder is never created, so a session or project allow of the edit
+ * card grants and saves no folder (review N1: only an existing, real-spelled folder is grantable, isGrantableDirectory). [mock:auto-denied] (autoDeniedSteps, tool steps with `autoDenied`): auto mode's
  * classifier blocks the root's `git push origin dev` (tool result MOCK_AUTO_DENIED_MESSAGE, provider reason
  * MOCK_AUTO_DENIED_REASON with an ANSI colour code). No rule can be offered for a push, so OrgAI raises the ordinary
  * permission card through deniedCalls.ts, as the Claude adapter does: PermissionRequest.autoModeDenial { reason:
@@ -100,6 +104,14 @@ import {
  * "Already on the list (open)" from the tool and still says MOCK_TODO_ADDED (only a refusal is not a success); a REFUSED
  * answer or "To-dos are not available" is said back as the tool's first line; without the tool (no ctx.todos) the root
  * says MOCK_TODO_NONE.
+ * [mock:todo-propose] (todoProposeMarkerSteps, same runs): todo_list `propose` (MOCK_TODO_PROPOSE_TITLE / _DETAIL); a
+ * "Suggested" or "Already" answer says MOCK_TODO_PROPOSED, a refusal or "not available" is said back, no ctx.todos says
+ * MOCK_TODO_NONE.
+ * complete() markers: [mock:schedule-draft] (default for kind 'schedule-draft'), [mock:schedule-draft-wide] (extra fields
+ * main must drop), [mock:schedule-draft-dense] (cron every minute), [mock:schedule-draft-junk] (not JSON),
+ * [mock:schedule-draft-fail] (throws); [mock:todo-breakdown] (default for kind 'todo-breakdown'), [mock:todo-breakdown-odd]
+ * (12 messy items), [mock:todo-breakdown-junk] (not JSON), [mock:todo-breakdown-fail] (throws). `skill <id> |` / `mcp <id> |`
+ * lines in a schedule-draft prompt become "uses".
  * [mock:knowledge-recall] (knowledgeRecallSteps, engagement work runs): the same seeding steps, then knowledge_recall
  * "Acme billing" twice (the second shows the dedupe path), says MOCK_KNOWLEDGE_RECALLED, and plays the default script
  * with the first report's brief naming Jane Doe so knowledgeContext fires with purpose 'spawn'; MOCK_KNOWLEDGE_NONE
@@ -196,7 +208,7 @@ import {
  * Live permission mode markers (setPermissionMode): an applied mode logs "Mock session permission mode: <mode>." (info);
  * [mock:mode-refuse] makes it refuse, [mock:mode-reports-unchanged] makes it answer reportsUnchanged >= 1.
  * Both recovery markers yield the simple idle script when resumed, so recovery never repeats the failure.
- * [mock:media]: text/image/text tool result, unsupported audio, then a standalone assistant PNG; no files or network.
+ * [mock:media]: text/image/text/WAV tool result with an invalid audio fixture, then a standalone assistant PNG; no files or network.
  * [mock:org-change] (ORG_CHANGE_TOKEN, team work runs, default script; orgChangeArgs / the 'orgChange' step): the root
  * says one line, then propose_org_change with the run's whole current chart by slug plus "Roster Tester" (slug
  * roster-tester, reports to the root, tools Read and Grep, canSpawn false) and the root's spawnable extended with it,
@@ -214,7 +226,10 @@ import {
  * `cd` into the project or an allowed directory needs no rule), and an edit is pre-approved when its file is inside
  * the project, an allowed directory or a session-granted directory AND the project mode is 'acceptEdits' (not on a
  * trust-restricted run) or the session was granted acceptEdits. Deviation: the real CLI's auto mode also
- * auto-approves in-cwd edits; the mock does not, so e2e can rely on the default script's Edit card.
+ * auto-approves in-cwd edits; the mock does not, so e2e can rely on the default script's Edit card. A Read / Glob /
+ * Grep step with `ask` needs no card when every target is inside the project, an allowed directory (live) or a
+ * session directory (claudeLiveFolders.ts rules; not on a trust-restricted run), like the CLI's reads in its working
+ * folders and the Claude adapter's live allowed folders.
  */
 
 export type MockStep =
@@ -243,6 +258,12 @@ export type MockStep =
       background?: boolean
       /** Provider-style permission suggestions passed to chooseSuggestions as `provided` (like the CLI's canUseTool). */
       suggestions?: PermissionSuggestion[]
+      /**
+       * With `ask`: a Read / Glob / Grep / edit step whose every target is inside the project, a live allowed folder
+       * (ctx.allowedDirectories() read now) or a session folder runs without a card whatever the mode (claudeLiveFolders
+       * rules: real path, no link out, no protected segment, never a reference or protected folder). [mock:folder-offer].
+       */
+      freeInFolders?: boolean
       /** After the call ran (allowed or pre-approved): write this text to `input.file_path` for real (Edit / Write steps). */
       writeContent?: string
       /** After the call ran: the root says this. */
@@ -595,6 +616,31 @@ export const MOCK_CHAT_MCP_DECLINED = 'You declined the server.'
  * assistant says MOCK_CHAT_EDIT_DONE, then Bash `npm test` asks (allowed: MOCK_CHAT_TEST_DONE, nothing really runs;
  * denied: MOCK_CHAT_TEST_DENIED). Denied: MOCK_CHAT_EDIT_DENIED and the turn ends there.
  */
+/**
+ * Deterministic synthetic line counts for a mock worktree's files, one entry per path in the same order.
+ * Counts come from the path length; `.png`/`.bin` paths are binary (both null); "old => new" is a rename.
+ */
+export function mockChangedFileStats(files: string[]): ChangedFileStat[] {
+  return files.map((file) => {
+    const arrow = file.indexOf(' => ')
+    const path = arrow >= 0 ? file.slice(arrow + 4) : file
+    const renamed = arrow >= 0 ? { renamedFrom: file.slice(0, arrow) } : {}
+    if (/\.(png|bin)$/i.test(path)) return { path, added: null, removed: null, ...renamed }
+    return { path, added: (path.length % 7) + 3, removed: path.length % 4, ...renamed }
+  })
+}
+
+/**
+ * The worktree fields a mock step carries, shaped like the real integrator: `changedFiles` holds the NEW path of a
+ * rename, stats are capped at CHANGED_FILE_STATS_MAX with the remainder in `changedFileStatsOmitted`, and an empty
+ * list leaves the stat fields absent.
+ */
+export function mockWorktreeFileFields(files: string[]): { changedFiles: string[] } & ChangedFileStatFields {
+  const all = mockChangedFileStats(files)
+  const stats = all.slice(0, CHANGED_FILE_STATS_MAX)
+  return { changedFiles: all.map((s) => s.path), ...statFieldsOf({ stats, omitted: all.length - stats.length }) }
+}
+
 export function chatEditSteps(folder: string): MockStep[] {
   return [
     { type: 'harness', name: CHAT_HARNESS_TOOLS[0], args: {} },
@@ -663,6 +709,41 @@ export function fatigueSteps(projectPath: string): MockStep[] {
     { type: 'finish', id: MOCK_FATIGUE_REPORT, result: 'Updated the sibling notes. Files touched: ../sibling-notes/README.md' },
     { type: 'tool', name: 'Bash', input: { command: last }, ask: true, suggestions: bashRule(last), result: 'Tests passed.' },
     { type: 'text', text: 'Mock: the fatigue script is done.' }
+  ]
+}
+
+/** Trigger token (work runs, default script): repeated asks under one sibling folder (folderOfferSteps). */
+export const FOLDER_OFFER_TOKEN = '[mock:folder-offer]'
+/** What the root says when the [mock:folder-offer] script is done. */
+export const MOCK_FOLDER_OFFER_DONE = 'Mock: the folder offer script is done.'
+
+/**
+ * The sibling folder [mock:folder-offer] works in: `<parent of project>/<project name>-shared`. Never created by the
+ * mock (e2e and the unit tests create it): a card's session folder is granted only when it exists (isGrantableDirectory).
+ */
+export function folderOfferFolder(projectPath: string): string {
+  return join(dirname(projectPath), `${basename(projectPath)}-shared`)
+}
+
+/**
+ * The [mock:folder-offer] turn (root only, each call awaits its answer, nothing touches the disk): (1) Read
+ * `S/notes.md`, (2) Read `S/plan.md`, (3) Grep `TODO` with `path: S`, (4) Edit `S/sub/todo.md`, (5) Read `S/notes.md`
+ * again, S = folderOfferFolder. Each step is `freeInFolders`: it raises a card only when its target is outside the
+ * project, the live allowed folders and the mock's session folders, else it runs with no card. With RunManager's
+ * FOLDER_OFFER_THRESHOLD 3, cards 3 and 4 carry folderOffer; after a project or session allow of card 3 (RunManager
+ * grants S), calls 4 and 5 raise no card; after Allow once on every card, all five ask.
+ */
+export function folderOfferSteps(projectPath: string): MockStep[] {
+  const s = folderOfferFolder(projectPath)
+  const ask = { ask: true, freeInFolders: true } as const
+  return [
+    { type: 'text', text: 'Reading the shared notes next to the project.' },
+    { type: 'tool', name: 'Read', input: { file_path: join(s, 'notes.md') }, ...ask, result: '# Shared notes\n' },
+    { type: 'tool', name: 'Read', input: { file_path: join(s, 'plan.md') }, ...ask, result: '# Shared plan\n' },
+    { type: 'tool', name: 'Grep', input: { pattern: 'TODO', path: s }, ...ask, result: 'notes.md: TODO tidy up' },
+    { type: 'tool', name: 'Edit', input: { file_path: join(s, 'sub', 'todo.md'), old_string: 'TODO', new_string: 'DONE' }, ...ask, result: 'File updated.' },
+    { type: 'tool', name: 'Read', input: { file_path: join(s, 'notes.md') }, ...ask, result: '# Shared notes\n' },
+    { type: 'text', text: MOCK_FOLDER_OFFER_DONE }
   ]
 }
 
@@ -875,12 +956,20 @@ export const MODEL_SWITCH_TOKEN = '[mock:model-switch]'
 export const MEDIA_TOKEN = '[mock:media]'
 /** Fixed 1x1 PNG, also used by the Outputs fixture. Returned bytes only; no path reads. */
 export const MOCK_MEDIA_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
+// 200 ms of mono, 8 kHz, 16-bit PCM. Repeat one period of a 500 Hz tone.
+const mockMediaWavHeader = Buffer.from('52494646a40c000057415645666d74201000000001000100401f0000803e00000200100064617461800c0000', 'hex')
+const mockMediaWavPeriod = Buffer.alloc(32)
+for (let sample = 0; sample < 16; sample++) {
+  mockMediaWavPeriod.writeInt16LE(Math.round(4000 * Math.sin(2 * Math.PI * sample / 16)), sample * 2)
+}
+const mockMediaWav = Buffer.concat([mockMediaWavHeader, Buffer.alloc(3200, mockMediaWavPeriod)]).toString('base64')
 export function mediaSteps(): MockStep[] {
   const image = { type: 'image', mimeType: 'image/png', data: MOCK_MEDIA_PNG }
   return [
     { type: 'transcript', block: { kind: 'tool_use', id: 'mock-media-result', name: 'mcp__fixture__media', input: {} } },
     { type: 'transcript', block: { kind: 'tool_result', toolUseId: 'mock-media-result', ...normalizeTranscriptContent([
       { type: 'text', text: 'Before the image.' }, image, { type: 'text', text: 'After the image.' },
+      { type: 'audio', mimeType: 'audio/wav', data: mockMediaWav },
       { type: 'audio', mimeType: 'audio/wav', data: 'AAAA' }
     ]), isError: false } },
     { type: 'transcript', block: { kind: 'tool_use', id: 'mock-media-image-only', name: 'mcp__fixture__image_only', input: {} } },
@@ -901,6 +990,8 @@ export const MODE_REFUSE_TOKEN = '[mock:mode-refuse]'
 export const MODE_REPORTS_UNCHANGED_TOKEN = '[mock:mode-reports-unchanged]'
 /** The run log line the mock writes when it applies a live permission mode (e2e reads it). */
 export const mockPermissionModeLog = (mode: PermissionMode): string => `Mock session permission mode: ${mode}.`
+/** The run log line the mock writes when it applies a live root effort change (setEffort; an e2e may read it). */
+export const mockEffortLog = (effort: Effort): string => `Mock session root effort: ${effort}.`
 /**
  * hostConfigChanged answer markers (read from the run's first prompt; combine with [mock:model-switch] so the run idles).
  * Each is an answer a real adapter gives: [mock:host-after-idle] 'after-idle' (Claude's restart at idle, Codex's MCP
@@ -1779,6 +1870,10 @@ export class MockSession implements RuntimeSession {
   private agents = new Map<string, AgentInstance>()
   private root: Role
   private rootModelOverride?: string
+  /** A live effort change (setEffort): the root's effort from its next turn. Reports never read it (staffing decides theirs). */
+  private rootEffortOverride?: Effort
+  /** The effort each root turn ran at (the live change, else the root role's own; undefined = the provider default), in order. For tests. */
+  readonly rootTurnEfforts: (Effort | undefined)[] = []
   private isSetup: boolean
   private tools: HarnessTool[]
   private inbox: { text: string; harness: boolean }[] = []
@@ -1833,7 +1928,7 @@ export class MockSession implements RuntimeSession {
   private cliReads = false
   /** A setMode acceptEdits granted for the rest of this session (the CLI's session permission mode). */
   private sessionAcceptEdits = false
-  /** Folders granted for the rest of this session (addDirectories). */
+  /** Folders granted for the rest of this session (addDirectories); free checks read them through liveSessionDirs(). */
   private sessionDirs = new Set<string>()
   private handles = new HandleNamer()
   /** Harness tool name -> audience, for the MCP grant gate (same as the Claude adapter's PreToolUse). */
@@ -2052,6 +2147,29 @@ export class MockSession implements RuntimeSession {
       root.model = input.model
       this.upsert(root)
     }
+  }
+
+  /**
+   * Reference live effort change (RuntimeSession.setEffort): the same safe boundary as switchModel; the root uses `effort`
+   * from its next turn (rootTurnEfforts). No turn, no transcript, no continuation reset; grants and allow-once answers
+   * stay (effort is not a model change). Reports keep what the staffing book decides (it never reads the root's effort).
+   * Each applied change is logged as mockEffortLog(effort).
+   */
+  async setEffort(effort: Effort): Promise<void> {
+    if (this.ctx.bridgedChild) throw new Error('Only the run root can change its effort.')
+    if (!effortOptionsFor('mock').includes(effort)) throw new Error('This provider does not take that effort.')
+    if (this.stopped || this.ended) throw new Error('This session is not live; continue the run before changing the effort.')
+    const state = this.settlement()
+    if (!state.rootIdle || !state.quiescent || this.ctx.pendingInteractions() > 0) {
+      throw new Error('Change the effort when the root is idle and all decision cards are answered.')
+    }
+    this.rootEffortOverride = effort
+    this.log('info', mockEffortLog(effort))
+  }
+
+  /** The effort the root's next turn runs at: a live change, else the root role's own (undefined = the provider default). */
+  rootEffort(): Effort | undefined {
+    return this.rootEffortOverride ?? (this.root.effort || undefined)
   }
 
   /**
@@ -2526,6 +2644,8 @@ export class MockSession implements RuntimeSession {
       if (schedule) return schedule
       const todo = todoMarkerSteps(this.ctx.prompt)
       if (todo) return todo
+      const propose = todoProposeMarkerSteps(this.ctx.prompt)
+      if (propose) return propose
       const read = readMarkerSteps(this.ctx.prompt)
       if (read) return read
       const edit = editMarkerSteps(this.ctx.prompt)
@@ -2563,6 +2683,7 @@ export class MockSession implements RuntimeSession {
       return [{ type: 'text', text: 'This needs a role the chart does not have; proposing it.' }, { type: 'orgChange' }]
     }
     if (!this.isSetup && this.ctx.run.kind === 'work' && !this.ctx.run.quick && this.script.work === DEFAULT_WORK && this.ctx.prompt.includes(FATIGUE_TOKEN)) return fatigueSteps(this.ctx.project.path)
+    if (!this.isSetup && this.ctx.run.kind === 'work' && !this.ctx.run.quick && this.script.work === DEFAULT_WORK && this.ctx.prompt.includes(FOLDER_OFFER_TOKEN)) return folderOfferSteps(this.ctx.project.path)
     if (!this.isSetup && this.ctx.run.kind === 'work' && !this.ctx.run.quick && this.script.work === DEFAULT_WORK && this.ctx.prompt.includes(AUTO_DENIED_TOKEN)) return autoDeniedSteps()
     if (!this.isSetup && this.ctx.run.kind === 'work' && !this.ctx.run.quick && this.script.work === DEFAULT_WORK && this.ctx.prompt.includes(FOLDER_CONFIG_TOKEN)) {
       // One read of the gate for the turn, like the Claude adapter's per-query snapshot.
@@ -2764,6 +2885,7 @@ export class MockSession implements RuntimeSession {
     this.turnApiError = false
     this.turnHalt = false
     this.inTurn = true
+    this.rootTurnEfforts.push(this.rootEffort())
     try {
       this.setState(ROOT_AGENT_ID, 'thinking', 'Thinking…')
       for (const step of steps) {
@@ -2905,7 +3027,7 @@ export class MockSession implements RuntimeSession {
           path: join(this.ctx.project.path, '.claude', 'worktrees', step.agent),
           branch: `orgai/${step.agent}`,
           status: step.status,
-          ...(step.changedFiles ? { changedFiles: step.changedFiles } : {}),
+          ...(step.changedFiles ? mockWorktreeFileFields(step.changedFiles) : {}),
           ...(step.mergeTarget ? { mergeTarget: step.mergeTarget } : {}),
           ...(parent ? { parentAgentId: parent.id, parentBranch: `orgai/${parent.id}` } : {})
         }
@@ -3101,7 +3223,8 @@ export class MockSession implements RuntimeSession {
         preApproved =
           (rules.length > 0 && rules.every((r) => savedUsable.has(r))) ||
           matchingRule(step.name, input, usable, opts) !== undefined ||
-          this.editPreApproved(step.name, input, restricted)
+          this.editPreApproved(step.name, input, restricted) ||
+          (!ref && !restricted && (LIVE_FOLDER_READ_TOOLS.has(step.name) || step.freeInFolders === true) && this.inFreeFolders(step.name, input, opts))
       }
       // Chat (quick) session edit grant (same as the Claude and Codex adapters): after every deny gate above, an edit
       // whose every file is inside the chat's folder needs no card once the user allowed a covered edit for the session.
@@ -3135,11 +3258,15 @@ export class MockSession implements RuntimeSession {
         }
         // A reference-folder card grants this call only: no rule, folder or mode is kept.
         if (ref || !opts) return this.toolRan(agentId, id, step, input)
+        // Same as the Claude adapter (folder offer review N1): only grantable folders (real spelling, real path
+        // offerable, no PowerShell profile folder inside) reach the session folders or the project's saved folders.
+        const { kept, left } = grantableSuggestions(suggestions, opts)
+        if (left) this.log('info', `Left ${left} folder${left === 1 ? '' : 's'} out of the permission grant: not its real spelling, or a protected folder.`)
         // Same as the Claude adapter: a trust-restricted run never persists anything (project scope becomes session).
         const granted = applyAllowScope(
           this.ctx.project.path,
           restricted && decision.scope === 'project' ? { ...decision, scope: 'session' } : decision,
-          suggestions,
+          kept,
           (level, message) => this.log(level, message),
           restricted ? undefined : allowScopePersist(this.ctx),
           { toolName: step.name, input, opts }
@@ -3148,8 +3275,8 @@ export class MockSession implements RuntimeSession {
         for (const s of granted ?? []) {
           // A trust-restricted run stays ask-only: a session acceptEdits is never honoured there.
           if (s.type === 'setMode' && s.mode === 'acceptEdits' && !restricted) this.grantAcceptEdits()
-          // Only folders the card may offer (never the data folder, home, a credential folder or a root).
-          if (s.type === 'addDirectories') for (const d of s.directories) if (isOfferableDirectory(d, opts)) this.sessionDirs.add(d)
+          // Only grantable folders (never the data folder, home, a credential folder, a root or another spelling of one).
+          if (s.type === 'addDirectories') for (const d of s.directories) if (isGrantableDirectory(d, opts)) this.sessionDirs.add(d)
         }
       }
     }
@@ -3438,7 +3565,30 @@ export class MockSession implements RuntimeSession {
     if (!target) return false
     const opts = this.safeMatchOptions(toolName)
     if (!opts) return false
-    return isFreeCdTarget(target, { ...opts, freeDirs: [...(opts.freeDirs ?? []), ...this.sessionDirs] })
+    return isFreeCdTarget(target, { ...opts, freeDirs: [...(opts.freeDirs ?? []), ...this.liveSessionDirs()] })
+  }
+
+  /**
+   * The session folders that still count as free now: a folder the user removed from the allowed folders since its card
+   * (ctx.revokedDirectories, read at every check) is dropped until it is added back (claudeLiveFolders.ts unrevokedDirs;
+   * review M2, reference for the Codex adapter's matchOpts). Every free check reads session folders through here.
+   */
+  private liveSessionDirs(): string[] {
+    return unrevokedDirs(this.sessionDirs, this.ctx)
+  }
+
+  /**
+   * Every target of a Read / Glob / Grep / edit call is inside the project, an allowed directory or a session directory
+   * (claudeLiveFolders.ts rules). `opts` is matchOptionsFor read for this call, so ctx.allowedDirectories() is live; the
+   * reference and protected folders inside one are never free. The cwd is the step's input.cwd, else the project.
+   */
+  private inFreeFolders(toolName: string, input: Record<string, unknown>, opts: MatchOptions): boolean {
+    try {
+      const folders = [...(opts.freeDirs ?? []), ...this.liveSessionDirs()]
+      return liveFolderCovers(toolName, input, this.callCwd(input), { folders, readOnly: opts.readOnlyDirs ?? [], denied: opts.deniedDirs ?? [] }) !== null
+    } catch {
+      return false
+    }
   }
 
   /** Why a spawn of `slug` is refused because the live roster (ctx.roles) does not have it, or undefined when it does. */
@@ -3929,6 +4079,34 @@ export function todoMarkerSteps(prompt: string): MockStep[] | null {
   ]
 }
 
+/** Trigger token (Chat and work runs, default script): suggest one to-do through todo_list `propose` (todoProposeMarkerSteps). */
+export const TODO_PROPOSE_TOKEN = '[mock:todo-propose]'
+export const MOCK_TODO_PROPOSE_TITLE = 'Check the export format with Acme'
+export const MOCK_TODO_PROPOSE_DETAIL = 'They mentioned CSV as well as XLSX.'
+export const MOCK_TODO_PROPOSED = 'Suggested for your to-dos.'
+
+/**
+ * The [mock:todo-propose] turn: todo_list propose through the bound tool. "Suggested ..." and "Already ..." (on the list
+ * or already suggested) say MOCK_TODO_PROPOSED; any other answer (REFUSED:, "To-dos are not available") is said back as
+ * its first line. Tool not bound: MOCK_TODO_NONE. null when the marker is not in the prompt.
+ */
+export function todoProposeMarkerSteps(prompt: string): MockStep[] | null {
+  if (!prompt.includes(TODO_PROPOSE_TOKEN)) return null
+  return [
+    {
+      type: 'harnessAnswer',
+      name: TODO_TOOL,
+      args: { action: 'propose', title: MOCK_TODO_PROPOSE_TITLE, detail: MOCK_TODO_PROPOSE_DETAIL },
+      answers: [
+        { prefix: 'Suggested', text: MOCK_TODO_PROPOSED },
+        { prefix: 'Already', text: MOCK_TODO_PROPOSED }
+      ],
+      otherwise: MOCK_TODO_NONE,
+      otherwiseResult: true
+    }
+  ]
+}
+
 /** Trigger prefix (Chat and work runs, default script): `[mock:read <path>]` makes the root call read_document (readMarkerSteps). */
 export const READ_TOKEN_PREFIX = '[mock:read '
 export const MOCK_READ_NONE = 'read_document is not available in this run.'
@@ -4106,6 +4284,16 @@ export class MockAdapter implements RuntimeAdapter {
       return title.charAt(0).toUpperCase() + title.slice(1)
     }
     if (input.kind === 'recommend' && input.prompt.includes('[mock:recommend-fail]')) throw new Error('Mock recommend failure')
+    if (input.kind === 'schedule-draft') {
+      if (input.prompt.includes('[mock:schedule-draft-fail]')) throw new Error('Mock schedule draft failure')
+      this.usage(input)
+      return mockScheduleDraft(input.prompt)
+    }
+    if (input.kind === 'todo-breakdown') {
+      if (input.prompt.includes('[mock:todo-breakdown-fail]')) throw new Error('Mock to-do breakdown failure')
+      this.usage(input)
+      return mockTodoBreakdown(input.prompt)
+    }
     this.usage(input)
     if (input.kind === 'recommend') return mockRecommend(input.prompt)
     if (input.kind === 'skills') {
@@ -4125,6 +4313,58 @@ export class MockAdapter implements RuntimeAdapter {
     const args = setupStep?.args ?? { rationale: '', roles: [] }
     return JSON.stringify({ rationale: args.rationale, roles: args.roles })
   }
+}
+
+/** Deterministic answer to the schedule-draft prompt (markers in the user's sentence pick the variant). */
+function mockScheduleDraft(prompt: string): string {
+  if (prompt.includes('[mock:schedule-draft-junk]')) return 'Sure! Here is your schedule.'
+  const firstId = (kind: 'skill' | 'mcp'): string[] => {
+    const id = new RegExp(`^${kind} (\\S+) \\|`, 'm').exec(prompt)?.[1]
+    return id ? [id] : []
+  }
+  const draft: Record<string, unknown> = {
+    name: 'Monday support summary',
+    prompt: "Summarise last week's support tickets and list the three most common problems.",
+    summary: "Every Monday at 09:00, summarises last week's support tickets.",
+    timing: { kind: 'daily', time: '09:00', days: [1] },
+    uses: [...firstId('skill'), ...firstId('mcp')]
+  }
+  if (prompt.includes('[mock:schedule-draft-wide]')) {
+    return JSON.stringify({
+      ...draft,
+      permissionMode: 'bypassPermissions',
+      target: { kind: 'team', projectId: 'not-this-project' },
+      budgetUsd: 999,
+      modelSelection: { model: 'opus', connection: 'anthropic' },
+      uses: ['no-such-library-id']
+    })
+  }
+  if (prompt.includes('[mock:schedule-draft-dense]')) draft.timing = { kind: 'cron', expression: '* * * * *' }
+  return JSON.stringify(draft)
+}
+
+/** Deterministic answer to the to-do breakdown prompt. */
+function mockTodoBreakdown(prompt: string): string {
+  if (prompt.includes('[mock:todo-breakdown-junk]')) return 'Sure! Here are the steps.'
+  if (prompt.includes('[mock:todo-breakdown-odd]')) {
+    const items: { title: string; why?: string }[] = [
+      { title: 'Zero​width and ‮bidi title', why: 'Control characters must be cleaned.' },
+      { title: 'L'.repeat(250), why: 'Too long a title.' },
+      { title: '', why: 'Empty title is dropped.' },
+      { title: 'Same title twice', why: 'First.' },
+      { title: 'SAME TITLE TWICE', why: 'Different case, a duplicate.' },
+      { title: 'Long reason', why: `${'w'.repeat(200)}\n${'w'.repeat(199)}` }
+    ]
+    for (let i = items.length + 1; i <= 12; i++) items.push({ title: `Odd step ${i}`, why: `Reason ${i}.` })
+    return JSON.stringify({ items })
+  }
+  return JSON.stringify({
+    items: [
+      { title: 'List the export formats Acme needs', why: 'Know what to build first.' },
+      { title: 'Add CSV export', why: 'Acme asked for CSV as well as XLSX.' },
+      { title: 'Tell Acme when it ships', why: 'They are waiting on it.' }
+    ]
+  })
 }
 
 function dataFields(rest: string): Record<string, string> {

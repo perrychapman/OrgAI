@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react'
 import { useEffect, useRef, useState } from 'react'
-import { ChevronRight, CircleAlert, FileDiff, GitMerge, ListChecks, Lock, MessageCircleQuestion, Plug, ShieldQuestion, Users, type LucideIcon } from 'lucide-react'
+import { Lock } from 'lucide-react'
 import type { PermissionRequest, Project, UserQuestion } from '@shared/types'
 import { useAppStore, type RunState } from '../../store/useAppStore'
 import { agentLabel } from '../../lib/agentTree'
@@ -8,7 +8,7 @@ import { oneLine } from '../../lib/decisionTitle'
 import { showHidden } from '../../lib/hiddenChars'
 import { permissionLocation, referenceLocation, type PermissionLocation } from '../../lib/permissionCopy'
 import { cleanIpcError } from '../../lib/ipcError'
-import type { WaitingItem, WaitingKind } from '../../lib/needsYou'
+import type { WaitingItem } from '../../lib/needsYou'
 import {
   ALLOW_ONCE,
   ANSWER_IN_RUN,
@@ -30,6 +30,7 @@ import {
   type InlineMode
 } from '../../lib/needsInline'
 import { Icon } from '../ui/Icon'
+import { buttonClass } from '../ui/Button'
 import { rowMotionProps, type RowMotion } from './AttentionSection'
 
 export interface RunNeedsItem extends WaitingItem {
@@ -49,17 +50,6 @@ export type NeedsItem = RunNeedsItem | TeamNeedsItem
 
 /** The row key shared by React, `data-row-key` and the new-decision baseline. */
 export const needsItemKey = (it: NeedsItem): string => (it.kind === 'team' ? it.key : `${it.runId}/${it.key}`)
-
-const KIND_ICON: Record<WaitingKind | 'team', LucideIcon> = {
-  permission: ShieldQuestion,
-  question: MessageCircleQuestion,
-  rules: ListChecks,
-  proposal: FileDiff,
-  merge: GitMerge,
-  install: Plug,
-  plan: CircleAlert,
-  team: Users
-}
 
 /** What one row shows, worked out from the run's open cards. */
 interface RowModel {
@@ -103,23 +93,23 @@ function permissionRow(item: RunNeedsItem, request: PermissionRequest, project: 
     label: item.label,
     ask: (
       <>
-        <span className="dash-needs-lead">{ask.lead}</span>
+        <span className="hp-needs-lead">{ask.lead}</span>
         {ask.kind === 'shell' ? (
           // Every step, whole, when it can be allowed here (one line per step, the operator kept); clipped first line plus last step otherwise.
-          <code className="dash-needs-code" data-clamp={mode === 'allow' ? undefined : '3'}>
+          <code className="hp-needs-code" data-clamp={mode === 'allow' ? undefined : '3'}>
             {ask.object}
           </code>
         ) : ask.kind === 'file' ? (
-          <span className="dash-needs-file" title={ask.full}>
-            <span className="dash-needs-filename">{ask.object}</span>
+          <span className="hp-needs-file" title={ask.full}>
+            <span className="hp-needs-filename">{ask.object}</span>
             {ask.folder && (
-              <bdi className="dash-needs-folder" dir="ltr">
+              <bdi className="hp-needs-folder" dir="ltr">
                 {ask.folder}
               </bdi>
             )}
           </span>
         ) : (
-          <span className="dash-needs-object" data-whole={mode === 'allow' ? '' : undefined}>
+          <span className="hp-needs-object" data-whole={mode === 'allow' ? '' : undefined}>
             {ask.object}
           </span>
         )}
@@ -137,7 +127,7 @@ function questionRow(item: RunNeedsItem, question: UserQuestion): RowModel {
     note: mode === 'none' ? ANSWER_IN_RUN : undefined,
     label: item.label,
     ask: (
-      <span className="dash-needs-question" data-clamp="2">
+      <span className="hp-needs-question" data-clamp="2">
         {text}
       </span>
     )
@@ -153,7 +143,7 @@ function rowModel(item: NeedsItem, project: Project | undefined): RowModel {
     const q = item.run.questions.find((x) => x.id === item.key)
     if (q) return questionRow(item, q)
   }
-  return { mode: 'none', askText: item.label, label: item.label, ask: <span className="dash-needs-object">{item.label}</span> }
+  return { mode: 'none', askText: item.label, label: item.label, ask: <span className="hp-needs-object">{item.label}</span> }
 }
 
 /**
@@ -171,7 +161,8 @@ export function NeedsRow({
   onOpen,
   onAnnounce,
   motion,
-  onExpectExit
+  onExpectExit,
+  openTestId
 }: {
   item: NeedsItem
   projectName: string
@@ -182,11 +173,13 @@ export function NeedsRow({
   motion?: RowMotion
   /** An answer is going out (true) or failed (false): the row's coming removal is then the user's own, so it may play its exit. */
   onExpectExit?: (expected: boolean) => void
+  /** Test id of the row's open button (an engagement home keeps `eng-review`). */
+  openTestId?: string
 }): ReactElement {
   const decideIn = useAppStore((s) => s.decideIn)
   const answerQuestionIn = useAppStore((s) => s.answerQuestionIn)
   const project = useAppStore((s) => (item.kind === 'team' ? undefined : (s.projects.find((p) => p.id === item.projectId) ?? (s.virtualProjects as Partial<Record<string, Project>>)[item.projectId])))
-  const model = item.kind === 'team' ? ({ mode: 'none', ask: <span className="dash-needs-object">{item.label}</span>, askText: item.label, label: item.label } as RowModel) : rowModel(item, project)
+  const model = item.kind === 'team' ? ({ mode: 'none', ask: <span className="hp-needs-object">{item.label}</span>, askText: item.label, label: item.label } as RowModel) : rowModel(item, project)
   // `busy`: the pressed button while a send is in flight. `sent`: the answer reached main; the row waits for its
   // `*.resolved` event and stays locked until then, so a second press never answers twice (review M1).
   const [busy, setBusy] = useState<string | null>(null)
@@ -199,6 +192,8 @@ export function NeedsRow({
 
   const place = runName ? `${projectName}, ${oneLine(showHidden(runName), 120)}` : projectName
   const mainName = openRowName(item.kind, place, model.askText)
+  // A row with no answer here draws "Answer" (a question) or "Review" at its end: its name starts with that word (WCAG 2.5.3).
+  const noneWord = item.kind === 'question' ? 'Answer' : 'Review'
 
   const send = async (id: string, act: () => Promise<void>, done: string): Promise<void> => {
     if (inFlight.current || sent) return
@@ -227,7 +222,8 @@ export function NeedsRow({
   const question = item.kind === 'question' ? item.run.questions.find((q) => q.id === item.key) : undefined
 
   // A row that arrives while the page is open rises (motion-enter) and rings once (motion-ring).
-  const rowProps = motion ? rowMotionProps(motion, motion.arrived ? 'dash-row dash-needs-row motion-ring' : 'dash-row dash-needs-row') : { className: 'dash-row dash-needs-row' }
+  const rowProps = motion ? rowMotionProps(motion, motion.arrived ? 'ui-row hp-needs-row motion-ring' : 'ui-row hp-needs-row') : { className: 'ui-row hp-needs-row' }
+  const placeLine = [oneLine(showHidden(projectName), 120), runName ? oneLine(showHidden(runName), 120) : '', item.kind === 'team' ? 'Team files' : ''].filter(Boolean).join(' · ')
   return (
     <li
       {...rowProps}
@@ -239,48 +235,40 @@ export function NeedsRow({
       data-row-key={key}
       data-has-action={model.mode !== 'none' ? 'true' : undefined}
     >
-      <button type="button" className="dash-row-main dash-needs-main" data-row-main="" aria-label={mainName} onClick={onOpen}>
-        <span className="dash-row-icon">
-          <Icon icon={KIND_ICON[item.kind]} />
-        </span>
-        <span className="dash-row-text">
-          <span className="dash-needs-place">
-            <span className="dash-needs-project">{oneLine(showHidden(projectName), 120)}</span>
-            {runName && <span className="dash-needs-run"> · {oneLine(showHidden(runName), 120)}</span>}
-            {item.kind === 'team' && <span className="dash-needs-run"> · Team files</span>}
+      {/* The row opens the decision where it was asked; a decision with no answer here reads "Answer" (questions) or
+          "Review" at its end, drawn inside this one button so the row is one Tab stop. */}
+      <button type="button" className="hp-row-btn" data-row-main="" data-testid={openTestId} aria-label={model.mode === 'none' ? `${noneWord}: ${place}, ${model.askText}` : mainName} onClick={onOpen}>
+        <span className="ui-row-main">
+          <span className="hp-needs-ask">{model.ask}</span>
+          <span className="ui-row-meta hp-needs-place" title={placeLine}>
+            {placeLine}
           </span>
-          <span className="dash-needs-ask">{model.ask}</span>
           {model.reference && (
-            <span className="dash-needs-reference" data-testid="dash-needs-reference" title={model.reference}>
-              <Icon icon={Lock} size="sm" />
+            <span className="ui-row-meta hp-needs-reference" data-testid="dash-needs-reference" title={model.reference}>
+              <Icon icon={Lock} size="xs" />
               {REFERENCE_LINE}
             </span>
           )}
           {model.where && (
-            <span className="dash-row-cap dash-needs-where" data-testid="dash-needs-where" data-attention={model.whereAttention ? 'true' : undefined}>
+            <span className="ui-row-meta hp-needs-where" data-testid="dash-needs-where" data-attention={model.whereAttention ? 'true' : undefined}>
               {model.where}
             </span>
           )}
-          {model.note && <span className="dash-row-cap">{model.note}</span>}
+          {model.note && <span className="ui-row-meta hp-needs-note">{model.note}</span>}
         </span>
-        {model.mode === 'none' && <Icon icon={ChevronRight} size="sm" />}
+        {model.mode === 'none' && (
+          <span className={`${buttonClass('secondary', 'sm')} hp-btn-look`} aria-hidden="true">
+            {noneWord}
+          </span>
+        )}
       </button>
       {model.mode === 'allow' && permissionId && runId && (
-        <div className="dash-needs-actions">
-          {/* aria-disabled, not disabled: a pressed button keeps focus while the answer is sent (review M2). */}
+        <div className="ui-row-end hp-needs-actions">
+          {/* Deny first and apart; Allow once is the primary. aria-disabled, not disabled: a pressed button keeps focus
+              while the answer is sent (review M2). Only these two are offered, whatever the request carries. */}
           <button
             type="button"
-            className="btn sm"
-            data-testid="dash-needs-allow"
-            aria-disabled={locked || undefined}
-            aria-label={`Allow once: ${model.askText}`}
-            onClick={() => void send('allow', () => decideIn(runId, permissionId, ALLOW_ONCE), allowedAnnouncement(model.label))}
-          >
-            {busy === 'allow' ? 'Sending…' : 'Allow once'}
-          </button>
-          <button
-            type="button"
-            className="btn ghost sm dash-needs-deny"
+            className={buttonClass('secondary', 'sm')}
             data-testid="dash-needs-deny"
             aria-disabled={locked || undefined}
             aria-label={`Deny: ${model.askText}`}
@@ -288,15 +276,25 @@ export function NeedsRow({
           >
             {busy === 'deny' ? 'Sending…' : 'Deny'}
           </button>
+          <button
+            type="button"
+            className={buttonClass('primary', 'sm')}
+            data-testid="dash-needs-allow"
+            aria-disabled={locked || undefined}
+            aria-label={`Allow once: ${model.askText}`}
+            onClick={() => void send('allow', () => decideIn(runId, permissionId, ALLOW_ONCE), allowedAnnouncement(model.label))}
+          >
+            {busy === 'allow' ? 'Sending…' : 'Allow once'}
+          </button>
         </div>
       )}
       {model.mode === 'options' && questionId && runId && question && (
-        <div className="dash-needs-actions" role="group" aria-label={`Answer: ${model.askText}`}>
+        <div className="ui-row-end hp-needs-actions" role="group" aria-label={`Answer: ${model.askText}`}>
           {question.options.map((o) => (
             <button
               key={o.label}
               type="button"
-              className="btn sm"
+              className={buttonClass('secondary', 'sm')}
               data-testid="dash-needs-option"
               data-option={o.label}
               aria-disabled={locked || undefined}
@@ -308,7 +306,7 @@ export function NeedsRow({
         </div>
       )}
       {error && (
-        <p className="dash-needs-error" data-testid="dash-needs-error">
+        <p className="hp-row-error" data-testid="dash-needs-error">
           {error}
         </p>
       )}

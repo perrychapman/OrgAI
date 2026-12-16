@@ -158,7 +158,7 @@ try {
   }
   await page.locator('.composer textarea').fill('A second, idle run for the sidebar menu [mock:model-switch]')
   await page.locator('.composer .btn.primary').click()
-  const navRun = page.locator('.sidebar [data-testid=nav-run]').first()
+  const navRun = page.locator('#sidebar [data-testid=nav-run]').first()
   await navRun.waitFor({ timeout: 20_000 })
   const navRunId = await navRun.getAttribute('data-run')
   const statusOfNav = () => page.evaluate(async (id) => (await window.orgai.runs.listLive()).find((r) => r.id === id)?.status ?? 'ended', navRunId)
@@ -175,7 +175,7 @@ try {
   await page.locator('[data-testid=nav-run-menu-close]').click()
   check(await until(async () => (await ctxCount()) === 0, 2000), 'sidebar run menu: the menu closes on Close')
   check(await until(async () => (await statusOfNav()) === 'ended', 10_000), 'Close on an idle run ended its session')
-  check(await until(async () => (await page.locator(`.sidebar [data-testid=nav-run][data-run="${navRunId}"]`).count()) === 0, 5000), 'Close removed the row from the sidebar open runs')
+  check(await until(async () => (await page.locator(`#sidebar [data-testid=nav-run][data-run="${navRunId}"]`).count()) === 0, 5000), 'Close removed the row from the sidebar open runs')
   check((await page.locator(`.run-tablist .run-tab-wrap[data-run="${navRunId}"]`).count()) === 0, 'Close hid the run tab')
   await sleep(300)
   check((await active()).testid !== 'body', 'sidebar run menu: focus does not drop to the body after Close', JSON.stringify(await active()))
@@ -362,7 +362,7 @@ try {
     await until(async () => (await ctxCount()) === 0, 2000)
   }
   await gotoProjects(page)
-  const navRow = page.locator(`.sidebar [data-testid=nav-project][data-name="${NAME}"]`).first()
+  const navRow = page.locator(`#sidebar [data-testid=nav-project][data-name="${NAME}"]`).first()
   await probeReset()
   await rightClickAt(navRow, { x: 30, y: 10 })
   let pr = await probeRead()

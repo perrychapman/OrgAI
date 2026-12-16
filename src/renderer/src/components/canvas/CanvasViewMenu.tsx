@@ -119,7 +119,7 @@ export function CanvasViewMenu({ plan, nodeStyle, counts, agentFilter, onAgentFi
                   close()
                   layout.onToggle()
                   // The menu's button leaves with the menu; the toolbar's own toggle takes focus so a keyboard user keeps their place.
-                  requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector<HTMLElement>('.frame-toolbar [data-testid=run-layout-toggle]')?.focus({ preventScroll: true })))
+                  requestAnimationFrame(() => requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid=run-layout-toggle]')?.focus({ preventScroll: true })))
                 }}
               >
                 {layout.conversation ? 'Show agents' : 'Show conversation in the stage'}

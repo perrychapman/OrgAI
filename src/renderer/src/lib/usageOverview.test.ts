@@ -121,8 +121,16 @@ describe('period and bucket', () => {
   it('persists period and bucket only, refusing junk', () => {
     const f: UsageFilters = { ...defaultUsageFilters(), period: { kind: 'last-month' }, bucket: 'week', projectIds: ['p1'] }
     expect(parseStoredUsage(storedUsage(f), NOW)).toEqual({ period: { kind: 'last-month' }, bucket: 'week' })
-    expect(parseStoredUsage('{"period":{"kind":"days","days":9}}', NOW).period).toEqual({ kind: 'days', days: 30 })
+    expect(parseStoredUsage('{"period":{"kind":"days","days":9}}', NOW).period).toEqual({ kind: 'this-month' })
     expect(parseStoredUsage('nope', NOW).bucket).toBeNull()
+  })
+  it('migrates retired periods to the page four (P2): 30 days and months ranges become Month, 7 days stays Week', () => {
+    expect(parseStoredUsage('{"period":{"kind":"days","days":30}}', NOW).period).toEqual({ kind: 'this-month' })
+    expect(parseStoredUsage('{"period":{"kind":"days","days":7}}', NOW).period).toEqual({ kind: 'days', days: 7 })
+    expect(parseStoredUsage('{"period":{"kind":"months","from":"2026-09","to":"2026-10"}}', NOW).period).toEqual({ kind: 'this-month' })
+    expect(parseStoredUsage('{"period":{"kind":"today"}}', NOW).period).toEqual({ kind: 'today' })
+    // A Month bucket never applies to a span of 31 days or less.
+    expect(parseStoredUsage('{"period":{"kind":"last-month"},"bucket":"month"}', NOW).bucket).toBeNull()
   })
 })
 
@@ -134,7 +142,7 @@ describe('query', () => {
     expect(q.limit).toBe(2000)
     expect(q.bucket).toBe('day')
     expect(overviewQuery(defaultUsageFilters(), NOW).kinds).toBeUndefined()
-    expect(previousQuery(defaultUsageFilters(), NOW).until).toBe(periodSpan({ kind: 'days', days: 30 }, NOW).since)
+    expect(previousQuery(defaultUsageFilters(), NOW).until).toBe(periodSpan({ kind: 'this-month' }, NOW).since)
     // Same bucket as the chart, so the overlay lines up bucket for bucket.
     expect(previousQuery({ ...defaultUsageFilters(), bucket: 'week' }, NOW).bucket).toBe(overviewQuery({ ...defaultUsageFilters(), bucket: 'week' }, NOW).bucket)
   })

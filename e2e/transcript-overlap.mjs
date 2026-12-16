@@ -48,10 +48,10 @@ async function resize(app, page, w, h) {
 /** Rows of every visible feed (the dock's tab panel, a Chat list) with their geometry, measured in the page. */
 function measure(page) {
   return page.evaluate(() => {
-    const feeds = [...document.querySelectorAll('.run-body > .side-panel [role=tabpanel].transcript, .conversation-newest')].filter((el) => el.offsetParent !== null)
+    const feeds = [...document.querySelectorAll('.conversation-newest')].filter((el) => el.offsetParent !== null)
     const composer = [...document.querySelectorAll('.composer')].find((el) => el.offsetParent !== null)?.getBoundingClientRect()
     return feeds.map((feed) => {
-      const scroller = feed.classList.contains('conversation-newest') ? feed.closest('.conversation-list') : feed
+      const scroller = feed.closest('.conversation-list') ?? feed
       const rows = [...feed.children].filter((el) => el.getBoundingClientRect().height > 0 && /\bentry\b|chain-divider|chain-omitted/.test(el.className))
       const rects = rows.map((el) => el.getBoundingClientRect())
       const overlaps = []
@@ -86,7 +86,7 @@ function measure(page) {
       probe.remove()
       return {
         avatarClash,
-        kind: feed.classList.contains('conversation-newest') ? 'chat' : 'dock',
+        kind: feed.closest('.live-dock') ? 'dock' : 'chat',
         rows: rows.length,
         overlaps,
         shrunk,
@@ -125,7 +125,7 @@ async function sendAll(app, page, label, kind) {
   }
 }
 
-export async function checkTranscriptOverlap({ app, page, shot }) {
+export async function checkTranscriptOverlap({ app, page, shot, script }) {
   if (process.env.E2E_OVERLAP_OLD_CSS === '1') {
     await page.addStyleTag({ content: '.transcript > .entry { flex-shrink: 1 !important }' })
   }
@@ -135,6 +135,7 @@ export async function checkTranscriptOverlap({ app, page, shot }) {
   // ---- A work run: the dock's feed.
   const repo = path.join(fs.mkdtempSync(path.join(TMP, 'orgai-e2e-overlap-')), 'repo')
   makeFixtureRepo('overlap', { at: repo })
+  fs.writeFileSync(path.join(repo, 'local-preview.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aX8AAAAASUVORK5CYII=', 'base64'))
   await resize(app, page, 1600, 1000)
   await createProject(page, { mode: 'existing', path: repo, name: 'E2E overlap (orgai test)' })
   await page.getByRole('tablist', { name: 'Project sections' }).getByRole('tab', { name: 'Live', exact: true }).click()
@@ -143,7 +144,44 @@ export async function checkTranscriptOverlap({ app, page, shot }) {
   await start.fill('Overlap check: start the work')
   await page.locator('.new-run .composer .btn.primary').click()
   await page.locator('[data-testid=run-meta]').waitFor({ timeout: 15_000 })
-  await page.locator('.run-body > .side-panel [role=tabpanel].transcript .entry').first().waitFor({ timeout: 15_000 })
+  await page.locator('.live-split > .live-dock .conversation-newest .entry').first().waitFor({ timeout: 15_000 })
+  if (script) {
+    const list = page.locator('.live-dock .live-stream')
+    await list.getByText('History complete', { exact: true }).waitFor({ timeout: 30000 })
+    // Local previews release their bytes offscreen. Center the Markdown row
+    // between the adjacent attachment and output before checking the images.
+    await list.locator('[data-testid=local-media]').nth(1).evaluate(el => el.scrollIntoView({ block: 'center' }))
+    // Windows checks the open file handle in a subprocess with a 60s timeout.
+    await list.locator('[data-testid=local-media] img').nth(2).waitFor({ state: 'attached', timeout: process.platform === 'win32' ? 70000 : 15000 })
+    await page.waitForFunction(() => {
+      const images = document.querySelectorAll('.live-dock .live-stream [data-testid=local-media] img')
+      return images.length >= 3 && Array.from(images).slice(0, 3).every(img => img.naturalWidth > 0)
+    })
+    await list.locator('[data-testid=local-media-unavailable]').waitFor({ state: 'attached' })
+    check(await list.evaluate(el => getComputedStyle(el).scrollbarWidth === 'none' && getComputedStyle(el, '::-webkit-scrollbar').display === 'none'), 'live transcript hides its scrollbar')
+    check(await list.locator('.entry.text').count() <= 100 && !(await list.innerText()).includes('Private reader progress'), 'bounded lead transcript hides report actions')
+    await list.evaluate(el => { el.scrollTop = 0 })
+    await list.getByText('History row 40', { exact: true }).waitFor()
+    await page.getByText(/^Showing transcript items /).waitFor({ state: 'attached' })
+    check(!(await list.innerText()).includes('History complete'), 'scrolling back unloads the tail')
+    const jump = page.locator('[data-testid=conversation-jump]')
+    await jump.waitFor({ state: 'visible' })
+    check(await jump.evaluate(el => { const b = el.getBoundingClientRect(); const parent = el.closest('.conversation-body').getBoundingClientRect(); return b.bottom <= parent.bottom && b.top >= parent.top + parent.height / 2 }), 'jump remains visible at the bottom')
+    await page.locator('[data-testid=conversation-jump]').click()
+    await list.getByText('History complete', { exact: true }).waitFor()
+    await page.locator('.react-flow__node[data-id="reader"]').click()
+    await list.getByText('Private reader progress', { exact: true }).waitFor()
+    check(!(await list.innerText()).includes('History complete'), 'selecting a report isolates its transcript')
+    await page.locator('[data-testid=run-layout-toggle]').click()
+    await page.locator('[data-testid=run-conversation]').getByText('History complete', { exact: true }).waitFor()
+    check(!(await page.locator('[data-testid=run-conversation]').innerText()).includes('Private reader progress'), 'full conversation always addresses the lead')
+    await page.locator('[data-testid=run-layout-toggle]').click()
+    await list.getByText('Private reader progress', { exact: true }).waitFor()
+    await page.locator('.react-flow__node[data-id="root"]').click()
+    await list.getByText('History complete', { exact: true }).waitFor()
+    check((await list.innerText()).includes('Project reviewed'), 'selecting the lead restores report summaries')
+    fs.writeFileSync(script, '{}')
+  }
   await sendAll(app, page, 'dock 1600x1000', 'dock')
   await shot('overlap-dock-1600')
   for (const [w, h] of [...SIZES].reverse()) {
@@ -162,7 +200,7 @@ export async function checkTranscriptOverlap({ app, page, shot }) {
     }
   }
   // Hidden, then shown: the feed stays mounted, so its rows are re-measured by the layout, not remembered.
-  const hide = page.locator('.run-body > .side-panel').getByRole('button', { name: /^Hide / })
+  const hide = page.locator('.live-split > .live-dock').getByRole('button', { name: /^Hide / })
   if ((await hide.count()) > 0) {
     await hide.first().click()
     await sleep(300)

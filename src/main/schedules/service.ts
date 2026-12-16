@@ -6,13 +6,17 @@
  * through QuickRunService.start (the deps below, wired in host/bootstrap.ts), so every check of a user's own start
  * applies. History details and notifications are OrgAI-written sentences only.
  */
-import { cleanScheduleInput, nextScheduleRun } from '@shared/schedule'
+import { EMPTY_SCHEDULE_LIBRARY, cleanPlainLine, cleanScheduleInput, cleanScheduleTarget, nextScheduleRun, upcomingScheduleRuns, describeScheduleTiming } from '@shared/schedule'
+import type { ScheduleLibrary } from '@shared/schedule'
 import { newId } from '@shared/defaults'
 import {
+  DRAFT_TEXT_MAX_CHARS,
   SCHEDULES_MAX,
+  SCHEDULE_DRAFT_SUMMARY_MAX_CHARS,
   SCHEDULE_FAILURES_TO_PAUSE,
   SCHEDULE_MAX_CONCURRENT_RUNS,
   SCHEDULE_PROPOSAL_MAX_ITEMS,
+  SCHEDULE_USES_MAX,
   isVirtualProjectId
 } from '@shared/types'
 import type {
@@ -20,9 +24,12 @@ import type {
   RunEvent,
   RunSummary,
   Schedule,
+  ScheduleDraftResult,
   ScheduleHistoryEntry,
   ScheduleProposalItem,
+  ScheduleSaveInput,
   ScheduleSkipReason,
+  ScheduleTarget,
   SchedulesChangedEvent,
   SchedulesProposalPayload
 } from '@shared/types'
@@ -32,11 +39,15 @@ import {
   effectiveScheduleMode,
   mergeScheduleInput,
   modeWithinTarget,
+  resolveScheduleUses,
   scheduleFieldsProblem,
+  scheduleTargetProblem,
+  scheduleUsesParagraph,
   targetBaseMode,
   type ScheduleCheckEnv,
   type ScheduleUserFields
 } from './validate'
+import { parseScheduleDraft, scheduleDraftPrompt, scheduleDraftSystem } from './draft'
 import type { RuntimeScheduleAccess } from '../runtime/types'
 
 /** How a scheduled run is started (bootstrap wires RunManager.start / QuickRunService.start). */
@@ -92,7 +103,22 @@ export interface ScheduleServiceDeps {
   /** An OS notification (notifications.ts; it honours AppSettings.notifications). Missing = none. */
   notify?(notice: { title: string; body: string; target?: { projectId: string; runId: string } }): void
   log?(message: string): void
+  /**
+   * The app-wide library (skills and tools) as it is now, for Schedule.uses: checked on save and draft, resolved at every
+   * fire. Missing = an empty library, so any use is refused on save and left out at fire.
+   */
+  library?(): ScheduleLibrary
+  /**
+   * One one-shot model call for a schedule draft on the target's connection (spend-capped by the wiring). Its refusals
+   * are plain sentences and reach the caller unchanged. Missing = drafting is not available.
+   */
+  complete?(target: ScheduleTarget, req: { system: string; prompt: string; signal: AbortSignal }): Promise<{ text: string; model?: string; costUsd: number | null }>
 }
+
+/** drafts.schedule without a model call to make. */
+export const DRAFT_UNAVAILABLE = 'Drafting a schedule is not available here.'
+/** The note for a draft whose project runs without permission checks. */
+export const DRAFT_BYPASS_NOTE = 'This project runs without permission checks, so the draft asks as usual (Default). Change it in Edit details.'
 
 /** A plain sentence for a start that threw: the real error goes to the log only (it may carry provider text). */
 export const START_FAILED_DETAIL = 'The run could not start. Check the model, the connection and the folder, then try Run now.'
@@ -167,8 +193,24 @@ export class ScheduleService {
     this.deps.notify = notify
   }
 
-  private env(): ScheduleCheckEnv {
-    return { now: this.deps.now(), project: (id) => this.deps.project(id), folderProblem: (f) => this.deps.folderProblem(f) }
+  /** The library as it is now; a failing or missing source is an empty library. */
+  private library(): ScheduleLibrary {
+    try {
+      return this.deps.library?.() ?? EMPTY_SCHEDULE_LIBRARY
+    } catch (e) {
+      this.deps.log?.(`schedules: the library could not be read: ${(e as Error)?.message ?? String(e)}`)
+      return EMPTY_SCHEDULE_LIBRARY
+    }
+  }
+
+  /** `withLibrary` false = the uses are not looked up in the library (a proposal, a resume or a pause: a stored use may have gone). */
+  private env(withLibrary = true): ScheduleCheckEnv {
+    return {
+      now: this.deps.now(),
+      project: (id) => this.deps.project(id),
+      folderProblem: (f) => this.deps.folderProblem(f),
+      ...(withLibrary ? { library: () => this.library() } : {})
+    }
   }
 
   private emit(ids: string[], removed?: string[]): void {
@@ -265,6 +307,17 @@ export class ScheduleService {
     if (ro) throw new Error(ro)
   }
 
+  /**
+   * The one check a user's save and a schedule draft share: a cleaned input merged onto the stored schedule (or the
+   * defaults) and checked against the target, the library, the mode and the clock. Throws one plain sentence.
+   */
+  private checkedFields(input: ScheduleSaveInput, existing: Schedule | undefined, now: number): ScheduleUserFields {
+    const fields = mergeScheduleInput(input, existing, now)
+    const problem = scheduleFieldsProblem(fields, this.env())
+    if (problem) throw new Error(problem)
+    return fields
+  }
+
   /** schedules:save. Throws a plain sentence on any problem; nothing is written then. */
   save(raw: unknown): Schedule {
     this.writable()
@@ -277,9 +330,7 @@ export class ScheduleService {
     if (existing && input.expectedUpdatedAt !== undefined && existing.updatedAt !== input.expectedUpdatedAt) {
       throw new Error('This schedule changed since you opened it. Close the form and open it again.')
     }
-    const fields = mergeScheduleInput(input, existing, now)
-    const problem = scheduleFieldsProblem(fields, this.env())
-    if (problem) throw new Error(problem)
+    const fields = this.checkedFields(input, existing, now)
     const saved = this.deps.store.update((d) => {
       if (!existing && d.schedules.length >= SCHEDULES_MAX) throw new Error(`You can have at most ${SCHEDULES_MAX} schedules. Delete one first.`)
       const next = this.build(fields, existing, 'user', now)
@@ -312,7 +363,7 @@ export class ScheduleService {
     const now = this.deps.now()
     const fields: ScheduleUserFields = { ...userFieldsOf(existing), enabled }
     if (enabled) {
-      const problem = scheduleFieldsProblem(fields, this.env())
+      const problem = scheduleFieldsProblem(fields, this.env(false))
       if (problem) throw new Error(problem)
     }
     const saved = this.deps.store.update((d) => {
@@ -330,6 +381,67 @@ export class ScheduleService {
     return saved
   }
 
+  // ---------- drafts ----------
+
+  /**
+   * drafts.schedule: a schedule written from the user's sentence by one model call. The input is rebuilt and checked before
+   * anything is spent (the target exactly as a save checks it); the answer is read as data (draft.ts), then checked by the
+   * very function schedules.save uses. Nothing is stored, no id is made, no changed push goes out. Throws one plain
+   * sentence on any problem (complete's own refusals pass through unchanged).
+   */
+  async draft(input: unknown, signal: AbortSignal): Promise<ScheduleDraftResult> {
+    const rec = typeof input === 'object' && input !== null && !Array.isArray(input) ? (input as Record<string, unknown>) : null
+    const text = typeof rec?.text === 'string' ? rec.text.trim() : ''
+    if (!rec || text.length === 0) throw new Error('Write what you want the schedule to do.')
+    if (text.length > DRAFT_TEXT_MAX_CHARS) throw new Error(`Keep it to ${DRAFT_TEXT_MAX_CHARS} characters or fewer.`)
+    const target = cleanScheduleTarget(rec.target)
+    if (typeof target === 'string') throw new Error(target)
+    const targetProblem = scheduleTargetProblem(target, this.env())
+    if (targetProblem) throw new Error(targetProblem)
+    const project = target.kind === 'team' ? this.deps.project(target.projectId) : undefined
+    const complete = this.deps.complete
+    if (!complete) throw new Error(DRAFT_UNAVAILABLE)
+    const now = this.deps.now()
+    // A Chat target gets no library lines: a Chat schedule cannot use any.
+    const library = target.kind === 'team' ? this.library() : EMPTY_SCHEDULE_LIBRARY
+    const answer = await complete(target, {
+      system: scheduleDraftSystem,
+      prompt: scheduleDraftPrompt({ text, target, now, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'local', ...(project ? { project } : {}), library }),
+      signal
+    })
+    if (signal.aborted) throw new Error('The draft was cancelled.')
+    const parsed = parseScheduleDraft(answer.text, { target, library })
+    if (!parsed.ok) throw new Error(parsed.problem)
+    const notes = [...parsed.notes]
+    let candidate: ScheduleSaveInput = { ...parsed.draft, enabled: true }
+    // Narrowing only: a project that bypasses permission checks gives a draft that asks as usual.
+    if (effectiveScheduleMode({ target }, project) === 'bypassPermissions') {
+      candidate = { ...candidate, permissionMode: 'default' }
+      notes.push(DRAFT_BYPASS_NOTE)
+    }
+    let cleanedInput: ScheduleSaveInput
+    let fields: ScheduleUserFields
+    try {
+      const cleaned = cleanScheduleInput(candidate)
+      if (!cleaned.ok) throw new Error(cleaned.problem)
+      cleanedInput = { ...cleaned.value, enabled: true }
+      if (cleanedInput.uses && cleanedInput.uses.length === 0) delete cleanedInput.uses
+      fields = this.checkedFields(cleanedInput, undefined, now)
+    } catch (e) {
+      throw new Error(`The draft could not be used: ${(e as Error).message} Try rewording, or write it yourself.`)
+    }
+    const cost = answer.costUsd
+    const model = cleanPlainLine(answer.model, 200)
+    return {
+      draft: cleanedInput,
+      summary: parsed.summary || cleanPlainLine(`${fields.name}: ${describeScheduleTiming(fields.timing)}`, SCHEDULE_DRAFT_SUMMARY_MAX_CHARS),
+      nextRuns: upcomingScheduleRuns(fields.timing, now, 3),
+      notes,
+      costUsd: typeof cost === 'number' && Number.isFinite(cost) && cost >= 0 ? cost : null,
+      ...(model ? { model } : {})
+    }
+  }
+
   // ---------- proposals ----------
 
   /**
@@ -342,14 +454,17 @@ export class ScheduleService {
     const items: ScheduleProposalItem[] = Array.isArray(payload?.items) ? payload.items : []
     if (!items.length || items.length > SCHEDULE_PROPOSAL_MAX_ITEMS) throw new Error('The proposal has no valid changes.')
     const now = this.deps.now()
-    const env = this.env()
-    const own = (s: { target: Schedule['target'] }): boolean => origin.projectId === null || (s.target.kind === 'team' && s.target.projectId === origin.projectId)
+    // An agent never sets or changes uses (the library is the user's): dropped from every item before it is cleaned, and an
+    // update keeps the stored list. A stored use that has since left the library is not a reason to refuse an agent's edit.
+    const env = this.env(false)
+    const own =(s: { target: Schedule['target'] }): boolean => origin.projectId === null || (s.target.kind === 'team' && s.target.projectId === origin.projectId)
     type Planned = { action: ScheduleProposalItem['action']; id?: string; fields?: ScheduleUserFields }
     const planned: Planned[] = []
     for (const item of items) {
       const action = item?.action
       if (action === 'create' || action === 'update') {
-        const cleaned = cleanScheduleInput(action === 'update' ? { ...item.schedule, id: item.scheduleId } : { ...item.schedule, id: undefined })
+        const { uses: _agentUses, ...agentFields } = (item.schedule ?? {}) as ScheduleSaveInput
+        const cleaned = cleanScheduleInput(action === 'update' ? { ...agentFields, id: item.scheduleId } : { ...agentFields, id: undefined })
         if (!cleaned.ok) throw new Error(cleaned.problem)
         const existing = action === 'update' ? (item.scheduleId ? this.deps.store.get(item.scheduleId) : undefined) : undefined
         if (action === 'update' && !existing) throw new Error('A schedule in the proposal no longer exists.')
@@ -541,9 +656,20 @@ export class ScheduleService {
     }
     if (this.previousBlocks(schedule.id)) return this.record(schedule.id, { slotAt, at: now(), trigger, result: 'skipped', reason: 'previous-running' })
     if (this.liveScheduledRuns() >= SCHEDULE_MAX_CONCURRENT_RUNS) return this.record(schedule.id, { slotAt, at: now(), trigger, result: 'skipped', reason: 'too-many-running' })
+    // Skills and tools from the library, judged against the project as it is now. Nothing is linked, granted or enabled
+    // here: the project object handed to startTeam is the stored one, unchanged. An ask target has no project, so every use
+    // is left out (a schedule stored that way cannot be saved any more).
+    let prompt = schedule.prompt
+    let notes: string[] = []
+    if (schedule.uses && schedule.uses.length > 0) {
+      const resolved = resolveScheduleUses(schedule.uses, target.kind === 'team' ? project : undefined, target.kind === 'team' && target.team === 'single', this.library())
+      notes = resolved.notes.slice(0, SCHEDULE_USES_MAX)
+      const paragraph = scheduleUsesParagraph(resolved)
+      if (paragraph) prompt = `${schedule.prompt}\n\n${paragraph}`
+    }
     const input: ScheduleStartInput = {
       schedule: { id: schedule.id, name: schedule.name },
-      prompt: schedule.prompt,
+      prompt,
       ...(schedule.modelSelection ? { modelSelection: { ...schedule.modelSelection } } : {}),
       ...(schedule.permissionMode ? { permissionMode: schedule.permissionMode } : {}),
       ...(schedule.budgetUsd !== undefined ? { budgetUsd: schedule.budgetUsd } : {})
@@ -602,7 +728,7 @@ export class ScheduleService {
       if (timer !== undefined) clearTimeout(timer)
       release()
     }
-    const entry = this.record(schedule.id, { slotAt, at: now(), trigger, result: 'started', runId: run.id, projectId: run.projectId })
+    const entry = this.record(schedule.id, { slotAt, at: now(), trigger, result: 'started', runId: run.id, projectId: run.projectId, ...(notes.length > 0 ? { notes } : {}) })
     this.tracked.set(run.id, { scheduleId: schedule.id, entryId: entry.id })
     // A run that already ended inside start() (refused before launch by its budget, an adapter that failed to start)
     // broadcast its end before it was tracked (review recheck M-a): replay that end now.
@@ -840,7 +966,8 @@ function userFieldsOf(s: Schedule): ScheduleUserFields {
     ...(s.modelSelection ? { modelSelection: s.modelSelection } : {}),
     ...(s.permissionMode ? { permissionMode: s.permissionMode } : {}),
     ...(s.budgetUsd !== undefined ? { budgetUsd: s.budgetUsd } : {}),
-    ...(s.expiresAt !== undefined ? { expiresAt: s.expiresAt } : {})
+    ...(s.expiresAt !== undefined ? { expiresAt: s.expiresAt } : {}),
+    ...(s.uses && s.uses.length > 0 ? { uses: s.uses.map((u) => ({ ...u })) } : {})
   }
 }
 

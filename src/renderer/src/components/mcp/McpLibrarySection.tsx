@@ -1,23 +1,22 @@
 import { UnreadableSecretsNote } from './UnreadableSecretsNote'
 import type { ReactElement } from 'react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ChevronDown, Ellipsis, KeyRound, Library, Pencil, Plus, Package, ShieldOff, Sparkles, Trash2, TriangleAlert, Users } from 'lucide-react'
+import { ChevronDown, Ellipsis, KeyRound, Pencil, Plus, Package, ShieldOff, Trash2, TriangleAlert, Users } from 'lucide-react'
 import type { McpLibraryInfo, McpTestResult } from '@shared/types'
-import { HARNESS_PROJECT_ID } from '@shared/types'
 import { secretEnvClashes, type McpSecretClash } from '@shared/mcpSecretClash'
 import { useAppStore } from '../../store/useAppStore'
 import { focusPaneHeading } from '../../lib/settingsTarget'
 import { scrollWithin } from '../../lib/scrollWithin'
-import { useAssistantRunsOn } from '../../lib/assistantModels'
 import { projectSecretsOf, scopeFields } from '../../lib/mcpScope'
 import { Badge } from '../ui/Badge'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
+import { Card } from '../ui/Card'
 import { ConfirmDialog } from '../ui/Dialog'
+import { EmptyState } from '../ui/EmptyState'
 import { Icon } from '../ui/Icon'
 import { IconButton } from '../ui/IconButton'
 import { SecretField } from '../ui/SecretField'
-import { SettingsSection } from '../settings/SettingsSection'
 import { AuthChip, AuthorizeControl, SourceBadge } from './McpAuth'
 import McpServerForm from './McpServerForm'
 import RegistryDialog from './RegistryDialog'
@@ -26,6 +25,7 @@ import { errMessage, launchTarget, secretClashLine, secretStatuses } from './mcp
 import { infoFromLibrary, transportWords } from './mcpLibraryHelpers'
 import { libraryWriter } from './mcpWriter'
 import { useMcpLibrary } from './useMcpLibrary'
+import { deviceHostOf } from '../../lib/connectorFlow'
 
 type Modal = { kind: 'registry' } | { kind: 'form'; editing?: McpLibraryInfo } | null
 
@@ -35,13 +35,7 @@ export default function McpLibrarySection(): ReactElement {
   const [modal, setModal] = useState<Modal>(null)
   const focus = useAppStore((s) => s.mcpFocus)
   const clearMcpFocus = useAppStore((s) => s.clearMcpFocus)
-  const section = useRef<HTMLElement>(null)
-  const assistRun = useAppStore((s) =>
-    Object.values(s.runs).find(
-      (r) => r.summary.projectId === HARNESS_PROJECT_ID && r.summary.kind === 'mcp-assist' && ['starting', 'running', 'idle'].includes(r.summary.status)
-    )
-  )
-  const assistModel = useAssistantRunsOn('mcpAssistModel').label
+  const section = useRef<HTMLDivElement>(null)
   const writer = useMemo(() => libraryWriter(setLibrary), [setLibrary])
 
   // A deep link ("Open in library") lands here: scroll to the section or the entry and move focus into it.
@@ -65,38 +59,22 @@ export default function McpLibrarySection(): ReactElement {
   // run passes one value per name), so warn whatever the adapter. Library entries have no enabled flag of their own.
   const clashes = useMemo(() => secretEnvClashes((library ?? []).map((i) => ({ ...i.entry, enabled: true }))), [library])
   return (
-    <SettingsSection
-      id="appsettings-section-mcp-library"
-      title="Your own tools (advanced)"
-      description="For a tool not in the list above. Set up once, usable by any project."
-      testId="mcp-library-section"
-      sectionRef={section}
-      actions={
-        <>
-          <Button icon={Plus} testId="mcp-library-add-manual" onClick={() => setModal({ kind: 'form' })}>
+    <div id="appsettings-section-mcp-library" className="settings-block" data-testid="mcp-library-section" ref={section}>
+      <Card
+        title="Your own tools"
+        count={infos.length > 0 ? infos.length : undefined}
+        action={
+          <Button size="sm" icon={Plus} testId="mcp-library-add-manual" onClick={() => setModal({ kind: 'form' })}>
             Add manually
           </Button>
-          <Button icon={Sparkles} testId="mcp-library-assist" title={`Uses the Tools helper model (${assistModel}); counts toward your usage`} onClick={() => void useAppStore.getState().openAssistant('harness', { fresh: true })}>
-            Ask the Tools helper
-          </Button>
-          <Button variant="ghost" icon={Package} testId="mcp-library-add-registry" onClick={() => setModal({ kind: 'registry' })}>
+        }
+        footer={
+          <Button variant="link" icon={Package} testId="mcp-library-add-registry" onClick={() => setModal({ kind: 'registry' })}>
             Browse community tools (unverified)
           </Button>
-        </>
-      }
-    >
-      <div className="mcp-body">
-        <p className="muted" data-testid="mcp-library-assist-cost">
-          The Tools helper sets a tool up with you. It uses {assistModel} and counts toward your usage.
-        </p>
-        {assistRun && (
-          <p className="muted" data-testid="mcp-library-assist-banner">
-            The Tools helper is setting up your tools.{' '}
-            <button type="button" className="link-btn" onClick={() => void useAppStore.getState().openAssistant('harness')}>
-              Open the Tools helper
-            </button>
-          </p>
-        )}
+        }
+      >
+        <p className="settings-block-hint">For a tool not in the list above. Set up once, usable by any project.</p>
         {error ? (
           <Banner
             tone="danger"
@@ -110,27 +88,20 @@ export default function McpLibrarySection(): ReactElement {
             {error}
           </Banner>
         ) : library === null ? (
-          <div className="card-block mcp-list" aria-busy="true" aria-label="Loading the MCP library">
-            {[0, 1].map((i) => (
-              <div key={i} className="card-sec">
-                <div className="skeleton mcp-sk" />
-              </div>
-            ))}
+          <div className="settings-skeleton" aria-busy="true" aria-label="Loading the MCP library">
+            <div className="skeleton" />
+            <div className="skeleton" />
           </div>
         ) : infos.length === 0 ? (
-          <div className="card-block mcp-empty">
-            <Icon icon={Library} size="lg" />
-            <strong>No custom servers</strong>
-            <p className="muted">Add one by hand only when a service is not in Connectors.</p>
-          </div>
+          <EmptyState inline title="No custom servers." description="Add one by hand only when a service is not in the list above." testId="mcp-library-empty" />
         ) : (
-          <ul className="card-block mcp-list" aria-label="Custom servers">
+          <ul className="mcp-list mcp-lib-list" aria-label="Custom servers">
             {infos.map((info) => (
               <LibraryRow key={info.entry.id} info={info} clashes={clashes[info.entry.id]} onList={setLibrary} onEdit={() => setModal({ kind: 'form', editing: info })} />
             ))}
           </ul>
         )}
-
+      </Card>
         {modal?.kind === 'registry' && (
           <RegistryDialog writer={writer} servers={infos.map(infoFromLibrary)} onClose={() => setModal(null)} onAddManually={() => setModal({ kind: 'form' })} />
         )}
@@ -143,8 +114,7 @@ export default function McpLibrarySection(): ReactElement {
             onClose={() => setModal(null)}
           />
         )}
-      </div>
-    </SettingsSection>
+    </div>
   )
 }
 
@@ -264,7 +234,7 @@ function LibraryRow({
           )}
         </div>
         <div className="mcp-row-actions">
-          {remote && <AuthorizeControl target={{ libraryId: entry.id }} auth={auth} serverName={entry.name} onChanged={refreshAfterAuth} />}
+          {remote && <AuthorizeControl target={{ libraryId: entry.id }} auth={auth} serverName={entry.name} onChanged={refreshAfterAuth} devicePage={deviceHostOf(entry)} />}
           {testing ? (
             <>
               <Button
@@ -370,6 +340,7 @@ function LibraryRow({
         <TestResultPanel
           serverName={entry.name}
           result={result}
+          devicePage={deviceHostOf(entry)}
           authorize={{ target: { libraryId: entry.id }, auth, onChanged: refreshAfterAuth }}
         />
       )}

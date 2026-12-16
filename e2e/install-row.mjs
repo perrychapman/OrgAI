@@ -1,4 +1,4 @@
-// App settings > General > Advanced > Terminal: the "orgai command" install row (cli-standalone-default.md 5.3).
+// App settings > About and updates > About OrgAI: the "orgai command" install row (cli-standalone-default.md 5.3).
 // Token-free and offline: a fake npm sits first on PATH (it records its argv, cwd and environment, then fakes the
 // result by a mode file), a temporary HOME holds the old app shim, and no real npm or network is used.
 import * as fs from 'node:fs'
@@ -110,10 +110,8 @@ process.env.ORGAI_MOCK = '1'
 const { app, page } = await launch({ shotPrefix: 'install-row' })
 try {
   await openAppSettings(page)
-  await page.getByRole('tab', { name: 'General', exact: true }).click().catch(() => {})
+  await page.getByRole('tab', { name: 'About and updates', exact: true }).click().catch(() => {})
   await sleep(400)
-  const adv = page.locator('[data-testid=settings-advanced][data-pane=app-general]')
-  if ((await adv.count()) && !(await adv.evaluate((d) => d.open).catch(() => false))) await adv.locator('summary').click().catch(() => {})
   const row = page.locator('[data-testid=cli-command-row]')
   await row.waitFor({ state: 'attached', timeout: 15_000 })
   await row.scrollIntoViewIfNeeded()
@@ -233,9 +231,7 @@ try {
   check(Number.isInteger(pid) && pid > 0 && pid !== firstPid, 'the second install wrote its own pid', `pid ${pid}, first ${firstPid}`)
   await page.reload()
   await openAppSettings(page)
-  await page.getByRole('tab', { name: 'General', exact: true }).click().catch(() => {})
-  const adv2 = page.locator('[data-testid=settings-advanced][data-pane=app-general]')
-  if ((await adv2.count()) && !(await adv2.evaluate((d) => d.open).catch(() => false))) await adv2.locator('summary').click().catch(() => {})
+  await page.getByRole('tab', { name: 'About and updates', exact: true }).click().catch(() => {})
   await cancel.waitFor({ timeout: 15_000 })
   check((await page.locator('[data-testid=cli-command-install]').count()) === 0, 'after a remount a running install still shows Cancel, not Install')
   await cancel.click()

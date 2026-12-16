@@ -1,0 +1,482 @@
+/* Overlays (FOUNDATIONS 2.3, orgai.css 28, 34, 36): dialog and large modal, popover panel, selector menu, context menu.
+   Menus and selectors are 95% opaque (rule 3.4: never the 72% glass behind a text list); every panel reads its shadow
+   from --shadow-pop and its blur from --glass-blur, so glass off keeps working. */
+
+/* ---------- Dialog (.og-dialog, .og-modal) ---------- */
+.dialog {
+  --dialog-w: 600px;
+  padding: 0;
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-xl);
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-pop);
+  /* Width from the size token as a max-width, so a page rule that raises max-width (the Import
+     agents dialog, 1040 px) still widens its dialog until that page is rebuilt. */
+  width: calc(100% - 32px);
+  max-width: var(--dialog-w);
+  max-height: calc(100vh - 32px);
+  overflow: hidden;
+}
+.dialog.size-sm {
+  --dialog-w: 440px;
+}
+.dialog.size-md {
+  --dialog-w: 600px;
+}
+.dialog.size-lg {
+  --dialog-w: 720px;
+}
+.dialog.size-modal {
+  --dialog-w: 920px;
+}
+.dialog.size-wide {
+  --dialog-w: 1080px;
+}
+.dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+/* Motion (docs/design/motion.md 3.1): CSS-only entry and exit through @starting-style and allow-discrete; Dialog.tsx
+   keeps the content rendered while it closes. Exit is opacity and scale only. */
+.dialog {
+  opacity: 0;
+  transform: scale(var(--motion-scale-from));
+  transition:
+    opacity var(--dur-fast) var(--ease-in),
+    transform var(--dur-fast) var(--ease-in),
+    overlay var(--dur-fast) allow-discrete,
+    display var(--dur-fast) allow-discrete;
+}
+.dialog[open] {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out),
+    overlay var(--dur-base) allow-discrete,
+    display var(--dur-base) allow-discrete;
+}
+.dialog::backdrop {
+  background: var(--overlay-scrim);
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast) var(--ease-in),
+    overlay var(--dur-fast) allow-discrete,
+    display var(--dur-fast) allow-discrete;
+}
+/* While a closed dialog fades out (overlay kept for --dur-fast), clicks pass through to the page: a click there must
+   not reach the leaving dialog and call onClose again (review L). */
+.dialog:not([open]),
+.dialog:not([open])::backdrop {
+  pointer-events: none;
+}
+.dialog[open]::backdrop {
+  opacity: 1;
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    overlay var(--dur-base) allow-discrete,
+    display var(--dur-base) allow-discrete;
+}
+@starting-style {
+  .dialog[open] {
+    opacity: 0;
+    transform: translateY(var(--motion-distance)) scale(var(--motion-scale-from));
+  }
+  .dialog[open]::backdrop {
+    opacity: 0;
+  }
+}
+.dialog-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: calc(100vh - 32px);
+}
+.dialog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-4) var(--space-3);
+}
+.dialog-head > div {
+  min-width: 0;
+}
+.dialog-head h2,
+.dialog-head p,
+.dialog-body {
+  overflow-wrap: anywhere;
+}
+.dialog-head h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-title);
+  line-height: var(--text-title-lh);
+  font-weight: var(--weight-semibold);
+}
+.dialog-head p {
+  margin: var(--space-1) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+.dialog-body {
+  padding: 0 var(--space-4) var(--space-4);
+  overflow: auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.dialog-body p {
+  margin: 0;
+}
+.dialog-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-subtle);
+}
+/* A long label wraps inside its button instead of pushing it past the dialog. */
+.dialog-foot > .btn,
+.dialog-foot > button {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+}
+
+/* Two-column modal (.og-modal-b): a 190 px nav and the main column, which scrolls. Under 760 px one column, the nav a
+   scrolling row. The Dialog `nav` prop renders .dialog-split around .dialog-nav and the body. */
+.dialog-split {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  flex: 1 1 auto;
+  min-height: 0;
+  border-top: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+.dialog-nav {
+  padding: 12px 8px;
+  border-right: 1px solid var(--border-subtle);
+  overflow-y: auto;
+  min-height: 0;
+}
+.dialog-split > .dialog-body {
+  padding: 14px 16px 18px;
+  gap: 18px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+@media (max-width: 760px) {
+  .dialog-split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  /* A thin visible scrollbar says the row holds more sections than fit. */
+  .dialog-nav {
+    display: flex;
+    gap: 4px;
+    padding: 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+}
+
+/* ---------- Popover panel (native popover attribute, anchored in JS) ---------- */
+.popover-wrap {
+  display: inline-flex;
+}
+.popover-panel {
+  /* [popover] resets: top layer, no UA inset/margin/border. Position is set inline from the trigger rect. */
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  min-width: 12rem;
+  max-width: min(24rem, calc(100vw - 16px));
+  max-height: min(28rem, calc(100vh - 16px));
+  overflow: auto;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  /* Rule 3.4: 95% opaque, with the glass blur behind it. */
+  background: color-mix(in oklab, var(--surface-2) 95%, transparent);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-pop);
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+}
+/* Motion (motion.md 3.2): enter opacity + scale from the trigger side, exit opacity only. The UA's
+   [popover]:not(:popover-open) { display: none } is what allow-discrete holds open for the exit. */
+.popover-panel {
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast) var(--ease-in),
+    overlay var(--dur-fast) allow-discrete,
+    display var(--dur-fast) allow-discrete;
+}
+.popover-panel:popover-open {
+  opacity: 1;
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out),
+    overlay var(--dur-base) allow-discrete,
+    display var(--dur-base) allow-discrete;
+}
+@starting-style {
+  .popover-panel:popover-open {
+    opacity: 0;
+    transform: scale(var(--motion-scale-from));
+  }
+}
+.popover-panel[data-placed='false'] {
+  visibility: hidden;
+}
+
+/* ---------- Selector menu (.og-pop): the Selector primitive's panel, on Popover ---------- */
+.popover-panel.ui-pop {
+  width: var(--ui-pop-w, 300px);
+  min-width: 0;
+  max-width: calc(100vw - 48px);
+  overflow: hidden;
+}
+.ui-pop-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: min(calc(28rem - 8px), calc(100vh - 24px));
+}
+.ui-pop-search {
+  flex: none;
+  padding: 4px 4px 6px;
+}
+.ui-pop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+.ui-pop-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.ui-pop-g {
+  padding: 8px 10px 2px;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: var(--weight-semibold);
+  color: var(--text-tertiary);
+}
+.ui-opt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--text-primary);
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+  text-align: left;
+  cursor: pointer;
+}
+.ui-opt:hover:not([aria-disabled='true']) {
+  background: var(--tile);
+}
+.ui-opt[aria-selected='true'] {
+  background: var(--accent-soft);
+}
+.ui-opt:focus-visible {
+  outline-offset: -2px;
+}
+.ui-opt[aria-disabled='true'] {
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+.ui-opt-t {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ui-opt-name {
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+.ui-opt-desc {
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-tertiary);
+  overflow-wrap: anywhere;
+}
+/* F7: an option's leading glyph (a mode that asks less), toned with its words. */
+.ui-opt-icon {
+  flex: none;
+  display: inline-flex;
+  align-self: flex-start;
+  padding-top: 3px;
+  color: var(--text-tertiary);
+}
+.ui-opt[data-tone='warning'] .ui-opt-icon {
+  color: var(--warning-text);
+}
+.ui-opt[data-tone='danger'] .ui-opt-icon,
+.ui-opt[data-tone='danger'] .ui-opt-name {
+  color: var(--danger-text);
+}
+.ui-opt-tick {
+  flex: none;
+  display: inline-flex;
+  color: var(--accent-text);
+  visibility: hidden;
+}
+.ui-opt[aria-selected='true'] .ui-opt-tick {
+  visibility: visible;
+}
+.ui-pop-empty {
+  padding: 10px;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  color: var(--text-tertiary);
+}
+.ui-pop-foot {
+  flex: none;
+  margin-top: 3px;
+  padding: 8px 10px 6px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-tertiary);
+}
+.ui-setbar.dock .ui-pop {
+  --ui-pop-w: 280px;
+}
+
+/* ---------- Menu and context menu (.og-menu, ui/ContextMenu, docs/design/context-menus.md) ---------- */
+/* The items under a menu heading (role=group): the same column and gap as the menu itself. */
+.ctx-menu-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.ctx-menu {
+  /* [popover] resets: top layer, positioned inline from the pointer or the anchor. */
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 11rem;
+  max-width: min(22rem, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  /* Rule 3.4: 95% opaque, with the glass blur behind it. */
+  background: color-mix(in oklab, var(--surface-2) 95%, transparent);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-pop);
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  z-index: var(--z-popover);
+  /* Enter is a short fade (motion.md: the user's own press = --dur-fast); reduced motion zeroes the token. */
+  opacity: 1;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+@starting-style {
+  .ctx-menu:popover-open {
+    opacity: 0;
+  }
+}
+.ctx-menu[data-placed='false'] {
+  visibility: hidden;
+}
+/* The panel unhides and focuses its first item in the same task (ContextMenu's layout effect), so nothing inside may
+   transition the visibility it inherits. Under reduced motion the global rule (global.css) gives every element a 0.01ms
+   duration, which turns an element with no transition of its own (transition-property: all) into one that transitions
+   everything, visibility included: the items stayed hidden for that frame, focus() did nothing and the text read empty. */
+.ctx-menu * {
+  transition-property: none;
+}
+.ctx-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--control-sm);
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ctx-menu-item:hover,
+.ctx-menu-item:focus {
+  background: var(--tile);
+  outline: none;
+}
+.ctx-menu-item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.ctx-menu-item.danger {
+  color: var(--danger-text);
+}
+.ctx-menu-item[aria-disabled='true'] {
+  color: var(--text-tertiary);
+  cursor: default;
+}
+.ctx-menu-item[aria-disabled='true']:hover {
+  background: transparent;
+}
+.ctx-menu-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ctx-menu-noicon {
+  flex: none;
+  width: 16px;
+}
+.ctx-menu-shortcut {
+  margin-left: auto;
+  padding-left: 12px;
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+}
+.ctx-menu-title {
+  padding: 4px 8px;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: var(--weight-semibold);
+  color: var(--text-tertiary);
+}
+.ctx-menu-sep {
+  height: 1px;
+  margin: 3px 0;
+  background: var(--border-subtle);
+}

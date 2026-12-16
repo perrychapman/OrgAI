@@ -8,6 +8,7 @@ import type {
   EngagementChangedEvent,
   DraftRequest,
   FocusRunTarget,
+  McpDeviceSignInUpdate,
   McpLibraryInfo,
   MenuActionEvent,
   MenuState,
@@ -31,6 +32,18 @@ import type { SchedulesChangedEvent } from '../shared/types'
 import { TODOS_IPC, type TodosChangedEvent } from '../shared/types'
 import { UPDATES_IPC, type UpdateState } from '../shared/types'
 import { OVERHAUL_IPC } from '../shared/types'
+import type { ScheduleTarget, TodoScope } from '../shared/types'
+
+/** A TodoScope rebuilt from its two known fields (main checks the values). */
+const todoScopeArg = (scope: TodoScope | undefined): TodoScope | undefined =>
+  scope && typeof scope === 'object' ? ({ kind: scope.kind, ...(scope.kind === 'project' ? { projectId: scope.projectId } : {}) } as TodoScope) : scope
+
+/** A ScheduleTarget rebuilt from its known fields (main checks the values). */
+const scheduleTargetArg = (target: ScheduleTarget | undefined): ScheduleTarget | undefined => {
+  if (!target || typeof target !== 'object') return target
+  if (target.kind === 'team') return { kind: 'team', projectId: target.projectId, ...(target.team !== undefined ? { team: target.team } : {}) }
+  return { kind: target.kind, ...(target.folder !== undefined ? { folder: target.folder } : {}), ...(target.allowEdits !== undefined ? { allowEdits: target.allowEdits } : {}) } as ScheduleTarget
+}
 
 const api: OrgAIApi = {
   projects: {
@@ -85,7 +98,12 @@ const api: OrgAIApi = {
     promote: (input) => ipcRenderer.invoke(IPC.mcpPromote, input),
     authorize: (input) => ipcRenderer.invoke(IPC.mcpAuthorize, input),
     cancelAuthorize: (target) => ipcRenderer.invoke(IPC.mcpCancelAuthorize, target),
-    revokeAuth: (target) => ipcRenderer.invoke(IPC.mcpRevokeAuth, target)
+    revokeAuth: (target) => ipcRenderer.invoke(IPC.mcpRevokeAuth, target),
+    onDeviceSignIn: (cb) => {
+      const listener = (_e: IpcRendererEvent, update: McpDeviceSignInUpdate): void => cb(update)
+      ipcRenderer.on(IPC.mcpDeviceSignIn, listener)
+      return () => ipcRenderer.removeListener(IPC.mcpDeviceSignIn, listener)
+    }
   },
   mcpLibrary: {
     list: () => ipcRenderer.invoke(IPC.mcpLibraryList),
@@ -168,6 +186,7 @@ const api: OrgAIApi = {
     stop: (runId: string) => ipcRenderer.invoke(IPC.runsStop, runId),
     list: (projectId: string) => ipcRenderer.invoke(IPC.runsList, projectId),
     get: (runId: string) => ipcRenderer.invoke(IPC.runsGet, runId),
+    previewMedia: input => ipcRenderer.invoke(IPC.runsPreviewMedia, input),
     decide: (input: { runId: string; requestId: string; decision: PermissionDecision }) =>
       ipcRenderer.invoke(IPC.runsDecide, input),
     continue: (input: ContinueRunInput) => ipcRenderer.invoke(IPC.runsContinue, input),
@@ -175,6 +194,8 @@ const api: OrgAIApi = {
     resumeNow: (runId: string) => ipcRenderer.invoke(IPC.runsResumeNow, runId),
     switchModel: (input) => ipcRenderer.invoke(IPC.runsSwitchModel, input),
     setPermissionMode: (input) => ipcRenderer.invoke(IPC.runsSetPermissionMode, input),
+    // F5 A2: a desktop-only channel (main/overhaulIpc.ts); only the three known fields cross.
+    setEffort: (input) => ipcRenderer.invoke(OVERHAUL_IPC.runsSetEffort, { runId: input?.runId, expectedRunId: input?.expectedRunId, effort: input?.effort }),
     cancelAutoResume: (runId: string) => ipcRenderer.invoke(IPC.runsCancelAutoResume, runId),
     listLive: () => ipcRenderer.invoke(IPC.runsListLive),
     pendingCards: (runId: string) => ipcRenderer.invoke(IPC.runsPendingCards, runId),
@@ -478,6 +499,27 @@ const api: OrgAIApi = {
     supportDetails: () => ipcRenderer.invoke(OVERHAUL_IPC.aboutSupportDetails),
     reportProblem: () => ipcRenderer.invoke(OVERHAUL_IPC.aboutReportProblem),
     openLicences: () => ipcRenderer.invoke(OVERHAUL_IPC.aboutOpenLicences)
+  },
+  // F5 A3 / A5 / A7: desktop-only channels (main/overhaulIpc.ts); arguments are rebuilt field by field, main checks every value.
+  drafts: {
+    schedule: (input) =>
+      ipcRenderer.invoke(OVERHAUL_IPC.draftsSchedule, {
+        text: input?.text,
+        target: scheduleTargetArg(input?.target),
+        ...(input?.requestId !== undefined ? { requestId: input.requestId } : {})
+      }),
+    todos: (input) =>
+      ipcRenderer.invoke(OVERHAUL_IPC.draftsTodos, {
+        scope: todoScopeArg(input?.scope),
+        goal: input?.goal,
+        ...(input?.requestId !== undefined ? { requestId: input.requestId } : {})
+      }),
+    cancel: (requestId: string) => ipcRenderer.invoke(OVERHAUL_IPC.draftsCancel, requestId)
+  },
+  todoSuggestions: {
+    list: (scope) => ipcRenderer.invoke(OVERHAUL_IPC.todoSuggestionsList, todoScopeArg(scope)),
+    accept: (input) => ipcRenderer.invoke(OVERHAUL_IPC.todoSuggestionsAccept, { scope: todoScopeArg(input?.scope), id: input?.id }),
+    dismiss: (input) => ipcRenderer.invoke(OVERHAUL_IPC.todoSuggestionsDismiss, { scope: todoScopeArg(input?.scope), id: input?.id })
   }
 }
 

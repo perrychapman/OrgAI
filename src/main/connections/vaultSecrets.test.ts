@@ -41,7 +41,7 @@ async function setup() {
     now: () => 1000
   })
   settings.setProxies([{ id: 'litellm', name: 'LiteLLM', kind: 'litellm', anthropicBaseUrl: 'http://localhost:4000/', enabled: true, hasApiKey: false, tierModels: {} }])
-  await service.setSecret({ id: 'litellm', apiKey: 'sk-test-key' })
+  await service.setSecret({ id: 'litellm', apiKey: 'sk-test-key', expectedRoute: settings.get().proxies[0] })
   return { settings, secrets, service }
 }
 
@@ -65,7 +65,7 @@ describe('LiteLLM key and the vault', () => {
     expect(secrets.get(LITELLM_KEY)).toBe('sk-test-key')
     expect(settings.get().proxies.find((p) => p.id === 'litellm')).toMatchObject({ hasApiKey: true })
     // A new value is never a clear.
-    await service.setSecret({ id: 'litellm', apiKey: 'sk-new' })
+    await service.setSecret({ id: 'litellm', apiKey: 'sk-new', expectedRoute: settings.get().proxies[0] })
     expect(secrets.get(LITELLM_KEY)).toBe('sk-new')
     secrets.clearRefusals.clear()
     await service.logout('litellm')

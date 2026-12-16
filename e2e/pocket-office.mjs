@@ -196,7 +196,7 @@ export async function checkPocketOffice({ page, name, resizeTo, setAppearance, s
   check(!(await scene().evaluate(el => /\bfloors?\b/i.test(el.textContent) || el.hasAttribute('data-floor') || !!el.querySelector('[data-floor], [data-office-floor]'))), 'Live has no floor text or attribute')
   // The Canvas style popover (moved here from the Team tab, which no longer has one): Office offers palettes, never Graph presets.
   // It is the View menu's panel now: the same button (test id canvas-style-button, named "View options") opens it.
-  const styleTrigger = page.locator('.run-body [data-testid=canvas-style-button]')
+  const styleTrigger = page.locator('.live-split [data-testid=canvas-style-button]')
   await styleTrigger.click()
   const stylePanel = page.locator('[data-testid=canvas-style-popover]')
   await stylePanel.waitFor()
@@ -208,8 +208,8 @@ export async function checkPocketOffice({ page, name, resizeTo, setAppearance, s
   check(await styleTrigger.evaluate(el => el === document.activeElement), 'Office style Escape returns focus to the View button')
   // Pocket Office is a Live and App settings presentation only: with it on app-wide the Team tab still draws its chart.
   await openTeam(page)
-  check((await page.locator('.editor [data-testid=office-scene], .editor [data-testid=canvas-style-button], .editor [data-testid=office-role-back]').count()) === 0, 'with Pocket Office on, the Team tab has no office scene, Canvas style button or Back to office')
-  check((await page.locator('.editor .frame-stage .react-flow .react-flow__node').count()) > 0, 'with Pocket Office on, the Team tab still draws its role chart')
+  check((await page.locator('.team-page [data-testid=office-scene], .team-page [data-testid=canvas-style-button], .team-page [data-testid=office-role-back]').count()) === 0, 'with Pocket Office on, the Team tab has no office scene, Canvas style button or Back to office')
+  check((await page.locator('.team-page .team-canvas .react-flow .react-flow__node').count()) > 0, 'with Pocket Office on, the Team tab still draws its role chart')
   await projectTab(page, 'Live').click()
   await scene().waitFor()
   // Reduced motion: the app setting stops the clock and every cue.
@@ -227,7 +227,7 @@ export async function checkPocketOffice({ page, name, resizeTo, setAppearance, s
   await setAppearance({ theme: 'light' })
   check((await snapshot()).active === 0, 'theme changes do not replay retained messages')
   await setCanvas({ presentation: 'graph' })
-  await page.locator('.run-body .frame-stage .react-flow').waitFor()
+  await page.locator('.live-split .live-stage .react-flow').waitFor()
   await setCanvas({ presentation: 'pocket-office' })
   await scene().waitFor()
   check((await snapshot()).active === 0 && await scene().locator('[data-testid=office-bubble]').count() === 0, 'reopening office establishes a message baseline without replay')
@@ -277,8 +277,9 @@ export async function checkPocketOffice({ page, name, resizeTo, setAppearance, s
   await waits('the sender shows a talk mark (office-mark data-mark=talk)', () => !!document.querySelector('[data-testid=office-mark][data-mark=talk][data-agent-id=root]'), undefined, 40_000)
   const endpoints = await scene().evaluate(el => ['root', 'office-a'].map(id => el.querySelector(`button[data-office-agent-id="${id}"]`)?.dataset.officeRoom ?? null))
   check(!!endpoints[0] && !!endpoints[1] && endpoints[0] !== endpoints[1], 'the message crosses rooms (the lobby and a department)', JSON.stringify(endpoints))
-  await waits('the recipient shows a bubble (data-office-bubble-for)', () => !!document.querySelector('[data-testid=office-bubble][data-office-bubble-for=office-a]'), undefined, 20_000)
-  const geometry = await page.evaluate(() => {
+  // Measured in the same page function that first sees the bubble: a separate wait then evaluate can lose the bubble in between on a
+  // starved runner (windows-latest saw it for one frame). The readable-time check below still reads the recorder, so it can still fail.
+  const measureBubble = () => {
     const bubble = document.querySelector('[data-testid=office-bubble][data-office-bubble-for=office-a]')
     const person = document.querySelector('button[data-office-worker-id=office-a]')
     if (!bubble || !person) return null
@@ -289,7 +290,9 @@ export async function checkPocketOffice({ page, name, resizeTo, setAppearance, s
       width: b.width, above: b.bottom <= p.top + 1, below: b.top >= p.bottom - 1, covers: b.left <= centre + 1 && b.right >= centre - 1,
       exchange: [...document.querySelectorAll('[data-office-exchange=true]')].map(el => el.dataset.officeWorkerId), sameRoom: !!person.closest('.office-world')
     }
-  })
+  }
+  let geometry = null
+  try { geometry = await (await page.waitForFunction(measureBubble, undefined, { timeout: 20_000, polling: 'raf' })).jsonValue(); check(true, 'the recipient shows a bubble (data-office-bubble-for)') } catch (error) { check(false, 'the recipient shows a bubble (data-office-bubble-for)', String(error.message).split('\n')[0]) }
   check(!!geometry && geometry.text === `Orchestrator: ${FIRST}` && geometry.from === 'root', 'the bubble reads `{Sender}: {text}`', JSON.stringify(geometry))
   check(!!geometry && geometry.aria === 'true' && geometry.events === 'none' && geometry.width <= 202, 'the bubble is aria-hidden, ignores the pointer and is at most 200 px wide', JSON.stringify(geometry))
   check(!!geometry && geometry.covers && (geometry.placement === 'above' ? geometry.above : geometry.below), 'the bubble sits at the recipient (above, or below when there is no room) and its tail covers the person', JSON.stringify(geometry))
@@ -414,7 +417,7 @@ export async function checkPocketOffice({ page, name, resizeTo, setAppearance, s
   await setAppearance({ theme: 'dark' }, { scenePalette: 'neutral' })
   // Reload: the saved palette survives and the log is not replayed.
   await page.reload()
-  await page.locator('.sidebar').waitFor()
+  await page.locator('#sidebar').waitFor()
   await openProject(page, name)
   await projectTab(page, 'Live').click()
   const reloaded = await scene().waitFor({ timeout: 15_000 }).then(() => true, () => false)
@@ -568,7 +571,7 @@ export async function checkPocketOffice({ page, name, resizeTo, setAppearance, s
   await resizeTo(1024, 640)
   await setAppearance({ reduceMotion: 'system', theme: 'dark' }, { presentation: 'pocket-office', scenePalette: 'color' })
   await startRun('Office permission')
-  const card = page.locator('section.frame-tray article.decision-card[data-kind="permission"]').first()
+  const card = page.locator('[data-testid=decisions] article.decision-card[data-kind="permission"]').first()
   await card.waitFor({ timeout: 20_000 })
   await sleep(600)
   // Name the input first: a static scene here is either reduced motion (OS, Settings or Pause) or a stopped clock, and the two need different fixes.

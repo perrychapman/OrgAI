@@ -24,7 +24,7 @@ import {
   type KitImportPreview,
   type KnowledgeNodeSaveInput,
   type Project,
-  type ProviderConnection,
+  type ConnectionUpdateInput,
   type RunRecord,
   type RunsSubscribeInput,
   type RunsSubscribeResult,
@@ -55,18 +55,18 @@ describe('(a) completeness', () => {
   // HOST_IPC (socket only) and SECRETS_IPC (Wave 7, every surface): channels added for the host.
   const host: string[] = [...Object.values(HOST_IPC), ...Object.values(SECRETS_IPC), ...Object.values(EVOLVE_IPC), EVOLVE_AFTER_RUN_CHANNEL]
 
-  it('matches the spec counts: 232 existing channels (215 request + 17 push, including the 7 SCHEDULES_IPC, 6 UPDATES_IPC and 6 TODOS_IPC) plus 6 HOST_IPC and 5 SECRETS_IPC', () => {
+  it('matches the spec counts: 234 existing channels (216 request + 18 push, including the 7 SCHEDULES_IPC, 6 UPDATES_IPC and 6 TODOS_IPC) plus 6 HOST_IPC and 5 SECRETS_IPC', () => {
     const push = new Set(PUSH_CHANNELS)
     expect(new Set(existing).size).toBe(existing.length)
-    expect(existing.length).toBe(232)
-    expect(existing.filter((c) => push.has(c)).length).toBe(17)
-    expect(existing.filter((c) => !push.has(c)).length).toBe(215)
+    expect(existing.length).toBe(234)
+    expect(existing.filter((c) => push.has(c)).length).toBe(18)
+    expect(existing.filter((c) => !push.has(c)).length).toBe(216)
     expect(Object.values(SCHEDULES_IPC).length).toBe(7)
     expect(Object.values(TODOS_IPC).length).toBe(6)
     expect(Object.values(UPDATES_IPC).length).toBe(6)
     expect(Object.values(HOST_IPC).length).toBe(6)
     expect(Object.values(SECRETS_IPC).length).toBe(5)
-    expect(requestChannels().length).toBe(231)
+    expect(requestChannels().length).toBe(232)
   })
 
   it('every channel is either in CHANNEL_JSON_FIELDS or a push channel, never both', () => {
@@ -146,12 +146,13 @@ describe('(b) JSON-safety scan of OrgAIApi', () => {
 
 describe('(c) representative round trips', () => {
   it('settings:set clearing defaultMaxBudgetUsd (the spec names defaultProjectDir, which AppSettings no longer has)', () => {
-    const args = [{ ...DEFAULT_APP_SETTINGS, defaultMaxBudgetUsd: undefined, quickRunModel: undefined } satisfies AppSettings]
+    const args = [{ ...DEFAULT_APP_SETTINGS, defaultMaxBudgetUsd: undefined, quickRunModel: undefined, projectRunProvider: undefined } satisfies AppSettings]
     const back = overWire(IPC.settingsSet, args)
     expect(back).toEqual(args)
     expect(Object.hasOwn(back[0] as object, 'defaultMaxBudgetUsd')).toBe(true)
     expect((back[0] as AppSettings).defaultMaxBudgetUsd).toBeUndefined()
     expect(Object.hasOwn(back[0] as object, 'quickRunModel')).toBe(true)
+    expect(Object.hasOwn(back[0] as object, 'projectRunProvider')).toBe(true)
   })
 
   it('projects:save clearing maxBudgetUsd, permissionMode and the automatic limits (spec defaultTier / worktreeSetupCommand do not exist)', () => {
@@ -179,7 +180,7 @@ describe('(c) representative round trips', () => {
   })
 
   it('connections:update clearing a proxy openaiBaseUrl and a tier model', () => {
-    const conn: ProviderConnection = {
+    const conn: ConnectionUpdateInput = {
       id: 'proxy-0a1b2c3d',
       name: 'Gateway',
       kind: 'litellm',
@@ -187,8 +188,9 @@ describe('(c) representative round trips', () => {
       anthropicBaseUrl: 'https://example.com',
       openaiBaseUrl: undefined,
       hasApiKey: false,
-      tierModels: { deep: 'm', top: undefined }
-    } as ProviderConnection
+      tierModels: { deep: 'm', top: undefined },
+      expectedRoute: { anthropicBaseUrl: 'https://example.com', openaiBaseUrl: 'https://example.com/v1' }
+    }
     const args = [conn]
     const back = overWire(IPC.connectionsUpdate, args)
     expect(back).toEqual(args)
@@ -373,6 +375,20 @@ describe('(d) outputs:* channels over the wire', () => {
     const channels = Object.values(OUTPUTS_IPC).filter((c) => c !== OUTPUTS_IPC.outputsChanged)
     expect(Object.keys(samples).sort()).toEqual([...channels].sort())
     for (const c of channels) expect(Object.hasOwn(CHANNEL_JSON_FIELDS, c), c).toBe(true)
+  })
+
+  it('keeps one-based PDF pages on region and ink notes through the host JSON codec', () => {
+    const anchors = [
+      { type: 'region', page: 2, shape: 'box', x: 0.1, y: 0.2, w: 0.3, h: 0.4 },
+      { type: 'ink', page: 500, tool: 'pen', strokes: [[[0.2, 0.2]]] }
+    ]
+    for (const anchor of anchors) {
+      const input = { ...ref, version: 1, anchor, text: '' }
+      expect(outputArgs.noteAdd(overWire('outputs:noteAdd', [input])[0]).anchor).toEqual(anchor)
+      for (const page of [0, 1.5, 501, null, '2']) {
+        expect(() => outputArgs.noteAdd({ ...input, anchor: { ...anchor, page } })).toThrow('note page')
+      }
+    }
   })
 
   it('each request survives encode, JSON, safe parse and decode, then its rebuilder returns the same value', () => {

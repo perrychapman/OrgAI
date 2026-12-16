@@ -1,8 +1,9 @@
 /**
- * edit_document, .docx half: `editDocx(buffer, operations)` applies replace_text, append_markdown and
+ * edit_document, .docx half: `editDocx(buffer, operations)` applies replace_text, set_paragraph_style, append_markdown and
  * insert_markdown_after_heading in order to an in-memory copy and returns the new package, or throws EditRefusal and
  * nothing is written. Called only by editDocument.ts, after zipGuard, the main content-type check and the macro and
- * encryption checks.
+ * encryption checks. docxTemplate.ts (produce_output with a template) builds on the same session, renderer and package
+ * classes, which is why some internals are exported; they are not an API for anything else.
  *
  * Approach. The package is opened with jszip and only the parts an operation needs are read (capped at
  * DOCX_PREVIEW_MAX_XML_BYTES each, DOCX_PREVIEW_MAX_XML_BYTES + DOCX_XML_ALLOWANCE together, by the central directory's
@@ -10,55 +11,92 @@
  * `word/document.xml`. Every part that is read is first validated by OrgAI's own tokenizer (xmlLite.parseXml: no DOCTYPE,
  * no entities, depth and element caps); a small offset scanner then runs over the validated text only to learn where
  * elements start and end. document.xml is NEVER re-serialised: an edit is a splice of a few spans of the original string
- * (one `w:t` element, or the place before the final `w:sectPr`, or after one paragraph), so everything else in the part
- * stays byte for byte. Parts no operation changes are written back as the same decompressed bytes in the same order
- * (jszip re-uses the compressed bytes when the method matches). Everything written is escaped; every changed part is
- * parsed again with xmlLite before the package is generated.
+ * (one `w:t` element, one `w:pStyle`, or the place before the final `w:sectPr`, or after one paragraph), so everything
+ * else in the part stays byte for byte. Parts no operation changes are written back as the same decompressed bytes in the
+ * same order (jszip re-uses the compressed bytes when the method matches; a main part that no operation changed is not
+ * rewritten). Everything written is escaped; every changed part is parsed again with xmlLite before the package is generated.
  *
- * replace_text. Exact, case-sensitive match on the concatenated text of ONE paragraph (never across paragraphs) of the
- * main body: body paragraphs, table cells and text boxes (the `mc:Fallback` copy of a text box is left alone). The text
- * of a paragraph is its `w:t` text, `w:tab` as a tab and `w:br` / `w:cr` as a line break; anything else (pictures,
- * symbols, field codes AND field results, equations, `w:fldSimple`, unknown elements) is an opaque character no `find`
- * can match across. Deleted text (`w:delText`) and `w:instrText` are not text. The replacement goes into the first
- * affected run, so it keeps that run's properties; the other affected runs only lose the matched characters. A match
- * that overlaps a tracked change (`w:ins`, `w:del`, moves), a comment range or a content control (`w:sdt`), or that spans
- * an element it cannot rewrite faithfully, REFUSES the whole operation (a paragraph that merely contains such things
- * elsewhere is fine). Not covered (left untouched, said in `notes`): headers, footers, footnotes, endnotes, comments,
- * document properties. A run left with no text keeps its `w:rPr` (valid, invisible). Tab in `find` is allowed; `replace`
- * may hold tabs and line breaks (`w:tab`, `w:br`); other control characters refuse.
+ * replace_text. Exact, case-sensitive match on the concatenated text of ONE paragraph (never across paragraphs). `scope`
+ * 'all' (the default) searches the main body and also the headers, footers, footnotes and endnotes that the main part's
+ * relationships name; 'body' only the main body. A part that cannot be read safely (not UTF-8, a DOCTYPE, too large, an
+ * unexpected root) is skipped and named in the notes, never guessed at. Footnote and endnote separator, continuation
+ * separator and continuation notice entries are not text. In every part the paragraphs are body paragraphs, table cells and
+ * text boxes (the `mc:Fallback` copy of a text box is left alone). The text of a paragraph is its `w:t` text, `w:tab` as a
+ * tab and `w:br` / `w:cr` as a line break; anything else (pictures, symbols, field codes AND field results, footnote
+ * reference marks, equations, `w:fldSimple`, unknown elements) is an opaque character no `find` can match across. Deleted
+ * text (`w:delText`) and `w:instrText` are not text. The replacement goes into the first affected run, so it keeps that
+ * run's properties; the other affected runs only lose the matched characters. A match that overlaps a tracked change
+ * (`w:ins`, `w:del`, moves), a comment range or a content control (`w:sdt`), or that spans an element it cannot rewrite
+ * faithfully, REFUSES the whole operation (a paragraph that merely contains such things elsewhere is fine). expectCount
+ * and the replacement cap count the matches of all searched parts together; the summary names the count per part kind
+ * when a match is outside the body. Not covered (left untouched, said in `notes`): comments, document properties. A run
+ * left with no text keeps its `w:rPr` (valid, invisible). Tab in `find` is allowed; `replace` may hold tabs and line breaks
+ * (`w:tab`, `w:br`); other control characters refuse.
+ *
+ * set_paragraph_style. Gives an existing PARAGRAPH style (named by `w:name`, case-insensitive, or by styleId) to every
+ * body paragraph (body, table cells; not content controls or text boxes) whose text contains `find`, or to one heading
+ * paragraph (`heading` text, `occurrence`, found as insert_markdown_after_heading finds it). A style the document lacks
+ * refuses with up to 30 of its paragraph style names as data. Only `w:pPr/w:pStyle` is spliced (pPr added when missing,
+ * pStyle replaced when present, the rest of the paragraph properties and the runs untouched); direct formatting the
+ * paragraph already has still applies on top of the new style.
  *
  * append_markdown / insert_markdown_after_heading. The Markdown subset of markdownDoc.ts (`parseMarkdown`) is written as
- * WordprocessingML here: heading styles `Heading1..6` (found by style name "heading N" or created in styles.xml, or the
- * part itself is created, when missing), runs with bold / italic / strike / monospace (code) / link colour, bullet and
- * numbered lists (an abstractNum and nums added to numbering.xml, creating the part, its content-type override and its
- * relationship when missing; each numbered list gets its own `w:num` with a start override), tables (grid borders, header
- * row repeated), fenced code (shaded monospace paragraphs), rules (paragraph bottom border), page breaks and external
- * hyperlinks (relationship with TargetMode="External", http / https / mailto only; anything else stays plain text).
- * append goes before the body's last `w:sectPr` (a paragraph is added before a new table that would touch an existing
- * one); insert goes right after the chosen heading paragraph (pStyle Heading1-9, outlineLvl, or a style named
+ * WordprocessingML here, in the document's own styles where it has them (docxStyles.ts holds the pure matching rules) and
+ * with OrgAI's own definitions only as the fallback; the notes say which styles were used and which pieces fell back:
+ * headings use the styles named "heading N" (found by name through any styleId, else added to styles.xml, creating the
+ * part when missing); body paragraphs copy the paragraph style of the plain body paragraph just before the insertion point
+ * (else the one after it, else a few before it; a heading, list, title, caption, quote, empty or numbered paragraph is not a
+ * model; none found = no pStyle, the default paragraph style); list items use "List Paragraph" (else "List Bullet" /
+ * "List Number") and an existing `w:num` whose abstractNum level 0 is a bullet, or a plain decimal "%1." / "%1)", that
+ * nothing links to a paragraph or numbering style (the one the body uses most), a numbered list getting its own `w:num`
+ * that points at that abstractNum with a start override of 1; only when none fits an abstractNum and nums are added to
+ * numbering.xml (creating the part, its content-type override and its relationship when missing); tables use the table
+ * style an existing table of the document uses, else a table style named "Table Grid", else grid borders and a shaded,
+ * repeating header row; external hyperlinks (relationship with TargetMode="External", http / https / mailto only; anything
+ * else stays plain text) use the "Hyperlink" character style, else a blue underline; fenced code uses a paragraph style
+ * named "HTML Preformatted" / "Source Code" / "Code" and inline code a character style named "HTML Code" / "Source Code
+ * Char" / "Code Char", else shaded monospace; rules (paragraph bottom border) and page breaks are always written as
+ * before. append goes before the body's last `w:sectPr` (a paragraph is added before a new table that would touch an
+ * existing one); insert goes right after the chosen heading paragraph (pStyle Heading1-9, outlineLvl, or a style named
  * "heading N" through its basedOn chain), only for headings in the body or its tables (not content controls or text boxes).
+ * Direct formatting of the neighbouring paragraph (alignment, indents) is not copied, only its style.
  *
  * Limits. Refused for the whole document: altChunk (embedded documents), a main part that is not UTF-8, strict OOXML, a
- * main part whose WordprocessingML namespace has no prefix (only for the Markdown operations), XML nested deeper than
- * xmlLite allows, a result larger than the preview cap. Table-heavy or generated documents with unusual structure may
- * refuse more matches than Word itself would. Real Word documents and Word opening the result were not available to the
- * author: the output is checked by tests through OrgAI's own readers (mammoth through previewDocxBuffer, readDocument).
+ * main part whose WordprocessingML namespace has no prefix (only for set_paragraph_style and the Markdown operations),
+ * XML nested deeper than xmlLite allows, a result larger than the preview cap. Table-heavy or generated documents with
+ * unusual structure may refuse more matches than Word itself would. Real Word documents and Word opening the result were
+ * not available to the author: the output is checked by tests through OrgAI's own readers (mammoth through
+ * previewDocxBuffer, readDocument) on a fixture laid out like Word's.
  */
 import JSZip from 'jszip'
 import { EDIT_DOCUMENT_MARKDOWN_MAX_BYTES, EDIT_DOCUMENT_REPLACEMENTS_MAX, EDIT_DOCUMENT_TEXT_MAX_CHARS } from '@shared/types'
 import { EditRefusal, opLabel, type DocxEditOperation, type EditResult } from './editCommon'
+import {
+  attrBy,
+  findParagraphStyle,
+  findStyleByNames,
+  headingLevelOfStyle,
+  indexStyles,
+  isPlainBodyStyle,
+  numIdUsage,
+  paragraphStyleNames,
+  pickListDefinition,
+  readNumbering,
+  type NumberingFacts,
+  type StyleInfo
+} from './docxStyles'
 import { parseMarkdown, type MdBlock, type Run } from './markdownDoc'
 import { DOCX_PREVIEW_MAX_XML_BYTES, DOCX_XML_ALLOWANCE } from './preview'
 import { decodeXmlText, parseXml, XmlLiteError, type XmlEl } from './xmlLite'
 import { zipEntrySize } from './zipGuard'
 
-const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
-const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+export const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+export const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 const PKG_REL_NS = 'http://schemas.openxmlformats.org/package/2006/relationships'
 const STYLES_CT = 'application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml'
 const NUMBERING_CT = 'application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml'
 const RELS_CT = 'application/vnd.openxmlformats-package.relationships+xml'
-const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+export const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
 
 const DIGITAL_SIGNATURE_ORIGIN = 'http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/origin'
 const TOO_LARGE ='This document is too large for OrgAI to edit safely; nothing was changed.'
@@ -68,7 +106,7 @@ const NO_PREFIX = 'This document writes its Word elements without a namespace pr
 const GREW_TOO_LARGE = 'The edited document would be too large for OrgAI to read back (over 3 MB of text in a part); nothing was changed.'
 const HEADING_LIST_MAX = 20
 
-const CAP = DOCX_PREVIEW_MAX_XML_BYTES
+export const CAP = DOCX_PREVIEW_MAX_XML_BYTES
 const TOTAL_CAP = DOCX_PREVIEW_MAX_XML_BYTES + DOCX_XML_ALLOWANCE
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -82,14 +120,14 @@ const CONTROL_NO_NL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f￾￿]/
 // eslint-disable-next-line no-control-regex
 const CONTROL_NL_OK = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f￾￿]/
 
-const esc = (s: string): string => s.replace(XML_BAD, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-const escAttr = (s: string): string => esc(s).replace(/"/g, '&quot;')
+export const esc = (s: string): string => s.replace(XML_BAD, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+export const escAttr = (s: string): string => esc(s).replace(/"/g, '&quot;')
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Offset scanner: runs only over text that parseXml already accepted
 // ---------------------------------------------------------------------------------------------------------------------
 
-interface Node {
+export interface Node {
   name: string
   prefix: string
   /** Offset of `<`. */
@@ -105,7 +143,7 @@ interface Node {
   kids: Node[]
 }
 
-function scanXml(text: string): Node {
+export function scanXml(text: string): Node {
   const n = text.length
   const stack: Node[] = []
   let root: Node | null = null
@@ -184,7 +222,7 @@ function scanXml(text: string): Node {
 }
 
 /** Value of the attribute whose local name is `local` (any prefix) of a scanned element, decoded; undefined when absent. */
-function attrOf(text: string, node: Node, local: string): string | undefined {
+export function attrOf(text: string, node: Node, local: string): string | undefined {
   const tag = text.slice(node.start, node.openEnd)
   const re = /([^\s=/>"']+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
   re.lastIndex = (node.prefix ? node.prefix.length + 1 : 0) + node.name.length + 1
@@ -195,7 +233,7 @@ function attrOf(text: string, node: Node, local: string): string | undefined {
 }
 
 /** Character data of the content of [from, to): text, CDATA; comments skipped. */
-function charData(text: string, from: number, to: number): string {
+export function charData(text: string, from: number, to: number): string {
   let out = ''
   let i = from
   while (i < to) {
@@ -219,7 +257,7 @@ function charData(text: string, from: number, to: number): string {
 }
 
 /** Make `<x .../>` into `<x ...></x>`; other text unchanged. */
-function expandRoot(text: string): string {
+export function expandRoot(text: string): string {
   const root = scanXml(text)
   if (!root.selfClose) return text
   const qn = root.prefix ? `${root.prefix}:${root.name}` : root.name
@@ -238,25 +276,25 @@ function appendToRoot(text: string, xml: string): string {
 // Package
 // ---------------------------------------------------------------------------------------------------------------------
 
-interface Rel {
+export interface Rel {
   id: string
   type: string
   target: string
   external: boolean
 }
 
-function relsOf(part: string): string {
+export function relsOf(part: string): string {
   const i = part.lastIndexOf('/')
   return i < 0 ? `_rels/${part}.rels` : `${part.slice(0, i)}/_rels/${part.slice(i + 1)}.rels`
 }
 
-function dirOf(part: string): string {
+export function dirOf(part: string): string {
   const i = part.lastIndexOf('/')
   return i < 0 ? '' : part.slice(0, i + 1)
 }
 
 /** Resolve a relationship target against the folder of its source part; null for anything leaving the package. */
-function resolveTarget(baseDir: string, target: string): string | null {
+export function resolveTarget(baseDir: string, target: string): string | null {
   if (!target || /[\u0000-\u001f\\]/.test(target) || target.includes('?') || target.includes('#')) return null
   const raw = target.startsWith('/') ? target.slice(1) : baseDir + target
   const out: string[] = []
@@ -272,17 +310,11 @@ function resolveTarget(baseDir: string, target: string): string | null {
   return out.length ? out.join('/') : null
 }
 
-function relativeTarget(fromDir: string, part: string): string {
+export function relativeTarget(fromDir: string, part: string): string {
   return part.startsWith(fromDir) ? part.slice(fromDir.length) : `/${part}`
 }
 
-function attrBy(el: XmlEl, local: string): string | undefined {
-  if (local in el.attrs) return el.attrs[local]
-  for (const k of Object.keys(el.attrs)) if (k.endsWith(`:${local}`)) return el.attrs[k]
-  return undefined
-}
-
-function parseRels(xml: string): Rel[] {
+export function parseRels(xml: string): Rel[] {
   const root = parseXml(xml)
   if (root.name !== 'Relationships') throw new EditRefusal(NOT_WORD)
   const out: Rel[] = []
@@ -293,7 +325,7 @@ function parseRels(xml: string): Rel[] {
   return out
 }
 
-class Pkg {
+export class Pkg {
   readonly zip: JSZip
   private readonly texts = new Map<string, string>()
   private readonly changed = new Set<string>()
@@ -336,6 +368,45 @@ class Pkg {
   set(name: string, text: string): void {
     this.texts.set(name, text)
     this.changed.add(name)
+  }
+
+  /** Every file entry of the package (not folders), in package order. */
+  names(): string[] {
+    return Object.keys(this.zip.files).filter((n) => !this.zip.files[n].dir)
+  }
+
+  /** Take an entry out of the package (docxTemplate.ts only). */
+  remove(name: string): void {
+    this.zip.remove(name)
+    this.texts.delete(name)
+    this.changed.delete(name)
+  }
+
+  private extraBytes = 0
+
+  /**
+   * A small part (relationships) read outside the per-edit read budget: at most `cap` bytes by declared size, 4 MB of
+   * these together. Same UTF-8 and encoding checks as read().
+   */
+  async readSmall(name: string, cap = 1024 * 1024): Promise<string | null> {
+    const cached = this.texts.get(name)
+    if (cached !== undefined) return cached
+    const f = this.zip.file(name)
+    if (!f) return null
+    const declared = zipEntrySize(this.buf, name)
+    if (declared === null || declared > cap) throw new EditRefusal(TOO_LARGE)
+    this.extraBytes += declared
+    if (this.extraBytes > 4 * 1024 * 1024) throw new EditRefusal(TOO_LARGE)
+    const bytes = await f.async('nodebuffer')
+    if (bytes.length > cap) throw new EditRefusal(TOO_LARGE)
+    let text: string
+    try {
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+    } catch {
+      throw new EditRefusal(NOT_UTF8)
+    }
+    this.texts.set(name, text)
+    return text
   }
 
   changedNames(): string[] {
@@ -514,45 +585,7 @@ function collectParagraphs(text: string, body: Node, wp: string): Para[] {
 // The document and the session
 // ---------------------------------------------------------------------------------------------------------------------
 
-interface StyleInfo {
-  name: string
-  basedOn?: string
-  outline?: number
-}
-
-function indexStyles(root: XmlEl): Map<string, StyleInfo> {
-  const out = new Map<string, StyleInfo>()
-  for (const s of root.children) {
-    if (s.name !== 'style') continue
-    const id = attrBy(s, 'styleId')
-    if (!id) continue
-    const nameEl = s.children.find((c) => c.name === 'name')
-    const basedEl = s.children.find((c) => c.name === 'basedOn')
-    const ppr = s.children.find((c) => c.name === 'pPr')
-    const out0 = ppr?.children.find((c) => c.name === 'outlineLvl')
-    const lvl = out0 ? Number(attrBy(out0, 'val')) : undefined
-    out.set(id, { name: (nameEl ? attrBy(nameEl, 'val') : undefined) ?? '', basedOn: basedEl ? attrBy(basedEl, 'val') : undefined, outline: lvl !== undefined && Number.isInteger(lvl) ? lvl : undefined })
-  }
-  return out
-}
-
-function headingLevelOfStyle(styles: Map<string, StyleInfo>, id: string): number | null {
-  let cur: string | undefined = id
-  for (let hop = 0; cur && hop < 10; hop++) {
-    const info = styles.get(cur)
-    if (!info) {
-      const m = /^heading([1-9])$/i.exec(cur)
-      return m ? Number(m[1]) : null
-    }
-    const m = /^heading ([1-9])$/i.exec(info.name.trim())
-    if (m) return Number(m[1])
-    if (info.outline !== undefined && info.outline >= 0 && info.outline < 9) return info.outline + 1
-    cur = info.basedOn
-  }
-  return null
-}
-
-interface Doc {
+export interface Doc {
   name: string
   /** WordprocessingML prefix as written ('' when it is the default namespace). */
   prefix: string
@@ -561,9 +594,14 @@ interface Doc {
   rels: Rel[]
 }
 
-class Session {
+export class Session {
   readonly pkg: Pkg
   main = ''
+  /** The main part as it was read (an untouched main part is not written back). */
+  mainAtOpen = ''
+  /** Template only: the table style and the body paragraph style the template's own body used (it is cleared before rendering). */
+  tableStyleHint: string | null = null
+  bodyStyleHint: string | null = null
   doc: Doc
   // lazily loaded helpers, flushed once at the end
   private relsPart: { name: string; text: string; exists: boolean; ids: Set<string>; pending: string[]; next: number } | null = null
@@ -578,22 +616,54 @@ class Session {
     nextNum: number
     abstracts: string[]
     nums: string[]
+    facts: NumberingFacts | null
     bullet?: number
+    /** abstractNumId the numbered lists of this call refer to (an existing one, or one added here). */
     ordered?: number
   } | null = null
   readonly notes: string[] = []
-  private usedReplace = false
-  private stylesIndexForHeadings: Map<string, StyleInfo> | null = null
+  private usedReplace = ''
+  private styleIndexCache: Map<string, StyleInfo> | null = null
+  /** Which of the document's own styles the Markdown used, and where OrgAI's own formatting stood in. */
+  private readonly usedStyles = new Map<string, Set<string>>()
+  private readonly fallbackKinds = new Set<string>()
 
   constructor(pkg: Pkg, doc: Doc) {
     this.pkg = pkg
     this.doc = doc
   }
 
-  noteReplaceScope(): void {
-    if (this.usedReplace) return
-    this.usedReplace = true
-    this.notes.push('replace_text changes the document body, its tables and its text boxes. Headers, footers, footnotes, endnotes and comments were not changed.')
+  noteReplaceScope(scope: 'body' | 'all'): void {
+    if (this.usedReplace === scope) return
+    this.usedReplace = scope
+    this.notes.push(
+      scope === 'body'
+        ? 'replace_text (scope body) changed the document body, its tables and its text boxes only. Headers, footers, footnotes, endnotes and comments were not changed.'
+        : 'replace_text searched the document body, its tables and text boxes, headers, footers, footnotes and endnotes. Comments and document properties were not changed.'
+    )
+  }
+
+  /** Remember that rendered Markdown used a document style (`label`), or fell back to OrgAI's own formatting (null). */
+  useStyle(kind: string, label: string | null): void {
+    if (label === null) {
+      this.fallbackKinds.add(kind)
+      return
+    }
+    const set = this.usedStyles.get(kind) ?? new Set<string>()
+    set.add(label)
+    this.usedStyles.set(kind, set)
+  }
+
+  /** Notes saying which styles of the document the inserted Markdown used and which it had to supply itself. */
+  styleNotes(): string[] {
+    const ORDER = ['headings', 'body text', 'list paragraphs', 'bullet lists', 'numbered lists', 'tables', 'links', 'inline code', 'code blocks']
+    const rank = (k: string): number => (ORDER.includes(k) ? ORDER.indexOf(k) : ORDER.length)
+    const out: string[] = []
+    const used = [...this.usedStyles].sort((a, b) => rank(a[0]) - rank(b[0]))
+    if (used.length) out.push(`Inserted text uses the document's own styles: ${used.map(([k, v]) => `${k}: ${[...v].join(', ')}`).join('; ')}.`)
+    const fallback = [...this.fallbackKinds].sort((a, b) => rank(a) - rank(b))
+    if (fallback.length) out.push(`The document has no matching style for ${fallback.join(', ')}, so OrgAI's own formatting was used there.`)
+    return out
   }
 
   // ---- relationships of the main part ----
@@ -634,24 +704,32 @@ class Session {
 
   // ---- styles ----
 
+  private stylesPartName(): string | null {
+    const rel = this.doc.rels.find((r) => r.type.endsWith('/styles') && !r.external)
+    return rel ? resolveTarget(dirOf(this.doc.name), rel.target) : null
+  }
+
   private async stylesInfo(): Promise<NonNullable<Session['stylesState']>> {
     if (this.stylesState) return this.stylesState
-    const rel = this.doc.rels.find((r) => r.type.endsWith('/styles') && !r.external)
-    const part = rel ? resolveTarget(dirOf(this.doc.name), rel.target) : null
+    const part = this.stylesPartName()
     const text = part ? await this.pkg.read(part) : null
     if (part && text !== null) {
       const root = parseXml(text)
       if (root.name !== 'styles') throw new EditRefusal(NOT_WORD)
       if (!root.prefix) throw new EditRefusal(NO_PREFIX)
-      this.stylesState = { name: part, text, created: false, prefix: root.prefix, index: indexStyles(root), pending: [], ids: new Map() }
+      const index = this.styleIndexCache ?? indexStyles(root)
+      this.styleIndexCache = index
+      this.stylesState = { name: part, text, created: false, prefix: root.prefix, index, pending: [], ids: new Map() }
     } else {
       const name = this.freePartName('word/styles.xml')
+      const index = this.styleIndexCache ?? new Map<string, StyleInfo>()
+      this.styleIndexCache = index
       this.stylesState = {
         name,
         text: `${XML_HEAD}<w:styles xmlns:w="${W_NS}"></w:styles>`,
         created: true,
         prefix: 'w',
-        index: new Map(),
+        index,
         pending: [],
         ids: new Map()
       }
@@ -659,16 +737,13 @@ class Session {
     return this.stylesState
   }
 
-  /** Style index for heading detection (read only; no part is created). */
-  async headingStyles(): Promise<Map<string, StyleInfo>> {
-    if (this.stylesIndexForHeadings) return this.stylesIndexForHeadings
-    if (this.stylesState) return (this.stylesIndexForHeadings = this.stylesState.index)
-    const rel = this.doc.rels.find((r) => r.type.endsWith('/styles') && !r.external)
-    const part = rel ? resolveTarget(dirOf(this.doc.name), rel.target) : null
+  /** The document's styles by id (read only; no part is created; styles OrgAI adds in this call show up too). */
+  async styleIndex(): Promise<Map<string, StyleInfo>> {
+    if (this.styleIndexCache) return this.styleIndexCache
+    const part = this.stylesPartName()
     const text = part ? await this.pkg.read(part) : null
-    const index = text !== null ? indexStyles(parseXml(text)) : new Map<string, StyleInfo>()
-    this.stylesIndexForHeadings = index
-    return index
+    this.styleIndexCache = text !== null ? indexStyles(parseXml(text)) : new Map<string, StyleInfo>()
+    return this.styleIndexCache
   }
 
   /** The style id to use for a heading of this level; adds a definition when the document has none. */
@@ -677,8 +752,9 @@ class Session {
     const known = s.ids.get(level)
     if (known) return known
     for (const [id, info] of s.index) {
-      if (info.name.trim().toLowerCase() === `heading ${level}`) {
+      if (info.type === 'paragraph' && info.name.trim().toLowerCase() === `heading ${level}`) {
         s.ids.set(level, id)
+        this.useStyle('headings', `"${info.name}"`)
         return id
       }
     }
@@ -693,7 +769,7 @@ class Session {
         `<${p}:uiPriority ${p}:val="9"/><${p}:qFormat/><${p}:pPr><${p}:keepNext/><${p}:keepLines/><${p}:spacing ${p}:before="240" ${p}:after="80"/>` +
         `<${p}:outlineLvl ${p}:val="${level - 1}"/></${p}:pPr><${p}:rPr><${p}:b/><${p}:bCs/><${p}:sz ${p}:val="${size}"/><${p}:szCs ${p}:val="${size}"/></${p}:rPr></${p}:style>`
     )
-    s.index.set(id, { name: `heading ${level}`, outline: level - 1 })
+    s.index.set(id, { name: `heading ${level}`, type: 'paragraph', outline: level - 1, isDefault: false, qFormat: true, hasNumPr: false })
     s.ids.set(level, id)
     this.notes.push(`Added the style "heading ${level}" (${id}), which the document did not have.`)
     return id
@@ -716,7 +792,7 @@ class Session {
         if (c.name === 'abstractNum') nextAbstract = Math.max(nextAbstract, (Number(attrBy(c, 'abstractNumId')) || 0) + 1)
         else if (c.name === 'num') nextNum = Math.max(nextNum, (Number(attrBy(c, 'numId')) || 0) + 1)
       }
-      this.numberingState = { name: part, text, created: false, prefix: root.prefix, nextAbstract, nextNum, abstracts: [], nums: [] }
+      this.numberingState = { name: part, text, created: false, prefix: root.prefix, nextAbstract, nextNum, abstracts: [], nums: [], facts: readNumbering(root) }
     } else {
       this.numberingState = {
         name: this.freePartName('word/numbering.xml'),
@@ -726,7 +802,8 @@ class Session {
         nextAbstract: 0,
         nextNum: 1,
         abstracts: [],
-        nums: []
+        nums: [],
+        facts: null
       }
     }
     return this.numberingState
@@ -743,24 +820,41 @@ class Session {
     )
   }
 
-  /** The numId of a bullet list (shared by every bullet list this call writes). */
+  /** The numId of a bullet list: one the document already has when its level 0 is a bullet, else one OrgAI adds. */
   async bulletNum(): Promise<number> {
     const n = await this.numberingInfo()
     if (n.bullet !== undefined) return n.bullet
+    const own = n.facts ? pickListDefinition(n.facts, 'bullet', numIdUsage(this.main)) : null
+    if (own) {
+      n.bullet = own.numId
+      this.useStyle('bullet lists', `the document's own list definition (numId ${own.numId})`)
+      return own.numId
+    }
     const abs = n.nextAbstract++
     n.abstracts.push(this.abstractXml(n.prefix, abs, false))
     const num = n.nextNum++
     n.nums.push(`<${n.prefix}:num ${n.prefix}:numId="${num}"><${n.prefix}:abstractNumId ${n.prefix}:val="${abs}"/></${n.prefix}:num>`)
     n.bullet = num
+    this.useStyle('bullet lists', null)
     return num
   }
 
-  /** A new numId for a numbered list that starts at 1 on the given level. */
+  /**
+   * A new numId for a numbered list that starts at 1 on the given level. It refers to the document's own decimal list
+   * definition when there is one (so the numbers look like the document's own), else to one OrgAI adds.
+   */
   async orderedNum(ilvl: number): Promise<number> {
     const n = await this.numberingInfo()
     if (n.ordered === undefined) {
-      n.ordered = n.nextAbstract++
-      n.abstracts.push(this.abstractXml(n.prefix, n.ordered, true))
+      const own = n.facts ? pickListDefinition(n.facts, 'decimal', numIdUsage(this.main)) : null
+      if (own) {
+        n.ordered = own.abstractId
+        this.useStyle('numbered lists', `the document's own list definition (abstractNumId ${own.abstractId})`)
+      } else {
+        n.ordered = n.nextAbstract++
+        n.abstracts.push(this.abstractXml(n.prefix, n.ordered, true))
+        this.useStyle('numbered lists', null)
+      }
     }
     const p = n.prefix
     const num = n.nextNum++
@@ -768,6 +862,35 @@ class Session {
       `<${p}:num ${p}:numId="${num}"><${p}:abstractNumId ${p}:val="${n.ordered}"/><${p}:lvlOverride ${p}:ilvl="${ilvl}"><${p}:startOverride ${p}:val="1"/></${p}:lvlOverride></${p}:num>`
     )
     return num
+  }
+
+  // ---- styles of the document for the pieces of rendered Markdown ----
+
+  /**
+   * The style choices for one Markdown insertion: ids of the document's own styles, null where it has none (OrgAI then
+   * writes its own formatting). `body` is the paragraph style of the neighbouring body text (null = default style).
+   */
+  async renderStyles(body: string | null, tableInUse: string | null): Promise<RenderStyles> {
+    const index = await this.styleIndex()
+    const named = (type: string, names: string[]): string | null => findStyleByNames(index, type, names)
+    const nameOf = (id: string | null): string | null => (id ? (index.get(id)?.name || id) : null)
+    const listPara = named('paragraph', ['List Paragraph'])
+    const bulletPara = listPara ?? named('paragraph', ['List Bullet'])
+    const numberPara = listPara ?? named('paragraph', ['List Number'])
+    const codePara = named('paragraph', ['HTML Preformatted', 'Source Code', 'Code', 'Code Block', 'Preformatted Text'])
+    const codeChar = named('character', ['HTML Code', 'Source Code Char', 'Code Char', 'Verbatim Char', 'Code', 'Inline Code'])
+    const linkChar = named('character', ['Hyperlink'])
+    const table = tableInUse && index.get(tableInUse)?.type === 'table' ? tableInUse : findStyleByNames(index, 'table', ['Table Grid'])
+    return {
+      body,
+      bulletPara,
+      numberPara,
+      codePara,
+      codeChar,
+      link: linkChar,
+      table,
+      label: (kind: string, id: string | null) => this.useStyle(kind, id ? `"${nameOf(id) ?? id}"` : kind === 'body text' ? 'the default paragraph style' : null)
+    }
   }
 
   private freePartName(wanted: string): string {
@@ -845,6 +968,19 @@ class Session {
 // Markdown -> WordprocessingML
 // ---------------------------------------------------------------------------------------------------------------------
 
+/** The document's own style ids for the pieces of rendered Markdown; null = the document has none. */
+export interface RenderStyles {
+  body: string | null
+  bulletPara: string | null
+  numberPara: string | null
+  codePara: string | null
+  codeChar: string | null
+  link: string | null
+  table: string | null
+  /** Record that a piece used the document's style `id`, or OrgAI's own formatting (null). */
+  label: (kind: string, id: string | null) => void
+}
+
 const SAFE_URL = /^(?:https?:\/\/|mailto:)[^\s\u0000-\u001f\u007f]{1,2000}$/i
 const MONO = 'Consolas'
 
@@ -852,22 +988,30 @@ class Renderer {
   private readonly w: string
   constructor(
     private readonly s: Session,
-    private readonly wp: string
+    private readonly wp: string,
+    private readonly st: RenderStyles
   ) {
     this.w = `${wp}:`
   }
 
-  private rPr(o: { code?: boolean; bold?: boolean; italic?: boolean; strike?: boolean; link?: boolean; size?: number }): string {
+  /** Run properties. A document character style (link, code) replaces OrgAI's own look for that piece. */
+  private rPr(o: { code?: boolean; bold?: boolean; italic?: boolean; strike?: boolean; link?: boolean; size?: number; plainCode?: boolean }): string {
     const w = this.w
     let x = ''
-    if (o.code) x += `<${w}rFonts ${w}ascii="${MONO}" ${w}hAnsi="${MONO}" ${w}cs="${MONO}"/>`
+    const linkStyle = o.link ? this.st.link : null
+    const codeStyle = o.code && !o.plainCode ? this.st.codeChar : null
+    if (o.link) this.st.label('links', linkStyle)
+    if (o.code && !o.plainCode) this.st.label('inline code', codeStyle)
+    const style = linkStyle ?? codeStyle
+    if (style) x += `<${w}rStyle ${w}val="${escAttr(style)}"/>`
+    if (o.code && !codeStyle && !o.plainCode) x += `<${w}rFonts ${w}ascii="${MONO}" ${w}hAnsi="${MONO}" ${w}cs="${MONO}"/>`
     if (o.bold) x += `<${w}b/>`
     if (o.italic) x += `<${w}i/>`
     if (o.strike) x += `<${w}strike/>`
-    if (o.link) x += `<${w}color ${w}val="0563C1"/>`
+    if (o.link && !linkStyle) x += `<${w}color ${w}val="0563C1"/>`
     if (o.size) x += `<${w}sz ${w}val="${o.size}"/><${w}szCs ${w}val="${o.size}"/>`
-    if (o.link) x += `<${w}u ${w}val="single"/>`
-    if (o.code && !o.size) x += `<${w}shd ${w}val="clear" ${w}color="auto" ${w}fill="EEEEEE"/>`
+    if (o.link && !linkStyle) x += `<${w}u ${w}val="single"/>`
+    if (o.code && !codeStyle && !o.size && !o.plainCode) x += `<${w}shd ${w}val="clear" ${w}color="auto" ${w}fill="EEEEEE"/>`
     return x ? `<${w}rPr>${x}</${w}rPr>` : ''
   }
 
@@ -903,6 +1047,10 @@ class Renderer {
     return `<${w}p>${pPr ? `<${w}pPr>${pPr}</${w}pPr>` : ''}${inner}</${w}p>`
   }
 
+  private pStyle(id: string | null): string {
+    return id ? `<${this.w}pStyle ${this.w}val="${escAttr(id)}"/>` : ''
+  }
+
   async blocks(blocks: MdBlock[]): Promise<string> {
     const w = this.w
     let out = ''
@@ -914,15 +1062,21 @@ class Renderer {
           break
         }
         case 'paragraph':
-          out += this.para('', await this.runs(b.runs))
+          this.st.label('body text', this.st.body)
+          out += this.para(this.pStyle(this.st.body), await this.runs(b.runs))
           break
         case 'list': {
+          const item = async (ilvl: number, num: number, runs: Run[], ordered: boolean): Promise<string> => {
+            const ps = ordered ? this.st.numberPara : this.st.bulletPara
+            if (ps) this.st.label('list paragraphs', ps)
+            return this.para(`${this.pStyle(ps)}<${w}numPr><${w}ilvl ${w}val="${ilvl}"/><${w}numId ${w}val="${num}"/></${w}numPr>`, await this.runs(runs))
+          }
           const num = b.ordered ? await this.s.orderedNum(0) : await this.s.bulletNum()
           for (const it of b.items) {
-            out += this.para(`<${w}numPr><${w}ilvl ${w}val="0"/><${w}numId ${w}val="${num}"/></${w}numPr>`, await this.runs(it.runs))
+            out += await item(0, num, it.runs, b.ordered)
             if (it.children) {
               const cnum = it.children.ordered ? await this.s.orderedNum(1) : await this.s.bulletNum()
-              for (const c of it.children.items) out += this.para(`<${w}numPr><${w}ilvl ${w}val="1"/><${w}numId ${w}val="${cnum}"/></${w}numPr>`, await this.runs(c))
+              for (const c of it.children.items) out += await item(1, cnum, c, it.children.ordered)
             }
           }
           break
@@ -930,17 +1084,21 @@ class Renderer {
         case 'table': {
           const cols = Math.max(1, b.align.length)
           const gridW = Math.max(1, Math.floor(9000 / cols))
+          const style = this.st.table
+          this.st.label('tables', style)
           const border = (side: string): string => `<${w}${side} ${w}val="single" ${w}sz="4" ${w}space="0" ${w}color="808080"/>`
           let t =
-            `<${w}tbl><${w}tblPr><${w}tblW ${w}w="5000" ${w}type="pct"/><${w}tblBorders>` +
-            ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(border).join('') +
-            `</${w}tblBorders></${w}tblPr><${w}tblGrid>${`<${w}gridCol ${w}w="${gridW}"/>`.repeat(cols)}</${w}tblGrid>`
+            `<${w}tbl><${w}tblPr>` +
+            (style
+              ? `<${w}tblStyle ${w}val="${escAttr(style)}"/><${w}tblW ${w}w="5000" ${w}type="pct"/><${w}tblLook ${w}val="04A0" ${w}firstRow="1" ${w}lastRow="0" ${w}firstColumn="0" ${w}lastColumn="0" ${w}noHBand="0" ${w}noVBand="1"/>`
+              : `<${w}tblW ${w}w="5000" ${w}type="pct"/><${w}tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(border).join('')}</${w}tblBorders>`) +
+            `</${w}tblPr><${w}tblGrid>${`<${w}gridCol ${w}w="${gridW}"/>`.repeat(cols)}</${w}tblGrid>`
           const cell = async (runs: Run[], i: number, head: boolean): Promise<string> => {
             const al = b.align[i]
             const jc = al === 'center' || al === 'right' ? `<${w}jc ${w}val="${al}"/>` : ''
             return (
               `<${w}tc><${w}tcPr><${w}tcW ${w}w="${gridW}" ${w}type="dxa"/>` +
-              (head ? `<${w}shd ${w}val="clear" ${w}color="auto" ${w}fill="E7E6E6"/>` : '') +
+              (head && !style ? `<${w}shd ${w}val="clear" ${w}color="auto" ${w}fill="E7E6E6"/>` : '') +
               `</${w}tcPr>${this.para(jc, await this.runs(runs, { bold: head }))}</${w}tc>`
             )
           }
@@ -957,8 +1115,14 @@ class Renderer {
         }
         case 'code': {
           const lines = b.lines.length ? b.lines : ['']
-          const pPr = `<${w}shd ${w}val="clear" ${w}color="auto" ${w}fill="F2F2F2"/><${w}spacing ${w}after="0"/>`
-          for (const l of lines) out += this.para(pPr, this.textRun(l, { code: true, size: 20 }))
+          const style = this.st.codePara
+          this.st.label('code blocks', style)
+          if (style) {
+            for (const l of lines) out += this.para(this.pStyle(style), this.textRun(l, { code: true, plainCode: true }))
+          } else {
+            const pPr = `<${w}shd ${w}val="clear" ${w}color="auto" ${w}fill="F2F2F2"/><${w}spacing ${w}after="0"/>`
+            for (const l of lines) out += this.para(pPr, this.textRun(l, { code: true, size: 20 }))
+          }
           out += this.para('', '')
           break
         }
@@ -1039,13 +1203,36 @@ function applyEdits(text: string, edits: Edit[]): string {
   return out + text.slice(pos)
 }
 
+type PartKind = 'body' | 'header' | 'footer' | 'footnotes' | 'endnotes'
+
+/** One part replace_text searches: its text as it stands now, its Word prefix and its paragraphs. */
+interface SearchPart {
+  kind: PartKind
+  name: string
+  text: string
+  wp: string
+  paras: Para[]
+}
+
 interface Match {
+  part: SearchPart
   para: Para
   start: number
   end: number
 }
 
-class Editor {
+const AUX_PARTS: Array<[PartKind, string, string]> = [
+  ['header', '/header', 'hdr'],
+  ['footer', '/footer', 'ftr'],
+  ['footnotes', '/footnotes', 'footnotes'],
+  ['endnotes', '/endnotes', 'endnotes']
+]
+const NOTE_SEPARATORS = new Set(['separator', 'continuationSeparator', 'continuationNotice'])
+const KIND_PHRASE: Record<PartKind, string> = { body: 'in the body', header: 'in headers', footer: 'in footers', footnotes: 'in footnotes', endnotes: 'in endnotes' }
+const STYLE_NAME_LIST_MAX = 30
+const STYLE_ARG_MAX = 200
+
+export class Editor {
   constructor(private readonly s: Session) {}
 
   private get wp(): string {
@@ -1065,7 +1252,43 @@ class Editor {
 
   // ---- replace_text ----
 
-  replaceText(i: number, op: Extract<DocxEditOperation, { op: 'replace_text' }>): string {
+  /**
+   * The parts a replace_text searches: the body, then (scope 'all') the headers, footers, footnotes and endnotes the main
+   * part's relationships name. A part that cannot be read safely is skipped and said in the notes, never guessed at.
+   */
+  private async searchParts(scope: 'body' | 'all'): Promise<SearchPart[]> {
+    const text = this.s.main
+    const out: SearchPart[] = [{ kind: 'body', name: this.s.doc.name, text, wp: this.wp, paras: collectParagraphs(text, this.bodyOf(text), this.wp) }]
+    if (scope === 'body') return out
+    const seen = new Set<string>()
+    for (const rel of this.s.doc.rels) {
+      if (rel.external) continue
+      const spec = AUX_PARTS.find(([, suffix]) => rel.type.endsWith(suffix))
+      if (!spec) continue
+      const name = resolveTarget(dirOf(this.s.doc.name), rel.target)
+      if (!name || seen.has(name.toLowerCase()) || !this.s.pkg.has(name)) continue
+      seen.add(name.toLowerCase())
+      try {
+        const partText = await this.s.pkg.read(name)
+        if (partText === null) continue
+        const root = parseXml(partText)
+        const nsAttr = root.prefix ? `xmlns:${root.prefix}` : 'xmlns'
+        if (root.name !== spec[2] || root.attrs[nsAttr] !== W_NS) throw new EditRefusal(NOT_WORD)
+        const scanned = scanXml(partText)
+        const notes = spec[0] === 'footnotes' || spec[0] === 'endnotes'
+        const roots = notes
+          ? scanned.kids.filter((k) => k.prefix === root.prefix && k.name === (spec[0] === 'footnotes' ? 'footnote' : 'endnote') && !NOTE_SEPARATORS.has(attrOf(partText, k, 'type') ?? ''))
+          : [scanned]
+        out.push({ kind: spec[0], name, text: partText, wp: root.prefix, paras: roots.flatMap((r) => collectParagraphs(partText, r, root.prefix)) })
+      } catch (e) {
+        if (!(e instanceof EditRefusal) && !(e instanceof XmlLiteError)) throw e
+        this.s.notes.push(`The ${spec[0]} part "${name}" could not be read safely, so replace_text did not search it and left it unchanged.`)
+      }
+    }
+    return out
+  }
+
+  async replaceText(i: number, op: Extract<DocxEditOperation, { op: 'replace_text' }>): Promise<string> {
     const name = 'replace_text'
     const { find, replace } = op
     if ((op as { slide?: unknown }).slide !== undefined) throw this.refuse(i, name, 'slide applies to presentations, not Word documents; nothing was changed.')
@@ -1078,17 +1301,19 @@ class Editor {
     if (op.expectCount !== undefined && !(Number.isInteger(op.expectCount) && op.expectCount >= 1)) {
       throw this.refuse(i, name, 'expectCount must be a whole number of at least 1; nothing was changed.')
     }
-    const text = this.s.main
-    const wp = this.wp
-    const paras = collectParagraphs(text, this.bodyOf(text), wp)
+    const scope = op.scope ?? 'all'
+    if (scope !== 'body' && scope !== 'all') throw this.refuse(i, name, 'scope must be "body" or "all"; nothing was changed.')
+    const parts = await this.searchParts(scope)
     const matches: Match[] = []
-    for (const para of paras) {
-      if (para.text.length < find.length) continue
-      for (let at = para.text.indexOf(find); at >= 0; at = para.text.indexOf(find, at + find.length)) {
-        if (matches.length >= EDIT_DOCUMENT_REPLACEMENTS_MAX) {
-          throw this.refuse(i, name, `The text to find appears more than ${EDIT_DOCUMENT_REPLACEMENTS_MAX} times, which is more than one operation may replace; nothing was changed.`)
+    for (const part of parts) {
+      for (const para of part.paras) {
+        if (para.text.length < find.length) continue
+        for (let at = para.text.indexOf(find); at >= 0; at = para.text.indexOf(find, at + find.length)) {
+          if (matches.length >= EDIT_DOCUMENT_REPLACEMENTS_MAX) {
+            throw this.refuse(i, name, `The text to find appears more than ${EDIT_DOCUMENT_REPLACEMENTS_MAX} times, which is more than one operation may replace; nothing was changed.`)
+          }
+          matches.push({ part, para, start: at, end: at + find.length })
         }
-        matches.push({ para, start: at, end: at + find.length })
       }
     }
     if (!matches.length) throw this.refuse(i, name, 'The text to find was not found; nothing was changed.')
@@ -1096,18 +1321,28 @@ class Editor {
       throw this.refuse(i, name, `The text to find appears ${matches.length} time${matches.length === 1 ? '' : 's'}, not ${op.expectCount}; nothing was changed.`)
     }
     const toks = replacementTokens(replace)
-    const edits: Edit[] = []
+    const edits = new Map<SearchPart, Edit[]>()
     let k = 0
     while (k < matches.length) {
-      const para = matches[k].para
+      const { part, para } = matches[k]
       const group: Match[] = []
       while (k < matches.length && matches[k].para === para) group.push(matches[k++])
       for (const m of group) this.checkMatch(i, name, m)
-      this.paragraphEdits(para, group, toks, edits)
+      const list = edits.get(part) ?? []
+      this.paragraphEdits(para, group, toks, list, part.wp)
+      edits.set(part, list)
     }
-    this.s.main = applyEdits(text, edits)
-    this.s.noteReplaceScope()
-    return `Replaced ${matches.length} match${matches.length === 1 ? '' : 'es'}.`
+    for (const [part, list] of edits) {
+      const next = applyEdits(part.text, list)
+      if (part.kind === 'body') this.s.main = next
+      else this.s.pkg.set(part.name, next)
+    }
+    this.s.noteReplaceScope(scope)
+    const counts = new Map<PartKind, number>()
+    for (const m of matches) counts.set(m.part.kind, (counts.get(m.part.kind) ?? 0) + 1)
+    const elsewhere = matches.some((m) => m.part.kind !== 'body')
+    const split = elsewhere ? ` (${[...counts].map(([kind, n]) => `${n} ${KIND_PHRASE[kind]}`).join(', ')})` : ''
+    return `Replaced ${matches.length} match${matches.length === 1 ? '' : 'es'}${split}.`
   }
 
   private checkMatch(i: number, name: string, m: Match): void {
@@ -1149,7 +1384,7 @@ class Editor {
   }
 
   /** Edits for one paragraph's matches: the replacement goes where the first match starts; the rest of the match goes. */
-  private paragraphEdits(para: Para, group: Match[], repl: Tok[], edits: Edit[]): void {
+  private paragraphEdits(para: Para, group: Match[], repl: Tok[], edits: Edit[], wp: string): void {
     let g = 0
     for (const seg of para.segs) {
       while (g < group.length && group[g].end <= seg.start) g++
@@ -1171,13 +1406,106 @@ class Editor {
         cursor = me
       }
       orig(cursor, seg.end)
-      edits.push({ start: seg.elStart, end: seg.elEnd, text: serializeTokens(toks, this.wp) })
+      edits.push({ start: seg.elStart, end: seg.elEnd, text: serializeTokens(toks, wp) })
     }
+  }
+
+  // ---- set_paragraph_style ----
+
+  /** The paragraph node's `w:pPr` and `w:pStyle` children, if any. */
+  private pPrOf(p: Node): { ppr: Node | undefined; style: Node | undefined } {
+    const ppr = p.kids.find((k) => k.prefix === this.wp && k.name === 'pPr')
+    return { ppr, style: ppr?.kids.find((k) => k.prefix === this.wp && k.name === 'pStyle') }
+  }
+
+  /** The splice that gives a paragraph `id` as its style, keeping the rest of its properties; null when it has it already. */
+  private styleEdit(text: string, p: Node, id: string): Edit | null {
+    const w = `${this.wp}:`
+    const el = `<${w}pStyle ${w}val="${escAttr(id)}"/>`
+    const { ppr, style } = this.pPrOf(p)
+    if (!ppr) return { start: p.openEnd, end: p.openEnd, text: `<${w}pPr>${el}</${w}pPr>` }
+    if (ppr.selfClose) return { start: ppr.start, end: ppr.end, text: `<${w}pPr>${el}</${w}pPr>` }
+    if (style) return attrOf(text, style, 'val') === id ? null : { start: style.start, end: style.end, text: el }
+    return { start: ppr.openEnd, end: ppr.openEnd, text: el }
+  }
+
+  async setParagraphStyle(i: number, op: Extract<DocxEditOperation, { op: 'set_paragraph_style' }>): Promise<string> {
+    const name = 'set_paragraph_style'
+    const bad = (s: unknown, max: number): boolean => typeof s !== 'string' || !s.trim() || s.length > max || CONTROL_NO_NL.test(s) || /[\n\r]/.test(s)
+    if (!this.wp) throw this.refuse(i, name, NO_PREFIX)
+    if (bad(op.style, STYLE_ARG_MAX)) {
+      throw this.refuse(i, name, `The style must be the name or id of a paragraph style of the document, 1 to ${STYLE_ARG_MAX} characters with no control characters; nothing was changed.`)
+    }
+    const hasFind = op.find !== undefined
+    const hasHeading = op.heading !== undefined
+    if (hasFind === hasHeading) {
+      throw this.refuse(i, name, 'Give exactly one of find (every paragraph containing that text) or heading (one heading paragraph); nothing was changed.')
+    }
+    if (hasFind) {
+      if (bad(op.find, EDIT_DOCUMENT_TEXT_MAX_CHARS)) {
+        throw this.refuse(i, name, `The text to find must be 1 to ${EDIT_DOCUMENT_TEXT_MAX_CHARS} characters with no control characters except tab; nothing was changed.`)
+      }
+      if (op.occurrence !== undefined) throw this.refuse(i, name, 'occurrence applies only together with heading; nothing was changed.')
+      if (op.expectCount !== undefined && !(Number.isInteger(op.expectCount) && op.expectCount >= 1)) {
+        throw this.refuse(i, name, 'expectCount must be a whole number of at least 1; nothing was changed.')
+      }
+    } else {
+      if (op.expectCount !== undefined) throw this.refuse(i, name, 'expectCount applies only together with find; nothing was changed.')
+      if (bad(op.heading, EDIT_DOCUMENT_TEXT_MAX_CHARS)) {
+        throw this.refuse(i, name, `The heading must be 1 to ${EDIT_DOCUMENT_TEXT_MAX_CHARS} characters with no control characters except tab; nothing was changed.`)
+      }
+      if (op.occurrence !== undefined && !(Number.isInteger(op.occurrence) && op.occurrence >= 1)) {
+        throw this.refuse(i, name, 'occurrence must be a whole number of at least 1; nothing was changed.')
+      }
+    }
+    const index = await this.s.styleIndex()
+    const id = findParagraphStyle(index, op.style.trim())
+    if (!id) {
+      const names = paragraphStyleNames(index, STYLE_NAME_LIST_MAX)
+      throw this.refuse(
+        i,
+        name,
+        names.length
+          ? "The document has no paragraph style with that name or id; some of the document's paragraph styles are listed below; nothing was changed."
+          : 'The document has no paragraph styles to apply; nothing was changed.',
+        names
+      )
+    }
+    const styleName = index.get(id)?.name || id
+    const body = this.openBody()
+    const cur = this.s.main
+    const edits: Edit[] = []
+    let summary: string
+    if (hasFind) {
+      const find = op.find as string
+      const hits = collectParagraphs(cur, body, this.wp).filter((p) => p.block && p.text.includes(find))
+      if (hits.length > EDIT_DOCUMENT_REPLACEMENTS_MAX) {
+        throw this.refuse(i, name, `More than ${EDIT_DOCUMENT_REPLACEMENTS_MAX} paragraphs contain the text to find, which is more than one operation may change; nothing was changed.`)
+      }
+      if (!hits.length) throw this.refuse(i, name, 'The text to find was not found in a body paragraph; nothing was changed.')
+      if (op.expectCount !== undefined && op.expectCount !== hits.length) {
+        throw this.refuse(i, name, `${hits.length} paragraph${hits.length === 1 ? ' contains' : 's contain'} the text to find, not ${op.expectCount}; nothing was changed.`)
+      }
+      for (const h of hits) {
+        const e = this.styleEdit(cur, h.node, id)
+        if (e) edits.push(e)
+      }
+      const already = hits.length - edits.length
+      summary = `Set the paragraph style "${styleName}" on ${edits.length} paragraph${edits.length === 1 ? '' : 's'}${already ? ` (${already} already had it)` : ''}.`
+    } else {
+      const wanted = (op.heading as string).trim()
+      const hit = this.pickHeading(i, name, cur, body, wanted, op.occurrence, index)
+      const e = this.styleEdit(cur, hit, id)
+      if (e) edits.push(e)
+      summary = `Set the paragraph style "${styleName}" on the heading "${wanted.slice(0, 80)}"${hit.occurrence ? ` (occurrence ${hit.occurrence})` : ''}${e ? '' : ' (it already had it)'}.`
+    }
+    this.s.main = applyEdits(cur, edits)
+    return summary
   }
 
   // ---- Markdown ----
 
-  private async markdownXml(i: number, name: string, markdown: unknown): Promise<{ xml: string; blocks: number }> {
+  private parseMd(i: number, name: string, markdown: unknown): MdBlock[] {
     if (typeof markdown !== 'string') throw this.refuse(i, name, 'The Markdown must be text; nothing was changed.')
     if (Buffer.byteLength(markdown, 'utf8') > EDIT_DOCUMENT_MARKDOWN_MAX_BYTES) {
       throw this.refuse(i, name, `The Markdown is larger than ${EDIT_DOCUMENT_MARKDOWN_MAX_BYTES / 1024} KB; nothing was changed.`)
@@ -1185,7 +1513,90 @@ class Editor {
     if (!this.wp) throw this.refuse(i, name, NO_PREFIX)
     const blocks = parseMarkdown(markdown)
     if (!blocks.length) throw this.refuse(i, name, 'The Markdown has no content to add; nothing was changed.')
-    return { xml: await new Renderer(this.s, this.wp).blocks(blocks), blocks: blocks.length }
+    return blocks
+  }
+
+  /** The id of the first table style a table of the document uses (one the styles part defines), else null. */
+  private tableStyleInUse(text: string, root: Node, index: Map<string, StyleInfo>): string | null {
+    const stack: Node[] = [root]
+    const found: Node[] = []
+    while (stack.length) {
+      const n = stack.pop() as Node
+      if (n.prefix === this.wp && n.name === 'tblStyle') found.push(n)
+      else for (let k = n.kids.length - 1; k >= 0; k--) stack.push(n.kids[k])
+    }
+    found.sort((a, b) => a.start - b.start)
+    for (const n of found) {
+      const id = attrOf(text, n, 'val')
+      if (id && index.get(id)?.type === 'table' && id.toLowerCase() !== 'tablenormal') return id
+    }
+    return null
+  }
+
+  /**
+   * Template only, before the body is cleared: remember the table style its tables use and the paragraph style most of
+   * its plain body text has, so the new content still looks like the template's body.
+   */
+  async rememberTemplateHints(): Promise<void> {
+    const index = await this.s.styleIndex()
+    const text = this.s.main
+    const body = this.bodyOf(text)
+    this.s.tableStyleHint = this.tableStyleInUse(text, body, index)
+    const counts = new Map<string, number>()
+    for (const para of collectParagraphs(text, body, this.wp)) {
+      if (!para.block || para.text.replace(/\uFFFC/g, '').trim() === '') continue
+      const { ppr, style } = this.pPrOf(para.node)
+      if (ppr?.kids.some((k) => k.prefix === this.wp && ['numPr', 'outlineLvl', 'sectPr', 'framePr'].includes(k.name))) continue
+      const id = style ? (attrOf(text, style, 'val') ?? '') : ''
+      if (id && !index.has(id)) continue
+      if (!isPlainBodyStyle(index, id || undefined)) continue
+      counts.set(id, (counts.get(id) ?? 0) + 1)
+    }
+    let best = ''
+    let bestN = 0
+    for (const [id, n] of counts) {
+      if (n > bestN) {
+        best = id
+        bestN = n
+      }
+    }
+    this.s.bodyStyleHint = best || null
+  }
+
+  /** True when the paragraph holds some visible text (a non-blank `w:t`). */
+  private hasText(text: string, p: Node): boolean {
+    const stack: Node[] = [...p.kids]
+    while (stack.length) {
+      const n = stack.pop() as Node
+      if (n.prefix === this.wp && n.name === 't' && charData(text, n.openEnd, n.closeStart).trim()) return true
+      for (const k of n.kids) stack.push(k)
+    }
+    return false
+  }
+
+  /**
+   * The paragraph style new body paragraphs copy: the plain body paragraph just before the insertion point, else the one
+   * after it, else the nearest few before (a heading, list, caption or table next to the insertion is not a model).
+   * Null = the document's default paragraph style (no pStyle).
+   */
+  private neighbourBodyStyle(text: string, index: Map<string, StyleInfo>, before: Node[], after: Node[]): string | null {
+    const order = [before[before.length - 1], after[0], ...before.slice(-6, -1).reverse(), ...after.slice(1, 3)].filter((n): n is Node => !!n)
+    for (const n of order) {
+      if (n.prefix !== this.wp || n.name !== 'p') continue
+      const { ppr, style } = this.pPrOf(n)
+      if (ppr?.kids.some((k) => k.prefix === this.wp && ['numPr', 'outlineLvl', 'sectPr', 'framePr'].includes(k.name))) continue
+      const id = style ? attrOf(text, style, 'val') : undefined
+      if (!isPlainBodyStyle(index, id) || !this.hasText(text, n)) continue
+      return id && index.has(id) ? id : null
+    }
+    return this.s.bodyStyleHint
+  }
+
+  private async renderAt(blocks: MdBlock[], body: Node, before: Node[], after: Node[]): Promise<string> {
+    const index = await this.s.styleIndex()
+    const text = this.s.main
+    const st = await this.s.renderStyles(this.neighbourBodyStyle(text, index, before, after), this.tableStyleInUse(text, body, index) ?? this.s.tableStyleHint)
+    return new Renderer(this.s, this.wp, st).blocks(blocks)
   }
 
   /** The body, expanded when it was written as `<w:body/>`. */
@@ -1210,13 +1621,57 @@ class Editor {
 
   async appendMarkdown(i: number, op: Extract<DocxEditOperation, { op: 'append_markdown' }>): Promise<string> {
     const name = 'append_markdown'
-    const { xml, blocks } = await this.markdownXml(i, name, op.markdown)
+    const blocks = this.parseMd(i, name, op.markdown)
     const body = this.openBody()
     const sect = [...body.kids].reverse().find((k) => k.name === 'sectPr' && k.prefix === this.wp)
     const at = sect ? sect.start : body.closeStart
     const before = body.kids.filter((k) => k.end <= at)
+    const xml = await this.renderAt(blocks, body, before, [])
     this.splice(at, xml, before[before.length - 1])
-    return `Added ${blocks} block${blocks === 1 ? '' : 's'} at the end of the document.`
+    return `Added ${blocks.length} block${blocks.length === 1 ? '' : 's'} at the end of the document.`
+  }
+
+  /** The heading paragraphs of the body (not those in content controls or text boxes) with their visible text. */
+  private headingParas(text: string, body: Node, index: Map<string, StyleInfo>): Array<{ para: Para; text: string }> {
+    const headings: Array<{ para: Para; text: string }> = []
+    for (const para of collectParagraphs(text, body, this.wp)) {
+      if (!para.block) continue
+      const { ppr, style: styleNode } = this.pPrOf(para.node)
+      const lvlNode = ppr?.kids.find((k) => k.prefix === this.wp && k.name === 'outlineLvl')
+      let level: number | null = null
+      if (lvlNode) {
+        const v = Number(attrOf(text, lvlNode, 'val'))
+        if (Number.isInteger(v) && v >= 0 && v < 9) level = v + 1
+      } else if (styleNode) {
+        const id = attrOf(text, styleNode, 'val')
+        level = id ? headingLevelOfStyle(index, id) : null
+      }
+      if (level === null) continue
+      headings.push({ para, text: para.text.replace(/￼/g, '').replace(/\n/g, ' ').trim() })
+    }
+    return headings
+  }
+
+  /** The heading with this text (the occurrence-th when several have it), or a refusal that lists the headings. */
+  private pickHeading(i: number, name: string, text: string, body: Node, wanted: string, occurrence: number | undefined, index: Map<string, StyleInfo>): Node & { occurrence?: number } {
+    const headings = this.headingParas(text, body, index)
+    const hits = headings.filter((h) => h.text === wanted)
+    if (!hits.length) {
+      throw this.refuse(
+        i,
+        name,
+        headings.length ? 'No heading has that text; the document\'s headings are listed below; nothing was changed.' : 'The document has no headings to insert after; nothing was changed.',
+        headings.slice(0, HEADING_LIST_MAX).map((h) => h.text.slice(0, 120))
+      )
+    }
+    const occ = occurrence ?? 1
+    if (occurrence === undefined && hits.length > 1) {
+      throw this.refuse(i, name, `${hits.length} headings have that text; give occurrence (1 to ${hits.length}) to choose one; nothing was changed.`)
+    }
+    if (occ > hits.length) {
+      throw this.refuse(i, name, `Only ${hits.length} heading${hits.length === 1 ? ' has' : 's have'} that text, so there is no occurrence ${occ}; nothing was changed.`)
+    }
+    return Object.assign(hits[occ - 1].para.node, hits.length > 1 ? { occurrence: occ } : {})
   }
 
   async insertAfterHeading(i: number, op: Extract<DocxEditOperation, { op: 'insert_markdown_after_heading' }>): Promise<string> {
@@ -1228,47 +1683,15 @@ class Editor {
     if (op.occurrence !== undefined && !(Number.isInteger(op.occurrence) && op.occurrence >= 1)) {
       throw this.refuse(i, name, 'occurrence must be a whole number of at least 1; nothing was changed.')
     }
-    const { xml, blocks } = await this.markdownXml(i, name, op.markdown)
+    const blocks = this.parseMd(i, name, op.markdown)
     const body = this.openBody()
-    const text = this.s.main
-    const styles = await this.s.headingStyles()
-    const headings: Array<{ para: Para; text: string }> = []
-    for (const para of collectParagraphs(text, body, this.wp)) {
-      if (!para.block) continue
-      const ppr = para.node.kids.find((k) => k.prefix === this.wp && k.name === 'pPr')
-      const lvlNode = ppr?.kids.find((k) => k.prefix === this.wp && k.name === 'outlineLvl')
-      const styleNode = ppr?.kids.find((k) => k.prefix === this.wp && k.name === 'pStyle')
-      let level: number | null = null
-      if (lvlNode) {
-        const v = Number(attrOf(text, lvlNode, 'val'))
-        if (Number.isInteger(v) && v >= 0 && v < 9) level = v + 1
-        else level = null
-      } else if (styleNode) {
-        const id = attrOf(text, styleNode, 'val')
-        level = id ? headingLevelOfStyle(styles, id) : null
-      }
-      if (level === null) continue
-      headings.push({ para, text: para.text.replace(/￼/g, '').replace(/\n/g, ' ').trim() })
-    }
-    const hits = headings.filter((h) => h.text === wanted)
-    if (!hits.length) {
-      throw this.refuse(
-        i,
-        name,
-        headings.length ? 'No heading has that text; the document\'s headings are listed below; nothing was changed.' : 'The document has no headings to insert after; nothing was changed.',
-        headings.slice(0, HEADING_LIST_MAX).map((h) => h.text.slice(0, 120))
-      )
-    }
-    const occ = op.occurrence ?? 1
-    if (op.occurrence === undefined && hits.length > 1) {
-      throw this.refuse(i, name, `${hits.length} headings have that text; give occurrence (1 to ${hits.length}) to choose one; nothing was changed.`)
-    }
-    if (occ > hits.length) {
-      throw this.refuse(i, name, `Only ${hits.length} heading${hits.length === 1 ? ' has' : 's have'} that text, so there is no occurrence ${occ}; nothing was changed.`)
-    }
-    const target = hits[occ - 1].para.node
+    const index = await this.s.styleIndex()
+    const target = this.pickHeading(i, name, this.s.main, body, wanted, op.occurrence, index)
+    const sibs = target.parent ? target.parent.kids : [target]
+    const at = sibs.indexOf(target)
+    const xml = await this.renderAt(blocks, body, sibs.slice(0, at + 1), sibs.slice(at + 1))
     this.splice(target.end, xml, undefined)
-    return `Added ${blocks} block${blocks === 1 ? '' : 's'} after the heading "${wanted.slice(0, 80)}"${hits.length > 1 ? ` (occurrence ${occ})` : ''}.`
+    return `Added ${blocks.length} block${blocks.length === 1 ? '' : 's'} after the heading "${wanted.slice(0, 80)}"${target.occurrence ? ` (occurrence ${target.occurrence})` : ''}.`
   }
 }
 
@@ -1276,7 +1699,8 @@ class Editor {
 // Entry
 // ---------------------------------------------------------------------------------------------------------------------
 
-async function openDocx(buf: Buffer): Promise<Session> {
+/** `forTemplate`: the body is about to be thrown away, so tracked changes and embedded documents in it do not matter. */
+export async function openDocx(buf: Buffer, opts: { forTemplate?: boolean } = {}): Promise<Session> {
   let zip: JSZip
   try {
     zip = await JSZip.loadAsync(buf, { checkCRC32: true })
@@ -1312,7 +1736,7 @@ async function openDocx(buf: Buffer): Promise<Session> {
     const track = parseXml(settingsText).children.find((c) => c.name === 'trackRevisions')
     const valKey = track ? Object.keys(track.attrs).find((k) => k === 'val' || k.endsWith(':val')) : undefined
     const val = track && valKey ? track.attrs[valKey].trim().toLowerCase() : ''
-    if (track && !['false', '0', 'off'].includes(val)) {
+    if (!opts.forTemplate && track && !['false', '0', 'off'].includes(val)) {
       throw new EditRefusal(
         "Track changes is on in this document, and OrgAI's edits would not be tracked. Ask the user to accept the changes and turn tracking off, or to edit it in Word."
       )
@@ -1327,14 +1751,15 @@ async function openDocx(buf: Buffer): Promise<Session> {
     if (n.name === 'altChunk') hasAlt = true
     for (const k of n.kids) stack.push(k)
   }
-  if (hasAlt) throw new EditRefusal('This document embeds other documents (altChunk parts), which OrgAI cannot edit without losing them; nothing was changed.')
+  if (hasAlt && !opts.forTemplate) throw new EditRefusal('This document embeds other documents (altChunk parts), which OrgAI cannot edit without losing them; nothing was changed.')
   const session = new Session(pkg, { name, prefix: root.prefix, relPrefix, rels })
   session.main = main
+  session.mainAtOpen = main
   return session
 }
 
 /** Validate every changed part with the safe tokenizer and check the sizes. */
-function checkResult(pkg: Pkg): void {
+export function checkResult(pkg: Pkg): void {
   for (const name of pkg.changedNames()) {
     const text = pkg.get(name)
     if (Buffer.byteLength(text, 'utf8') > CAP) throw new EditRefusal(GREW_TOO_LARGE)
@@ -1357,7 +1782,10 @@ export async function editDocx(buf: Buffer, ops: DocxEditOperation[]): Promise<E
       const op = ops[i]
       switch (op.op) {
         case 'replace_text':
-          summary.push(editor.replaceText(i, op))
+          summary.push(await editor.replaceText(i, op))
+          break
+        case 'set_paragraph_style':
+          summary.push(await editor.setParagraphStyle(i, op))
           break
         case 'append_markdown':
           summary.push(await editor.appendMarkdown(i, op))
@@ -1369,10 +1797,10 @@ export async function editDocx(buf: Buffer, ops: DocxEditOperation[]): Promise<E
           throw new EditRefusal(`${opLabel(i, String((op as { op?: unknown }).op))}: This operation does not apply to Word documents; nothing was changed.`)
       }
     }
-    session.pkg.set(session.doc.name, session.main)
+    if (session.main !== session.mainAtOpen) session.pkg.set(session.doc.name, session.main)
     await session.flush()
     checkResult(session.pkg)
-    return { buffer: await session.pkg.generate(), summary, notes: session.notes }
+    return { buffer: await session.pkg.generate(), summary, notes: [...session.notes, ...session.styleNotes()] }
   } catch (e) {
     if (e instanceof XmlLiteError) throw new EditRefusal(`A part of this document could not be read safely (${e.message}); nothing was changed.`)
     throw e

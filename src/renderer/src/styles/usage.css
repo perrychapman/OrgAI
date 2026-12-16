@@ -1,4 +1,15 @@
-/* Plan usage: the 4 px footer bar and the full list inside the account popover. */
+/*
+ * Usage styles. Two parts:
+ *  1. The sidebar account row's plan bar and the account popover's plan list (components/UsageMeter.tsx, rendered by the
+ *     shell's Sidebar). Kept here until the shell moves them to shell.css or onto the kit's `Meter is-sm`
+ *     (CSS-MIGRATION.md: usage.css "Shell depends"; app redesign P2 left them as they were).
+ *  2. The redesigned Usage page and History > Trends (app redesign P2): only what the kit (components/charts, kit/*.css)
+ *     does not already draw. Tokens only; classes prefixed `usage-` (page) and `ut-` (Trends).
+ */
+
+/* ======================================================================================================
+   1. Account row and account popover (the shell's)
+   ====================================================================================================== */
 
 /* The footer bar: brand gradient, solid warning from 80 percent, solid danger at the limit. */
 .usage-mini {
@@ -28,16 +39,11 @@
 /*
  * The account row shows one spend figure beside the 4 px budget bar. The bar yields first (its basis is its minimum,
  * so the label shrinks only once the bar is at 24 px), and under a narrow footer the "LiteLLM · " name goes
- * screen-reader-only so the figure and "today" stay visible: measured at the default 232 px sidebar the label has
- * 114 px, which fits "$142.10 today" (about 75 px) but not "LiteLLM · $42.10 today" (about 119 px). The footer
- * (laid out in shell.css) is a named inline-size container only for this query; the name returns from a footer
- * content box of 241 px (a sidebar of about 257 px, where the label has about 139 px for "LiteLLM · $142.10 today").
+ * screen-reader-only so the figure and "today" stay visible. The shell's `.ui-account` is the named inline-size
+ * container `sidebar-footer` this query reads (F6 kept the name on purpose).
  */
 .account-label + .usage-mini {
   flex: 1 1 var(--space-6);
-}
-.sidebar-footer {
-  container: sidebar-footer / inline-size;
 }
 
 /*
@@ -80,18 +86,6 @@
 }
 .account-fig[data-level='danger'] .account-fig-value {
   color: var(--danger);
-}
-@container sidebar-footer (max-width: 240px) {
-  .account-name {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    padding: 0;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
 }
 
 .usage-meter {
@@ -201,326 +195,207 @@
 }
 
 /* ======================================================================================================
-   The app-wide Usage page (docs/design/usage-app.md). The page root is the `usage` size container; the page
-   scrolls (like the Dashboard) and the filter bar sticks. Tokens only.
+   2. The Usage page (views/UsageView.tsx): top bar, then one scroller holding the page frame.
    ====================================================================================================== */
+
 .usage-view {
-  container: usage / inline-size;
-  position: relative;
-  flex: 1 1 0;
-  min-width: 0;
-  min-height: 0;
   display: flex;
   flex-direction: column;
+  height: 100%;
+  min-height: 0;
 }
-.usage-scroll {
-  flex: 1 1 0;
+.usage-main {
+  flex: 1;
   min-height: 0;
   overflow: auto;
-  /* A filter change swaps the panels; anchoring would then slide the page to a different place. Keep the offset. */
-  overflow-anchor: none;
-  /* The sticky bar must never cover a focused element (its height is measured by UsageView). */
-  scroll-padding-top: var(--usage-filters-h, 0px);
+  /* A period with little to show has no scrollbar; the gutter stays so the context row never shifts. */
+  scrollbar-gutter: stable;
 }
-.usage-page {
-  --usage-pad: var(--space-4);
-  max-width: 1280px;
-  margin-inline: auto;
-  padding: 0 var(--usage-pad) var(--space-8);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  min-width: 0;
+/* While a person's own change is fetched, the previous render stays at reduced opacity (no skeleton after the first load). */
+.usage-page[data-stale] .usage-board,
+.ut-body[data-stale] {
+  opacity: 0.6;
+  transition: opacity var(--dur-base) var(--ease-out);
 }
-@container usage (min-width: 1100px) {
-  .usage-page {
-    --usage-pad: var(--space-6);
-  }
-}
-.usage-page > * {
-  min-width: 0;
-}
-.usage-view .topbar h1 {
-  font-family: var(--font-display);
-  letter-spacing: -0.01em;
-}
-.usage-topbar-note,
-.usage-updated {
+
+/* ---------- small shared pieces ---------- */
+.usage-muted {
+  margin: 0;
   color: var(--text-tertiary);
-  font-size: var(--text-caption);
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+}
+.usage-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.usage-nowrap {
   white-space: nowrap;
 }
-.topbar .usage-live-note {
-  min-width: 0;
+/* A table cell's second line (".usage-sub" is the run Usage tab's own class, usage-tab.css). */
+.usage-line2 {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  font-weight: var(--weight-regular);
+}
+.usage-clip {
+  display: block;
+  max-width: 24ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* Unknown cost reads "Not priced" in the quieter tone; the words carry it, never a colour alone. */
+.usage-cost[data-cost-kind='unknown'] {
+  color: var(--text-tertiary);
+}
+.usage-tag {
+  display: inline-block;
+  padding: 0 var(--space-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
   color: var(--text-secondary);
   font-size: var(--text-caption);
+  line-height: 16px;
+  font-weight: var(--weight-regular);
+}
+/* A stat tile sits in a title-less card (Usage.md: `.og-card.c3`, body padding-top 14 from the tile itself). */
+.usage-tilecard {
+  height: 100%;
+}
+.usage-tilecard > .ui-card-b {
+  padding-top: 0;
+}
+.usage-tilecard.is-bare {
+  padding: 0 var(--space-4) var(--space-4);
+}
+.usage-card-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.usage-sm-select {
+  height: 28px;
+  padding-block: 0;
 }
 
-/* Header: scope line, subtitle, CSV status */
-.usage-header {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  padding-top: var(--space-3);
+/* ---------- context row: the summary keeps its reserved width; nothing in the row moves when the period changes ---------- */
+.usage-sum-runs {
+  font-variant-numeric: tabular-nums;
 }
-.usage-scopeline {
-  margin: 0;
-  font-weight: var(--weight-medium);
-  color: var(--text-primary);
+.usage-ctx-note {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.usage-subtitle,
+/* A fixed width, so a narrowing that renames the button ("All projects" to a project name) moves nothing after it. */
+.usage-trigger-text {
+  width: 14ch;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.usage-export {
+  gap: var(--space-1);
+}
 .usage-csv-status {
-  margin: 0;
+  margin: calc(-1 * var(--space-2)) 0 0;
   color: var(--text-secondary);
   font-size: var(--text-small);
-}
-.usage-csv-status {
-  font-size: var(--text-caption);
 }
 .usage-csv-status:empty {
   display: none;
 }
-.usage-csv-status.failed {
+.usage-csv-status.is-failed {
   color: var(--danger-text);
 }
 
-/*
- * Sticky block: the filter bar plus the chips line (only while a filter is on). Opaque, and every panel below isolates
- * its own stacking (sticky table heads, chart marks), so nothing draws over the bar (UX walkthrough finding 1).
- */
-.usage-sticky {
-  position: sticky;
-  top: 0;
-  z-index: var(--z-sticky);
-  margin-inline: calc(-1 * var(--usage-pad));
+/* Projects and Kinds pickers (popovers from the context row) */
+.usage-pick-panel {
+  min-width: 300px;
+  max-width: min(380px, calc(100vw - 32px));
+  max-height: min(440px, 70vh);
+  overflow: auto;
 }
-/* Open on the ambient ground at the top of the page; once the page has scrolled it is glass, so a card scrolling under it
-   is blurred and never reads through the controls. */
-.usage-sticky[data-scrolled='true'] {
-  background: var(--glass-strong);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-}
-/* The hairline under the bar appears only once the page has scrolled (motion plan M12; opacity only). */
-.usage-sticky::after {
-  content: '';
-  position: absolute;
-  inset: auto 0 0;
-  height: 1px;
-  background: var(--border-subtle);
-  opacity: 0;
-  transition: opacity var(--dur-fast) var(--ease-out);
-  pointer-events: none;
-}
-.usage-sticky[data-scrolled='true']::after {
-  opacity: 1;
-}
-@media (prefers-reduced-motion: reduce) {
-  .usage-sticky::after {
-    transition: none;
-  }
-}
-:root[data-reduce-motion='on'] .usage-sticky::after {
-  transition: none;
-}
-/* The always-present second line: date and run count, then the chips; a fixed minimum so a first chip shifts nothing. */
-.usage-scope-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1) var(--space-3);
-  /* One chips line (chip plus the small "Clear all filters" button) measured at 38 px, so the first chip moves nothing. */
-  min-block-size: 38px;
-  padding: 0 var(--usage-pad) var(--space-2);
-}
-.usage-scope-row > .usage-period-label {
-  margin: 0;
-}
-.usage-filters {
-  padding: var(--space-2) var(--usage-pad);
-  background: transparent;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-3);
-}
-.usage-period-runs {
-  color: var(--text-tertiary);
-}
-/* One wrapping row at 1600 px, two at 1024 px: the rows only group the DOM. */
-.usage-filters-row {
-  display: contents;
-}
-.usage-field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0h);
-  min-width: 0;
-}
-.usage-field-label {
-  color: var(--text-tertiary);
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-}
-/* From and to sit on one row (the .select base is width 100%, which stacked them); they wrap only when truly cramped. */
-.usage-months {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1) var(--space-2);
-  flex-wrap: wrap;
-}
-.usage-months .usage-field-label {
-  white-space: nowrap;
-}
-.usage-months .select {
-  width: auto;
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 100%;
-}
-.usage-field .select {
-  min-width: 0;
-  max-width: 100%;
-}
-.usage-period-label {
-  margin: 0;
-  margin-inline-start: auto;
-  align-self: center;
-  color: var(--text-secondary);
-  font-size: var(--text-caption);
-  white-space: nowrap;
-}
-.seg-item.is-inert {
-  color: var(--text-disabled);
-  cursor: not-allowed;
-}
-.usage-trigger-text {
-  max-width: 14rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.usage-picker-panel {
-  min-width: 18rem;
-}
-.usage-more-panel {
-  min-width: 20rem;
-  max-width: min(24rem, calc(100vw - 16px));
-}
-.usage-more-filters {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-.usage-more-h {
-  margin: 0 0 var(--space-1);
-  font-size: var(--text-small);
-  color: var(--text-secondary);
-  font-weight: var(--weight-semibold);
-}
-.usage-picker {
+.usage-pick {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
 }
-.usage-picker-actions {
+.usage-pick-actions {
   display: flex;
   gap: var(--space-1);
 }
-.usage-picker-hint {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: var(--text-caption);
-}
-.usage-picker-group {
+.usage-pick-group {
   margin: 0;
   padding: 0;
   border: 0;
-  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--space-0h);
+  gap: var(--space-1);
 }
-.usage-picker-group > legend {
+.usage-pick-group > legend {
   padding: 0;
-  margin-bottom: var(--space-0h);
+  margin-bottom: var(--space-1);
   color: var(--text-tertiary);
   font-size: var(--text-caption);
-  font-weight: var(--weight-medium);
+  font-weight: var(--weight-semibold);
 }
-.usage-opt .checkbox {
+.usage-pick-opt[data-dim] {
+  opacity: 0.7;
+}
+.usage-pick-row {
   display: flex;
-  width: 100%;
-}
-.usage-opt .checkbox-text,
-.usage-opt .checkbox-label {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.usage-opt[data-dim] {
-  color: var(--text-tertiary);
-}
-.usage-opt-row {
-  display: flex;
-  align-items: baseline;
   justify-content: space-between;
   gap: var(--space-3);
   min-width: 0;
 }
-.usage-opt-name {
+.usage-pick-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.usage-opt-cost {
+.usage-pick-cost {
   flex: none;
-  text-align: end;
-  font-variant-numeric: tabular-nums;
-}
-.usage-opt-none {
   color: var(--text-tertiary);
+  font-family: var(--font-mono);
   font-size: var(--text-caption);
 }
 
-/* Chips */
+/* ---------- chips line: collapses to height 0 when empty ---------- */
+.usage-chips-line {
+  margin-top: calc(-1 * var(--space-2));
+}
 .usage-chips {
-  list-style: none;
-  margin: 0;
-  padding: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1) var(--space-2);
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
-.usage-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-0h);
-  min-width: 0;
-  max-width: 100%;
-  padding: var(--space-0h) var(--space-0h) var(--space-0h) var(--space-2);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-full);
-  background: var(--surface-2);
-  font-size: var(--text-small);
+.usage-narrowing {
+  gap: var(--space-1);
+  padding-right: 2px;
 }
 .usage-chip-text {
-  min-width: 0;
+  max-width: 36ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .usage-chip-remove {
-  flex: none;
   display: inline-grid;
   place-items: center;
-  width: var(--space-6);
-  height: var(--space-6);
-  padding: 0;
+  width: 24px;
+  height: 24px;
   border: 0;
   border-radius: var(--radius-full);
   background: transparent;
@@ -528,44 +403,12 @@
   cursor: pointer;
 }
 .usage-chip-remove:hover {
-  background: var(--surface-3);
+  background: var(--tile);
   color: var(--text-primary);
 }
 .usage-chip-remove:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
-}
-
-/* KPI band: usage-kpi.css. The model chip name and the text link are shared. */
-.usage-summary-model {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 0 var(--space-1);
-  border-radius: var(--radius-sm);
-  background: var(--surface-3);
-  color: var(--text-primary);
-}
-.usage-text-link {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--accent-text);
-  font: inherit;
-  text-decoration: underline;
-  cursor: pointer;
-}
-.usage-text-link:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-  border-radius: var(--radius-xs);
-}
-.usage-live-note,
-.usage-note {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: var(--text-small);
 }
 .usage-notes {
   display: flex;
@@ -573,147 +416,335 @@
   gap: var(--space-1);
 }
 
-/* Panel shell the panel components follow: section.usage-panel > div.usage-panel-head + content (+ table details). The
-   run Usage tab also has a .usage-panel (usage-tab.css); inside the page those rules are reset. */
-/*
- * Chrome hierarchy (dashboard rework): only the hero pair (spend chart, Where it went) are cards; every other section is
- * open on the page under a hairline, so nothing is box-in-box. `isolation` keeps each panel's sticky heads and marks
- * inside its own stacking context, under the sticky filter bar.
- */
-/* UI overhaul (Usage board): every panel is a glass card over the ambient ground (--glass, --glass-line, --glass-blur). */
-.usage-view .usage-panel {
-  container: none;
-  isolation: isolate;
-  overflow: visible;
-  padding: var(--space-4) var(--space-5);
-  gap: var(--space-3);
+/* ---------- Plan limits ---------- */
+.usage-limits {
   display: flex;
   flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.usage-limit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-1) var(--space-2);
+  align-items: baseline;
+}
+.usage-limit > .chart-meter {
+  grid-column: 1 / -1;
+}
+.usage-limit-name {
   min-width: 0;
-  background: var(--glass);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--glass-line);
-  border-radius: var(--radius-xl);
-  box-shadow: var(--elev-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  --usage-tbl-bg: var(--surface-1);
+}
+.usage-limit-value {
+  font-size: var(--text-small);
 }
 
-/* Hero row: the spend chart beside the tabbed breakdown (7 to 5) from a 900 px container, stacked below. */
-.usage-hero {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-4);
-  align-items: stretch;
+/* ---------- Spend over time: Chart options popover ---------- */
+.usage-opts-panel {
+  min-width: 260px;
 }
-@container usage (min-width: 900px) {
-  .usage-hero {
-    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
-  }
-  /* Equal heights by default: the breakdown's own height does not size the row, it fills the chart's. */
-  .usage-hero > .usage-where-card {
-    contain: size;
-    min-block-size: 0;
-  }
-  /* Once the breakdown is expanded (all rows, or its table) it takes the height it needs and the chart card keeps
-     its own instead of stretching to match, so no empty band opens under the axis. */
-  .usage-hero:has(.usage-where-card details[open], .usage-where-card .uc-more[aria-expanded='true'], .usage-where-card .usage-table-controlled:not([hidden])) {
-    align-items: start;
-  }
-  .usage-hero:has(.usage-where-card details[open], .usage-where-card .uc-more[aria-expanded='true'], .usage-where-card .usage-table-controlled:not([hidden])) > .usage-where-card {
-    contain: none;
-  }
+.usage-opts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.usage-opts-group {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.usage-opts-group > legend {
+  padding: 0;
+  margin-bottom: var(--space-1);
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+}
+.usage-opts .seg-item.is-inert {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
-/* Runs worth a look beside Cost by tier (7 to 5) from 900 px, like the hero row; one column below. The runs table is
-   three columns (run, cost, why) and wraps its reasons, so it keeps its room at that width. */
-.usage-pair {
+/* ---------- Efficiency: lanes and key side by side, the key under the lanes below about 700 px of card width ---------- */
+.usage-eff .ui-card-b {
+  container: usage-eff / inline-size;
+}
+.usage-eff-wrap {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-4);
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: var(--space-4) var(--space-6);
   align-items: start;
 }
-@container usage (min-width: 900px) {
-  .usage-pair {
-    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+/* No lanes yet (too few team runs): the sentence on top, the key across the card. */
+.usage-eff-wrap.is-key-only {
+  grid-template-columns: minmax(0, 1fr);
+}
+@container usage-eff (max-width: 700px) {
+  .usage-eff-wrap {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
-.usage-panel-head {
+.usage-eff-pic {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-1) var(--space-3);
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
 }
-.usage-panel-head h2 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: var(--text-title);
-  line-height: var(--text-title-lh);
-  font-weight: var(--weight-semibold);
-  letter-spacing: -0.01em;
-}
-.usage-panel-summary {
-  flex: 1 1 100%;
+.usage-eff-t {
   margin: 0;
   color: var(--text-secondary);
   font-size: var(--text-small);
 }
-.usage-panel-head > :not(h2):not(.usage-panel-summary) {
-  margin-inline-start: auto;
-}
-.usage-table-details > summary {
+.usage-eff-value {
+  appearance: none;
+  margin: 0;
+  padding: 0 2px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  text-decoration: underline dotted;
+  text-underline-offset: 4px;
   cursor: pointer;
-  color: var(--text-secondary);
-  font-size: var(--text-small);
 }
-.usage-table-details > summary:focus-visible {
+.usage-eff-value:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.usage-eff-none {
+  color: var(--text-tertiary);
+  font-size: var(--text-small);
+  font-weight: var(--weight-regular);
+}
+
+/* ---------- Cost by tier ---------- */
+.usage-lead {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: var(--space-3);
+}
+
+/* ---------- tables (on the kit's .ui-table) ---------- */
+.usage-scroll {
+  overflow-x: auto;
+  min-width: 0;
+}
+.usage-scroll:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.usage-chart-table {
+  min-width: 360px;
+}
+:is(.usage-page, .ut) .ui-table .is-sticky {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--surface-1);
+}
+:is(.usage-page, .ut) .ui-table .is-opt {
+  white-space: nowrap;
+}
+.usage-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.usage-sort:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
   border-radius: var(--radius-xs);
 }
-.usage-table-wrap {
-  margin-top: var(--space-2);
-  max-width: 100%;
-  overflow-x: auto;
+.usage-sort-mark {
+  display: inline-block;
+  min-width: 10px;
+  font-size: var(--text-caption);
 }
-.usage-table-wrap:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
-}
-.usage-table-wrap table {
-  border-collapse: collapse;
-  width: 100%;
-  font-variant-numeric: tabular-nums;
-}
-.usage-table-wrap :is(th, td) {
-  padding: var(--space-1) var(--space-2);
-  text-align: start;
-  white-space: nowrap;
-  border-bottom: 1px solid var(--border-subtle);
-}
-.usage-table-wrap :is(td, th):not(:first-child) {
-  text-align: end;
-}
-.usage-table-wrap :is(th:first-child, td:first-child) {
-  position: sticky;
-  inset-inline-start: 0;
-  background: var(--surface-1);
-  text-align: start;
-}
-
-/* Footer */
-.usage-footer {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.usage-loading {
-  margin: 0;
+.usage-details > summary {
+  cursor: pointer;
   color: var(--text-secondary);
   font-size: var(--text-small);
+}
+.usage-run-cell {
+  min-width: 220px;
+}
+/* Runs worth a look: fixed columns (38 / 20 / 22 / 10 / 10 %), so a long reason or run name wraps instead of pushing
+   Cost out of the card. */
+.usage-wasteful-table {
+  table-layout: fixed;
+  min-width: 640px;
+}
+.usage-wasteful-table th,
+.usage-wasteful-table td {
+  padding-left: var(--space-2);
+  padding-right: var(--space-2);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.usage-wasteful-table .usage-run-cell {
+  min-width: 0;
+}
+.usage-run-open {
+  appearance: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-weight: var(--weight-semibold);
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.usage-run-open:hover {
+  color: var(--accent-text);
+  text-decoration: underline;
+}
+.usage-run-open:focus-visible,
+.usage-run-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+.usage-run-name {
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+.usage-run-toggle {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin-right: var(--space-1);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-tertiary);
+  vertical-align: middle;
+  cursor: pointer;
+}
+.usage-run-toggle svg {
+  transition: transform var(--dur-base) var(--ease-out);
+}
+.usage-run-toggle[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+.usage-run-detail-row > td {
+  padding-top: 0;
+  padding-bottom: 0;
+  border-top: 0;
+}
+.usage-run-detail-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-2) 0 var(--space-3);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+.usage-run-why,
+.usage-run-unpriced {
+  margin: 0;
+  flex-basis: 100%;
+}
+.usage-run-facts {
+  display: flex;
+  gap: var(--space-4);
+  margin: 0;
+}
+.usage-run-facts > div {
+  display: flex;
+  gap: var(--space-1);
+}
+.usage-run-facts dt {
+  color: var(--text-tertiary);
+}
+.usage-run-facts dd {
+  margin: 0;
+  font-family: var(--font-mono);
+}
+.usage-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.usage-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--text-tertiary);
+}
+.usage-status-dot[data-tone='working'] {
+  background: var(--working);
+}
+.usage-status-dot[data-tone='ok'] {
+  background: var(--success);
+}
+.usage-status-dot[data-tone='warn'] {
+  background: var(--warning);
+}
+.usage-status-dot[data-tone='bad'] {
+  background: var(--danger);
+}
+.usage-why-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-small);
+}
+.usage-more-btn {
+  margin-top: var(--space-2);
+}
+.usage-runs-scroll[data-windowed] {
+  max-height: 560px;
+  overflow-y: auto;
+}
+
+/* First-load placeholders sized to the grid's first rows */
+.usage-sk-hero {
+  height: 168px;
+}
+.usage-sk-stat {
+  height: 120px;
+}
+.usage-sk-chart {
+  height: 320px;
+}
+
+/* Touch targets grow to 44 px under 760 px (SPEC 2) */
+@media (max-width: 760px) {
+  .usage-chip-remove,
+  .usage-run-toggle {
+    width: 44px;
+    height: 44px;
+  }
+  .usage-ctx-note {
+    max-width: 100%;
+  }
 }
 
 /* ---------- Definitions on labels (components/usage/DefinedTerm): a tooltip a label describes, shown on hover and on
@@ -756,7 +787,7 @@
   color: var(--text-primary);
   font-size: var(--text-small);
   line-height: var(--text-small-lh);
-  font-weight: var(--weight-regular, 400);
+  font-weight: var(--weight-regular);
   text-align: start;
   text-decoration: none;
   white-space: normal;
@@ -793,60 +824,21 @@
   visibility: hidden;
   opacity: 0;
 }
-.usage-kpi-item > .usage-term-tip:hover,
-.usage-kpi-item:has(.usage-kpi-main:focus-visible) > .usage-term-tip,
-.usage-kpi-item:has(.usage-kpi-label:hover) > .usage-term-tip {
-  transition:
-    opacity var(--dur-fast) var(--ease-out),
-    visibility 0s;
-}
+
+/* Reduced motion, Pause motion: every value jumps to its end state */
 @media (prefers-reduced-motion: reduce) {
-  .usage-term-tip {
+  .usage-term-tip,
+  .usage-run-toggle svg,
+  .usage-page[data-stale] .usage-board,
+  .ut-body[data-stale] {
     transition: none;
   }
 }
-:root[data-reduce-motion='on'] .usage-term-tip {
+:root[data-reduce-motion='on'] :is(.usage-term-tip, .usage-run-toggle svg, .usage-page[data-stale] .usage-board, .ut-body[data-stale]) {
   transition: none;
 }
 @media (forced-colors: active) {
   .usage-term-tip {
     border-color: CanvasText;
   }
-}
-
-/* Loading placeholders at the loaded heights (nothing moves when data arrives) */
-.usage-skeleton {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-.usage-skeleton .skeleton {
-  height: auto;
-  border-radius: var(--radius-lg);
-}
-.usage-sk-summary {
-  min-height: 96px;
-}
-.usage-sk-spend,
-.usage-sk-where {
-  min-height: 340px;
-}
-.usage-sk-hero {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-4);
-}
-@container usage (min-width: 1100px) {
-  .usage-sk-hero {
-    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-  }
-}
-.usage-sk-eff {
-  min-height: 220px;
-}
-.usage-sk-table {
-  min-height: 260px;
-}
-.usage-view .empty-state.compact {
-  padding-block: var(--space-6);
 }

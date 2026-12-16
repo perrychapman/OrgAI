@@ -1,24 +1,30 @@
+import { useViewMotion } from '../lib/useViewMotion'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AppWindow, ExternalLink, Files, FolderPlus, History as HistoryIcon, Play, Search } from 'lucide-react'
+import { AppWindow, ExternalLink, Files, FolderPlus, History as HistoryIcon, Play } from 'lucide-react'
 import { ContextMenu, useContextMenu, type MenuEntry } from './ui/ContextMenu'
 import { openRunWindow } from '../lib/menuActions'
 import type { RunSummary } from '@shared/types'
 import { QUICK_PROJECT_ID, RUN_KIND_LABELS, isVirtualProjectId } from '@shared/types'
 import { activeRun, selectedProject, useAppStore, useProjectSummaries, useRunIndexes } from '../store/useAppStore'
-import { Cost } from './ui/Cost'
 import { runCostInput, sumCosts } from '../lib/cost'
 import { canContinueIn, chainGroups, isOpenStatus, type ChainGroup } from '../lib/runChains'
 import { runTag } from '../lib/runLabels'
 import { displayRunName } from '../lib/orgChange'
 import { SegmentedControl } from './ui/SegmentedControl'
 import { Button } from './ui/Button'
-import { Chip, type ChipTone } from './ui/Chip'
-import { Input } from './ui/Input'
+import { Card } from './ui/Card'
+import { Chip } from './ui/Chip'
+import { EmptyState } from './ui/EmptyState'
+import { ListGroup } from './ui/Row'
+import { Grid, GridCell, Page } from './ui/Page'
+import { PageContext } from './ui/PageContext'
+import { SearchField } from './ui/SearchField'
 import { Select } from './ui/Select'
-import { Icon } from './ui/Icon'
+import { Table } from './ui/Table'
 import UsageTrends from './UsageTrends'
 import { outputsOfRuns } from '../lib/outputs'
+import { revealDetailUnderList } from '../lib/revealDetail'
 import SaveAsProjectDialog from './assistants/SaveAsProjectDialog'
 import { canPromote, offersRetro, offersSaveAsProject, SCRATCH_PROMOTE_REASON } from '../lib/assistants'
 import {
@@ -38,10 +44,12 @@ import {
   type OutputsPhase,
   type HistoryPeriod
 } from '../lib/runHistory'
-import { HistoryRow } from './history/HistoryRow'
+import { CostText, HistoryRow } from './history/HistoryRow'
 import { HistoryDetail } from './history/HistoryDetail'
+import { HistoryExport } from './history/HistoryExport'
 import { groupStatus } from './history/groupStatus'
 import { openChainOutputs } from './history/openChainOutputs'
+import { historySummary, loopKeys } from './history/historyView'
 import '../styles/history.css'
 
 type Filter = 'all' | 'work' | 'ask' | 'setup'
@@ -51,11 +59,6 @@ type BucketFilter = 'all' | HistoryBucket
 /** Conversations listed before "Show N older runs" (a day is never cut). */
 const PAGE = 25
 
-const BUCKET_TONE: Record<HistoryBucket, ChipTone> = { running: 'working', open: 'warning', finished: 'success', failed: 'danger', stopped: 'neutral' }
-
-/** The running dots that pulse at once (motion-design: at most a dozen loops on a screen). */
-const PULSE_MAX = 12
-
 interface Entry {
   group: ChainGroup<RunSummary>
   bucket: HistoryBucket
@@ -64,9 +67,10 @@ interface Entry {
 }
 
 /**
- * The History board: a search field, status chips with counts, a period and kind choice, the project's conversations
- * grouped by day (one native table per day, a real row each), and the selected conversation's detail beside them.
- * Opening a row switches to Live and shows the chain's tab. A chain of several sessions can be expanded to list them.
+ * The History tab (docs/design/app-design-system/pages/History.md): a context row (what is listed, Runs / Trends, the
+ * scope, search, status chips, kind and period, Export), then one "Runs" card holding a native table with a group row
+ * per local day (its run count and summed cost, unknown never as $0), and the selected conversation's detail card beside
+ * it. Opening a row switches to Live on that chain. A chain of several sessions can be expanded to list them.
  */
 export default function RunHistory(): ReactElement {
   const summaries = useProjectSummaries()
@@ -83,6 +87,7 @@ export default function RunHistory(): ReactElement {
   const [scope, setScope] = useState<'all' | 'running'>('all')
   const [limit, setLimit] = useState(PAGE)
   const [view, setView] = useState<HistoryView>('runs')
+  const viewMotion = useViewMotion([view, scope, filter, bucket, period].join(':'))
   const project = useAppStore(selectedProject)
   const isChat = project?.id === QUICK_PROJECT_ID
   const [saving, setSaving] = useState<RunSummary | null>(null)
@@ -91,7 +96,7 @@ export default function RunHistory(): ReactElement {
   const [focusKey, setFocusKey] = useState<string | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
 
-  // The outputs index feeds the "N outputs" chips and the detail panel; fetch it once when History opens and it is not loaded yet.
+  // The outputs index feeds the "N files" buttons and the detail card; fetch it once when History opens and it is not loaded yet.
   const outputsLoaded = useAppStore((s) => (project ? s.outputsByProject[project.id] !== undefined : true))
   const loadOutputs = useAppStore((s) => s.loadOutputs)
   const outputsIndex = useAppStore((s) => (project ? s.outputsByProject[project.id] : undefined))
@@ -146,18 +151,18 @@ export default function RunHistory(): ReactElement {
   }, [shown, limit, now])
   const visible = useMemo(() => days.flatMap((d) => d.items), [days])
   const selected = visible.find((e) => e.group.key === selectedKey) ?? visible[0]
-  const runningKeys = useMemo(() => new Set(visible.filter((e) => e.bucket === 'running').slice(0, PULSE_MAX).map((e) => e.group.key)), [visible])
+  const looping = useMemo(() => loopKeys(visible.map((e) => ({ key: e.group.key, word: e.word }))), [visible])
 
   // After "Show older runs" the button is gone: focus lands on the first row it revealed.
   useEffect(() => {
     if (!focusKey) return
-    listRef.current?.querySelector<HTMLElement>(`tr[data-chain="${CSS.escape(focusKey)}"] button.hb-main`)?.focus()
+    listRef.current?.querySelector<HTMLElement>(`tr[data-chain="${CSS.escape(focusKey)}"] [data-row-title]`)?.focus()
     setFocusKey(null)
   }, [focusKey, visible])
 
   const menu = useContextMenu<string>()
   // If the row unmounts under the menu (Save as project, Retrospective), focus lands on the first Open button.
-  const fallbackFocus = (): HTMLElement | null => document.querySelector<HTMLElement>('.hb-table button.run-open') ?? document.querySelector<HTMLElement>('.hb-table')
+  const fallbackFocus = (): HTMLElement | null => listRef.current?.querySelector<HTMLElement>('[data-row-open]') ?? listRef.current ?? null
   const tagOf = (key: string): string => {
     const g = groups.find((x) => x.key === key)
     return g ? runTag(indexes.get(g.first.id)) : 'run'
@@ -200,12 +205,13 @@ export default function RunHistory(): ReactElement {
     return entries
   }
 
-  // Up and Down move between the rows' title buttons; the table keeps one Tab stop per control, as before.
+  // Up and Down move between the rows' title buttons; every other control keeps its own Tab stop, as before.
   const onListKeyDown = (e: ReactKeyboardEvent<HTMLElement>): void => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
-    if (!(e.target instanceof HTMLElement) || !e.target.classList.contains('hb-main')) return
-    const mains = [...(listRef.current?.querySelectorAll<HTMLElement>('button.hb-main') ?? [])]
-    const next = mains[mains.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1)]
+    if (e.altKey || e.ctrlKey || e.metaKey) return
+    if (!(e.target instanceof HTMLElement) || !e.target.hasAttribute('data-row-title')) return
+    const titles = [...(listRef.current?.querySelectorAll<HTMLElement>('[data-row-title]') ?? [])]
+    const next = titles[titles.indexOf(e.target) + (e.key === 'ArrowDown' ? 1 : -1)]
     if (next) {
       e.preventDefault()
       next.focus()
@@ -227,64 +233,78 @@ export default function RunHistory(): ReactElement {
   const selectedLive = useAppStore((s) => (selected ? s.runs[selected.group.newest.id] : undefined))
   const selectedStatus = useMemo(() => (selected ? groupStatus(selectedLive, selected.group.newest, project) : undefined), [selected, selectedLive, project])
 
-  return (
-    <div className="history hb" data-testid="history">
-      <div className="hb-head">
-        <h2>History</h2>
-        <div className="hb-head-controls">
-          {view === 'runs' && !noRuns && (
-            <div data-testid="history-scope">
-              <SegmentedControl<'all' | 'running'>
-                label="Which runs"
-                value={scope}
-                options={[
-                  { value: 'running', label: `Running now · ${scopeCount.running}`, title: 'Working or waiting on you' },
-                  { value: 'all', label: `All runs · ${scopeCount.all}` }
-                ]}
-                onChange={setScope}
-              />
-            </div>
-          )}
-          <SegmentedControl<HistoryView>
-            label="History view"
-            value={view}
-            options={[
-              { value: 'runs', label: 'Runs' },
-              { value: 'trends', label: 'Trends' }
-            ]}
-            onChange={setView}
-          />
-        </div>
+  const viewSwitch = (
+    <SegmentedControl<HistoryView>
+      label="History view"
+      size="sm"
+      value={view}
+      options={[
+        { value: 'runs', label: 'Runs' },
+        { value: 'trends', label: 'Trends' }
+      ]}
+      onChange={setView}
+    />
+  )
+  /** Select a row. When the detail card sits under the list (a narrow window) its heading is brought into view (M2);
+   * focus stays where it is. The card is keyed by the group, so the scroll waits for the new card to be drawn. */
+  const selectRow = (key: string): void => {
+    setSelectedKey(key)
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => revealDetailUnderList(listRef.current, document.querySelector('[data-testid=history-detail-title]')))
+    })
+  }
+  const sum = historySummary(shown.length, scopeCount.running, noRuns)
+  const cols = isChat ? 7 : 6
+
+  if (view === 'trends') {
+    return (
+      <div data-view-motion={viewMotion} className="hist" data-testid="history">
+        <Page>
+          <PageContext filters={viewSwitch} />
+        </Page>
+        {project ? <UsageTrends projectId={project.id} /> : null}
       </div>
-      {view === 'trends' ? (
-        <div className="hb-trends glass">{project ? <UsageTrends projectId={project.id} /> : null}</div>
-      ) : noRuns ? (
-        <div className="history-empty hb-empty">
-          <Icon icon={HistoryIcon} size="lg" />
-          <p>No runs yet. Start one on the Live tab.</p>
-        </div>
-      ) : (
-        <div className="hb-body">
-          <div className="hb-grid">
-            <section className="hb-list" aria-label="Runs of this project" ref={listRef} onKeyDown={onListKeyDown}>
-              <div className="hb-toolbar">
-                <div className="hb-search">
-                  <span className="hb-search-icon" aria-hidden="true">
-                    <Icon icon={Search} size="sm" />
-                  </span>
-                  <Input type="search" aria-label="Search runs and what they changed" placeholder="Search runs and what they changed" value={query} onChange={setQuery} data-testid="history-search" />
-                </div>
-                <div className="hb-chips" role="group" aria-label="Show runs by status">
-                  <Chip selected={bucket === 'all'} count={narrowed.length} onClick={() => setBucket('all')} data-testid="history-chip-all">
-                    All
-                  </Chip>
-                  {BUCKET_ORDER.filter((b) => counts[b] > 0 || bucket === b).map((b) => (
-                    <Chip key={b} selected={bucket === b} count={counts[b]} tone={BUCKET_TONE[b]} onClick={() => setBucket(bucket === b ? 'all' : b)} data-testid={`history-chip-${b}`}>
-                      {BUCKET_LABEL[b]}
+    )
+  }
+
+  return (
+    <div data-view-motion={viewMotion} className="hist" data-testid="history">
+      <Page>
+        <PageContext
+          summary={
+            <>
+              <b>{sum.lead}</b>
+              {sum.rest ? ` · ${sum.rest}` : ''}
+            </>
+          }
+          filters={
+            <>
+              {viewSwitch}
+              {!noRuns && (
+                <>
+                  <div data-testid="history-scope">
+                    <SegmentedControl<'all' | 'running'>
+                      label="Which runs"
+                      size="sm"
+                      value={scope}
+                      options={[
+                        { value: 'running', label: `Running now · ${scopeCount.running}`, title: 'Working or waiting on you' },
+                        { value: 'all', label: `All runs · ${scopeCount.all}` }
+                      ]}
+                      onChange={setScope}
+                    />
+                  </div>
+                  <SearchField label="Search runs and what they changed" value={query} onChange={setQuery} testId="history-search" />
+                  <div className="ui-line" role="group" aria-label="Show runs by status">
+                    <Chip selected={bucket === 'all'} count={narrowed.length} onClick={() => setBucket('all')} data-testid="history-chip-all">
+                      All
                     </Chip>
-                  ))}
-                </div>
-                <div className="hb-selects">
+                    {BUCKET_ORDER.filter((b) => counts[b] > 0 || bucket === b).map((b) => (
+                      <Chip key={b} selected={bucket === b} count={counts[b]} onClick={() => setBucket(bucket === b ? 'all' : b)} data-testid={`history-chip-${b}`}>
+                        {BUCKET_LABEL[b]}
+                      </Chip>
+                    ))}
+                  </div>
                   {showKind && (
                     <Select
                       label="Show runs of kind"
@@ -299,123 +319,142 @@ export default function RunHistory(): ReactElement {
                     />
                   )}
                   <Select label="Period" value={period} options={PERIOD_OPTIONS.map((o) => ({ value: o.value, label: o.label }))} onChange={(v) => setPeriod(v as HistoryPeriod)} />
-                </div>
-              </div>
-              <p className="sr-only" role="status" data-testid="history-count">
-                {narrowed.length === 0 ? 'No runs match.' : `${runsLabel(shown.length)} shown.`}
-              </p>
-              {shown.length === 0 && scope === 'running' && !narrowing ? (
-                <div className="history-empty hb-empty" data-testid="history-scope-empty">
-                  <p>Nothing is running now.</p>
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      setScope('all')
-                      // The button leaves with the empty state: keep the keyboard in the scope control.
-                      requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid=history-scope] input:checked')?.focus())
-                    }}
-                    testId="history-scope-clear"
-                  >
-                    Show all runs
-                  </Button>
-                </div>
-              ) : shown.length === 0 ? (
-                <div className="history-empty hb-empty">
-                  <p>{filtering ? `No ${filter === 'all' ? '' : `${filter === 'work' ? RUN_KIND_LABELS.work.toLowerCase() : filter} `}runs match.` : 'No runs in this project.'}</p>
-                  {filtering && (
-                    <Button size="sm" onClick={clearFilters} testId="history-clear">
-                      Show all runs
-                    </Button>
-                  )}
-                </div>
-              ) : (
-                <>
-                  {days.map((d) => {
-                    const members = d.items.flatMap((e) => e.group.members)
-                    return (
-                      <div className="hb-day glass" key={d.key} data-testid="history-day">
-                        <table className="hb-table" data-chat={isChat || undefined}>
-                          <caption>
-                            <div className="hb-day-head">
-                              <span className="hb-day-label">{d.label}</span>
-                              <span className="hb-day-total tabular">
-                                {runsLabel(d.items.length)} {'·'} <Cost value={sumCosts(members.map(runCostInput))} />
-                              </span>
-                            </div>
-                          </caption>
-                          <colgroup>
-                            <col className="hb-col-main" />
-                            {isChat && <col className="hb-col-folder" />}
-                            <col className="hb-col-agents" />
-                            <col className="hb-col-time" />
-                            <col className="hb-col-cost" />
-                            <col className="hb-col-act" />
-                          </colgroup>
-                          <thead className="sr-only">
-                            <tr>
-                              <th scope="col">Run</th>
-                              {isChat && <th scope="col">Folder</th>}
-                              <th scope="col">Agents</th>
-                              <th scope="col">Time</th>
-                              <th scope="col">Cost</th>
-                              <th scope="col">Actions</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {d.items.map((e) => (
-                              <HistoryRow
-                                key={e.group.key}
-                                group={e.group}
-                                indexes={indexes}
-                                viewed={viewedKey === e.group.key}
-                                selected={selected?.group.key === e.group.key}
-                                pulse={runningKeys.has(e.group.key)}
-                                isExpanded={!!expanded[e.group.key]}
-                                onToggle={() => setExpanded((x) => ({ ...x, [e.group.key]: !x[e.group.key] }))}
-                                onSelect={() => setSelectedKey(e.group.key)}
-                                onOpen={(id) => openRun(id)}
-                                chat={isChat}
-                                outputsPhase={outputsPhase}
-                                menu={menu}
-                                fallbackFocus={fallbackFocus}
-                              />
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )
-                  })}
-                  {hidden > 0 && (
-                    <button
-                      type="button"
-                      className="hb-older"
-                      data-testid="history-older"
-                      onClick={() => {
-                        setFocusKey(shown[visible.length]?.group.key ?? null)
-                        setLimit(0)
-                      }}
-                    >
-                      Show {hidden} older {hidden === 1 ? 'run' : 'runs'}
-                    </button>
-                  )}
                 </>
               )}
-            </section>
-            {selected && selectedStatus && (
-              <HistoryDetail
-                group={selected.group}
-                indexes={indexes}
-                status={selectedStatus}
-                outputs={selected.group.first.kind === 'work' && !selected.group.first.quick ? outputsOfRuns(outputsIndex, selected.group.members.map((m) => m.id)) : []}
-                outputsPhase={outputsPhase}
-                onOpen={(id) => void openRun(id)}
-                onContinue={(id) => void continueFromHistory(id)}
-                onOpenOutputs={(id) => openChainOutputs(id, openRun)}
-              />
-            )}
-          </div>
-        </div>
-      )}
+            </>
+          }
+          actions={project ? <HistoryExport projectId={project.id} projectName={project.name} period={period} disabled={noRuns} /> : undefined}
+        />
+        {noRuns ? (
+          <EmptyState icon={HistoryIcon} title="No runs yet. Start one on the Live tab." testId="history-empty" />
+        ) : (
+          <>
+            <p className="sr-only" role="status" data-testid="history-count">
+              {narrowed.length === 0 ? 'No runs match.' : `${runsLabel(shown.length)} shown.`}
+            </p>
+            <Grid>
+              <GridCell span={8}>
+                <Card title="Runs" className="hist-runs">
+                  {shown.length === 0 && scope === 'running' && !narrowing ? (
+                    <EmptyState
+                      inline
+                      title="Nothing is running now."
+                      testId="history-scope-empty"
+                      actions={
+                        <Button
+                          size="sm"
+                          onClick={() => {
+                            setScope('all')
+                            // The button leaves with the empty state: keep the keyboard in the scope control.
+                            requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid=history-scope] input:checked')?.focus())
+                          }}
+                          testId="history-scope-clear"
+                        >
+                          Show all runs
+                        </Button>
+                      }
+                    />
+                  ) : shown.length === 0 ? (
+                    <EmptyState
+                      inline
+                      title={filtering ? `No ${filter === 'all' ? '' : `${filter === 'work' ? RUN_KIND_LABELS.work.toLowerCase() : filter} `}runs match.` : 'No runs in this project.'}
+                      actions={
+                        filtering ? (
+                          <Button size="sm" onClick={clearFilters} testId="history-clear">
+                            Show all runs
+                          </Button>
+                        ) : undefined
+                      }
+                    />
+                  ) : (
+                    <div className="hist-list" ref={listRef} onKeyDown={onListKeyDown}>
+                      <Table label="Runs of this project">
+                        <thead className="sr-only">
+                          <tr>
+                            <th scope="col">Run</th>
+                            {isChat && <th scope="col">Folder</th>}
+                            <th scope="col">Agents and files</th>
+                            <th scope="col">Status</th>
+                            <th scope="col">Time</th>
+                            <th scope="col">Cost</th>
+                            <th scope="col">Actions</th>
+                          </tr>
+                        </thead>
+                        {days.map((d) => {
+                          const members = d.items.flatMap((e) => e.group.members)
+                          return (
+                            <tbody key={d.key} data-testid="history-day">
+                              <tr className="hist-day">
+                                <th scope="rowgroup" colSpan={cols}>
+                                  <ListGroup
+                                    label={d.label}
+                                    total={
+                                      <>
+                                        {runsLabel(d.items.length)} {'·'} <CostText value={sumCosts(members.map(runCostInput))} />
+                                      </>
+                                    }
+                                  />
+                                </th>
+                              </tr>
+                              {d.items.map((e) => (
+                                <HistoryRow
+                                  key={e.group.key}
+                                  group={e.group}
+                                  indexes={indexes}
+                                  viewed={viewedKey === e.group.key}
+                                  selected={selected?.group.key === e.group.key}
+                                  loop={looping.has(e.group.key)}
+                                  isExpanded={!!expanded[e.group.key]}
+                                  onToggle={() => setExpanded((x) => ({ ...x, [e.group.key]: !x[e.group.key] }))}
+                                  onSelect={() => selectRow(e.group.key)}
+                                  onOpen={(id) => openRun(id)}
+                                  chat={isChat}
+                                  outputsPhase={outputsPhase}
+                                  menu={menu}
+                                  fallbackFocus={fallbackFocus}
+                                />
+                              ))}
+                            </tbody>
+                          )
+                        })}
+                      </Table>
+                      {hidden > 0 && (
+                        <div className="hist-older">
+                          <Button
+                            variant="link"
+                            size="sm"
+                            testId="history-older"
+                            onClick={() => {
+                              setFocusKey(shown[visible.length]?.group.key ?? null)
+                              setLimit(0)
+                            }}
+                          >
+                            Show {hidden} older {hidden === 1 ? 'run' : 'runs'}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </Card>
+              </GridCell>
+              {selected && selectedStatus && (
+                <GridCell span={4}>
+                  <HistoryDetail
+                    group={selected.group}
+                    indexes={indexes}
+                    status={selectedStatus}
+                    outputs={selected.group.first.kind === 'work' && !selected.group.first.quick ? outputsOfRuns(outputsIndex, selected.group.members.map((m) => m.id)) : []}
+                    outputsPhase={outputsPhase}
+                    onOpen={(id) => void openRun(id)}
+                    onContinue={(id) => void continueFromHistory(id)}
+                    onOpenOutputs={(id) => openChainOutputs(id, openRun)}
+                  />
+                </GridCell>
+              )}
+            </Grid>
+          </>
+        )}
+      </Page>
       <ContextMenu control={menu} label={(key) => `Actions for ${tagOf(key)}`} items={menuItems} testId="history-menu" />
       {saving && <SaveAsProjectDialog summary={saving} onClose={() => setSaving(null)} />}
     </div>

@@ -82,7 +82,7 @@ page.on('dialog', (d) => void d.accept())
 page.on('pageerror', (e) => log('pageerror:', e.message.slice(0, 200)))
 let failed = false
 try {
-  await page.waitForSelector('.sidebar', { timeout: 60_000 })
+  await page.waitForSelector('#sidebar', { timeout: 60_000 })
   await page.evaluate(() => {
     for (const k of Object.keys(localStorage).filter((x) => x.startsWith('orgai.'))) localStorage.removeItem(k)
   })
@@ -130,7 +130,7 @@ try {
     await window.orgai.projects.save({ ...p, roles })
   }, NAME)
   await setAppearance({ theme: 'dark' }, { presentation: 'factory-floor' })
-  await page.locator(`.sidebar [data-testid=nav-project][data-name="${NAME}"]`).first().click()
+  await page.locator(`#sidebar [data-testid=nav-project][data-name="${NAME}"]`).first().click()
   await page.waitForSelector('[data-testid=dashboard]', { state: 'detached', timeout: 10_000 })
   await page.getByRole('tablist', { name: 'Project sections' }).getByRole('tab', { name: /^Live/ }).click()
   const ta = page.locator('.composer textarea')

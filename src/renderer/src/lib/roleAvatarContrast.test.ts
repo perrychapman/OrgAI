@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ROLE_COLORS } from '@shared/defaults'
@@ -36,16 +36,47 @@ function whiteOn(hex: string, share: number): number {
   return 1.05 / (luminanceOfLab([L * share, a * share, b * share]) + 0.05)
 }
 
-const css = (name: string): string => readFileSync(resolve(__dirname, '../styles', name), 'utf8')
+const hexLum = (hex: string): number => {
+  const [R, G, B] = [1, 3, 5].map((i) => lin(parseInt(hex.slice(i, i + 2), 16)))
+  return 0.2126 * R + 0.7152 * G + 0.0722 * B
+}
+/** Contrast of `text` on the colour `share` (0..1) of `hex` mixed with `base` in OKLab, as color-mix(in oklab) does. */
+function textOnMix(text: string, hex: string, share: number, base: string): number {
+  const a = toLab(hex)
+  const b = toLab(base)
+  const lum = luminanceOfLab([0, 1, 2].map((i) => a[i] * share + b[i] * (1 - share)) as [number, number, number])
+  const t = hexLum(text)
+  return (Math.max(lum, t) + 0.05) / (Math.min(lum, t) + 0.05)
+}
+
+const css = (name: string): string => readFileSync(resolve(__dirname, '../styles/kit', name), 'utf8')
+const status = css('status.css')
 
 describe('role avatar contrast', () => {
-  it('both stylesheets use the same share', () => {
-    const shares = [css('editor.css'), css('roleEditor.css')].map((c) => /color-mix\(in oklab, var\(--role\) (\d+)%, var\(--role-shade/.exec(c)?.[1])
-    expect(shares[0]).toBeDefined()
-    expect(shares[1]).toBe(shares[0])
+  it('the node and panel avatars moved out of editor.css and roleEditor.css and share one mix', () => {
+    // roleEditor.css was deleted with the old role inspector (app redesign P10); team.css holds the new role panel.
+    for (const name of ['editor.css', 'team.css', 'roleEditor.css']) {
+      const file = resolve(__dirname, '../styles', name)
+      if (!existsSync(file)) continue
+      expect(readFileSync(file, 'utf8')).not.toMatch(/^\.(avatar|ri-avatar)\b/m)
+    }
+    const shares = [...status.matchAll(/color-mix\(in oklab, var\(--role\) (\d+)%, var\(--role-shade/g)].map((m) => m[1])
+    expect(shares.length).toBeGreaterThanOrEqual(2)
+    expect(new Set(shares).size).toBe(1)
   })
-  it('keeps white initials at 4.5:1 or more on every role colour and on white', () => {
-    const share = Number(/color-mix\(in oklab, var\(--role\) (\d+)%, var\(--role-shade/.exec(css('editor.css'))?.[1]) / 100
+  it('keeps white initials at 4.5:1 or more on every role colour and on white (node and panel avatars)', () => {
+    const share = Number(/color-mix\(in oklab, var\(--role\) (\d+)%, var\(--role-shade/.exec(status)?.[1]) / 100
     for (const hex of [...ROLE_COLORS, '#ffffff', '#ffff00']) expect(whiteOn(hex, share), hex).toBeGreaterThanOrEqual(4.5)
+  })
+  it('keeps primary initials at 4.5:1 or more on the 26 percent tint of .ui-avatar, in both themes', () => {
+    const share = Number(/\.ui-avatar \{[^}]*color-mix\(in oklab, var\(--hue, var\(--accent\)\) (\d+)%, var\(--surface-2\)\)/.exec(status)?.[1]) / 100
+    expect(share).toBe(0.26)
+    const themes = [
+      { name: 'dark', text: '#eef0f7', surface: '#1a1e2c' },
+      { name: 'light', text: '#12151f', surface: '#ffffff' }
+    ]
+    for (const t of themes) {
+      for (const hex of [...ROLE_COLORS, '#ffffff', '#ffff00', '#000000']) expect(textOnMix(t.text, hex, share, t.surface), `${t.name} ${hex}`).toBeGreaterThanOrEqual(4.5)
+    }
   })
 })

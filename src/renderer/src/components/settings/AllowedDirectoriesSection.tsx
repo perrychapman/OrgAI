@@ -9,8 +9,7 @@ import { Icon } from '../ui/Icon'
 import { IconButton } from '../ui/IconButton'
 import { Input } from '../ui/Input'
 import { useConfirm } from '../ui/ConfirmDialog'
-import { SettingsCard } from './SettingsCard'
-import { SettingsSection } from './SettingsSection'
+import { ProjectCard } from './ProjectCard'
 import { droppedFolderNotice, droppedFolders, pathKey } from '../../lib/permissionCopy'
 import { folderConflict, folderDraftProblem, moveConfirmCopy, moveFolder, type FolderListKind } from '../../lib/folderLists'
 import { PROJECT_SETTINGS_SECTIONS } from '../../lib/settingsTarget'
@@ -241,33 +240,33 @@ export function FolderListSection({ project, kind }: { project: Project; kind: F
         : 'No extra folders.'
 
   return (
-    <SettingsSection
+    <ProjectCard
       id={kind === 'allowed' ? PROJECT_SETTINGS_SECTIONS.allowedFolders : 'settings-section-reference-folders'}
       title={c.title}
+      count={dirs.length}
       testId={kind === 'allowed' ? 'allowed-folders-section' : 'reference-folders-section'}
+      hint={<span data-testid={`${p}s-hint`}>{kind === 'allowed' ? allowedFoldersHint(engagement) : c.hint}</span>}
     >
-      <SettingsCard>
-        <p className="settings-card-note allowed-folders-hint" data-testid={`${p}s-hint`}>
-          {kind === 'allowed' ? allowedFoldersHint(engagement) : c.hint}
+      {dirs.length === 0 ? (
+        <p className="settings-quiet" data-testid={`${p}s-empty`}>
+          {emptyText}
         </p>
-        {dirs.length === 0 ? (
-          <p className="settings-card-note" data-testid={`${p}s-empty`}>
-            {emptyText}
-          </p>
-        ) : (
-          <ul className="settings-card-list" aria-label={c.title} ref={listRef}>
-            {dirs.map((dir, i) => (
-              <li key={dir} className="settings-card-item" data-testid={`${p}-row`} data-path={dir}>
-                <span className="allowed-folder-path" title={dir}>
+      ) : (
+        <ul className="ui-list is-flush settings-bleed settings-plain-list" aria-label={c.title} ref={listRef}>
+          {dirs.map((dir, i) => (
+            <li key={dir} className="ui-row" data-testid={`${p}-row`} data-path={dir}>
+              <span className="ui-row-main">
+                <span className="ui-row-title settings-path-title" title={dir}>
                   {dir}
                 </span>
-                <span className="folder-access" data-testid={`${p}-access`} data-access={kind === 'reference' ? 'read' : 'write'}>
+                <span className="ui-row-meta folder-access" data-testid={`${p}-access`} data-access={kind === 'reference' ? 'read' : 'write'}>
                   <Icon icon={kind === 'reference' ? Lock : Pencil} size="xs" />
                   {c.accessWord}
                 </span>
+              </span>
+              <span className="ui-row-end">
                 <Button
                   size="sm"
-                  variant="ghost"
                   testId={kind === 'allowed' ? `${p}-make-readonly` : `${p}-allow-changes`}
                   ariaLabel={`${c.moveWord}: ${dir}`}
                   disabled={busy || otherFull}
@@ -277,73 +276,71 @@ export function FolderListSection({ project, kind }: { project: Project; kind: F
                   {c.moveWord}
                 </Button>
                 <IconButton icon={X} size="sm" label={`Remove ${dir}`} disabled={busy} testId={`${p}-remove`} onClick={() => void remove(dir, i)} />
-              </li>
-            ))}
-          </ul>
-        )}
-        <div className="settings-card-add">
-          <div className="allowed-folder-add">
-            <div className="grow">
-              <Input
-                id={inputId}
-                aria-label={c.inputLabel}
-                mono
-                value={draft}
-                readOnly={busy}
-                aria-busy={busy || undefined}
-                placeholder="An absolute folder path"
-                spellCheck={false}
-                autoComplete="off"
-                invalid={!!error}
-                aria-describedby={error ? errorId : undefined}
-                data-testid={`${p}-input`}
-                onChange={(v) => {
-                  setDraft(v)
-                  if (error) setError(null)
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    void add()
-                  }
-                }}
-              />
-            </div>
-            <Button size="sm" testId={`${p}-browse`} ariaLabel={c.browseLabel} disabled={busy || full} onClick={() => void browse()}>
-              Browse
-            </Button>
-            <Button
-              size="sm"
-              testId={`${p}-add`}
-              ariaLabel={c.addLabel}
-              disabled={busy || full}
-              title={full ? `A project can list at most ${PROJECT_ALLOWED_DIRECTORIES_MAX} folders.` : undefined}
-              onClick={() => void add()}
-            >
-              Add folder
-            </Button>
-          </div>
-          {error && (
-            <span className="field-error" id={errorId} role="alert" data-testid={`${p}-error`}>
-              {error}
-            </span>
-          )}
-          <span className="sr-only" role="status" data-testid={`${p}-announce`}>
-            {announce}
-          </span>
-          {/* Always mounted and never hidden (CSS collapses it while empty), so the first notice is announced too. */}
-          <ul className="allowed-folder-notices" role="status">
-            {notices.map((n) => (
-              <li key={n} className="allowed-folder-notice" data-testid={`${p}-notice`}>
-                <span>{droppedFolderNotice(n)}</span>
-                <IconButton icon={X} size="sm" label="Dismiss notice" onClick={() => setNotices((all) => all.filter((x) => x !== n))} />
-              </li>
-            ))}
-          </ul>
-        </div>
-      </SettingsCard>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="settings-add">
+        <Input
+          id={inputId}
+          aria-label={c.inputLabel}
+          mono
+          value={draft}
+          readOnly={busy}
+          aria-busy={busy || undefined}
+          placeholder="An absolute folder path"
+          spellCheck={false}
+          autoComplete="off"
+          invalid={!!error}
+          aria-describedby={error ? errorId : undefined}
+          data-testid={`${p}-input`}
+          onChange={(v) => {
+            setDraft(v)
+            if (error) setError(null)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              void add()
+            }
+          }}
+        />
+        <span className="settings-actions">
+          <Button size="sm" testId={`${p}-browse`} ariaLabel={c.browseLabel} disabled={busy || full} onClick={() => void browse()}>
+            Browse
+          </Button>
+          <Button
+            size="sm"
+            testId={`${p}-add`}
+            ariaLabel={c.addLabel}
+            disabled={busy || full}
+            title={full ? `A project can list at most ${PROJECT_ALLOWED_DIRECTORIES_MAX} folders.` : undefined}
+            onClick={() => void add()}
+          >
+            Add folder
+          </Button>
+        </span>
+      </div>
+      {error && (
+        <span className="field-error" id={errorId} role="alert" data-testid={`${p}-error`}>
+          {error}
+        </span>
+      )}
+      <span className="sr-only" role="status" data-testid={`${p}-announce`}>
+        {announce}
+      </span>
+      {/* Always mounted and never hidden (CSS collapses it while empty), so the first notice is announced too. */}
+      <ul className="settings-notices" role="status">
+        {notices.map((n) => (
+          <li key={n} className="settings-notice" data-testid={`${p}-notice`}>
+            <span>{droppedFolderNotice(n)}</span>
+            <IconButton icon={X} size="sm" label="Dismiss notice" onClick={() => setNotices((all) => all.filter((x) => x !== n))} />
+          </li>
+        ))}
+      </ul>
       {dialog}
-    </SettingsSection>
+    </ProjectCard>
   )
 }
 

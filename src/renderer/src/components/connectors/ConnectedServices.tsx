@@ -184,9 +184,9 @@ export default function ConnectedServices({
       {hidden > 0 && (
         <p className="hint">
           and {hidden} more connected {hidden === 1 ? 'service' : 'services'} not used here.{' '}
-          <button type="button" className="link-btn" data-testid="connected-more" onClick={() => setShowAll(true)}>
+          <Button variant="link" testId="connected-more" onClick={() => setShowAll(true)}>
             Show {hidden === 1 ? 'it' : 'them'}
-          </button>
+          </Button>
         </p>
       )}
       {step?.kind === 'use' && <UseInProjectDialog project={project} info={step.info} onClose={() => setStep(null)} onResult={onResult} />}

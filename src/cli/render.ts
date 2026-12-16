@@ -162,6 +162,8 @@ export function imageLabel(img: ImageLike): string {
 }
 
 export function mediaLabel(media: TranscriptMedia): string {
+  if (media.kind === 'local') return '[Local media]'
+  if (media.kind === 'playback') return '[' + safeLine(media.clip.mediaType) + ']'
   return media.kind === 'image' ? imageLabel(media.image) : `[unsupported media${media.mediaType ? ` ${safeLine(media.mediaType)}` : ''}${media.name ? ` ${safeLine(media.name)}` : ''}: ${safeLine(media.reason)}]`
 }
 
@@ -180,11 +182,14 @@ export function entryWithoutImages(e: TranscriptEntry): TranscriptEntry {
     if (b.kind === 'user' && b.images?.length) {
       return { ...e, block: { ...b, images: b.images.map(omittedImage) } }
     }
+    if (b.kind === 'media' && b.media.kind === 'playback') {
+      return { ...e, block: { ...b, media: { kind: 'unsupported', mediaType: b.media.clip.mediaType, reason: 'Playback bytes omitted' } } }
+    }
     if (b.kind === 'media' && b.media.kind === 'image') {
       return { ...e, block: { ...b, media: { ...b.media, image: omittedImage(b.media.image) } } }
     }
-    if (b.kind === 'tool_result' && b.parts?.some((p) => p.type === 'media' && p.media.kind === 'image')) {
-      return { ...e, block: { ...b, parts: b.parts.map((p) => p.type === 'media' && p.media.kind === 'image' ? { ...p, media: { ...p.media, image: omittedImage(p.media.image) } } : p) } }
+    if (b.kind === 'tool_result' && b.parts?.some((p) => p.type === 'media' && p.media.kind !== 'unsupported')) {
+      return { ...e, block: { ...b, parts: b.parts.map((p) => p.type === 'media' && p.media.kind === 'playback' ? { type: 'media', media: { kind: 'unsupported', mediaType: p.media.clip.mediaType, reason: 'Playback bytes omitted' } } : p.type === 'media' && p.media.kind === 'image' ? { ...p, media: { ...p.media, image: omittedImage(p.media.image) } } : p) } }
     }
     return e
 }

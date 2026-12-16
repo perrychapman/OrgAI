@@ -5,10 +5,20 @@ import { X } from 'lucide-react'
 import { IconButton } from './IconButton'
 import { Button } from './Button'
 
+/** Dialog widths: `sm` 440, `md` 600 (the default), `lg` 720, `modal` 920 and `wide` 1080 (the large pop-ups). */
+export type DialogSize = 'sm' | 'md' | 'lg' | 'modal' | 'wide'
+
+/** The class list of the dialog element, pure so a test can read it. */
+export function dialogClass(size: DialogSize = 'md'): string {
+  return `dialog size-${size}`
+}
+
 /**
  * Modal dialog on the native <dialog> element: focus trap, Esc and inert background come from the platform.
  * Children mount only while open, plus one exit duration while it closes (the last content stays rendered and inert so
- * the CSS exit in ui.css plays on real content). A control with data-autofocus (Button autoFocusDialog) takes initial focus.
+ * the CSS exit in overlays.css plays on real content). A control with data-autofocus (Button autoFocusDialog) takes initial focus.
+ * `nav` makes the two-column modal: a 190 px navigation column beside the body, one column with the nav as a scrolling row
+ * under 760 px; pair it with `size="modal"` or `"wide"`.
  */
 export function Dialog({
   open,
@@ -18,24 +28,30 @@ export function Dialog({
   size = 'md',
   children,
   footer,
+  nav,
+  navLabel,
   testId
 }: {
   open: boolean
   onClose: () => void
   title: string
   description?: string
-  size?: 'sm' | 'md' | 'lg'
+  size?: DialogSize
   children: ReactNode
   footer?: ReactNode
+  /** The navigation column of a two-column modal (a list of buttons or links). The active item should carry aria-current="page" or "true". */
+  nav?: ReactNode
+  /** Accessible name of the nav landmark; defaults to "Sections" when `nav` is given. */
+  navLabel?: string
   testId?: string
 }): ReactElement {
   const ref = useRef<HTMLDialogElement>(null)
   const titleId = useId()
   const exit = useExitPresence(open)
   // What the panel showed last while open, so the exit fades real content even when the caller already cleared its state.
-  const last = useRef({ title, description, children, footer })
-  if (open) last.current = { title, description, children, footer }
-  const shown = open ? { title, description, children, footer } : last.current
+  const last = useRef({ title, description, children, footer, nav })
+  if (open) last.current = { title, description, children, footer, nav }
+  const shown = open ? { title, description, children, footer, nav } : last.current
   useEffect(() => {
     const el = ref.current
     if (!el || !open) return undefined
@@ -57,7 +73,7 @@ export function Dialog({
   return (
     <dialog
       ref={ref}
-      className={`dialog size-${size}`}
+      className={dialogClass(size)}
       aria-labelledby={titleId}
       data-testid={testId}
       onCancel={(e) => {
@@ -77,7 +93,16 @@ export function Dialog({
             </div>
             <IconButton icon={X} label="Close dialog" size="sm" onClick={onClose} />
           </div>
-          <div className="dialog-body">{shown.children}</div>
+          {shown.nav ? (
+            <div className="dialog-split">
+              <nav className="dialog-nav" aria-label={navLabel ?? 'Sections'}>
+                {shown.nav}
+              </nav>
+              <div className="dialog-body">{shown.children}</div>
+            </div>
+          ) : (
+            <div className="dialog-body">{shown.children}</div>
+          )}
           {shown.footer && <div className="dialog-foot">{shown.footer}</div>}
         </div>
       )}

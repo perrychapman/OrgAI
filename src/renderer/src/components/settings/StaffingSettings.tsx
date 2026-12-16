@@ -13,55 +13,68 @@ import {
 } from '../../lib/roleStaffing'
 import { SegmentedControl } from '../ui/SegmentedControl'
 import { SettingRow, settingDescId } from '../ui/SettingRow'
-import { SettingsCard } from './SettingsCard'
-import { SettingsGroup } from './SettingsSection'
+import { Switch } from '../ui/Switch'
+import { SettingsRowsCard } from '../settingsFrame/SettingsBlocks'
 
 /**
- * Run staffing: whether the harness picks each report's tier and effort, what it optimizes for and when it asks for a
- * review. A default shows as selected while the field is unset; choosing the default clears the field. A group of the
- * Limits pane's Advanced settings: the pane keeps at most two tab stops at rest (e2e/permissions.mjs).
+ * Models > Run staffing (ProjectSettings.md 3.2): whether the harness picks each report's tier and effort, what it
+ * optimizes for, when it asks for a review, and whether a retry may move to a stronger model without asking. A default
+ * shows as selected while the field is unset; choosing the default clears the field. Turning "Ask before using a more
+ * capable model" off can raise spend; main never changes it from a non-desktop surface (projectSaveGuard.ts).
  */
 export function StaffingSettings({ project, patch }: { project: Project; patch: (p: Partial<Project>) => void }): ReactElement {
   const uid = useId()
   const view = projectStaffingView(project)
   const row = (name: string): string => `${uid}-${name}-row`
   return (
-    <SettingsGroup id="settings-section-staffing" title="Run staffing">
-      <SettingsCard>
-        <SettingRow
-          id={row('staffing')}
-          title="Staffing"
-          description={projectStaffingText(view.staffing)}
-          width="select"
-          control={
-            <div data-testid="project-staffing">
-              <SegmentedControl<StaffingMode> label="Staffing" value={view.staffing} options={PROJECT_STAFFING_OPTIONS} onChange={(v) => patch(projectStaffingPatch('staffing', v))} />
-            </div>
-          }
-        />
-        <SettingRow
-          id={row('goal')}
-          title="Goal"
-          description={projectGoalText(view.goal)}
-          width="select"
-          control={
-            <div data-testid="project-staffing-goal">
-              <SegmentedControl<StaffingGoal> label="Goal" value={view.goal} options={PROJECT_GOAL_OPTIONS} onChange={(v) => patch(projectStaffingPatch('staffingGoal', v))} />
-            </div>
-          }
-        />
-        <SettingRow
-          id={row('review')}
-          title="Review"
-          description={projectReviewText(view.review)}
-          width="select"
-          control={
-            <div data-testid="project-review-policy" aria-describedby={settingDescId(row('review'))}>
-              <SegmentedControl<ReviewPolicy> label="Review" value={view.review} options={PROJECT_REVIEW_OPTIONS} onChange={(v) => patch(projectStaffingPatch('reviewPolicy', v))} />
-            </div>
-          }
-        />
-      </SettingsCard>
-    </SettingsGroup>
+    <SettingsRowsCard id="settings-section-staffing" title="Run staffing">
+      <SettingRow
+        id={row('staffing')}
+        title="Staffing"
+        description={projectStaffingText(view.staffing)}
+        width="select"
+        control={
+          <div data-testid="project-staffing" aria-describedby={settingDescId(row('staffing'))}>
+            <SegmentedControl<StaffingMode> label="Staffing" value={view.staffing} options={PROJECT_STAFFING_OPTIONS} onChange={(v) => patch(projectStaffingPatch('staffing', v))} />
+          </div>
+        }
+      />
+      <SettingRow
+        id={row('goal')}
+        title="Goal"
+        description={projectGoalText(view.goal)}
+        width="select"
+        control={
+          <div data-testid="project-staffing-goal" aria-describedby={settingDescId(row('goal'))}>
+            <SegmentedControl<StaffingGoal> label="Goal" value={view.goal} options={PROJECT_GOAL_OPTIONS} onChange={(v) => patch(projectStaffingPatch('staffingGoal', v))} />
+          </div>
+        }
+      />
+      <SettingRow
+        id={row('review')}
+        title="Review"
+        description={projectReviewText(view.review)}
+        width="select"
+        control={
+          <div data-testid="project-review-policy" aria-describedby={settingDescId(row('review'))}>
+            <SegmentedControl<ReviewPolicy> label="Review" value={view.review} options={PROJECT_REVIEW_OPTIONS} onChange={(v) => patch(projectStaffingPatch('reviewPolicy', v))} />
+          </div>
+        }
+      />
+      <SettingRow
+        id={row('stronger')}
+        title="Ask before using a more capable model"
+        description="When a retry would use a stronger model than the role's."
+        control={
+          <Switch
+            checked={project.askBeforeStrongerModel === true}
+            label="Ask before using a more capable model"
+            testId="ask-stronger-switch"
+            describedBy={settingDescId(row('stronger'))}
+            onChange={(v) => patch({ askBeforeStrongerModel: v ? true : undefined })}
+          />
+        }
+      />
+    </SettingsRowsCard>
   )
 }

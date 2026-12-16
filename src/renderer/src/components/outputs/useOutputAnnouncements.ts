@@ -7,7 +7,7 @@ import { outputsOfRuns } from '../../lib/outputs'
 import type { RunOutput } from '@shared/types'
 import { announceText, unannouncedTitles } from '../../lib/outputsRun'
 import { updatedText, updatedVersions, type UpdatedVersion } from '../../lib/outputsList'
-import { useFrameAnnounce } from '../layout/CanvasFrame'
+import { useFrameAnnounce } from '../layout/frameAnnounce'
 
 /** At most one polite announcement per this long (docs/design/outputs.md section 3). */
 export const OUTPUT_ANNOUNCE_MS = 5000
@@ -16,8 +16,8 @@ const OPENED_SETTLE_MS = 60
 
 /**
  * Says "Produced Project plan" / "Produced 3 outputs" through the frame's polite announcer when outputs of this run's
- * chain arrive while the run is open (never for the list that was already there). Call it from a component inside a
- * CanvasFrame. Nothing moves focus and nothing reaches the bell or the badges.
+ * chain arrive while the run is open (never for the list that was already there). Call it from a component inside the
+ * run view's FrameProvider. Nothing moves focus and nothing reaches the bell or the badges.
  */
 export function useOutputAnnouncements(runId: string): void {
   const announce = useFrameAnnounce()

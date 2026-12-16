@@ -1,0 +1,2281 @@
+/* ==========================================================================================================================
+   The run view (docs/design/app-design-system/pages/Live.md, RunTabs.md; stream P12). Replaces the run view parts of
+   run.css, run-header.css, run-tabs.css, canvas-drawer.css, canvas-chrome.css, layout.css, transcript.css, usage-tab.css and
+   knowledge-run.css. Reference: orgai.css .og-runtabs, .og-ctx, .og-live.has-split, .og-canvas, .og-drawer, .og-dock,
+   .og-resizer, .og-item, .og-log. The scenes (Pocket Office, Factory Floor) keep their own styles; only the chrome is here.
+   ========================================================================================================================== */
+
+/* ---------- Page frame: session tabs, the context row, then the split ---------- */
+.live-page {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4) var(--space-3);
+}
+.live-head {
+  flex: none;
+  min-width: 0;
+}
+.live-panel {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.live-view {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* ---------- Session tabs (Live.md 3.1; orgai.css .og-runtabs). RunTabs keeps its class names (e2e selects them). ---------- */
+.run-tabs {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  min-width: 0;
+}
+.run-tablist {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.run-tab-wrap,
+.run-tab-ghost {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  max-width: 260px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+.run-tab-wrap:hover {
+  background: var(--tile);
+  color: var(--text-primary);
+}
+.run-tab-wrap.selected {
+  background: var(--glass);
+  border-color: var(--glass-line);
+  color: var(--text-primary);
+}
+.run-tab-ghost {
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.run-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 4px 0 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  border-radius: var(--radius-md);
+}
+.run-tab-wrap.selected .run-tab {
+  font-weight: 600;
+}
+.run-tab:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.run-tab-index {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.run-tab-index:not(:empty)::after {
+  content: ' ·';
+}
+.run-tab-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.run-tab-glyph {
+  display: inline-flex;
+}
+.run-tab-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-right: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+.run-tab-close:hover {
+  background: var(--tile);
+  color: var(--text-primary);
+}
+/* The selected tab's accent line: one element that slides (motion.md 3.4) under the tab, inside its border. */
+.run-tab-bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: calc(var(--bar-w) * 1px);
+  border-radius: 2px;
+  background: var(--accent-hover);
+  transform: translateX(var(--bar-x));
+  pointer-events: none;
+}
+.run-tab-bar[data-ready] {
+  transition: transform 260ms var(--ease-out), width 260ms var(--ease-out);
+}
+.run-tab-new,
+.run-tab-more {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-small);
+  cursor: pointer;
+}
+.run-tab-new:hover,
+.run-tab-more:hover {
+  background: var(--tile);
+  color: var(--text-primary);
+}
+.run-tab-more.waiting {
+  color: var(--warning-text);
+}
+.run-tab-more-wrap {
+  position: relative;
+}
+.run-tab-more-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-hover);
+}
+.run-tab-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: var(--z-popover, 50);
+  display: flex;
+  flex-direction: column;
+  min-width: 240px;
+  max-width: 360px;
+  padding: 4px;
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-pop);
+}
+.run-tab-menuitem {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm, 6px);
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-small);
+  text-align: left;
+  cursor: pointer;
+}
+.run-tab-menuitem:hover,
+.run-tab-menuitem:focus-visible {
+  background: var(--tile);
+}
+.run-tabs-summary {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  white-space: nowrap;
+}
+.run-tabs-notice {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+.run-tabs-notice:empty {
+  display: none;
+}
+
+/* ---------- Run details (owner, 2026-12-13): only the Run details button sits in the canvas drawer (the tab's dot already
+   shows the state); its popover opens with the status sentence. Interrupt turn and End session are icon buttons in the
+   message box (message-box.css .composer-trail). ---------- */
+.live-drawer-status {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+.live-details-sentence {
+  padding: 2px 8px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.live-sum {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.live-sum-text {
+  min-width: 0;
+}
+.live-sum-text b {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.live-details-panel {
+  width: min(360px, calc(100vw - 32px));
+  max-height: min(520px, 70vh);
+  overflow-y: auto;
+}
+.live-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 2px;
+}
+/* Save as project and Org retrospective: plain buttons with their full names at the foot of the Run details popover. */
+.live-details-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding: var(--space-2) 8px 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+.live-details-action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.live-details-action-help {
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+}
+
+/* Run details: every fact as a row with its label (RunMeta). */
+.live-details-panel .run-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.live-details-panel .run-meta-item,
+.live-details-panel .run-meta-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--radius-sm, 6px);
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-small);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.live-details-panel button.run-meta-item {
+  cursor: pointer;
+  color: var(--text-primary);
+}
+.live-details-panel button.run-meta-item:hover {
+  background: var(--tile);
+}
+.live-details-panel .run-meta-key {
+  flex: none;
+  min-width: 84px;
+  color: var(--text-tertiary);
+}
+.live-details-panel .run-meta-key::after {
+  content: '';
+}
+
+/* ---------- The split (Live.md 2, N6): canvas column | gutter with the resizer | side panel ---------- */
+.live-split {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--gutter, 16px) var(--live-dock-w, 448px);
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+/* The canvas column holds the canvas card, then the hold card and the "Needs you" line under it. */
+.live-main {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.live-resizer {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+}
+.live-resizer > .resize-handle {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+/* The side panel card: its tabs and scroller on top, the message box under them, one surface. */
+.live-dock {
+  grid-column: 3;
+  grid-row: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-line);
+  border-bottom: 0;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+}
+.live-dock-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.live-dock-body[hidden] {
+  display: none;
+}
+.live-dock-inner {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* The panel card is drawn behind its two grid items (the panel and the message box), so they read as one surface while
+   staying separate elements (the box must never remount: F7, e2e/model-switch.mjs). */
+.live-split[data-dock='open']::before {
+  content: '';
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  z-index: 0;
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-xl);
+  pointer-events: none;
+}
+.live-split[data-dock='open'] > .live-dock {
+  position: relative;
+  z-index: 1;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* The message box (F7's compact form): the region is the box, inset in the card's foot. */
+.live-split > .live-composer-region.live-composer-region {
+  position: relative;
+  z-index: 1;
+  grid-column: 3;
+  grid-row: 2;
+  margin: var(--space-2) var(--space-3) var(--space-3);
+  border-radius: var(--radius-lg);
+  box-shadow: none;
+}
+.live-split > .live-composer-region > .live-composer-bar {
+  margin: 0 var(--space-3);
+}
+
+/* Hidden (only the user's own Hide): the canvas takes the whole width; the panel and the message box stay mounted, unseen. */
+.live-split[data-dock='hidden'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.live-split[data-dock='hidden'] > .live-dock,
+.live-split[data-dock='hidden'] > .live-composer-region {
+  display: none;
+}
+/* The rail (a run view under 900 px with no saved choice, or no room): a 40 px column with Show; the message box under the canvas. */
+.live-split[data-dock='rail'] {
+  grid-template-columns: minmax(0, 1fr) var(--space-2) 40px;
+}
+.live-split[data-dock='rail'] > .live-main {
+  grid-row: 1;
+}
+.live-split[data-dock='rail'] > .live-dock {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  border-bottom: 1px solid var(--glass-line);
+  border-radius: var(--radius-lg);
+}
+.live-split[data-dock='rail'] > .live-composer-region.live-composer-region,
+.live-split:not([data-dock]) > .live-composer-region.live-composer-region {
+  grid-column: 1;
+  grid-row: 2;
+  margin: var(--space-2) 0 0;
+}
+.live-dock-rail {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-2) 0;
+}
+/* The conversation layout (no side panel): the stage is the conversation; the box under it on the same column. */
+.live-split:not([data-dock]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.live-split:not([data-dock]) > .live-main {
+  grid-row: 1;
+}
+.live-split:not([data-dock]) > .live-composer-region > * {
+  max-width: 90ch;
+  margin-inline: auto;
+  width: 100%;
+  box-sizing: border-box;
+}
+html[data-resizing] .live-split {
+  cursor: col-resize;
+  user-select: none;
+}
+
+/* ---------- The canvas card (Live.md 3.4, 3.5): drawer, stage, minimap, plan strip ---------- */
+.live-canvas {
+  container: frame / inline-size;
+  position: relative;
+  flex: 1;
+  min-height: 240px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-xl);
+  --live-drawer-h: calc(var(--control-sm) + 10px);
+  --live-drawer-clear: calc(var(--live-drawer-h) + 24px);
+}
+.live-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  isolation: isolate;
+  /* No static dot pattern here (owner, 2026-12-13): the chart's own backdrop (CanvasBackdrop, React Flow's Background)
+     draws the dots, and they pan and zoom with the view. */
+  background:
+    radial-gradient(1200px 600px at 50% -10%, color-mix(in oklab, var(--accent) calc(var(--canvas-wash-opacity, 0) * 100%), transparent), transparent 60%),
+    var(--canvas-bg);
+}
+.live-stage > .react-flow,
+.live-stage > .empty {
+  position: absolute;
+  inset: 0;
+}
+/* Over a scene, the conversation or the one-agent view the stage starts under the drawer (their controls run along it). */
+.live-canvas[data-place='above'] > .live-stage {
+  border-top: var(--live-drawer-clear) solid transparent;
+}
+.live-canvas[data-place='over'] > .live-stage > .live-stage-overlay {
+  top: var(--live-drawer-clear);
+}
+.live-drawer {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: var(--z-canvas-overlay, 4);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  /* Clear of the minimap (104 px wide, 12 px in from the right) by 8 px: lib/canvasToolbar.ts DRAWER_INSET counts this. */
+  max-width: calc(100% - 12px - 124px);
+  min-height: var(--live-drawer-h);
+  padding: 4px 6px;
+  /* lib/canvasToolbar.ts folds controls into the View menu so the row fits; should an estimate fall short, the body
+     wraps its own controls onto a second line (the collapse button stays first) rather than clipping one. */
+  flex-wrap: nowrap;
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+}
+.live-canvas[data-place='above'] > .live-drawer {
+  max-width: calc(100% - 24px);
+}
+.live-canvas[data-file-beside='true'] > .live-drawer {
+  max-width: calc(100% - var(--live-file-width) - 36px);
+}
+.live-canvas[data-file-beside='true'] .react-flow__minimap {
+  right: calc(var(--live-file-width) + 24px);
+}
+.live-canvas[data-file-beside='true'] > .live-stage > .live-stage-overlay {
+  top: 0;
+}
+.live-canvas:has(> .live-planstrip[data-float='over']) .output-pane {
+  bottom: 68px;
+}
+.live-canvas:has(> .live-planstrip[data-float='over']) .output-file-peek {
+  bottom: 68px;
+}
+/* A canvas under 480 px (lib/canvasToolbar.ts NARROW_FRAME) draws no minimap; the drawer may use the width. */
+@container frame (max-width: 479px) {
+  .live-drawer {
+    max-width: calc(100% - 24px);
+  }
+  .live-stage .react-flow__minimap {
+    display: none;
+  }
+}
+.live-drawer-body {
+  flex: 0 1 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.live-drawer-body[hidden] {
+  display: none;
+}
+.live-drawer .dock-show {
+  position: relative;
+  flex: none;
+}
+.live-drawer > .live-drawer-toggle {
+  flex: none;
+}
+.dock-unread {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warning);
+}
+.live-drawer-counts {
+  display: inline-flex;
+  gap: 6px;
+}
+/* Zoom out, the figure, zoom in, Fit (N1). */
+.live-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.live-zoom-figure {
+  min-width: 40px;
+  font: 500 var(--text-small)/1 var(--font-mono);
+  color: var(--text-secondary);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+/* The minimap sits top-right (Live.md 3.5). */
+.live-stage .react-flow__minimap {
+  top: 12px;
+  right: 12px;
+  bottom: auto;
+  left: auto;
+  margin: 0;
+}
+/* "N new agents outside the view": a still pill under the drawer, over the stage (walk M10). It never animates or moves. */
+.live-newagents {
+  position: absolute;
+  top: calc(var(--live-drawer-h) + 20px);
+  left: 12px;
+  z-index: var(--z-canvas-overlay, 4);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: calc(100% - 24px);
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-full);
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+/* The plan strip: a glass bar over the stage's bottom edge (12 px in). */
+.live-planstrip {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: var(--z-canvas-overlay, 4);
+}
+.live-canvas:has(> .live-planstrip[data-float='above']) > .live-stage {
+  border-bottom: 64px solid transparent;
+}
+.live-stage-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+.live-stage-overlay > * {
+  pointer-events: auto;
+}
+/* ---------- Under the canvas: the hold card and the "Needs you" line (N7) ---------- */
+.live-below {
+  /* Shrinks when the window is short (walk M5): the canvas keeps its 240 px and the hold card scrolls inside itself with its
+     actions pinned, so "Add and continue" is never below the window edge. */
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.live-below > section.run-hold {
+  flex: 0 1 auto;
+  min-height: 0;
+}
+.live-below > .live-needs-bar {
+  flex: none;
+}
+.live-below:empty {
+  display: none;
+}
+.live-needs-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius-lg);
+  background: color-mix(in oklab, var(--warning) 8%, var(--surface-1));
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-body);
+  text-align: left;
+  cursor: pointer;
+}
+.live-needs-bar:hover {
+  background: color-mix(in oklab, var(--warning) 14%, var(--surface-1));
+}
+.live-needs-bar b {
+  flex: none;
+  color: var(--warning-text);
+  font-weight: 600;
+}
+.live-needs-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--warning);
+}
+.live-needs-what {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.live-needs-go {
+  flex: none;
+  margin-left: auto;
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+/* ---------- The side panel's tabs (Live.md 3.6) and the conversation stage strip (same component) ---------- */
+.live-tabs {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.live-tabs-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.live-tabs-row > .tabs-list {
+  flex: 1;
+  min-width: 0;
+  border-bottom: 0;
+}
+.live-tabs-end {
+  flex: none;
+  padding: 0 8px;
+}
+/* The panel's tab row is tighter than the kit's inset row, so six tabs and Hide fit at 448 px (the row still scrolls when
+   a run has all seven). */
+.live-tabs[data-variant='dock'] .live-tabs-row > .tabs-list.is-inset {
+  gap: var(--space-2);
+  padding-inline: var(--space-3) var(--space-1);
+}
+.live-tabs-tools {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 16px 0;
+}
+.live-thinking {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+}
+.live-tabs-conversation {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.live-tabs-conversation[hidden] {
+  display: none;
+}
+/* Every other tab body is the one scroller under the row; it never stretches its cards (RunTabs.md shared rules). */
+.live-tabs-panel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+.live-conversation-stage {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+.live-conversation-stage .live-tabs-row,
+.live-conversation-stage .live-tabs-tools {
+  width: 100%;
+  max-width: 90ch;
+  margin-inline: auto;
+  box-sizing: border-box;
+}
+
+/* ---------- Decisions at the end of the conversation (N7) ---------- */
+.live-decisions {
+  container: tray / inline-size;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+.live-decisions:empty {
+  display: none;
+}
+.live-decisions:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-lg);
+}
+
+/* ---------- The superseded line in place of the box ---------- */
+.live-superseded {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+}
+.live-superseded-text {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+/* ---------- Scene inspector strip (Pocket Office, Factory Floor) at the top of the panel ---------- */
+.live-inspector {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.live-inspector-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+/* ---------- Narrow pages (760 px and under): the page scrolls as one ---------- */
+@media (max-width: 760px) {
+  .live-page {
+    padding-inline: var(--space-3);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .run-tab-bar[data-ready],
+  .run-tab-ghost {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='on'] :is(.run-tab-bar[data-ready], .run-tab-ghost) {
+  transition: none;
+}
+
+/* ---------- Agent cards on the chart (Live.md 3.5; the reference's og-node). Name tags, stations and hexes keep run.css. ---------- */
+.agent-node[data-style='card']:not([data-volume]) {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 2px 10px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+  border-color: var(--border-default);
+}
+.agent-node .node-mark {
+  grid-row: span 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--role) 26%, var(--surface-1));
+  color: var(--text-primary);
+  font: 600 var(--text-small)/1 var(--font-sans);
+}
+.agent-node .node-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 var(--text-body)/var(--text-small-lh) var(--font-sans);
+  color: inherit;
+}
+.agent-node .node-model {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  line-height: 16px;
+}
+/* Shrink order on the model line (after run.css .sub, on the 240 px card): the model first (it can vanish), then the
+   staffing chip; the handle keeps up to about half the line (ellipsis past that, the full handle in its tooltip) and the
+   provider tag is never cut below 5ch. */
+.agent-node .node-model > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-node .node-model > span:first-child {
+  flex: 0 0 auto;
+  max-width: 55%;
+}
+.agent-node .node-model > span:has(.node-handle-prefix) {
+  display: flex;
+}
+.agent-node .node-handle-prefix {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-node .node-model > span:not(:first-child):not(.agent-connection):not(.agent-staffing-chip) {
+  flex: 0 1000000 auto;
+}
+.agent-node .node-model > .agent-staffing-chip {
+  flex: 0 1 auto;
+  color: var(--canvas-node-text-muted);
+  font-size: var(--text-caption);
+}
+.agent-node .node-model > .agent-connection {
+  flex: 0 0 auto;
+  min-width: 5ch;
+  max-width: 45%;
+  padding: 0 var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--canvas-node-text-muted);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+}
+.agent-node .node-status,
+.agent-node .node-act,
+.agent-node .node-pulse,
+.agent-node .node-badges,
+.agent-node .worktree,
+.agent-node .node-foot {
+  grid-column: 1 / -1;
+}
+.agent-node .node-status {
+  margin-top: 4px;
+  font-size: var(--text-small);
+}
+.agent-node .node-act {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 16px;
+  font: 400 var(--text-small)/var(--text-caption-lh) var(--font-mono);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.agent-node .node-act-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-node.is-working .node-act {
+  color: var(--text-primary);
+}
+.agent-node.is-working .node-act .ui-ico {
+  color: var(--working-text);
+}
+.agent-node.is-needs .node-act,
+.agent-node.is-needs .node-act .ui-ico {
+  color: var(--warning-text);
+}
+/* The running bar: a 2 px line under the activity; a band passes over it on the first 12 working cards. */
+.agent-node .node-pulse {
+  height: 2px;
+  border-radius: 2px;
+  visibility: hidden;
+  --sheen: var(--working);
+}
+.agent-node .node-pulse.is-on {
+  visibility: visible;
+  background-color: var(--working-soft);
+}
+.agent-node .node-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.agent-node .node-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+  font: 400 var(--text-small)/var(--text-caption-lh) var(--font-mono);
+  color: var(--text-tertiary);
+}
+.agent-node[data-style='card'].is-working {
+  border-color: var(--working);
+  box-shadow: 0 0 0 3px var(--working-soft);
+}
+.agent-node[data-style='card'].is-needs {
+  border-color: var(--warning-border);
+}
+.agent-node[data-style='card'].state-done:not(.selected) .node-name {
+  font-weight: 500;
+}
+.agent-node[data-style='card'].selected {
+  border-color: var(--accent-text);
+}
+
+/* The many-agents forms (N5; og-vnode, og-vrow): the lead agent and each lead a small card, a report one row. */
+.agent-node[data-volume] {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1px 8px;
+  width: 160px;
+  padding: 7px 10px;
+  background: var(--surface-2);
+  border-color: var(--border-default);
+  box-shadow: none;
+}
+.agent-node[data-volume='root'] {
+  width: 200px;
+}
+.agent-node[data-volume='report'] {
+  width: 148px;
+  padding: 4px 8px;
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.agent-node[data-volume] .node-mark {
+  grid-row: span 2;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  font-size: var(--text-small);
+}
+.agent-node[data-volume='report'] .node-mark {
+  grid-row: auto;
+  width: 18px;
+  height: 18px;
+}
+.agent-node[data-volume] .node-name {
+  font-size: var(--text-small);
+  line-height: 16px;
+}
+.agent-node[data-volume] .node-act {
+  grid-column: 2 / -1;
+  font-size: var(--text-small);
+}
+.agent-node[data-volume='report'] .node-act {
+  display: none;
+}
+.agent-node[data-volume].state-done:not(.selected) .node-name {
+  font-weight: 400;
+}
+.agent-node[data-volume].is-working {
+  border-color: var(--working);
+}
+.agent-node[data-volume].is-needs {
+  border-color: var(--warning-border);
+}
+
+/* Folded finished reports: "+ N finished", and "Fold N finished" once unfolded (N4). */
+.done-group.done-refold,
+.done-group.is-volume {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: auto;
+  min-width: 0;
+  padding: 0;
+  background: none;
+  border: 0;
+  box-shadow: none;
+}
+.done-group .done-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface-1);
+  color: var(--text-secondary);
+  font: 500 var(--text-small)/1 var(--font-sans);
+  cursor: pointer;
+}
+.done-group .done-pill:hover {
+  color: var(--text-primary);
+  border-color: var(--text-tertiary);
+}
+.done-group.is-volume.selected .done-pill {
+  border-style: solid;
+  border-color: var(--accent-text);
+}
+
+/* The signal dot on a working line (N3): hidden under reduced motion and Pause motion (the line keeps its colour). */
+.live-edge-signal {
+  fill: var(--working);
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-edge-signal {
+    display: none;
+  }
+}
+:root[data-reduce-motion='on'] .live-edge-signal,
+[data-motion-paused] .live-edge-signal {
+  display: none;
+}
+
+/* ---------- Plan strip (Live.md 3.5; og-planstrip) ---------- */
+.plan-strip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 12px;
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-body);
+  text-align: left;
+  cursor: pointer;
+}
+.plan-strip:hover {
+  border-color: var(--border-strong);
+}
+.plan-strip-lead {
+  flex: none;
+  font-weight: 600;
+}
+.plan-strip-title {
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.plan-strip-meter {
+  flex: 1;
+  min-width: 60px;
+}
+.plan-strip-link {
+  flex: none;
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.plan-strip[data-plan-status='blocked'] .plan-strip-lead {
+  color: var(--warning-text);
+}
+
+/* ---------- The one stream (Live.md 3.8; the reference's og-feed and og-item) ---------- */
+.conversation-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+.live-stream.transcript {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 16px 14px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+.live-stream .conversation-newest,
+.live-stream .conversation-earlier {
+  display: flex;
+  flex-direction: column;
+}
+.live-stream .stream-item,
+.live-stream .stream-line,
+.live-stream .entry {
+  margin-top: 10px;
+}
+.live-stream .conversation-newest > :first-child,
+.live-stream .conversation-earlier > :first-child {
+  margin-top: 0;
+}
+/* An agent's mark and name over a run of its items. */
+.stream-who {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.stream-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: color-mix(in oklab, var(--role, var(--accent)) 26%, var(--surface-1));
+  color: var(--text-primary);
+  font: 600 var(--text-small)/1 var(--font-sans);
+}
+.stream-who-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 var(--text-body)/var(--text-body-lh) var(--font-sans);
+  color: var(--text-primary);
+}
+.live-stream .entry.text.stream-item {
+  padding-left: 0;
+}
+.live-stream .entry.text.stream-item > .md {
+  padding-left: 32px;
+}
+/* The user's message: a right-aligned soft bubble. */
+.live-stream .entry.user.stream-item {
+  align-self: flex-end;
+  max-width: 85%;
+  padding: 8px 12px;
+  background: var(--accent-soft);
+  border: 0;
+  border-radius: var(--radius-lg);
+  color: var(--text-primary);
+}
+/* A report's brief from its lead: on the agents' side, quiet, never the person's bubble. */
+.live-stream .entry.user.stream-item.is-brief {
+  align-self: flex-start;
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+/* A tool call: one line (kind icon, what it did, its state), its input and output behind it. */
+.live-stream .entry.tool.stream-item {
+  margin-top: 4px;
+  border-radius: var(--radius-md);
+}
+.live-stream .entry.tool .stream-who {
+  margin-top: 6px;
+}
+.stream-tool-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 3px 8px 3px 2px;
+  font: 400 var(--text-small)/var(--text-body-lh) var(--font-mono);
+  color: var(--text-secondary);
+  cursor: default;
+}
+details.stream-tool > summary.stream-tool-line {
+  cursor: pointer;
+  list-style: none;
+}
+details.stream-tool > summary.stream-tool-line::-webkit-details-marker {
+  display: none;
+}
+details.stream-tool > summary.stream-tool-line:hover {
+  background: var(--tile);
+  border-radius: var(--radius-md);
+}
+details.stream-tool > summary.stream-tool-line:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+  border-radius: var(--radius-md);
+}
+.stream-tool-label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+.stream-tool-state {
+  flex: none;
+  font: 400 var(--text-small)/var(--text-body-lh) var(--font-mono);
+}
+.stream-tool-state.is-running {
+  color: var(--working-text);
+}
+.stream-tool-state.is-running::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--working);
+  animation: motion-breathe-soft var(--dur-pulse) var(--ease-in-out) infinite;
+}
+.stream-tool-state.is-failed {
+  color: var(--danger-text);
+}
+.live-stream .entry.tool[data-state='running'] {
+  background: var(--working-soft);
+}
+.stream-tool-body {
+  padding: 4px 8px 8px 30px;
+}
+.stream-tool-body pre {
+  margin: 4px 0 0;
+  max-height: 260px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  font: 400 var(--text-small)/var(--text-caption-lh) var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.stream-tool-body pre.is-failed {
+  color: var(--danger-text);
+}
+/* Steps, hand-offs, answered decisions and harness lines: quiet lines with an icon. */
+.live-stream .stream-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  line-height: 20px;
+}
+.stream-line-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.live-stream .stream-line.is-step {
+  margin-top: 16px;
+  color: var(--text-tertiary);
+  font-weight: 600;
+}
+.live-stream .stream-line.is-step::after {
+  content: '';
+  flex: 1;
+  align-self: center;
+  border-top: 1px solid var(--border-subtle);
+}
+.live-stream .stream-line.is-answered,
+.live-stream .stream-line.is-interrupted {
+  color: var(--text-tertiary);
+}
+@media (prefers-reduced-motion: reduce) {
+  .stream-tool-state.is-running::before {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='on'] .stream-tool-state.is-running::before,
+[data-motion-paused] .stream-tool-state.is-running::before {
+  animation: none;
+}
+/* The decisions at the end of the stream: the card keeps its own look (P3), the amber rim of a request. */
+.live-decisions > .decision > .decision-card {
+  border-color: var(--warning-border);
+}
+
+/* ---------- Tab bodies (RunTabs.md): one column, cards never stretch ---------- */
+.live-tabs-panel > * {
+  flex: none;
+}
+.live-group,
+.run-knowledge-section,
+.usage-sect {
+  padding: 12px 16px 4px;
+}
+.live-group-head,
+.usage-sect-head h3,
+.run-knowledge-section > h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 6px;
+  font: 600 var(--text-small)/var(--text-caption-lh) var(--font-sans);
+  color: var(--text-secondary);
+}
+.live-group-count {
+  font-weight: 400;
+  color: var(--text-tertiary);
+}
+.live-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.live-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border-subtle);
+}
+.live-row:first-child {
+  border-top: 0;
+}
+.live-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.live-row-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-size: var(--text-body);
+}
+.live-row-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+  font-size: var(--text-small);
+}
+.live-row-end {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+
+/* Agents (Part A): the bar (filter, search, sort), the rows, then the selected agent's details. */
+.live-agents {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.live-agents .agent-list {
+  display: flex;
+  flex-direction: column;
+}
+.live-agents .agent-list-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.live-agents .agent-list-search {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.live-agents .agent-list-rows {
+  display: flex;
+  flex-direction: column;
+  padding: 0 8px;
+}
+.agent-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 6px 8px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
+}
+.agent-row:first-child {
+  border-top: 0;
+}
+.agent-row:hover {
+  background: var(--tile);
+}
+.agent-row[aria-current='true'] {
+  background: var(--accent-soft);
+  border-radius: var(--radius-md);
+}
+.agent-row:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+  border-radius: var(--radius-md);
+}
+.agent-row[data-bucket='waiting'] {
+  box-shadow: inset 2px 0 0 var(--warning);
+}
+.agent-row-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-default);
+  font: 600 var(--text-small)/1 var(--font-sans);
+}
+.agent-row-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.agent-row-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  font-size: var(--text-body);
+}
+.agent-row-doing {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.agent-row-end {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-size: var(--text-small);
+}
+.agent-row-tokens {
+  font: 400 var(--text-small)/1.2 var(--font-mono);
+  color: var(--text-tertiary);
+}
+.agent-row-cost {
+  font-size: var(--text-small);
+  color: var(--text-tertiary);
+}
+.agent-list-empty,
+.agent-list-count {
+  margin: 0;
+  padding: 8px 16px;
+  color: var(--text-tertiary);
+  font-size: var(--text-small);
+}
+.live-agent-details {
+  margin: 8px 16px 16px;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--tile);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.live-agent-details-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.live-agent-details-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.live-agent-brief {
+  margin: 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.live-agent-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.live-agent-details .agent-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}
+.live-agent-details .agent-staffing-body {
+  padding: 4px 0 0 16px;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+/* A selected "+ N finished": its reports as rows. */
+.finished-list {
+  display: flex;
+  flex-direction: column;
+  margin: 8px 16px 16px;
+}
+.finished-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+.finished-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+  padding: 8px 4px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.finished-row:hover {
+  background: var(--tile);
+}
+.finished-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.finished-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.finished-role,
+.finished-under,
+.finished-sub,
+.finished-meta {
+  color: var(--text-tertiary);
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}
+.finished-meta {
+  text-align: right;
+  font-family: var(--font-mono);
+}
+
+/* Plan (Part B). */
+.live-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px 16px;
+}
+.live-plan-goal {
+  margin: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.live-plan-auto {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+.live-plan-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.live-plan-progress b {
+  flex: none;
+  font-weight: 600;
+}
+.live-plan-meter {
+  flex: 1;
+  min-width: 60px;
+}
+.live-plan-progress .mono {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--text-small);
+}
+.live-plan-blocked {
+  padding: 8px 12px;
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius-md);
+  color: var(--warning-text);
+  overflow-wrap: anywhere;
+}
+.live-plan-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.live-plan-step {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+  padding: 8px 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+.live-plan-step:first-child {
+  border-top: 0;
+}
+.live-plan-step[aria-current='step'] {
+  background: var(--accent-soft);
+  border-radius: var(--radius-md);
+}
+.live-plan-icon {
+  display: inline-flex;
+  color: var(--text-tertiary);
+  padding-top: 2px;
+}
+.live-plan-step.is-done .live-plan-icon {
+  color: var(--success);
+}
+.live-plan-step.is-in_progress .live-plan-icon {
+  color: var(--working-text);
+}
+.live-plan-step.is-blocked .live-plan-icon {
+  color: var(--warning-text);
+}
+.live-plan-body {
+  min-width: 0;
+}
+.live-plan-title {
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.live-plan-step.is-skipped .live-plan-title {
+  text-decoration: line-through;
+  color: var(--text-tertiary);
+}
+.live-plan-meta {
+  color: var(--text-tertiary);
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}
+.live-plan-word {
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.live-plan-summary {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* Logs (Part F). */
+.live-logs-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 16px;
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.live-logs {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 8px;
+}
+.live-logs > .panel-note {
+  padding: 8px 16px;
+}
+.live-log {
+  display: grid;
+  grid-template-columns: 70px 44px minmax(0, 1fr);
+  gap: 0 8px;
+  padding: 5px 16px;
+  border-top: 1px solid var(--border-subtle);
+  font: 400 var(--text-small)/var(--text-small-lh) var(--font-mono);
+  color: var(--text-secondary);
+}
+.live-log-time {
+  color: var(--text-tertiary);
+}
+.live-log.is-warn .live-log-level {
+  color: var(--warning-text);
+}
+.live-log.is-error .live-log-level {
+  color: var(--danger-text);
+}
+.live-log-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* Usage (Part C): a small dashboard from the chart kit, then the kept tables. */
+.run-usage {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 16px;
+}
+.usage-scope {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px 0;
+}
+.usage-scope-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.usage-figures {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px 4px;
+}
+.usage-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+  gap: 8px;
+}
+.usage-sect-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.usage-sect-head h3 {
+  margin: 0;
+}
+.usage-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 0;
+  padding: 8px 16px 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-small);
+}
+.run-usage > .panel-note,
+.run-usage > .usage-signals,
+.run-usage > .usage-unpriced,
+.run-usage > .ui-scroll,
+.run-usage > .usage-facts,
+.run-usage > .usage-more {
+  margin-inline: 16px;
+}
+.usage-signals {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+.usage-signals li {
+  display: flex;
+  gap: 6px;
+}
+.usage-unpriced {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius-md);
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+.usage-unpriced p,
+.usage-unpriced ul {
+  margin: 0;
+}
+.usage-unpriced ul {
+  list-style: none;
+  padding: 4px 0 0;
+}
+.usage-unpriced li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.usage-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 6px 12px;
+  margin: 8px 0 0;
+}
+.usage-fact dt {
+  color: var(--text-tertiary);
+  font-size: var(--text-small);
+}
+.usage-fact dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.run-usage > .ui-scroll {
+  margin-top: 12px;
+}
+.run-usage .ui-table tr.is-current th,
+.run-usage .ui-table tr.is-current td {
+  background: var(--accent-soft);
+}
+.run-usage .ui-table tr[data-dim] {
+  opacity: 0.7;
+}
+.usage-sub,
+.usage-nr-tag {
+  color: var(--text-tertiary);
+  font-size: var(--text-small);
+}
+.usage-more {
+  margin-top: 12px;
+}
+
+/* ---------- The message box region (moved from message-box.css, where F7 left it for P12) ---------- */
+/* F7's compact form: the region is the box; the composer and the live settings bar inside it are one glass surface. */
+.live-composer-region {
+  min-width: 0;
+  min-height: 0;
+  max-height: 65vh;
+  scrollbar-width: none;
+  overflow-y: auto;
+  overflow-x: hidden; /* rows inside shrink themselves; the box never grows a sideways scrollbar */
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-lg);
+}
+.live-composer-region .composer-notices:has(> .composer-ci:only-child) {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-block: var(--space-1);
+  background: var(--surface-1);
+  border-radius: var(--radius-sm);
+}
+.live-composer-region > .composer {
+  background: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  margin: 0;
+  padding: var(--space-1) var(--space-3) var(--space-2);
+}
+/* The one focus highlight of the box sits on the region: border colour on focus in the field, the ring for keyboard
+   focus. A focused selector in the settings bar keeps its own ring and does not also colour the region. */
+.live-composer-region.live-composer-region:has(.composer:focus-within) {
+  border-color: var(--accent-hover);
+}
+.live-composer-region.live-composer-region:has(textarea:focus-visible) {
+  border-color: var(--accent-hover);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+/* The live settings bar sits under the box in the same region, mounted at one stable position (after the composer or
+   the superseded line) so the model picker never remounts mid-switch. It shrinks to the region: never a sideways scroll. */
+.live-composer-bar {
+  min-width: 0;
+  margin: 0 var(--space-3);
+  padding: var(--space-1) 0 var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+.live-composer-bar .ui-sel:not([data-tone], [aria-expanded='true'], :hover, :focus-visible) {
+  background: transparent;
+  border-color: transparent;
+}
+.live-composer-bar:empty {
+  display: none;
+}
+.live-composer-bar .ui-setbar {
+  min-width: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+/* The bar wraps (run-selectors.css); an item wider than the region shrinks and ends in an ellipsis. */
+.live-composer-bar .ui-setbar.dock > * {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* ---------- The stream's earlier sessions and "Jump to latest" (moved from layout.css) ---------- */
+.conversation-earlier {
+  margin-bottom: var(--space-3);
+}
+.conversation-jump {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  padding: var(--space-1h) var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+/* The conversation layout and Chat: the stream reads in one 90ch column. */
+.live-conversation-stage .live-stream > *,
+.live-tabs[data-variant='stage'] .live-stream > * {
+  max-width: 90ch;
+  margin-inline: auto;
+  width: 100%;
+  box-sizing: border-box;
+}
+.live-tabs[data-variant='stage'] .live-tabs-panel > * {
+  max-width: 90ch;
+  margin-inline: auto;
+}
+
+/* In the side panel the list of open decisions takes its own line under "N waiting on you" and its steps. */
+.live-decisions .decision-stepper {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.live-decisions .decision-list {
+  order: 3;
+  flex: 1 1 100%;
+}
+/* Compact: one line (count, numbered chips, Previous/Next); the kind breakdown stays for screen readers only (each chip
+   carries its decision's name too). */
+.live-decisions[data-compact='true'] .decision-stepper {
+  flex-wrap: nowrap;
+}
+.live-decisions[data-compact='true'] .decision-list {
+  order: 0;
+  flex: 1 1 0;
+}
+.live-decisions[data-compact='true'] .decision-breakdown {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The live cue (motion.md 3.18, Live.md 7 "Working: card pulses"): one period, phase by --i, on the first 12 working cards
+   only (data-breathe). Reduced motion and Pause motion show the end state: no animation. */
+.agent-node[data-breathe].is-working .node-mark {
+  animation: breathe var(--dur-pulse) var(--ease-in-out) infinite;
+  animation-delay: calc(var(--i, 0) * 150ms);
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-node[data-breathe].is-working .node-mark,
+  .agent-node .node-pulse.is-on {
+    animation: none;
+  }
+}
+:root[data-reduce-motion='on'] .agent-node[data-breathe].is-working .node-mark,
+:root[data-reduce-motion='on'] .agent-node .node-pulse.is-on,
+[data-motion-paused] .agent-node[data-breathe].is-working .node-mark {
+  animation: none;
+}
+
+/* ---------- Compact decisions (a conversation area under 570 px tall: data-compact on .live-decisions) ----------
+   The decision cards' compact rules, scoped to the run view's decisions: a card's body folds behind Details (a proposal lands on Details first, so its contents are seen before
+   Approve), heads and footers tighten, a permission keeps its one-line glance. The cards themselves are P3's. */
+.live-decisions[data-compact='true'] .decision-details {
+  display: inline-flex;
+}
+.live-decisions[data-compact='true'] .decision-card[data-expanded='false'] .decision-body {
+  display: none;
+}
+.live-decisions[data-compact='true'] .decision-body {
+  max-height: 200px;
+}
+.live-decisions[data-compact='true'] .decision-card.kind-proposal[data-expanded='true'] .decision-body {
+  min-height: 200px;
+  max-height: none;
+  overflow: auto;
+}
+.live-decisions[data-compact='true'] .decision-head {
+  padding: var(--space-2) var(--space-3) var(--space-1);
+  gap: var(--space-0h);
+}
+.live-decisions[data-compact='true'] .decision-footer {
+  padding: var(--space-1h) var(--space-3);
+}
+.live-decisions[data-compact='true'] .decision-card[data-inline='true'] .decision-body {
+  display: block;
+  max-height: none;
+}
+.live-decisions[data-compact='true'] .decision-card[data-inline='true'][data-expanded='false'] .decision-helper,
+.live-decisions[data-compact='true'] .decision-card[data-inline='true'][data-expanded='false'] .question-full {
+  display: none;
+}
+.live-decisions[data-compact='true'] .decision-card[data-inline='true'][data-expanded='true'] .decision-helper {
+  display: block;
+}
+.live-decisions[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .decision-body:has(> .perm-glance) {
+  display: block;
+  max-height: none;
+  overflow: visible;
+  padding-bottom: var(--space-1h);
+}
+.live-decisions[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .perm-detail,
+.live-decisions[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .decision-helper {
+  display: none;
+}
+.live-decisions[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .perm-glance {
+  margin-bottom: 0;
+}
+.live-decisions[data-compact='true'] .decision-card.kind-permission .perm-effect-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.live-decisions[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .decision-body:has(.perm-folder-offer) {
+  display: block;
+  overflow: auto;
+  max-height: 200px;
+}
+.live-decisions[data-compact='true'] .decision-card.kind-permission .perm-folder-offer .perm-effect-text {
+  display: block;
+  overflow: visible;
+}
+/* An expanded proposal in a compact conversation: the box under it folds to one line (the field kept). */
+.live-split:has(.live-decisions[data-compact='true'] .decision-card.kind-proposal[data-expanded='true']) .live-composer-region .composer[data-form='compact'] {
+  padding-block: var(--space-0h);
+}
+.live-split:has(.live-decisions[data-compact='true'] .decision-card.kind-proposal[data-expanded='true']) .live-composer-region :is(.composer-mode, .composer-hint) {
+  display: none;
+}
+.live-split:has(.live-decisions[data-compact='true']) .live-composer-region {
+  max-height: 35vh;
+}
+
+/* A long card body is its own scroller inside the stream, so the card's answer row stays close under it (the stream never
+   grows a card taller than the panel). */
+.live-decisions .decision-body {
+  max-height: min(55vh, 480px);
+  overflow: auto;
+}
+.live-decisions[data-compact='true'] .decision-card.kind-proposal[data-expanded='true'] .decision-body {
+  max-height: max(200px, 40vh);
+}
+
+/* The decisions pinned at the end of the conversation, under its scroller: they take the room they need (up to most of the
+   panel, then they scroll inside), and the stream above keeps the rest. Nothing arriving in the stream moves them. */
+.conversation-body > .live-decisions {
+  flex: 0 1 auto;
+  min-height: 0;
+  /* The stream above always keeps a usable part of the panel (walk M6): a third of it, never under 120 px. The card takes the
+     rest and scrolls inside itself (its body is the scroller; the answer row stays). Was calc(100% - 44px): 61 px of stream
+     at 1600x1000 and 5 px at 1024x640. */
+  max-height: min(calc(100% - 120px), 66.667%);
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--space-2) var(--space-3) var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+/* A short run area (compact, under 570 px: the whole panel at 1024x640 is about 310 px): a third would leave a permission or a
+   question no room to read at rest (e2e/permissions.mjs, runs.mjs), so the stream keeps two lines of context (48 px, the walk's
+   own recommendation for M6) instead of 120 px; the card scrolls inside itself above its pinned answer row. */
+.conversation-body > .live-decisions[data-compact='true'] {
+  max-height: calc(100% - 48px);
+}
+/* An expanded proposal in a short conversation (a reading moment) may take the whole body. */
+.conversation-body > .live-decisions[data-compact='true']:has(> .decision > .decision-card.kind-proposal[data-expanded='true']) {
+  max-height: 100%;
+}
+/* In a short area a waiting card also takes the settings row's room (Model, Effort, Permissions, Goal: about 60 to 90 px): none of
+   them can change while a decision waits (each refuses with "Answer the open decisions first"), and they come back with the answer. */
+.live-split:has(.live-decisions[data-compact='true'] .decision-card) .live-composer-region .live-composer-bar {
+  display: none;
+}
+/* While a card waits there, the rows that are not the decision give way: the box's "Replying to" line (still its field's
+   name; the field, the Enter hint and the controls stay) and the Show thinking row (it comes back with the stream). */
+.live-split:has(.live-decisions[data-compact='true'] .decision-card) .live-composer-region .composer-mode-label,
+.live-split:has(.live-decisions[data-compact='true'] .decision-card) .live-composer-region [data-testid='run-goal-readonly'],
+.live-split:has(.live-decisions[data-compact='true'] .decision-card) .live-tabs-tools {
+  display: none;
+}
+/* In the run's own view the card's run label is the least needed fact on its head line: it shortens first, so the
+   kind chips stay on one line instead of wrapping the head to two. */
+.live-decisions[data-compact='true'] .decision-meta {
+  flex-wrap: nowrap;
+}
+.live-decisions[data-compact='true'] .decision-meta > * {
+  flex-shrink: 0;
+}
+.live-decisions[data-compact='true'] .decision-meta > .decision-run {
+  flex: 1 1 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.live-decisions[data-compact='true'] .decision-meta > .decision-who {
+  flex-shrink: 1;
+}
+/* The stream may give way entirely (no clipped sliver of its padding left above the card). */
+.conversation-body:has(> .live-decisions[data-compact='true'] .decision-card) > .live-stream {
+  padding-block: 0;
+}
+/* The card fits the region the way it fits a tray (P3: its body scrolls between the head and the answer row), but its
+   body never shrinks below a few lines; under that the region itself scrolls. */
+.conversation-body > .live-decisions .decision-body {
+  /* The body is the card's one scroller and gives way first, so the head and the answer row stay on screen even when the
+     conversation keeps its minimum in a short panel (walk M6). */
+  min-height: 0;
+}
+/* The stream keeps its minimum even when its own content is short (an empty stream is not a 0 px sliver). */
+.conversation-body > .live-stream.transcript {
+  min-height: min(120px, 100%);
+}
+.conversation-body:has(> .live-decisions[data-compact='true'] .decision-card) > .live-stream.transcript {
+  min-height: min(48px, 100%);
+}
+/* An expanded proposal in a short conversation is a reading moment (it used to take the whole frame): the region takes
+   the conversation's height, the card fills it, and its body gets every line the head and answer row leave, never under
+   200 px (under that the region scrolls; the card itself is never clipped). The head's one-line summary folds: the
+   body opens with the same facts. */
+.conversation-body > .live-decisions[data-compact='true']:has(> .decision > .decision-card.kind-proposal[data-expanded='true']) {
+  flex: 1 1 auto;
+}
+.conversation-body:has(> .live-decisions[data-compact='true'] > .decision > .decision-card.kind-proposal[data-expanded='true']) > .live-stream {
+  flex-grow: 0;
+}
+/* ... and the stream's minimum does not apply to that reading moment. */
+.conversation-body:has(> .live-decisions[data-compact='true'] > .decision > .decision-card.kind-proposal[data-expanded='true']) > .live-stream.transcript {
+  min-height: 0;
+}
+.conversation-body > .live-decisions[data-compact='true'] > .decision:has(> .decision-card.kind-proposal[data-expanded='true']),
+.conversation-body > .live-decisions[data-compact='true'] > .decision > .decision-card.kind-proposal[data-expanded='true'] {
+  flex: 1 0 auto;
+  max-height: none;
+}
+.conversation-body > .live-decisions[data-compact='true'] > .decision > .decision-card.kind-proposal[data-expanded='true'] > .decision-body {
+  flex: 1 1 200px;
+  min-height: 200px;
+  max-height: none;
+}
+.live-decisions[data-compact='true'] .decision-card.kind-proposal[data-expanded='true'] > .decision-head > .decision-summary {
+  display: none;
+}
+/* In the conversation layout the canvas drawer and the tab row fold while it is open (they come back with Details
+   closed), as the frame-wide tray did before. */
+.live-canvas:has(.live-conversation-stage .live-decisions[data-compact='true'] > .decision > .decision-card.kind-proposal[data-expanded='true']) > .live-drawer,
+.live-conversation-stage:has(.live-decisions[data-compact='true'] > .decision > .decision-card.kind-proposal[data-expanded='true']) .live-tabs-row {
+  display: none;
+}
+.live-canvas[data-place='above']:has(.live-conversation-stage .live-decisions[data-compact='true'] > .decision > .decision-card.kind-proposal[data-expanded='true']) > .live-stage {
+  border-top-width: 0;
+}
+.live-conversation-stage .conversation-body > .live-decisions,
+.live-tabs[data-variant='stage'] .conversation-body > .live-decisions {
+  width: 100%;
+  max-width: 90ch;
+  margin-inline: auto;
+  box-sizing: border-box;
+}

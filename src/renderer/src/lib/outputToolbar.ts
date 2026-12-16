@@ -6,12 +6,8 @@ import type { OutputKind } from '@shared/types'
 /** The one action the toolbar leads with, or null when the kind has nothing to lead with. */
 export type PrimaryAction = 'edit' | 'edit-external' | 'open' | 'revise'
 
-/** Kinds whose preview is the file's own drawing or text. PDF and "other" files have none: the preview says so. */
-const NO_PREVIEW: readonly OutputKind[] = ['pdf', 'other']
-
-/** False for pdf and other (the preview is a line of text, so there is nothing to enlarge). */
 export function hasPreviewKind(kind: OutputKind): boolean {
-  return !NO_PREVIEW.includes(kind)
+  return kind !== 'other'
 }
 
 export interface PrimaryInput {
@@ -61,6 +57,22 @@ export function menuLeadActions(
     editExternal: avail.canEditExternal && primary !== 'edit-external',
     open: avail.canOpen && primary !== 'open',
     revise: avail.canRevise && primary !== 'revise'
+  }
+}
+
+/**
+ * The Files page's header buttons (pages/Files.md section 5 "Header buttons all visible"): Edit or Edit in {app}, Ask the
+ * team to revise and Open together, each when it applies, instead of one primary plus a menu. `primaryAction` still says
+ * which one leads; More then lists only what the header does not show.
+ */
+export function headButtons(i: PrimaryInput): MenuLead {
+  if (i.editing) return { edit: false, editExternal: false, open: false, revise: false }
+  const external = !i.missing && i.isCurrent && i.external !== null
+  return {
+    editExternal: external,
+    edit: !external && i.canEdit,
+    revise: i.canRevise,
+    open: !i.missing && i.canOpen
   }
 }
 

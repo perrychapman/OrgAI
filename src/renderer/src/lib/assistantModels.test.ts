@@ -21,8 +21,8 @@ describe('ASSISTANT_MODEL_FALLBACK', () => {
 
 describe('modelDisplayName', () => {
   it('shows tiers (and legacy aliases) as tiers, catalog labels, and unknown ids as written', () => {
-    expect(modelDisplayName('deep')).toBe('Deep tier')
-    expect(modelDisplayName('opus')).toBe('Deep tier')
+    expect(modelDisplayName('deep')).toBe('Advanced')
+    expect(modelDisplayName('opus')).toBe('Advanced')
     expect(modelDisplayName('gpt-x', catalog)).toBe('GPT X')
     expect(modelDisplayName('gpt-5')).toBe('GPT-5')
     expect(modelDisplayName('qwen38')).toBe('qwen38')
@@ -33,13 +33,13 @@ describe('modelDisplayName', () => {
 describe('assistant model lines (ux-review-config-2 N5)', () => {
   it('names the tier with the model it resolves to on the default connection', () => {
     const on = { id: 'anthropic' as const, tierModels: { everyday: 'sonnet' } }
-    expect(assistantModelLabel('everyday', on)).toBe('Everyday tier (sonnet)')
+    expect(assistantModelLabel('everyday', on)).toBe('Standard (sonnet)')
     expect(assistantModelLabel('gpt-5')).toBe('GPT-5')
     const px = { id: 'px_1' as const, tierModels: { everyday: 'openai/gpt-5.1-codex' } }
-    expect(assistantModelLabel('everyday', px)).toBe('Everyday tier (GPT-5.1 Codex)')
+    expect(assistantModelLabel('everyday', px)).toBe('Standard (GPT-5.1 Codex)')
     expect(assistantModelLabel('')).toBe('the configured model')
-    expect(runsOnText(assistantModelLabel('everyday', on), 'Anthropic')).toBe('Runs on Everyday tier (sonnet) via Anthropic')
-    expect(runsOnText('Deep tier')).toBe('Runs on Deep tier')
+    expect(runsOnText(assistantModelLabel('everyday', on), 'Anthropic')).toBe('Runs on Standard (sonnet) via Anthropic')
+    expect(runsOnText('Advanced')).toBe('Runs on Advanced')
   })
 })
 
@@ -65,14 +65,14 @@ describe('modelSettingGroups', () => {
   it('lists plain tier labels, then one Exact model group with recommended marked, keeping an unknown saved id', () => {
     const groups = modelSettingGroups('mystery', sources, false)
     expect(groups.map((g) => g.label)).toEqual(['Tiers', 'OpenAI', 'Saved value'])
-    expect(groups[0].options.map((o) => o.label)).toEqual(['Top tier', 'Deep tier', 'Everyday tier', 'Fast tier'])
+    expect(groups[0].options.map((o) => o.label)).toEqual(['Most capable', 'Advanced', 'Standard', 'Fast'])
     expect(groups[1].options.map((o) => o.label)).toEqual(['GPT X (recommended)', 'GPT Y'])
     expect(groups[2].options[0]).toEqual({ value: 'mystery', label: 'mystery' })
   })
   it('labels each tier with the model it resolves to on the given connection', () => {
     const groups = modelSettingGroups('deep', sources, false, sources[0])
-    expect(groups[0].options.find((o) => o.value === 'deep')?.label).toBe('Deep tier (opus)')
-    expect(groups[0].options.find((o) => o.value === 'fast')?.label).toBe('Fast tier (haiku)')
+    expect(groups[0].options.find((o) => o.value === 'deep')?.label).toBe('Advanced (opus)')
+    expect(groups[0].options.find((o) => o.value === 'fast')?.label).toBe('Fast (haiku)')
   })
   it('groups by connection name and shows the family only where a connection serves several', () => {
     const mixed: ProviderModel[] = [
@@ -105,7 +105,7 @@ describe('modelSettingGroups', () => {
 
 describe('modelSettingDescription', () => {
   it('shows what a tier resolves to on each usable connection', () => {
-    expect(modelSettingDescription('deep', sources)).toBe('Deep → Anthropic: opus · OpenAI: GPT X')
+    expect(modelSettingDescription('deep', sources)).toBe('Advanced → Anthropic: opus · OpenAI: GPT X')
   })
   it('names the connection of a concrete model', () => {
     expect(modelSettingDescription('gpt-y', sources)).toBe('OpenAI only.')

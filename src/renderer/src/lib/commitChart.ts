@@ -31,13 +31,13 @@ export interface CommitProjectIn {
 export const COMMIT_DAYS = 7
 /** Named projects before "Other". */
 export const COMMIT_MAX_NAMED = 5
-/** Track heights in px (the bar area above the baseline), declared so e2e can measure them (the container query in dashboard-commits.css applies them). */
+/** Track heights in px (the bar area above the baseline), declared so e2e can measure them (the chart's container query applies them). */
 export const COMMIT_TRACK_NARROW_PX = 72
 export const COMMIT_TRACK_WIDE_PX = 96
 /** A segment is never shorter than this, and neighbours are this far apart (a surface-coloured gap). */
 export const COMMIT_MIN_SEGMENT_PX = 2
 export const COMMIT_SEGMENT_GAP_PX = 2
-/** Weekday initials need columns at least this wide (container query in dashboard-commits.css). */
+/** Weekday initials need columns at least this wide (the chart's container query). */
 export const COMMIT_MIN_INITIAL_COLUMN_PX = 24
 
 export type CommitSegmentKind = 'project' | 'other'

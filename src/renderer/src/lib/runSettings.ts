@@ -176,10 +176,10 @@ export function scheduleWideningConfirmOptions(from: PermissionMode, to: Permiss
   return {
     title: `Let every run of this schedule use ${name}?`,
     body: `${WIDENING_STOPS[to] || permissionModeHelp(to)} Each run this schedule starts uses it, including while you are away (${team ? "the project's mode is" : 'Chat runs use'} ${permissionModeName(from)}). Steps that still need approval wait for you.`,
-    confirmLabel: `Use ${name} for this schedule`,
+    confirmLabel: 'Use for schedule',
     danger: false,
     confirmTestId: 'schedule-permission-confirm',
-    cancelLabel: team ? "Keep the project's mode" : 'Keep the Chat default'
+    cancelLabel: 'Keep current'
   }
 }
 
@@ -190,21 +190,21 @@ export function wideningCopy(from: PermissionMode, to: PermissionMode): { title:
     return {
       title: 'Let this run act without asking?',
       body: 'Bypass skips every prompt and check, including shell commands and edits outside the project. Open cards still wait. Use it only on a folder you can restore.',
-      confirmLabel: 'Use bypass for this run',
+      confirmLabel: 'Use bypass',
       danger: true
     }
   }
   return {
     title: `Switch this run to ${name}?`,
     body: `${WIDENING_STOPS[to] || permissionModeHelp(to)} This applies to this run only (now ${permissionModeName(from)}).`,
-    confirmLabel: `Use ${name} for this run`,
+    confirmLabel: 'Switch mode',
     danger: false
   }
 }
 
 /** The ConfirmDialog options for a widening: one wording for the start page, the live chip and "Interrupt and change". */
 export function wideningConfirmOptions(from: PermissionMode, to: PermissionMode): { title: string; body: string; confirmLabel: string; danger: boolean; confirmTestId: string; cancelLabel: string } {
-  return { ...wideningCopy(from, to), confirmTestId: 'run-permission-confirm', cancelLabel: 'Keep current mode' }
+  return { ...wideningCopy(from, to), confirmTestId: 'run-permission-confirm', cancelLabel: 'Keep current' }
 }
 
 /** The mode a live or ended run shows: its own record, else the project's (runs saved before the field existed). */

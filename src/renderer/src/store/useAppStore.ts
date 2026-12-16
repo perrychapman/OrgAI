@@ -2,6 +2,7 @@ import { normalizeView } from '../lib/teamView'
 import { applyRunDelegation } from '@shared/delegationView'
 import { droppedExtrasMessage } from '../lib/folderLists'
 import { rulesChangedProject } from '../lib/rulesChange'
+import { noteFolderOutcome } from '../lib/decisionCard'
 import { adoptRecordIdentity, adoptRecordRunState } from '../lib/runPlaceholder'
 import { reportLiveEvent } from './liveChangeStore'
 import { applyPermissionModePatch, permissionModeEventPatch } from '../lib/runSettings'
@@ -53,8 +54,10 @@ import type {
   QuestionAnswer,
   Role,
   RunEvent,
+  CiWatchStatus,
   RunPlan,
   RunStaffing,
+  RunUsageSeries,
   RunRosterRole,
   RunSummary,
   SetupKind,
@@ -64,7 +67,7 @@ import type {
 } from '@shared/types'
 import { HARNESS_PROJECT_ID, QUICK_PROJECT_ID, SKILLS_PROJECT_ID, VIRTUAL_PROJECT_IDS, isVirtualProjectId, parseRunWindowHash } from '@shared/types'
 import { projectKindOf } from '@shared/defaults'
-import type { ProjectKind, QuickRunInput, QuickRunPromoteResult, SkillAssistInput, VirtualProjectId } from '@shared/types'
+import type { McpAssistInput, ProjectKind, QuickRunInput, QuickRunPromoteResult, SkillAssistInput, VirtualProjectId } from '@shared/types'
 import type { OrgTemplateInfo, OrgTemplateSaveInput, ProjectRemoveResult, RunTeam, TeamFilesStatus } from '@shared/types'
 import { displayProject, type RunLayout } from '../lib/assistants'
 import { countsAsSessionChange } from '../lib/chatPermissions'
@@ -239,6 +242,9 @@ export interface RunState {
   messages: AgentMessage[]
   /** Work runs: the orchestrator's plan, once it set one. */
   plan?: RunPlan
+  ciWatch?: CiWatchStatus
+  /** The run's usage over time (F5 A10): from the run record, then every run.usageSeries event (the whole series each time). */
+  usageSeries?: RunUsageSeries
   /** Work runs: the latest staffing record (staffing.updated, or the run record), once one exists. Not shown yet. */
   staffing?: RunStaffing
   /** Work runs: the run's roster after an approved org change (run.roster, or the run record); absent = the project's roles (lib/runRoster.ts). */
@@ -359,8 +365,11 @@ interface AppState {
   /** Show a project's settings on its MCP servers section, optionally on one server. */
   openProjectMcp(projectId: string, serverId?: string, opts?: { edit?: boolean }): void
   clearMcpFocus(): void
-  /** Start the library-level MCP assistant (a harness run), select the MCP assistant row and show the run; resolves with its summary. */
-  startLibraryAssist(instruction?: string, allowBuild?: boolean): Promise<RunSummary>
+  /**
+   * Start the library-level MCP assistant (a harness run), select the MCP assistant row and show the run; resolves with its
+   * summary. `choices`: the Tools helper's start model and effort (F5 A1; main refuses a permission mode for helpers).
+   */
+  startLibraryAssist(instruction?: string, allowBuild?: boolean, choices?: Pick<McpAssistInput, 'modelSelection' | 'effort'>): Promise<RunSummary>
   selectedProjectId: string | null
   view: View
   /**
@@ -383,6 +392,8 @@ interface AppState {
   openSchedules(opts?: { scheduleId?: string }): void
   /** Bumped by openNewProject(); the Dashboard opens its New project form when it changes. */
   newProjectRequest: number
+  /** The kind openNewProject(kind) asked for (the sidebar's + per group), taken once by the New project form; null for none. */
+  newProjectKind: ProjectKind | null
   saveStatus: SaveStatus
   selectedRoleId: string | null
   runs: Record<string, RunState>
@@ -576,7 +587,7 @@ interface AppState {
   applyTemplate(projectId: string, template: Pick<OrgTemplateInfo, 'id' | 'name'>): Promise<void>
 
   /** `team: 'single'` starts an Ask run (one assistant, conversation layout). */
-  startRun(prompt: string, opts?: { scaffold?: boolean; images?: ImageAttachment[]; team?: RunTeam; goal?: StaffingGoal } & Pick<StartRunInput, 'modelSelection' | 'effort' | 'permissionMode' | 'excludeRoleIds' | 'maxBudgetUsd' | 'planning'>): Promise<void>
+  startRun(prompt: string, opts?: { scaffold?: boolean; images?: ImageAttachment[]; team?: RunTeam; goal?: StaffingGoal } & Pick<StartRunInput, 'expectedRunProvider' | 'expectedProjectConnection' | 'modelSelection' | 'effort' | 'permissionMode' | 'excludeRoleIds' | 'maxBudgetUsd' | 'planning'>): Promise<void>
   /**
    * One-shot: the Team / Ask mode the next New run page opens in (set by a caller such as Home's Start, read once by
    * NewRunPage on open via takeNewRunMode, then cleared). Never persisted; the page's sticky mode is left alone.
@@ -615,6 +626,11 @@ interface AppState {
   /** Bumped to ask the live view's composer to take focus (e.g. "Continue" in the Runs tab). */
   composerFocusToken: number
   focusComposer(): void
+  /**
+   * When the user pressed Interrupt turn in this window, per run (epoch ms, oldest first, at most 20). Main's events do not
+   * say a turn was stopped by the user (the run just goes idle), so the stream's "You stopped this turn" line reads this.
+   */
+  interruptedAt: Record<string, number[]>
   interrupt(): Promise<void>
   stopRun(): Promise<void>
   decide(requestId: string, decision: PermissionDecision): Promise<void>
@@ -689,9 +705,14 @@ export async function openNewChat(): Promise<void> {
   await useAppStore.getState().openAssistant('quick', { fresh: true })
 }
 
-/** Show the Dashboard and open its New project form. */
-export function openNewProject(): void {
-  useAppStore.setState((s) => ({ view: 'projects', newProjectRequest: s.newProjectRequest + 1 }))
+/**
+ * Show the Dashboard and open its New project form, on `kind` when one is given ("New engagement" opens it on Engagement).
+ * Anything but 'code' or 'engagement' (no argument, or a click event when passed straight as an onClick) asks for no kind:
+ * the form then opens on the last kind used.
+ */
+export function openNewProject(kind?: unknown): void {
+  const newProjectKind: ProjectKind | null = kind === 'code' || kind === 'engagement' ? kind : null
+  useAppStore.setState((s) => ({ view: 'projects', newProjectRequest: s.newProjectRequest + 1, newProjectKind }))
 }
 
 export const selectedProject =(s: AppState): Project | undefined =>
@@ -1091,6 +1112,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   usageReturn: null,
   schedulesFocus: null,
   newProjectRequest: 0,
+  newProjectKind: null,
   saveStatus: { state: 'idle' },
   selectedRoleId: null,
   runs: {},
@@ -1407,8 +1429,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         shownId,
         closedByUser: user ? false : cur.closedByUser,
         auto: !user,
-        // An explicit open has shown the user what arrived; an automatic one keeps the rest for the strip.
-        newIds: user ? [] : cur.newIds.filter((id) => id !== shownId),
+        // Only the file being shown has been read.
+        newIds: cur.newIds.filter((id) => id !== shownId),
         lastAutoAt: user ? cur.lastAutoAt : Date.now(),
         seq: cur.seq + 1,
         keyboard: user && keyboard === true
@@ -1423,7 +1445,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const key = chainKeyOf(summariesOf(s, projectId), runId)
       const cur = s.outputPaneByChain[key]
       if (!cur || (!cur.open && (by !== 'user' || cur.closedByUser))) return {}
-      return { outputPaneByChain: { ...s.outputPaneByChain, [key]: { ...cur, open: false, newIds: [], closedByUser: by === 'user' ? true : cur.closedByUser } } }
+      return { outputPaneByChain: { ...s.outputPaneByChain, [key]: { ...cur, open: false, closedByUser: by === 'user' ? true : cur.closedByUser } } }
     })
   },
 
@@ -2008,6 +2030,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       projectId: project.id,
       prompt,
       scaffold: opts?.scaffold,
+      expectedRunProvider: opts?.expectedRunProvider,
+      expectedProjectConnection: opts?.expectedProjectConnection,
       images: opts?.images,
       ...(opts?.team === 'single' ? { team: 'single' as const } : {}),
       ...(opts?.goal ? { overrides: { goal: opts.goal } } : {}),
@@ -2070,8 +2094,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ knowledgeFocus: null })
   },
 
-  async startLibraryAssist(instruction, allowBuild) {
-    const summary = await window.orgai.mcp.startAssist({ scope: 'library', instruction, ...(allowBuild ? { allowBuild: true } : {}) })
+  async startLibraryAssist(instruction, allowBuild, choices) {
+    const summary = await window.orgai.mcp.startAssist({
+      scope: 'library',
+      instruction,
+      ...(allowBuild ? { allowBuild: true } : {}),
+      ...(choices?.modelSelection ? { modelSelection: choices.modelSelection } : {}),
+      ...(choices?.effort ? { effort: choices.effort } : {})
+    })
     await showStartedAssistant(summary, HARNESS_PROJECT_ID)
     return summary
   },
@@ -2179,9 +2209,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({ composerFocusToken: s.composerFocusToken + 1 }))
   },
 
+  interruptedAt: {},
+
   async interrupt() {
     const run = activeRun(get())
-    if (run) await window.orgai.runs.interrupt(run.summary.id)
+    if (!run) return
+    const id = run.summary.id
+    await window.orgai.runs.interrupt(id)
+    // Recorded after main accepted it, so a failed call leaves no line saying the turn was stopped.
+    set((s) => ({ interruptedAt: { ...s.interruptedAt, [id]: [...(s.interruptedAt[id] ?? []), Date.now()].slice(-20) } }))
   },
 
   async stopRun() {
@@ -2282,6 +2318,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   handleEvent(e) {
+    if (e.type === 'run.removed') return
     const rulesProject = rulesChangedProject(e, (runId) => get().runs[runId]?.summary.projectId)
     if (rulesProject) set((s) => ({ rulesChangedByProject: { ...s.rulesChangedByProject, [rulesProject]: (s.rulesChangedByProject[rulesProject] ?? 0) + 1 } }))
     if (e.type === 'project.updated') {
@@ -2408,6 +2445,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         case 'run.model':
           run.summary = { ...run.summary, modelSelection: e.selection }
           break
+        case 'run.effort':
+          run.summary = { ...run.summary, rootEffort: e.effort }
+          break
         case 'run.status':
           run.summary = {
             ...run.summary,
@@ -2460,6 +2500,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           run.permissions = [...run.permissions, e.request]
           break
         case 'permission.resolved': {
+          noteFolderOutcome(e.requestId, !e.cancelled && e.savedToProject === true)
           const resolved = run.permissions.find((p) => p.id === e.requestId)
           if (run.summary.quick && !e.cancelled && countsAsSessionChange(resolved?.toolName, e.scope)) run.sessionChanges = true
           run.permissions = run.permissions.filter((p) => p.id !== e.requestId)
@@ -2498,6 +2539,13 @@ export const useAppStore = create<AppState>((set, get) => ({
           break
         case 'run.title':
           run.summary = { ...run.summary, title: e.title }
+          break
+        case 'run.usageSeries':
+          // P12: the run Usage tab reads it; each event carries the whole bounded series.
+          run.usageSeries = e.series
+          break
+        case 'run.ci':
+          run.ciWatch = e.watch
           break
         case 'plan.updated':
           run.plan = e.plan

@@ -4,10 +4,10 @@ const log = (...a) => console.log(...a)
 const start = async (t) => { const ta = page.locator('.composer textarea'); await ta.fill(t); await page.locator('.composer .btn.primary').click() }
 await theme(page, 'dark')
 await size(app, page, 1024, 640)
-await page.locator('.sidebar [data-testid=nav-project]', { hasText: 'Notes API' }).click()
+await page.locator('#sidebar [data-testid=nav-project]', { hasText: 'Notes API' }).click()
 await page.getByRole('tab', { name: 'Live', exact: true }).click()
 setScript(three); await start('Add rate limiting to the API'); await sleep(6000)
-const setSidebar = async (want) => { const cur = await page.evaluate(() => document.querySelector('.sidebar').dataset.collapsed); if ((cur === 'true') !== (want === 'rail')) { await page.keyboard.press('Control+b'); await sleep(500) } }
+const setSidebar = async (want) => { const cur = await page.evaluate(() => document.querySelector('#sidebar').dataset.collapsed); if ((cur === 'true') !== (want === 'rail')) { await page.keyboard.press('Control+b'); await sleep(500) } }
 const setSide = async (want) => { const cur = await page.evaluate(() => document.querySelector('.side-panel').dataset.collapsed); if ((cur === 'true') !== (want === 'collapsed')) { await page.locator('.side-panel button').first().click(); await sleep(500) } }
 const probe = async (label) => {
   const n = await page.locator('.decision-chip').count()

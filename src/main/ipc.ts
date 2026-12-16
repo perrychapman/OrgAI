@@ -9,6 +9,8 @@ import { appSecretReason } from '@shared/view/secretNotices'
 import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import type { CliCommandResult, CliCommandStatus, FocusRunTarget, KitApplyResult, KitExportResult, KitImportPreview, SkillLibraryFolderInput, SkillLibraryInfo } from '@shared/types'
 import { registerOutputsIpc } from './outputsIpc'
+import { previewTranscriptFile } from './transcriptPreview'
+import { resolveAllowedDirectories } from './runtime/runManager'
 import { HOST_IPC, HOST_METHODS, IPC, KIT_IPC, OUTPUTS_IPC, OVERHAUL_IPC, REPO_DESTINATION_MAX_CHARS, REPO_SOURCE_MAX_CHARS, TEAM_FILES_IPC } from '@shared/types'
 import type { FolderConfigTrustResult, TeamFilesActionResult, TeamFilesCommitResult } from '@shared/types'
 import type { ProjectCommitActivity } from '@shared/types'
@@ -123,6 +125,7 @@ export const DESKTOP_ONLY_CHANNELS: readonly string[] = [
   IPC.projectsCancelClone,
   IPC.projectsSetFolderConfigTrust,
   IPC.projectsCommitActivity,
+  IPC.runsPreviewMedia,
   TEAM_FILES_IPC.teamFilesApprove,
   TEAM_FILES_IPC.teamFilesReject,
   TEAM_FILES_IPC.teamFilesUndo,
@@ -170,6 +173,7 @@ export const DESKTOP_CHANNEL_MUTATES: Readonly<Record<string, boolean>> = {
   [IPC.projectsSetFolderConfigTrust]: true,
   // Reads commit timestamps with git in each stored code project's folder; changes nothing.
   [IPC.projectsCommitActivity]: false,
+  [IPC.runsPreviewMedia]: false,
   [TEAM_FILES_IPC.teamFilesApprove]: true,
   [TEAM_FILES_IPC.teamFilesReject]: true,
   [TEAM_FILES_IPC.teamFilesUndo]: true,
@@ -211,7 +215,18 @@ export const DESKTOP_CHANNEL_MUTATES: Readonly<Record<string, boolean>> = {
   [OVERHAUL_IPC.skillsDuplicate]: true,
   [OVERHAUL_IPC.skillsExport]: false,
   [OVERHAUL_IPC.maintFinishedCopiesSize]: false,
-  [OVERHAUL_IPC.maintDeleteBranch]: true
+  [OVERHAUL_IPC.maintDeleteBranch]: true,
+  // App redesign F5 A2: changes the run's root effort (RunSummary.rootEffort), live or saved for the continuation.
+  [OVERHAUL_IPC.runsSetEffort]: true,
+  // App redesign F5 A3 / A5: a draft spends tokens, so it is leased like any mutation (a quit waits for it or stops it),
+  // although it saves nothing. Cancelling stops an in-memory call and changes no stored state.
+  [OVERHAUL_IPC.draftsSchedule]: true,
+  [OVERHAUL_IPC.draftsTodos]: true,
+  [OVERHAUL_IPC.draftsCancel]: false,
+  // App redesign F5 A7: reading the waiting suggestions changes nothing; accepting writes a to-do, dismissing drops one.
+  [OVERHAUL_IPC.todoSuggestionsList]: false,
+  [OVERHAUL_IPC.todoSuggestionsAccept]: true,
+  [OVERHAUL_IPC.todoSuggestionsDismiss]: true
 }
 
 /**
@@ -280,6 +295,19 @@ export function registerIpc(services: IpcServices): void {
   }
 
   // ---- Desktop-only channels ----
+  handleReadOnly(IPC.runsPreviewMedia, (e, input: unknown) => {
+    requireAppWindow(e)
+    if (e.senderFrame !== e.sender.mainFrame) return null
+    return previewTranscriptFile(input, settings.dataDir, id => {
+      const project = projects.get(id)
+      return project ? {
+        projectId: project.id, projectPath: project.path,
+        allowedDirectories: project.allowedDirectories ?? [],
+        referenceDirectories: project.referenceDirectories ?? []
+      } : null
+    }, services.outputs, (root, projectPath) =>
+      resolveAllowedDirectories([root], { projectPath, dataDir: settings.dataDir }).dirs.length === 1)
+  })
   // Folder config trust: only the user in a window can trust a folder's own agent config (no socket handler exists).
   handleMutating(activity, IPC.projectsSetFolderConfigTrust, (_e, raw: unknown): FolderConfigTrustResult => {
     const input = folderConfigTrustArgs(raw)
@@ -364,6 +392,7 @@ export function registerIpc(services: IpcServices): void {
     projects,
     runs: services.runs,
     schedules: services.schedules,
+    todos: services.todos,
     templates: services.templates,
     connections: services.connections,
     skills,

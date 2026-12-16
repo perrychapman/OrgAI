@@ -1,5 +1,7 @@
 # Dashboard, second pass: data inventory
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 Read-only inventory for the Dashboard rebuild (UI Lead, 2026-11-07). For each candidate signal: where the data lives
 today, its scope, when it loads, which helpers already turn it into words, and whether the renderer can show it with
 no new IPC contract. Read from code at this branch's base (cf3b1a41); nothing was run.

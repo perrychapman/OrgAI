@@ -288,6 +288,17 @@ describe('QuickRunService', () => {
     return { svc, runStore, projects, events, started, live, prepare, runs }
   }
 
+  it('F5 A1: hands the start choices to RunManager as userChoice; a schedule\'s choices replace them; none = no userChoice', async () => {
+    const { svc, runs } = make()
+    const sel = { model: 'claude-opus-4-5', connection: 'anthropic' as const }
+    await svc.start({ prompt: 'a', modelSelection: sel, effort: 'high', permissionMode: 'plan' })
+    expect((runs.start.mock.calls[0][0] as unknown as { userChoice: unknown }).userChoice).toEqual({ modelSelection: sel, effort: 'high', permissionMode: 'plan' })
+    await svc.start({ prompt: 'b' })
+    expect(runs.start.mock.calls[1][0]).not.toHaveProperty('userChoice')
+    await svc.start({ prompt: 'c', effort: 'max', permissionMode: 'dontAsk' }, { schedule: { id: 's1', name: 'Nightly', permissionMode: 'plan' } })
+    expect((runs.start.mock.calls[2][0] as unknown as { userChoice: unknown }).userChoice).toEqual({ permissionMode: 'plan' })
+  })
+
   it('starts a run in a validated folder with the settings it was given', async () => {
     const { svc, started } = make()
     const f = userFolder()

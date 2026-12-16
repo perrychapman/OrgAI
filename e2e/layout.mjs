@@ -30,12 +30,35 @@ try {
     await setup.waitFor({ timeout: 15_000 })
     check((await setup.getAttribute('data-stage')) === '1', 'W1 first launch opens on step 1 of the setup')
     check((await page.locator('.welcome-steps [aria-current=step]').count()) === 1, 'W1 exactly one step is current')
-    const n1 = await page.locator('[data-testid=welcome-next], [data-testid=welcome-sign-in]').count()
-    check(n1 === 1, 'W1 step 1 offers one primary action (Continue, or Sign in when the pick is not connected)')
-    // Step 1 -> 2: continue (without signing in when nothing is connected; no IPC is spent on a mock).
-    const anyway = page.locator('[data-testid=welcome-continue-anyway]')
-    if (await anyway.isVisible().catch(() => false)) await anyway.click()
-    else await page.locator('[data-testid=welcome-next]').click()
+    // The walkthrough uses the same dialogs as Settings. Never start a real provider login.
+    await setup.getByTestId('providers-card').waitFor()
+    check(await setup.getByTestId('project-run-provider').count() === 0, 'W1 does not expose the project run override')
+    const dialog = page.locator('[data-testid=provider-dialog][open]')
+    for (const provider of ['anthropic', 'openai']) {
+      const tile = setup.locator(`[data-testid=provider-tile][data-provider="${provider}"]`)
+      const connect = tile.getByRole('button', { name: /^Connect / })
+      const action = await connect.count() ? connect : tile.locator('.pp-tile-settings')
+      await action.press('Enter')
+      await dialog.locator(`[data-testid=connection-card][data-provider="${provider}"]`).waitFor()
+      check(await dialog.getByText('API key', { exact: true }).first().isVisible(), `W1 ${provider} offers API key setup`)
+      await page.keyboard.press('Escape')
+      await dialog.waitFor({ state: 'hidden' })
+      check(await setup.getAttribute('data-stage') === '1', `W1 closing ${provider} stays on the first step`)
+    }
+    await setup.getByTestId('proxy-add').click()
+    const add = page.getByTestId('proxy-dialog')
+    await add.getByTestId('proxy-name').fill('Walkthrough gateway')
+    await add.getByTestId('proxy-openai-url').fill('https://mock-proxy.example.com')
+    await add.getByTestId('proxy-submit').click()
+    await dialog.locator('[data-testid=connection-card][data-name="Walkthrough gateway"]').waitFor()
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    const gateway = setup.locator('[data-testid=provider-tile][data-name="Walkthrough gateway"]')
+    await gateway.waitFor()
+    const gatewayId = await gateway.getAttribute('data-provider')
+    check(!!gatewayId, 'W1 new proxy appears beside both built-in providers without leaving setup')
+    await page.evaluate((id) => window.orgai.connections.removeProxy(id), gatewayId)
+    await setup.getByTestId('welcome-next').click()
     await page.locator('[data-testid=welcome-setup][data-stage="2"]').waitFor({ timeout: 5000 })
     check(await page.evaluate(() => document.activeElement?.classList.contains('welcome-title') ?? false), 'W2 Continue moves focus to the new step heading')
     // Arrow keys move inside the radiogroup.
@@ -118,16 +141,18 @@ try {
   check(!!project, 'existing-repo project created')
   check(project?.setup === undefined, 'skip AI setup leaves no setup record')
   check(project?.roles?.length === 4, 'default org chart has 4 roles', String(project?.roles?.length))
-  check((await page.locator('.editor').count()) > 0, 'lands on the Team tab after create')
+  check((await page.locator('.team-page').count()) > 0, 'lands on the Team tab after create')
   check((await page.locator('[data-testid=tab-team]').getAttribute('aria-selected')) === 'true', 'the Team tab is selected after create')
   check((await teamPanelTab(page, 'Role').count()) === 1 && (await teamPanelTab(page, 'Catalog').count()) === 1, 'the side panel has Role and Catalog tabs')
   check((await teamPanelTab(page, 'Catalog').getAttribute('aria-selected')) === 'true', 'Catalog is selected while no role is selected')
-  check((await page.locator('.editor .frame-tray [data-testid=team-recommend]').count()) === 1, 'the Team assistant tray opens on Recommend')
+  check((await page.locator('.team-page .team-bar [data-testid=team-suggestions-open]').count()) === 1 && (await page.locator('[data-testid=team-recommend]').count()) === 0, 'the Team assistant is one slim bar with a Suggestions button')
   check((await page.locator('.role-node [data-testid=role-node-caps]').count()) === 4, 'every role node shows its capability line')
   await page.locator('.react-flow__node').first().click()
   await sleep(300)
   check((await teamPanelTab(page, 'Role').getAttribute('aria-selected')) === 'true', 'selecting a role switches the panel to Role')
-  check((await page.locator('[data-testid=role-capabilities]').count()) === 1, 'the Role pane has the What it can use block')
+  check((await page.getByRole('tablist', { name: 'Role settings' }).getByRole('tab').count()) === 4, 'the role panel has its four tabs')
+  await page.locator('[data-testid=role-tab-access]').click()
+  check((await page.locator('[data-testid=role-capabilities]').count()) === 1, 'the Access tab has the What it can use block')
   // The Architect is reached from Start from (docs/design/team-tab-overhaul.md 1.3), not from the tray. The menu and its
   // dialog are another engineer's component: the step runs when the menu is mounted.
   const startFrom = page.locator('[data-testid=team-start-from]')
@@ -137,7 +162,7 @@ try {
     await page.locator('[data-testid=start-from-architect]').click()
     // The tray's Design pane still holds the same form until phase 3: scope to the dialog.
     await page.locator('[data-testid=architect-dialog] [data-testid=org-change-start]').waitFor({ state: 'visible', timeout: 5000 })
-    check((await page.locator('[data-testid=role-capabilities]').count()) === 1, 'the Architect dialog does not replace the role inspector')
+    check((await page.locator('[data-testid=role-panel]').count()) === 1, 'the Architect dialog does not replace the role panel')
     await shot('team-architect')
     await page.keyboard.press('Escape')
     await sleep(300)
@@ -148,7 +173,7 @@ try {
 
   // The Team header: one row, no overlap, no hint sentence, the notice row reserves its 32 px and the stage never moves
   // (docs/design/team-tab-overhaul.md 1.1, 1.5 and 1.10). Both window sizes, both themes.
-  const frameSlots = ['.frame-toolbar', '.frame-stage', '.frame-tray', '.frame-footer']
+  const frameSlots = ['.team-page .team-ctx', '.team-page .team-canvas', '.team-page .team-bar', '.team-page .team-notice-row']
   for (const [w, h] of [[1024, 640], [1600, 1000]]) {
     await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [w, h])
     await sleep(500)
@@ -158,17 +183,17 @@ try {
       const tag = `${w}x${h} ${theme}`
       const m = await page.evaluate((slots) => {
         const box = (el) => { const b = el.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom } }
-        const header = document.querySelector('.editor [data-testid=team-header]')
-        const parts = header ? [...header.querySelectorAll('[data-testid=team-title], [data-testid=team-role-count], [data-testid=team-problems-chip], [data-testid=team-layout], [data-testid=team-start-from], [data-testid=team-files-chip], [data-testid=team-add-role]')].filter((el) => el.getClientRects().length > 0).map((el) => ({ id: el.getAttribute('data-testid'), ...box(el) })) : []
-        const primary = [...document.querySelectorAll('.editor .frame-toolbar .btn.primary')].filter((el) => el.getClientRects().length > 0 && !el.closest('[popover], dialog')).length
+        const header = document.querySelector('.team-page [data-testid=team-header]')
+        const parts = header ? [...header.querySelectorAll('[data-testid=team-role-count], [data-testid=team-problems-chip], [data-testid=team-layout], [data-testid=team-start-from], [data-testid=team-files-chip], [data-testid=team-add-role]')].filter((el) => el.getClientRects().length > 0).map((el) => ({ id: el.getAttribute('data-testid'), ...box(el) })) : []
+        const primary = [...document.querySelectorAll('.team-page .team-ctx .btn.primary')].filter((el) => el.getClientRects().length > 0 && !el.closest('[popover], dialog')).length
         return {
           header: header && box(header),
           parts,
           primary,
           slots: Object.fromEntries(slots.map((s) => [s, document.querySelectorAll(s).length])),
-          stage: box(document.querySelector('.frame-stage')),
-          footer: box(document.querySelector('.frame-footer')),
-          footerText: document.querySelector('.frame-footer')?.textContent ?? '',
+          stage: box(document.querySelector('.team-canvas')),
+          footer: box(document.querySelector('.team-notice-row')),
+          footerText: document.querySelector('.team-notice-row')?.textContent ?? '',
           iw: window.innerWidth,
           sw: document.documentElement.scrollWidth
         }
@@ -180,10 +205,10 @@ try {
       check(!overlap, `no two Team header controls overlap at ${tag}`, JSON.stringify(m.parts))
       check(m.parts.every((p) => p.l >= m.header.l - 0.5 && p.r <= m.header.r + 0.5), `the Team header controls stay inside the header at ${tag}`, JSON.stringify([m.header, m.parts]))
       check(m.primary === 1, `the header has exactly one primary button (Add role) at ${tag}`, String(m.primary))
-      check(Object.values(m.slots).every((n) => n === 1), `the frame slots toolbar, stage, tray and footer exist at ${tag}`, JSON.stringify(m.slots))
+      check(Object.values(m.slots).every((n) => n === 1), `the page has one context row, chart, assistant bar and notice row at ${tag}`, JSON.stringify(m.slots))
       check(Math.abs(m.footer.b - m.footer.t - 32) <= 1.5, `the notice row is 32 px high at ${tag}`, JSON.stringify(m.footer))
       check(!/Drag from a node|Shift\+F10/.test(m.footerText), `the footer hint sentence is gone at ${tag}`, m.footerText)
-      check((await page.locator('[data-testid=team-title]').innerText()) === 'Team' && /^\d+ roles?$/.test(await page.locator('[data-testid=team-role-count]').innerText()), `the Team title and role count show at ${tag}`)
+      check((await page.locator('[data-testid=team-title]').count()) === 0 && (await page.locator('main .team-page h1').count()) === 0 && /^\d+ roles?$/.test(await page.locator('[data-testid=team-role-count]').innerText()), `no second h1 on Team and the role count shows at ${tag}`)
       check(m.sw <= m.iw, `the Team tab has no horizontal page scroll at ${tag}`)
       await shot(`team-header-${w}x${h}-${theme}`)
     }
@@ -191,7 +216,7 @@ try {
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
   {
     // Adding a role posts a notice with Undo: the stage's top and bottom edges are the same before, during and after.
-    const stageEdges = () => page.evaluate(() => { const b = document.querySelector('.frame-stage').getBoundingClientRect(); return [Math.round(b.top), Math.round(b.bottom)] })
+    const stageEdges = () => page.evaluate(() => { const b = document.querySelector('.team-canvas').getBoundingClientRect(); return [Math.round(b.top), Math.round(b.bottom)] })
     await page.locator('[data-testid=team-hint-dismiss]').click().catch(() => {})
     await sleep(300)
     const still = await stageEdges()
@@ -213,12 +238,14 @@ try {
   await sleep(800)
   const overflow = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }))
   check(overflow.sw <= overflow.cw, 'live view has no horizontal page scroll', `${overflow.sw}/${overflow.cw}`)
-  check(await page.locator('.sidebar').isVisible(), 'sidebar stays visible with a long path')
+  check(await page.locator('#sidebar').isVisible(), 'sidebar stays visible with a long path')
   const pillBox = await page.locator('[data-testid=project-folder]').boundingBox()
   const vw = await page.evaluate(() => window.innerWidth)
   check(!!pillBox && pillBox.x + pillBox.width <= vw, 'folder name fits in the window', JSON.stringify(pillBox))
-  const heading = await page.locator('.new-run h2').first().innerText({ timeout: 5000 }).catch(() => '')
-  check(/something to do|What should the team do/i.test(heading), 'empty state invites a first task', heading)
+  // P11: the task box itself asks ("What should the team do?"); the setup pages keep their empty-state heading.
+  const heading = await page.locator('.new-run .empty-state h2, .new-run .empty-state h3').first().innerText({ timeout: 2000 }).catch(() => '')
+  const ask = (await page.locator('.new-run .composer textarea').getAttribute('placeholder').catch(() => '')) ?? ''
+  check(/something to do|What should the team do|set this project up|setup/i.test(`${heading} ${ask}`), 'the New run page invites a first task', `${heading} | ${ask}`)
   check((await page.locator('.composer textarea').count()) === 1, 'composer is present')
   await shot('live-long-path')
 
@@ -244,7 +271,7 @@ try {
   const live = await findProject(page, NAME)
   await page.evaluate((p) => window.orgai.projects.save({ ...p, provider: { ...p.provider, id: 'mock' } }), live)
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
   await projectTab(page, 'Live').click()
   const ta = page.locator('.composer textarea')
@@ -294,15 +321,15 @@ try {
   const withImages = imageDirs()
   check(withImages.length >= 1, 'sent image is stored on disk under runs/<id>/images', withImages.join(','))
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
   // The newest run is opened by an async restore after the reload: wait for its tab, then read, rather than read once after a pause.
   await page.locator('.run-tab[aria-selected="true"]').first().waitFor({ timeout: t(10_000) }).catch(() => {})
   check((await page.locator('.new-run').count()) === 0 && (await page.locator('.run-tab[aria-selected="true"]').count()) === 1, 'a project with history opens on its newest run, not the empty state')
   await projectTab(page, 'History').click()
-  await page.locator('.run-row').first().waitFor({ timeout: t(10_000) }).catch(() => {})
-  check((await page.locator('.run-row').count()) >= 1, 'run appears in the History tab after reload')
-  if ((await page.locator('.run-row button.run-open').count()) > 0) await page.locator('.run-row button.run-open').first().click()
+  await page.locator('[data-testid=history-row]').first().waitFor({ timeout: t(10_000) }).catch(() => {})
+  check((await page.locator('[data-testid=history-row]').count()) >= 1, 'run appears in the History tab after reload')
+  if ((await page.locator('[data-testid=history-row-open]').count()) > 0) await page.locator('[data-testid=history-row-open]').first().click()
   else await projectTab(page, 'Live').click()
   await sleep(1500)
   await page.locator('[data-testid=side-tab-transcript], .side .tabs button:has-text("Transcript")').first().click()
@@ -354,17 +381,20 @@ try {
       await sleep(300)
       const m = await page.evaluate(() => {
         const r = (sel) => { const b = document.querySelector(sel)?.getBoundingClientRect(); return b && { l: b.left, r: b.right, t: b.top, b: b.bottom } }
-        return { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, iw: window.innerWidth, ih: window.innerHeight, tabs: r('.run-tabs'), strip: r('[data-testid=run-strip]'), toolbar: r('.frame-toolbar'), stage: r('.frame-stage'), frame: r('.canvas-frame'), topbar: r('main .topbar'), composer: r('.composer'), side: document.querySelector('.side-panel')?.getAttribute('data-collapsed'), panels: document.querySelectorAll('.run-body > .side-panel').length, layout: document.querySelector('.run-body')?.getAttribute('data-layout'), flag: document.querySelector('.run-body')?.getAttribute('data-side-panel') }
+        return { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, iw: window.innerWidth, ih: window.innerHeight, tabs: r('.run-tabs'), strip: r('[data-testid=run-strip]'), toolbar: r('[data-testid=canvas-drawer]'), stage: r('.live-stage'), frame: r('.live-canvas'), topbar: r('main .ui-top'), composer: r('.composer'), side: document.querySelector('.live-dock')?.getAttribute('data-collapsed'), panels: document.querySelectorAll('.live-split > .live-dock').length, layout: document.querySelector('.live-split')?.getAttribute('data-layout'), flag: document.querySelector('.live-split')?.getAttribute('data-dock') ?? 'none' }
       })
       const inside = (b) => !!b && b.l >= -0.5 && b.r <= m.iw + 0.5 && b.t >= -0.5 && b.b <= m.ih + 0.5
       const shellM = await page.evaluate(() => {
         const hh = (sel) => document.querySelector(sel)?.getBoundingClientRect().height
-        return { topbar: hh('main .topbar'), brand: hh('.sidebar .brand-lockup'), footer: hh('.sidebar-footer'), side: document.querySelector('.sidebar')?.getBoundingClientRect().width }
+        return { topbar: hh('main .ui-top'), brand: hh('#sidebar .brand-lockup'), footer: hh('#sidebar .ui-side-foot'), side: document.querySelector('#sidebar')?.getBoundingClientRect().width }
       })
       check(Math.abs(shellM.topbar - 48) <= 1, `topbar is 48 px high at ${w}x${h} ${theme}`, JSON.stringify(shellM))
-      check(Math.abs(shellM.brand - 48) <= 1, `brand row is 48 px high at ${w}x${h} ${theme}`, JSON.stringify(shellM))
+      // F6 (pages/Shell.md, orgai.css .og-brand): the brand row is the mark plus padding (about 32 px); in a dev build on the
+      // mock adapter the MOCK and Dev tags stack on two lines (about 46 px) rather than clip.
+      check(shellM.brand >= 28 && shellM.brand <= 48, `brand row is 28-48 px high at ${w}x${h} ${theme}`, JSON.stringify(shellM))
       check(w < 1180 ? Math.abs(shellM.side - 56) <= 1 : Math.abs(shellM.side - 232) <= 1, `sidebar is ${w < 1180 ? 'a 56 px rail' : '232 px wide'} at ${w}x${h} ${theme}`, JSON.stringify(shellM))
-      if (w >= 1180) check(shellM.footer < 80, `sidebar footer is under 80 px at ${w}x${h} ${theme}`, JSON.stringify(shellM))
+      // The app nav (Usage, Schedules, Settings) is three 32 px rows stacked (Shell.md section 2, item 7).
+      if (w >= 1180) check(shellM.footer >= 96 && shellM.footer <= 112, `sidebar app nav is three rows (96-112 px) at ${w}x${h} ${theme}`, JSON.stringify(shellM))
       // package.json carries a -dev version on dev branches, so the badge is expected there; a release version has none.
       const pkgVersion = JSON.parse((await import('node:fs')).readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
       const wantDev = /^\d+\.\d+\.\d+-.*dev/i.test(pkgVersion)
@@ -372,25 +402,26 @@ try {
       check((await devBadge.count()) === (wantDev ? 1 : 0), `dev build badge ${wantDev ? 'shows' : 'is absent'} for version ${pkgVersion} at ${w}x${h} ${theme}`)
       if (wantDev) {
         const bb = await devBadge.boundingBox()
-        const sb = await page.locator('.sidebar').boundingBox()
+        const sb = await page.locator('#sidebar').boundingBox()
         const label = w < 1180 ? await page.locator('.brand-lockup-expand').getAttribute('aria-label') : await page.locator('.brand-lockup-devtag').getAttribute('aria-label')
         check(!!bb && !!sb && bb.x >= sb.x && bb.x + bb.width <= sb.x + sb.width + 0.5, `dev badge sits inside the sidebar at ${w}x${h} ${theme}`, JSON.stringify({ bb, sb }))
         check(String(label).includes(`Dev build ${pkgVersion}`), `dev badge label names the version at ${w}x${h} ${theme}`, String(label))
       }
-      check((await page.locator('main .topbar .badge').count()) === 0, `no status badge in the topbar on Live at ${w}x${h} ${theme}`)
+      check((await page.locator('main .ui-top .badge').count()) === 0, `no status badge in the topbar on Live at ${w}x${h} ${theme}`)
       check(m.sw <= m.cw, `no horizontal scroll with runs at ${w}x${h} ${theme}`, JSON.stringify(m))
       check(inside(m.tabs), `run tabs inside viewport at ${w}x${h} ${theme}`, JSON.stringify(m.tabs))
       check(inside(m.strip), `run strip inside viewport at ${w}x${h} ${theme}`, JSON.stringify(m.strip))
       check(inside(m.composer), `composer with mode row inside viewport at ${w}x${h} ${theme}`, JSON.stringify(m.composer))
-      check(!!m.strip && !!m.topbar && m.strip.t >= m.topbar.b - 0.5 && Math.abs(m.strip.b - m.strip.t - 40) <= 1.5, `run strip is 40 px and sits under the topbar at ${w}x${h} ${theme}`, JSON.stringify([m.topbar, m.strip]))
+      // P12 (Live.md 2.2): the session tabs row is at least 36 px (.og-runtabs), never a tall header.
+      check(!!m.strip && !!m.topbar && m.strip.t >= m.topbar.b - 0.5 && m.strip.b - m.strip.t >= 35.5 && m.strip.b - m.strip.t <= 41.5, `run strip is 36-40 px and sits under the topbar at ${w}x${h} ${theme}`, JSON.stringify([m.topbar, m.strip]))
       // The project header (name, kind chip, folder, section tabs, settings button) never overlaps itself, leaves the
       // topbar or reaches the run strip; clipped text ends in an ellipsis (or is the icon-only chip with its full name as title).
       const headerFit = async () =>
         page.evaluate(() => {
           const rc = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom } }
-          const top = document.querySelector('main .project-topbar')
+          const top = document.querySelector('main .ui-top')
           const strip = document.querySelector('[data-testid=run-strip]')
-          const items = ['h1', '.kind-chip', '.project-folder', '.topbar-tabs', '.topbar-needs', '.save-indicator', '.topbar-settings']
+          const items = ['[data-testid=topbar-back]', '[data-testid=topbar-forward]', 'h1', '[data-testid=project-kind-chip]', '.project-folder', '[role=tablist]', '.topbar-needs', '.save-indicator']
             .map((s) => [s, top.querySelector(s)]).filter(([, e]) => e && e.getBoundingClientRect().width > 0)
           const tb = rc(top)
           const problems = []
@@ -402,7 +433,7 @@ try {
           if (strip && rc(strip).t < tb.b - 0.5) problems.push('the run strip starts inside the topbar')
           const h1 = top.querySelector('h1')
           if (h1.scrollWidth > h1.clientWidth + 1 && (getComputedStyle(h1).textOverflow !== 'ellipsis' || !h1.title)) problems.push('the project name is clipped without an ellipsis and a title')
-          const chip = top.querySelector('.kind-chip')
+          const chip = top.querySelector('[data-testid=project-kind-chip]')
           if (chip && !chip.title) problems.push('the kind chip has no full-name title')
           return problems
         })
@@ -428,7 +459,7 @@ try {
       log(`chrome above canvas at ${w}x${h} ${theme}:`, m.stage ? Math.round(m.stage.t) : '?', 'px; stage', m.stage ? `${Math.round(m.stage.r - m.stage.l)}x${Math.round(m.stage.b - m.stage.t)}` : '?')
       // The legend lives in the toolbar's View menu: a shape plus a word per state.
       // An ended single-agent run opens as the conversation under 1100 px; the legend belongs to the agents layout.
-      if ((await page.locator('.run-body [data-testid=canvas-style-button]').count()) === 0) await page.locator('[data-testid=run-layout-toggle]').click()
+      if ((await page.locator('.live-split [data-testid=canvas-style-button]').count()) === 0) await page.locator('[data-testid=run-layout-toggle]').click()
       await openViewMenu(page)
       const legendBtn = page.locator('[data-testid=canvas-legend-trigger]')
       await legendBtn.click()
@@ -444,7 +475,7 @@ try {
       check((await page.locator('.frame-footer').count()) === 0, `no legend row under the canvas at ${w}x${h} ${theme}`)
       const zoomBefore = await page.evaluate(() => document.querySelector('.react-flow__viewport')?.style.transform ?? '')
       // Zoom in is in the row in a roomy frame and in the View menu in a narrow one; it is one control either way.
-      const rowZoomIn = page.locator('.frame-toolbar').getByRole('button', { name: 'Zoom in', exact: true })
+      const rowZoomIn = page.locator('[data-testid=canvas-drawer]').getByRole('button', { name: 'Zoom in', exact: true })
       if (await rowZoomIn.count()) await rowZoomIn.click()
       else {
         await (await openViewMenu(page)).getByRole('button', { name: 'Zoom in', exact: true }).click()
@@ -472,7 +503,7 @@ try {
       await projectTab(page, 'History').click()
       await sleep(300)
       const hm = await page.evaluate(() => {
-        const b = document.querySelector('.run-row')?.getBoundingClientRect()
+        const b = document.querySelector('[data-testid=history-row]')?.getBoundingClientRect()
         return { iw: window.innerWidth, ih: window.innerHeight, row: b && { l: b.left, r: b.right, t: b.top, b: b.bottom } }
       })
       check(!!hm.row && hm.row.l >= -0.5 && hm.row.r <= hm.iw + 0.5 && hm.row.b <= hm.ih + 0.5, `History row inside viewport at ${w}x${h} ${theme}`, JSON.stringify(hm))
@@ -485,7 +516,7 @@ try {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 1000))
   await sleep(300)
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await sleep(600)
   const stops = []
   await page.evaluate(() => document.querySelector('.skip-link')?.focus())
@@ -504,15 +535,19 @@ try {
   // The top nav group: Home, Inbox, Chat; Inbox navigates and Home returns. The sidebar rows keep their testids.
   await page.locator('[data-testid=nav-inbox]').click()
   await sleep(400)
-  check((await page.locator('[data-testid=nav-inbox]').getAttribute('aria-current')) === 'page' && (await page.title()) === 'Inbox · OrgAI', 'the Inbox row opens the Inbox and is the current page', await page.title())
+  check((await page.locator('[data-testid=nav-inbox]').getAttribute('aria-current')) === 'page' && (await page.title()) === 'Needs you · OrgAI', 'the Inbox row opens the Inbox and is the current page', await page.title())
   check((await page.locator('[data-testid=nav-home]').getAttribute('aria-current')) === null && (await page.locator('[data-testid=nav-project][data-name="' + NAME + '"][aria-current=page]').count()) === 0, 'on Inbox neither Home nor a project row is current')
   check((await page.locator('[data-testid=needs-you-row]').count()) === 0, 'no Needs-you bell while nothing waits')
   await page.locator('[data-testid=nav-home]').click()
   await page.waitForSelector('[data-testid=dashboard]', { timeout: 10_000 })
   check((await page.locator('[data-testid=nav-home]').innerText()).trim() === 'Home', 'the Home row reads "Home"')
-  check((await page.locator('[data-testid=nav-assistant][data-id=quick]').innerText()).includes('Chat') && (await page.locator('.sidebar-assistants [data-testid=nav-assistant]').count()) === 2, 'Chat leads the nav group and two helpers sit in their own group')
-  check((await page.getByRole('button', { name: 'New project or engagement', exact: true }).count()) === 1, 'the Projects heading has its New project or engagement button')
-  await page.getByRole('button', { name: 'New project or engagement', exact: true }).click()
+  check((await page.locator('[data-testid=nav-assistant][data-id=quick]').innerText()).includes('Chat') && (await page.locator('#sidebar nav[aria-label=Helpers] [data-testid=nav-assistant]').count()) === 2, 'Chat leads the nav group and two helpers sit in their own group')
+  check(
+    (await page.locator('#sidebar nav[aria-label="Code projects"] [data-testid=nav-new-project]').getAttribute('aria-label')) === 'New code project' &&
+      (await page.locator('#sidebar nav[aria-label=Engagements] [data-testid=nav-new-engagement]').getAttribute('aria-label')) === 'New engagement',
+    'each project group (Code projects, Engagements) has its own + button'
+  )
+  await page.locator('[data-testid=nav-new-project]').click()
   await page.locator('[data-testid=new-project-dialog], [data-testid=new-project-form]').first().waitFor({ timeout: 10_000 }).catch(() => {})
   check((await page.locator('[data-testid=new-project-dialog], form.card').count()) >= 1, 'the + button opens the new-project form')
   await page.keyboard.press('Escape')
@@ -541,7 +576,7 @@ try {
   await page.keyboard.press('ArrowUp')
   check((await activeOption()).id !== first.id, 'ArrowUp from the first option wraps to the last')
   const texts = await page.locator('[role=option]').allInnerTexts()
-  check(['Home', 'Inbox', 'Chat', 'Usage', 'Schedules', 'App settings', 'New project or engagement', 'New chat'].every((t) => texts.some((x) => x.includes(t))), 'the palette lists the app destinations and both create actions', texts.join(' | ').replace(/\s+/g, ' ').slice(0, 300))
+  check(['Home', 'Needs you', 'Chat', 'Usage', 'Schedules', 'App settings', 'New project or engagement', 'New chat'].every((t) => texts.some((x) => x.includes(t))), 'the palette lists the app destinations and both create actions', texts.join(' | ').replace(/\s+/g, ' ').slice(0, 300))
   check(texts.some((x) => x.includes(NAME)), 'the palette lists the project', texts.length + ' options')
   await shot('palette-open')
   await page.keyboard.type('usag')
@@ -587,7 +622,7 @@ try {
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
 
   // Ctrl/Cmd+B toggles the sidebar between the 232 px column and the 56 px rail, and the choice survives a reload.
-  const sideW = () => page.evaluate(() => Math.round(document.querySelector('.sidebar')?.getBoundingClientRect().width ?? 0))
+  const sideW = () => page.evaluate(() => Math.round(document.querySelector('#sidebar')?.getBoundingClientRect().width ?? 0))
   await page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : null))
   const wide = await sideW()
   await page.keyboard.press(`${mod}+b`)
@@ -595,7 +630,7 @@ try {
   const narrow = await sideW()
   check(Math.abs(wide - 232) <= 1 && Math.abs(narrow - 56) <= 1, 'Ctrl/Cmd+B collapses the sidebar to the rail', `${wide} -> ${narrow}`)
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await sleep(600)
   check(Math.abs((await sideW()) - 56) <= 1, 'the collapsed sidebar persists across a reload', String(await sideW()))
   await page.keyboard.press(`${mod}+b`)
@@ -603,7 +638,7 @@ try {
   await until(async () => Math.abs((await sideW()) - 232) <= 1, 5_000, 100)
   check(Math.abs((await sideW()) - 232) <= 1, 'Ctrl/Cmd+B expands the sidebar again', String(await sideW()))
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await sleep(600)
   check(Math.abs((await sideW()) - 232) <= 1, 'the expanded sidebar persists across a reload')
 
@@ -624,7 +659,7 @@ try {
   await sleep(100)
   check(Math.abs((await sideW()) - (dragged - 16)) <= 1, 'ArrowLeft narrows the sidebar by 16 px', String(await sideW()))
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await sleep(600)
   check(Math.abs((await sideW()) - (dragged - 16)) <= 1, 'the dragged sidebar width persists across a reload', String(await sideW()))
   await page.locator('[data-testid=sidebar-resize]').dblclick()
@@ -637,7 +672,7 @@ try {
   await sleep(600)
   log('side panel handles:', await spHandle.count())
   if (await spHandle.count()) {
-    const panelW = () => page.evaluate(() => Math.round(document.querySelector('.side-panel')?.getBoundingClientRect().width ?? 0))
+    const panelW = () => page.evaluate(() => Math.round(document.querySelector('.live-dock')?.getBoundingClientRect().width ?? 0))
     const before = await panelW()
     await spHandle.focus()
     await page.keyboard.press('ArrowLeft')
@@ -670,7 +705,7 @@ try {
   check((await page.evaluate(() => document.documentElement.dataset.theme)) === 'light', 'Settings > Appearance Light flips data-theme to light')
   await shot('settings-appearance-light')
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await sleep(600)
   check((await page.evaluate(() => document.documentElement.dataset.theme)) === 'light', 'the chosen theme persists across a reload')
   const themeProj = await findProject(page, NAME)
@@ -684,7 +719,7 @@ try {
     }
     check(!!win2, 'a second window opens for the theme check')
     if (win2) {
-      await win2.waitForSelector('.sidebar, [data-testid=run-strip]', { timeout: 20_000 }).catch(() => {})
+      await win2.waitForSelector('#sidebar, [data-testid=run-strip]', { timeout: 20_000 }).catch(() => {})
       await sleep(600)
       check((await win2.evaluate(() => document.documentElement.dataset.theme)) === 'light', 'the second window uses the saved light theme')
       await win2.close().catch(() => {})

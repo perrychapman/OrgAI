@@ -22,6 +22,13 @@ export interface TabItem {
 export const tabDomId = (prefix: string, id: string): string => `${prefix}-tab-${id}`
 export const panelDomId = (prefix: string, id: string): string => `${prefix}-panel-${id}`
 
+export type TabsVariant = 'top' | 'inset' | 'fill'
+
+/** Class names of the tab list: `top` adds none, `inset` and `fill` add `is-inset` / `is-fill`. */
+export function tabsListClass({ compact, variant = 'top', className }: { compact?: boolean; variant?: TabsVariant; className?: string }): string {
+  return ['tabs-list', compact ? 'compact' : '', variant === 'top' ? '' : `is-${variant}`, className ?? ''].filter(Boolean).join(' ')
+}
+
 /** The tablist the user last changed, and when: a TabPanel that mounts right after it fades in (docs/design/motion.md 3.6). */
 const lastUserChange = { prefix: '', at: 0 }
 const USER_CHANGE_WINDOW_MS = 400
@@ -38,6 +45,7 @@ export function Tabs({
   idPrefix,
   compact,
   controls = true,
+  variant = 'top',
   className
 }: {
   tabs: TabItem[]
@@ -51,6 +59,8 @@ export function Tabs({
   compact?: boolean
   /** Set false when no TabPanel follows (a topbar switcher), so aria-controls does not dangle. */
   controls?: boolean
+  /** `top` (default, gap 18, for the top bar), `inset` (inside a card or pane, hairline under) or `fill` (equal columns). */
+  variant?: TabsVariant
   className?: string
 }): ReactElement {
   const refs = useRef(new Map<string, HTMLButtonElement>())
@@ -104,6 +114,8 @@ export function Tabs({
   }, [signature])
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    // Modified arrows belong to the app (Alt+Left / Alt+Right is Back / Forward), as in every other roving control.
+    if (e.altKey || e.ctrlKey || e.metaKey) return
     const i = enabled.findIndex((t) => t.id === value)
     let next = -1
     if (e.key === 'ArrowRight') next = (i + 1) % enabled.length
@@ -124,7 +136,7 @@ export function Tabs({
       data-ready={ready && bar ? '' : undefined}
       aria-label={label}
       aria-orientation="horizontal"
-      className={['tabs-list', compact ? 'compact' : '', className ?? ''].filter(Boolean).join(' ')}
+      className={tabsListClass({ compact, variant, className })}
       onKeyDown={onKeyDown}
     >
       {tabs.map((t) => {

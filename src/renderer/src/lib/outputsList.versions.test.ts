@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RunOutput } from '@shared/types'
-import { cardMetaLine, currentProvenance, dayGroups, deletedText, gridColumns, gridTarget, isNewVersion, openNotesLabel, readViewMode, rowMetaLine, updatedText, updatedVersions } from './outputsList'
+import { currentProvenance, dayGroups, deletedText, gridColumns, gridTarget, isNewVersion, openNotesLabel, readViewMode, rowMetaLine, updatedText, updatedVersions } from './outputsList'
 
 function out(id: string, over: Partial<RunOutput> = {}): RunOutput {
   return { id, projectId: 'p', runId: 'r1', kind: 'docx', title: `Title ${id}`, fileName: `${id}.docx`, path: `/p/outputs/${id}.docx`, relPath: `outputs/${id}.docx`, bytes: 10, createdAt: 1000, source: 'produced', ...over }
@@ -10,8 +10,6 @@ describe('version helpers', () => {
   it('meta lines', () => {
     expect(rowMetaLine(out('a', { kind: 'xlsx', bytes: 24 * 1024, version: 2, versionCount: 3 }))).toBe('Excel workbook · v2 · 3 versions · 24 KB')
     expect(rowMetaLine(out('a', { kind: 'xlsx', bytes: 24 * 1024 }))).toBe('Excel workbook · 24 KB')
-    expect(cardMetaLine(out('a', { kind: 'xlsx', version: 2, versionCount: 2 }))).toBe('v2 · Excel')
-    expect(cardMetaLine(out('a', { kind: 'pptx' }))).toBe('Deck')
   })
   it('provenance of the current version', () => {
     const tag = (r: string): string => `R-${r}`
@@ -44,7 +42,7 @@ describe('version helpers', () => {
     expect(readViewMode('grid')).toBe('grid')
     expect(readViewMode('x')).toBe('list')
     expect(readViewMode('list')).toBe('list')
-    // A project with no stored preference opens the grid (the board's default); a stored choice always wins.
-    expect(readViewMode(null)).toBe('grid')
+    // A project with no stored preference opens the list (the Files board's default); a stored choice always wins.
+    expect(readViewMode(null)).toBe('list')
   })
 })

@@ -1,4 +1,4 @@
-import type { CSSProperties, KeyboardEvent, ReactElement } from 'react'
+import type { CSSProperties, KeyboardEvent, ReactElement, ReactNode } from 'react'
 import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { AgentInstance } from '@shared/types'
 import { nodeActivity } from '../../lib/agentActivity'
@@ -19,7 +19,9 @@ import { useRovingFocus } from '../connectors/useRovingFocus'
 import { Cost } from '../ui/Cost'
 import { Input } from '../ui/Input'
 import { Select } from '../ui/Select'
-import '../../styles/canvas-chrome.css'
+import { friendlyModelName } from '@shared/modelNames'
+import { formatTokens, initials } from '../../lib/layout'
+import { Status, type StatusState } from '../ui/Status'
 
 const SORT_OPTIONS: { value: AgentSortMode; label: string }[] = [
   { value: 'needs', label: 'Needs you first' },
@@ -29,6 +31,8 @@ const SORT_OPTIONS: { value: AgentSortMode; label: string }[] = [
 
 /** The words a screen reader gets in front of the row (colour is never the only cue). */
 const BUCKET_WORD: Record<AgentBucket, string> = { waiting: 'Waiting for you', working: 'Working', failed: 'Failed', other: 'Idle', done: 'Done' }
+/** The visible status word of a row (the run status words, RunTabs.md A6). */
+const BUCKET_STATE: Record<AgentBucket, StatusState> = { waiting: 'needs', working: 'working', failed: 'failed', other: 'idle', done: 'done' }
 
 interface RowProps {
   agent: AgentInstance
@@ -38,10 +42,14 @@ interface RowProps {
   /** Position among the working rows when it may breathe (the first BREATHE_MAX_NODES), else undefined. */
   breathe: number | undefined
   onSelect: (id: string) => void
+  /** The run stopped at a spending limit: a failed agent reads Stopped, not Failed (walk M4). */
+  stoppedAtLimit?: boolean
 }
 
-const AgentRow = memo(function AgentRow({ agent, bucket, group, selected, breathe, onSelect }: RowProps): ReactElement {
-  const doing = nodeActivity(agent, { isRoot: agent.parentId === null })
+const AgentRow = memo(function AgentRow({ agent, bucket, group, selected, breathe, onSelect, stoppedAtLimit }: RowProps): ReactElement {
+  const stopped = stoppedAtLimit && bucket === 'failed'
+  const doing = stopped ? 'Stopped at its spending limit' : nodeActivity(agent, { isRoot: agent.parentId === null })
+  const model = agent.model ? friendlyModelName(agent.model) : ''
   return (
     <button
       type="button"
@@ -53,16 +61,21 @@ const AgentRow = memo(function AgentRow({ agent, bucket, group, selected, breath
       aria-current={selected ? 'true' : undefined}
       onClick={() => onSelect(agent.id)}
     >
-      <span className="agent-row-dot" aria-hidden="true" data-breathe={breathe !== undefined ? '' : undefined} style={breathe !== undefined ? ({ '--i': breathe } as CSSProperties) : undefined} />
+      <span className="agent-row-mark" aria-hidden="true" data-breathe={breathe !== undefined ? '' : undefined} style={breathe !== undefined ? ({ '--i': breathe } as CSSProperties) : undefined}>
+        {initials(agent.name)}
+      </span>
       <span className="agent-row-text">
         <span className="agent-row-name">
-          <span className="sr-only">{BUCKET_WORD[bucket]}. </span>
+          <span className="sr-only">{stopped ? 'Stopped' : BUCKET_WORD[bucket]}. </span>
           {agentLabel(agent)}
-          {group && group !== agentLabel(agent) && <span className="agent-row-group"> · {group}</span>}
         </span>
-        <span className="agent-row-doing">{doing}</span>
+        <span className="agent-row-doing">{[model, doing, group && group !== agentLabel(agent) ? `under ${group}` : ''].filter(Boolean).join(' · ')}</span>
       </span>
-      <Cost value={agentCostInput(agent)} hideEmpty className="agent-row-cost" />
+      <span className="agent-row-end">
+        <Status state={stopped ? 'stopped' : BUCKET_STATE[bucket]} />
+        <span className="agent-row-tokens">{formatTokens(agent.inputTokens + agent.outputTokens)}</span>
+        <Cost value={agentCostInput(agent)} hideEmpty className="agent-row-cost" />
+      </span>
     </button>
   )
 })
@@ -85,8 +98,12 @@ export function AgentList({
   groupOf,
   autoFocusSearch,
   focusSearchKey,
-  filter = 'all'
+  filter = 'all',
+  filterBar,
+  stoppedAtLimit
 }: {
+  /** The run stopped at a spending limit: its failed agents read Stopped. */
+  stoppedAtLimit?: boolean
   agents: readonly AgentInstance[]
   waitingIds: ReadonlySet<string>
   selectedId: string | null
@@ -97,6 +114,8 @@ export function AgentList({
   /** Focus the search field now and again each time this number changes (a "Find an agent" request); undefined = no request. */
   focusSearchKey?: number
   filter?: AgentFilterValue
+  /** The Agents tab's segmented filter, drawn first in the bar. */
+  filterBar?: ReactNode
 }): ReactElement {
   const searchId = useId()
   const searchWrap = useRef<HTMLDivElement>(null)
@@ -123,7 +142,7 @@ export function AgentList({
   const items = rows.map((a) => {
     const bucket = agentBucket(a, waitingIds)
     const breathe = bucket === 'working' && breathing < BREATHE_MAX_NODES ? breathing++ : undefined
-    return <AgentRow key={a.id} agent={a} bucket={bucket} group={groupName(a)} selected={a.id === selectedId} breathe={breathe} onSelect={onSelect} />
+    return <AgentRow key={a.id} agent={a} bucket={bucket} group={groupName(a)} selected={a.id === selectedId} breathe={breathe} onSelect={onSelect} stoppedAtLimit={stoppedAtLimit} />
   })
 
   const onSearchKey = (e: KeyboardEvent<HTMLDivElement>): void => {
@@ -141,6 +160,7 @@ export function AgentList({
   return (
     <div className="agent-list" data-testid="agent-list">
       <div className="agent-list-tools">
+        {filterBar}
         <label className="sr-only" htmlFor={searchId}>
           Filter by name, group or file
         </label>

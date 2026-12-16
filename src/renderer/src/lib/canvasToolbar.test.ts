@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AGENT_HANDFUL, DRAWER_FIXED, DRAWER_INSET, drawerRoom, planToolbar, planWidth, restControls, viewMenuControls, type ToolbarInput } from './canvasToolbar'
+import { AGENT_HANDFUL, DRAWER_FIXED, DRAWER_INSET, DRAWER_INSET_NARROW, NARROW_FRAME, drawerInset, drawerRoom, planToolbar, planWidth, restControls, viewMenuControls, type ToolbarInput } from './canvasToolbar'
 
 const base: ToolbarInput = {
   scene: false,
@@ -14,19 +14,20 @@ const base: ToolbarInput = {
 const input = (patch: Partial<ToolbarInput>): ToolbarInput => ({ ...base, ...patch })
 
 describe('planToolbar: the controls drawn in the row', () => {
-  it('1 agent, no plan: scene, zoom, View and the conversation toggle; no find, filter or fold', () => {
+  it('1 agent, no plan: scene, Find, zoom, View and the conversation toggle; no filter or fold', () => {
     const p = planToolbar(input({ agentCount: 1 }))
-    expect(restControls(p)).toEqual(['scene', 'fit', 'view', 'layout-toggle'])
+    expect(restControls(p)).toEqual(['scene', 'find', 'fit', 'view', 'layout-toggle'])
     expect(viewMenuControls(p)).toEqual(['zoom-out', 'zoom-in', 'canvas-style', 'legend'])
     expect(p.hideFinished).toBe(false)
   })
 
-  it('a handful of agents (5) still has no find or filter; the sixth brings them', () => {
-    expect(planToolbar(input({ agentCount: AGENT_HANDFUL })).find).toBe('none')
+  it('Find is on every chart (Live.md 3.4); the Show filter comes with the sixth agent, always in the View menu', () => {
+    expect(planToolbar(input({ agentCount: AGENT_HANDFUL })).find).toBe('inline')
     expect(planToolbar(input({ agentCount: AGENT_HANDFUL })).filter).toBe('none')
     const six = planToolbar(input({ agentCount: AGENT_HANDFUL + 1 }))
     expect(six.find).toBe('inline')
     expect(six.filter).toBe('view')
+    expect(planToolbar(input({ agentCount: 40, frameWidth: 1700 })).filter).toBe('view')
   })
 
   it('9 agents with a plan in a 985 px frame (1600 window, dock open): find and Fit inline; filter, zoom steps and Hide finished in the View menu', () => {
@@ -43,11 +44,27 @@ describe('planToolbar: the controls drawn in the row', () => {
     expect(p.scene).toBe('full')
   })
 
-  it('40 agents in a roomy frame (1368 px, dock hidden): the filter and zoom steps join the row; the Conversation button replaces the toggle', () => {
+  it('40 agents in a roomy frame (1368 px, dock hidden): the zoom steps join the row; the Conversation button replaces the toggle', () => {
     const p = planToolbar(input({ agentCount: 40, canFold: true, frameWidth: 1368, dockClosed: true }))
-    expect(restControls(p)).toEqual(['details', 'scene', 'find', 'filter', 'zoom-out', 'zoom-in', 'fit', 'view', 'dock-show'])
+    expect(restControls(p)).toEqual(['details', 'scene', 'find', 'zoom-out', 'zoom-in', 'fit', 'view', 'dock-show'])
     expect(p.layoutToggle).toBe('view')
-    expect(viewMenuControls(p)).toEqual(['layout-toggle', 'hide-finished', 'canvas-style', 'legend'])
+    expect(viewMenuControls(p)).toEqual(['filter', 'layout-toggle', 'hide-finished', 'canvas-style', 'legend'])
+  })
+
+  it('a 480 px canvas (1024 window, panel open) folds to one row: the scene swatch, Fit, the View icon, Find in the View menu', () => {
+    const p = planToolbar(input({ agentCount: 2, canFold: true, frameWidth: 480 }))
+    expect(planWidth(p) + DRAWER_INSET + DRAWER_FIXED).toBeLessThanOrEqual(480)
+    expect(p.scene).toBe('compact')
+    expect(p.view).toBe('icon')
+    expect(viewMenuControls(p)).toContain('find')
+  })
+
+  it('with the Run details button counted (owner, 2026-12-13), a scene in a 480 px canvas keeps its named switch and the toggle moves into the View menu', () => {
+    const p = planToolbar(input({ scene: true, agentCount: 2, canFold: true, frameWidth: 482 }))
+    expect(planWidth(p) + DRAWER_INSET + DRAWER_FIXED).toBeLessThanOrEqual(482)
+    expect(p.scene).toBe('full')
+    expect(p.layoutToggle).toBe('view')
+    expect(viewMenuControls(p)).toContain('layout-toggle')
   })
 
   it('40 agents with the dock open in a 1368 px frame keeps the toggle in the row and has no duplicate', () => {
@@ -125,15 +142,17 @@ describe('planToolbar: narrow frames', () => {
   it('the inline controls always fit in the drawer beside its collapse button and status, down to the narrowest plan', () => {
     for (const frameWidth of [360, 420, 480, 560, 640, 688, 760, 800, 900, 985, 1100, 1368]) {
       const p = planToolbar(input({ agentCount: 40, canFold: true, dockClosed: true, frameWidth }))
-      if (p.level < 7) expect(planWidth(p) + DRAWER_INSET + DRAWER_FIXED, `${frameWidth}`).toBeLessThanOrEqual(frameWidth)
-      expect(drawerRoom(frameWidth)).toBe(frameWidth - DRAWER_INSET - DRAWER_FIXED)
+      if (p.level < 7) expect(planWidth(p) + drawerInset(frameWidth) + DRAWER_FIXED, `${frameWidth}`).toBeLessThanOrEqual(frameWidth)
+      expect(drawerRoom(frameWidth)).toBe(frameWidth - drawerInset(frameWidth) - DRAWER_FIXED)
+      expect(drawerInset(frameWidth)).toBe(frameWidth < NARROW_FRAME ? DRAWER_INSET_NARROW : DRAWER_INSET)
     }
   })
 
   it('an unmeasured frame gets the richest form', () => {
     const p = planToolbar(input({ agentCount: 40, canFold: true, frameWidth: null }))
     expect(p.level).toBe(0)
-    expect(p.filter).toBe('inline')
+    expect(p.zoom).toBe('steps')
+    expect(p.filter).toBe('view')
   })
 
   it('the narrowest plan drops the scene switch (App settings > Canvas still has it)', () => {

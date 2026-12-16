@@ -1,11 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
-import type { EngagementNote, ImageAttachment, KnowledgeEdge, KnowledgeGraph, KnowledgeNode, KnowledgeSource, McpServerSpec, RunEvent, TranscriptBlock } from '@shared/types'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PermissionDecision, EngagementNote, ImageAttachment, KnowledgeEdge, KnowledgeGraph, KnowledgeNode, KnowledgeSource, McpServerSpec, RunEvent, TranscriptBlock } from '@shared/types'
 import { ENGAGEMENT_CONTEXT_TOOL, KNOWLEDGE_RECALL_TOOL, KNOWLEDGE_TOOL } from '@shared/types'
 import { RESUME_TEXT } from './runManager'
-import { STAFFING_TOKEN, DEEP_TREE_TOKEN, FATIGUE_TOKEN, FOLDER_CONFIG_TOKEN, KNOWLEDGE_RECALL_TOKEN, KNOWLEDGE_TOKEN, MCP_MIDRUN_TOKEN, MOCK_KNOWLEDGE, MOCK_KNOWLEDGE_DONE, MOCK_KNOWLEDGE_NONE, MOCK_KNOWLEDGE_RECALLED, MOCK_KNOWLEDGE_RECALL_BRIEF, MOCK_KNOWLEDGE_RECALL_QUERY, UNPRICED_REPORT_ID, MOCK_REFERENCE_COPY_HINT, MOCK_REFERENCE_REPORT, REFERENCE_EDIT_TOKEN, REFERENCE_SHELL_TOKEN,MOCK_MIDRUN_REPORT, MOCK_MIDRUN_SERVER, MOCK_MIDRUN_TOOL, MODE_REFUSE_TOKEN, MODE_REPORTS_UNCHANGED_TOKEN, MockAdapter, mockPermissionModeLog, fatigueSteps, knowledgeFactId, type MockSession } from './mock'
+import { STAFFING_TOKEN, DEEP_TREE_TOKEN, FATIGUE_TOKEN, FOLDER_CONFIG_TOKEN, KNOWLEDGE_RECALL_TOKEN, KNOWLEDGE_TOKEN, MCP_MIDRUN_TOKEN, MOCK_KNOWLEDGE, MOCK_KNOWLEDGE_DONE, MOCK_KNOWLEDGE_NONE, MOCK_KNOWLEDGE_RECALLED, MOCK_KNOWLEDGE_RECALL_BRIEF, MOCK_KNOWLEDGE_RECALL_QUERY, UNPRICED_REPORT_ID, MOCK_REFERENCE_COPY_HINT, MOCK_REFERENCE_REPORT, REFERENCE_EDIT_TOKEN, REFERENCE_SHELL_TOKEN,MOCK_MIDRUN_REPORT, MOCK_MIDRUN_SERVER, MOCK_MIDRUN_TOOL, MODE_REFUSE_TOKEN, MODE_REPORTS_UNCHANGED_TOKEN, MockAdapter, mockPermissionModeLog, fatigueSteps, knowledgeFactId, type MockSession, FOLDER_OFFER_TOKEN, MOCK_FOLDER_OFFER_DONE, folderOfferFolder, folderOfferSteps } from './mock'
 import { ROOT_AGENT_ID, type KnowledgeCaller, type PeerMessage, type RunSkill, type RuntimeContext, type RuntimeSession } from './types'
 import { PermissionModeRefusal } from './permissionModeRefusal'
 import { parseSuggestions } from '../skills/suggest'
@@ -21,6 +22,16 @@ import { AUTO_DENIED_TOKEN, MOCK_AUTO_DENIED_COMMAND, MOCK_AUTO_DENIED_DONE, MOC
 import { ALLOWED_ONCE_TEXT } from './deniedCalls'
 import { harnessToolsFor } from './harnessTools'
 import { z } from 'zod'
+
+/** The 8.3 short spelling of an existing folder on win32, or null when the volume makes none (or on error). */
+function shortNameOf(dir: string): string | null {
+  try {
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(New-Object -ComObject Scripting.FileSystemObject).GetFolder('${dir.replace(/'/g, "''")}').ShortPath`], { encoding: 'utf8' }).trim()
+    return /~\d/.test(out) ? out : null
+  } catch {
+    return null
+  }
+}
 
 // harnessToolsFor is the real one, wrapped so a test can add a fake tool.
 const harnessToolsActual = vi.hoisted(() => ({ harnessToolsFor: undefined as unknown as typeof import('./harnessTools').harnessToolsFor }))
@@ -139,7 +150,7 @@ describe('mock adapter image attachments', () => {
     await vi.waitFor(() => expect(ctx.events.some(e => e.type === 'transcript' && e.entry.block.kind === 'text' && e.entry.block.text === 'MOCK_MEDIA_DONE')).toBe(true))
     const blocks = ctx.events.flatMap(e => e.type === 'transcript' ? [e.entry.block] : [])
     expect(blocks).toContainEqual(expect.objectContaining({ kind: 'tool_result', toolUseId: 'mock-media-result', parts: [
-      { type: 'text', text: 'Before the image.' }, { type: 'media', media: expect.objectContaining({ kind: 'image' }) }, { type: 'text', text: 'After the image.' }, { type: 'media', media: expect.objectContaining({ kind: 'unsupported' }) }
+      { type: 'text', text: 'Before the image.' }, { type: 'media', media: expect.objectContaining({ kind: 'image' }) }, { type: 'text', text: 'After the image.' }, { type: 'media', media: expect.objectContaining({ kind: 'playback' }) }, { type: 'media', media: expect.objectContaining({ kind: 'unsupported' }) }
     ] }))
     expect(blocks).toContainEqual(expect.objectContaining({ kind: 'tool_result', toolUseId: 'mock-media-image-only', parts: [{ type: 'media', media: expect.objectContaining({ kind: 'image' }) }] }))
     expect(blocks).toContainEqual(expect.objectContaining({ kind: 'media', media: expect.objectContaining({ kind: 'image' }) }))
@@ -848,12 +859,126 @@ describe('mock adapter MCP server-level suggestions (issue #14 C)', () => {
   })
 })
 
+describe('mock adapter [mock:folder-offer] (live allowed folders)', () => {
+  // The script only names the folders. A 'project' allow may save a rule under <project>/.claude (fake ctx without
+  // saveProjectRules), so each test gets its own project folder under a temporary base, removed afterwards.
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-folder-offer-')))
+  afterAll(() => rmSync(base, { recursive: true, force: true }))
+  let projPath = join(base, 'proj')
+  let shared = folderOfferFolder(projPath)
+  let seq = 0
+  beforeEach(() => {
+    projPath = join(base, `proj${++seq}`)
+    shared = folderOfferFolder(projPath)
+    // As e2e does: S exists on disk (review N1: only an existing, real-spelled folder becomes a session folder).
+    mkdirSync(shared, { recursive: true })
+  })
+  type Req = Parameters<RuntimeContext['requestPermission']>[0]
+  async function play(over: Parameters<typeof fakeCtx>[0], decide: (req: Req, index: number) => PermissionDecision) {
+    const ctx = fakeCtx({ autoContinue: false, prompt: `Read the shared notes ${FOLDER_OFFER_TOKEN}`, project: project({ path: projPath }), ...over })
+    let n = 0
+    vi.mocked(ctx.requestPermission).mockImplementation(async (req) => decide(req, n++))
+    const session = await new MockAdapter({ script: { delayMs: 0 } }).start(ctx)
+    for (let i = 0; i < 300 && !ctx.events.some((e) => e.type === 'run.status' && e.status === 'idle'); i++) await new Promise((r) => setTimeout(r, 10))
+    await session.stop()
+    await session.finished
+    const cards = vi.mocked(ctx.requestPermission).mock.calls.map((c) => c[0])
+    const results = ctx.events.flatMap((e) => (e.type === 'transcript' && e.entry.block.kind === 'tool_result' ? [e.entry.block] : []))
+    const texts = ctx.events.flatMap((e) => (e.type === 'transcript' && e.entry.block.kind === 'text' ? [e.entry.block.text] : []))
+    return { ctx, cards, results, texts }
+  }
+  const once = (): PermissionDecision => ({ behavior: 'allow', scope: 'once' })
+
+  it('builds the sibling folder from the project name', () => {
+    expect(folderOfferFolder(join(base, 'proj'))).toBe(join(base, 'proj-shared'))
+    expect(folderOfferSteps(projPath).filter((s) => s.type === 'tool').map((s) => (s as { name: string }).name)).toEqual(['Read', 'Read', 'Grep', 'Edit', 'Read'])
+  })
+
+  it('Allow once on every card: all five calls ask, in order, and run', async () => {
+    const { cards, results, texts } = await play({}, once)
+    expect(cards.map((c) => c.toolName)).toEqual(['Read', 'Read', 'Grep', 'Edit', 'Read'])
+    expect(cards.map((c) => c.input)).toEqual([
+      { file_path: join(shared, 'notes.md') },
+      { file_path: join(shared, 'plan.md') },
+      { pattern: 'TODO', path: shared },
+      { file_path: join(shared, 'sub', 'todo.md'), old_string: 'TODO', new_string: 'DONE' },
+      { file_path: join(shared, 'notes.md') }
+    ])
+    // The mock never sets folderOffer (RunManager does).
+    expect(cards.some((c) => 'folderOffer' in c)).toBe(false)
+    expect(results).toHaveLength(5)
+    expect(results.every((r) => !r.isError)).toBe(true)
+    expect(texts.at(-1)).toBe(MOCK_FOLDER_OFFER_DONE)
+  })
+
+  for (const scope of ['session', 'project'] as const) {
+    it(`a ${scope} allow of card 3 that grants the folder (as RunManager does) makes calls 4 and 5 card-free`, async () => {
+      const dirs: string[] = []
+      const { cards, results, texts } = await play({ allowedDirectories: () => dirs }, (_req, i) => {
+        if (i !== 2) return once()
+        dirs.push(shared)
+        return { behavior: 'allow', scope }
+      })
+      expect(cards.map((c) => c.toolName)).toEqual(['Read', 'Read', 'Grep'])
+      expect(results).toHaveLength(5)
+      expect(results.every((r) => !r.isError)).toBe(true)
+      expect(texts.at(-1)).toBe(MOCK_FOLDER_OFFER_DONE)
+    })
+  }
+
+  it('the allowed folder is read live: granted before the run, no call asks; a reference folder inside still asks', async () => {
+    const free = await play({ allowedDirectories: () => [shared] }, once)
+    expect(free.cards).toEqual([])
+    expect(free.results).toHaveLength(5)
+    const ref = await play({ allowedDirectories: () => [shared], referenceDirectories: () => [join(shared, 'sub')] }, once)
+    // The Edit under the reference folder is refused by its gate (no card); the Grep over S would search it, so it asks.
+    expect(ref.cards.map((c) => c.toolName)).toEqual(['Grep'])
+    expect(ref.results.filter((r) => r.isError)).toHaveLength(1)
+  })
+
+  it('an unreadable folder list frees nothing', async () => {
+    const { cards } = await play({ allowedDirectories: () => { throw new Error('boom') } }, once)
+    expect(cards.map((c) => c.toolName)).toEqual(['Read', 'Read', 'Grep', 'Edit', 'Read'])
+  })
+
+  it('a session folder from card 3 the user then removes (revokedDirectories) asks again; added back, free again (review M2)', async () => {
+    // Control: the card's own addDirectories (the mock's session folders, no RunManager list) frees calls 4 and 5.
+    const session = (_req: Req, i: number): PermissionDecision => (i === 2 ? { behavior: 'allow', scope: 'session' } : once())
+    const control = await play({ revokedDirectories: () => [] }, session)
+    expect(control.cards.map((c) => c.toolName)).toEqual(['Read', 'Read', 'Grep'])
+    // Removed right after the grant: the Edit and the last Read ask again, and still run once allowed.
+    let revoked: string[] = []
+    const removed = await play({ revokedDirectories: () => revoked }, (req, i) => {
+      if (i === 2) revoked = [shared]
+      return session(req, i)
+    })
+    expect(removed.cards.map((c) => c.toolName)).toEqual(['Read', 'Read', 'Grep', 'Edit', 'Read'])
+    expect(removed.results).toHaveLength(5)
+    expect(removed.texts.at(-1)).toBe(MOCK_FOLDER_OFFER_DONE)
+    // Added back while card 4 is open (RunManager takes it off the list): call 5 is free again.
+    revoked = []
+    const back = await play({ revokedDirectories: () => revoked }, (req, i) => {
+      if (i === 2) revoked = [shared]
+      if (i === 3) revoked = []
+      return session(req, i)
+    })
+    expect(back.cards.map((c) => c.toolName)).toEqual(['Read', 'Read', 'Grep', 'Edit'])
+    // A still-allowed folder keeps it free whatever the removed list says.
+    const kept = await play({ allowedDirectories: () => [shared], revokedDirectories: () => [shared] }, once)
+    expect(kept.cards).toEqual([])
+  })
+})
+
 describe('mock adapter [mock:fatigue] (permission fatigue parity)', () => {
-  // Never created on disk: the script only names these folders. tmpdir() is resolved to its real path because the
-  // runners' tmpdir is an 8.3 name (Windows) or under /var -> /private/var (macOS).
+  // The script only names these folders; the sibling is created here because only an existing, real-spelled folder
+  // becomes a session or saved folder (review N1; the e2e run never creates it, so there the edit card grants no
+  // folder). tmpdir() is resolved to its real path because the runners' tmpdir is an 8.3 name (Windows) or under
+  // /var -> /private/var (macOS).
   const base = join(realpathSync.native(tmpdir()), `orgai-fatigue-${process.pid}`)
   const projPath = join(base, 'proj')
   const sibling = join(base, 'sibling-notes')
+  mkdirSync(sibling, { recursive: true })
+  afterAll(() => rmSync(base, { recursive: true, force: true }))
   type Decide = (req: { toolName: string }) => { behavior: 'allow'; scope?: 'once' | 'session' | 'project' }
   async function play(over: Parameters<typeof fakeCtx>[0], decide: Decide, script?: { work: ReturnType<typeof fatigueSteps> }) {
     const ctx = fakeCtx({ autoContinue: false, prompt: `Run the tests ${FATIGUE_TOKEN}`, project: project({ path: projPath }), ...over })
@@ -946,6 +1071,58 @@ describe('mock adapter [mock:fatigue] (permission fatigue parity)', () => {
     expect(acceptEditsForProject).toHaveBeenCalledTimes(1)
     // A one-time Bash allow grants nothing: the last cd + npm test asks again.
     expect(cards.map((c) => c.toolName)).toEqual(['Bash', 'Edit', 'Bash'])
+  })
+
+  describe('folder offer review N1: only grantable folders become session or saved folders', () => {
+    const tmpBase = () => realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-mock-n1-')))
+    // One Edit step whose card suggests `folder`, answered with `scope`; returns the session folders and the save hook.
+    async function grant(folder: string, file: string, scope: 'session' | 'project') {
+      const allowDirectories = vi.fn((d: string[]) => d)
+      const ctx = fakeCtx({ autoContinue: false, prompt: `Edit ${FATIGUE_TOKEN}`, project: project({ path: projPath }), allowDirectories })
+      vi.mocked(ctx.requestPermission).mockResolvedValue({ behavior: 'allow', scope })
+      const step = { type: 'tool' as const, name: 'Edit', input: { file_path: file }, ask: true, suggestions: [{ type: 'addDirectories' as const, directories: [folder], destination: 'session' as const }] }
+      const session = await new MockAdapter({ script: { delayMs: 0, work: [step] } }).start(ctx)
+      for (let i = 0; i < 300 && !ctx.events.some((e) => e.type === 'run.status' && e.status === 'idle'); i++) await new Promise((r) => setTimeout(r, 10))
+      await session.stop()
+      await session.finished
+      expect(ctx.requestPermission).toHaveBeenCalledTimes(1)
+      return { dirs: [...(session as unknown as { sessionDirs: Set<string> }).sessionDirs], allowDirectories }
+    }
+
+    it.skipIf(process.platform !== 'win32')('a trailing-dot spelling of Documents\\PowerShell is not a session folder', async () => {
+      const base = tmpBase()
+      mkdirSync(join(base, 'Documents', 'PowerShell'), { recursive: true })
+      const folder = `${base}\\Documents.\\PowerShell`
+      expect((await grant(folder, `${folder}\\Microsoft.PowerShell_profile.ps1`, 'session')).dirs).toEqual([])
+    })
+
+    it.skipIf(process.platform !== 'win32')('an 8.3 spelling of Documents\\PowerShell is not a session folder', async () => {
+      const base = tmpBase()
+      mkdirSync(join(base, 'Documents', 'PowerShell'), { recursive: true })
+      const folder = shortNameOf(join(base, 'Documents', 'PowerShell')) ?? `${base}\\DOCUME~1\\POWERS~1`
+      expect(folder).toMatch(/~\d/)
+      expect((await grant(folder, `${folder}\\Microsoft.PowerShell_profile.ps1`, 'session')).dirs).toEqual([])
+    })
+
+    it('a junction to a folder holding PowerShell is neither a session folder nor saved for the project', async () => {
+      const base = tmpBase()
+      const target = join(base, 'docs')
+      mkdirSync(join(target, 'PowerShell'), { recursive: true })
+      const link = join(base, 'innocent')
+      symlinkSync(target, link, 'junction')
+      const session = await grant(link, join(link, 'x.ps1'), 'session')
+      expect(session.dirs).toEqual([])
+      const saved = await grant(link, join(link, 'x.ps1'), 'project')
+      expect(saved.dirs).toEqual([])
+      expect(saved.allowDirectories).not.toHaveBeenCalled()
+    })
+
+    it('a plain real temp folder still becomes a session folder and is saved for the project (no regression)', async () => {
+      const folder = tmpBase()
+      expect((await grant(folder, join(folder, 'notes.md'), 'session')).dirs).toEqual([folder])
+      const saved = await grant(folder, join(folder, 'notes.md'), 'project')
+      expect(saved.allowDirectories).toHaveBeenCalledWith([folder])
+    })
   })
 
   it('issue #14: the same compound command twice shows one card, then none after a session grant', async () => {

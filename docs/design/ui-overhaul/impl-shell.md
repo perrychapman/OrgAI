@@ -1,5 +1,7 @@
 # UI overhaul: shell and home (implementation notes)
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 Lead: ov-shell. Boards: Main, ProjectHome, EngagementHome, Empty, Inbox, Welcome, NewProject, Trust.
 Status 2026-11-22: shell, sidebar, palette, banners, Welcome, NewProject and Trust are built; Home (sh-home), the project
 Home tab (sh-projhome) and Inbox (sh-inbox) were still being built by engineers when this file was written.

@@ -1,0 +1,1242 @@
+/*
+ * Chart kit (app redesign stream F3): docs/design/app-design-system/pages/Charts.md, SPEC.md sections 4 and 5, and the
+ * reference stylesheet docs/design/app-design-system/orgai.css sections 7, 13, 14, 16, 19, 20 and 34.4 (`og-*` there
+ * becomes `chart-*` here). Tokens only; every class is prefixed `chart-`. Each part imports this file.
+ *
+ * Sections:
+ *   0. Shared: glass mark recipe, plot well, swatch, hatch and stripe fills, figures, motion switches.
+ *   A. Figures: StatTile, Sparkline, HeroTile, Meter, RankedBars, OutcomeStrip.
+ *   B. Plots: Columns, ChartTooltip, ChartLegend, ActivityGrid, RunLanes, CostStrip.
+ *
+ * Reduced motion (system setting or Appearance > Motion) sets every --dur-* to 0.01ms in tokens.css, so transitions
+ * keyed on tokens jump. Pause motion is an ancestor with [data-motion-paused]; looping cues stop under it (section 0).
+ */
+
+/* ---------- 0. Shared ---------- */
+
+:root {
+  /* Glass mark gradient stops (Charts.md section 2, orgai.css section 19). Light theme: 62% to 40%. */
+  --chart-mark-top: 58%;
+  --chart-mark-mid: 34%;
+  --chart-mark-base: 18%;
+  --chart-well-top: rgb(255 255 255 / 0.045);
+  --chart-well-base: rgb(255 255 255 / 0.01);
+  --chart-track: rgb(255 255 255 / 0.06);
+}
+:root[data-theme='light'] {
+  --chart-mark-top: 62%;
+  --chart-mark-mid: 51%;
+  --chart-mark-base: 40%;
+  --chart-well-top: rgb(255 255 255 / 0.7);
+  --chart-well-base: rgb(255 255 255 / 0.3);
+  --chart-track: rgb(24 28 56 / 0.06);
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme='system'] {
+    --chart-mark-top: 62%;
+    --chart-mark-mid: 51%;
+    --chart-mark-base: 40%;
+    --chart-well-top: rgb(255 255 255 / 0.7);
+    --chart-well-base: rgb(255 255 255 / 0.3);
+    --chart-track: rgb(24 28 56 / 0.06);
+  }
+}
+
+/* Pause motion (an ancestor with [data-motion-paused]): the kit's own value transitions jump too (Charts.md section 2). */
+[data-motion-paused] :is(.chart-bar, .chart-seg, .chart-slot, .chart-rank-fill, .chart-meter > span, .chart-meter > i, .chart-spark i, .chart-lane > i) {
+  transition: none !important;
+  animation: none !important;
+}
+
+/* A filled mark drawn from its colour --m (bar, stacked segment, meter fill, lane bar). */
+.chart-glass {
+  background: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--m, var(--accent)) var(--chart-mark-top), transparent) 0%,
+    color-mix(in oklab, var(--m, var(--accent)) var(--chart-mark-mid), transparent) 45%,
+    color-mix(in oklab, var(--m, var(--accent)) var(--chart-mark-base), transparent) 100%
+  );
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--m, var(--accent)) 78%, transparent),
+    inset 0 1px 0 rgb(255 255 255 / 0.55),
+    inset 0 -10px 14px -10px color-mix(in oklab, var(--m, var(--accent)) 55%, transparent);
+  backdrop-filter: blur(3px) saturate(1.5);
+}
+
+/* The plot's shallow glass well. */
+.chart-well {
+  background: linear-gradient(180deg, var(--chart-well-top), var(--chart-well-base));
+  border-top: 1px solid var(--glass-line);
+  border-radius: 8px 8px 0 0;
+}
+
+/* 8 px legend swatch (legend items, ranked rows, tooltip lines). Colour from --c. */
+.chart-sw {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, color-mix(in oklab, var(--c, var(--accent)) 58%, transparent), color-mix(in oklab, var(--c, var(--accent)) 22%, transparent));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--c, var(--accent)) 80%, transparent);
+}
+.chart-sw.is-hatch,
+.chart-hatch {
+  background: repeating-linear-gradient(135deg, color-mix(in oklab, var(--text-tertiary) 70%, transparent) 0 2px, transparent 2px 5px);
+  box-shadow: inset 0 0 0 1px var(--text-tertiary);
+}
+.chart-sw.is-line {
+  height: 2px;
+  border-radius: 1px;
+  box-shadow: none;
+  background: color-mix(in oklab, var(--accent-text) 40%, transparent);
+}
+/* Lower bound: a 135 degree stripe of the mark colour. */
+.chart-sw.is-stripe,
+.chart-stripe {
+  background: repeating-linear-gradient(
+    135deg,
+    color-mix(in oklab, var(--m, var(--c, var(--accent))) 80%, transparent) 0 3px,
+    color-mix(in oklab, var(--m, var(--c, var(--accent))) 22%, transparent) 3px 6px
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--m, var(--c, var(--accent))) 78%, transparent);
+}
+
+/* Figures (SPEC section 4). Proportional numerals on hero and stat values; tabular only in rows, tables, tooltips. */
+.chart-figure {
+  font-size: var(--text-hero);
+  line-height: var(--text-hero-lh);
+  letter-spacing: var(--text-hero-ls);
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: proportional-nums;
+}
+.chart-stat-value {
+  font-size: var(--text-stat);
+  line-height: var(--text-stat-lh);
+  letter-spacing: var(--text-stat-ls);
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: proportional-nums;
+}
+.chart-stat-label {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+.chart-mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.chart-delta {
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.chart-delta.is-up::before,
+.chart-delta.is-down::before {
+  font-size: 9px;
+}
+.chart-delta.is-up::before {
+  content: '▲ ';
+}
+.chart-delta.is-down::before {
+  content: '▼ ';
+}
+.chart-muted {
+  color: var(--text-tertiary);
+}
+
+/* ---------- A. Figures (StatTile, Sparkline, HeroTile, Meter, RankedBars, OutcomeStrip) ---------- */
+/* A-start: the figures engineer adds rules below this line and above A-end. */
+
+/* The hero aura: two literal board values (orgai.css `.og-card.is-hero` line 107 and `.og-tile.is-hero` line 778), no token exists. */
+:root {
+  --chart-aura-violet: #7c5cff2e;
+  --chart-aura-blue: #2bb0ff1f;
+}
+
+/* --- StatTile --- */
+.chart-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.chart-stat.is-card {
+  padding-top: 14px;
+}
+.chart-stat.is-tile {
+  min-width: 104px;
+  gap: 0;
+  padding: 12px 14px;
+  background: var(--tile);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+button.chart-stat {
+  cursor: pointer;
+  appearance: none;
+  background-color: transparent;
+  border: 0;
+  padding: 0;
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    border-color var(--dur-instant) linear;
+}
+button.chart-stat.is-tile {
+  background-color: var(--tile);
+  border: 1px solid var(--border-subtle);
+  padding: 12px 14px;
+}
+button.chart-stat:hover {
+  transform: translateY(calc(var(--motion-distance-sm) * -0.5));
+}
+button.chart-stat.is-tile:hover {
+  border-color: var(--border-strong);
+}
+button.chart-stat:active {
+  transform: scale(0.98);
+}
+button.chart-stat:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.chart-stat[aria-busy='true'] .chart-stat-value {
+  color: var(--text-tertiary);
+}
+:root[data-reduce-motion='on'] button.chart-stat:active {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  button.chart-stat:active {
+    transform: none;
+  }
+}
+
+/* --- Sparkline --- */
+.chart-spark {
+  position: relative;
+  height: 32px;
+  margin: 6px 4px 0 0;
+  color: var(--accent-text);
+}
+.chart-spark svg {
+  width: 100%;
+  height: 100%;
+  stroke: none;
+  overflow: visible;
+}
+.chart-spark .l {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+  filter: drop-shadow(0 0 5px color-mix(in oklab, currentColor 55%, transparent));
+}
+.chart-spark .a {
+  fill: currentColor;
+  opacity: 0.1;
+  stroke: none;
+}
+.chart-spark .t {
+  stroke: currentColor;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.chart-spark i {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  margin: 0 0 -4px -4px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 2px var(--chart-gap);
+  pointer-events: none;
+  transition: bottom var(--dur-draw) var(--ease-out);
+}
+.chart-spark i.is-hollow,
+.chart-spark i.is-scrub {
+  background: var(--chart-gap);
+  box-shadow: 0 0 0 2px currentColor;
+}
+.chart-spark i.is-hollow {
+  width: 6px;
+  height: 6px;
+  margin: 0 0 -3px -3px;
+  box-shadow: 0 0 0 1.5px var(--text-tertiary);
+}
+.chart-spark i.is-scrub {
+  transition: none;
+}
+.chart-spark.w0 svg {
+  animation: chart-wipe0 var(--dur-draw) var(--ease-out);
+}
+.chart-spark.w1 svg {
+  animation: chart-wipe1 var(--dur-draw) var(--ease-out);
+}
+@keyframes chart-wipe0 {
+  from {
+    clip-path: inset(-4px 100% -4px 0);
+  }
+  to {
+    clip-path: inset(-4px -4px -4px 0);
+  }
+}
+@keyframes chart-wipe1 {
+  from {
+    clip-path: inset(-4px 100% -4px 0);
+  }
+  to {
+    clip-path: inset(-4px -4px -4px 0);
+  }
+}
+:root[data-reduce-motion='on'] .chart-spark svg {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chart-spark svg {
+    animation: none !important;
+  }
+}
+
+/* --- Meter --- */
+.chart-meter {
+  --m: var(--accent);
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--chart-track);
+  box-shadow: inset 0 0 0 1px var(--glass-line);
+  overflow: hidden;
+}
+.chart-meter.is-sm {
+  height: 4px;
+}
+.chart-meter.is-warn {
+  --m: var(--warning);
+}
+.chart-meter.is-over {
+  --m: var(--danger);
+}
+.chart-meter > span {
+  display: block;
+  height: 100%;
+  width: var(--v);
+  border-radius: inherit;
+  transition:
+    width var(--dur-draw) var(--ease-out),
+    background-color var(--dur-base) linear;
+}
+.chart-meter.is-draw > span {
+  transform-origin: left center;
+  animation: motion-grow-x var(--dur-draw) var(--ease-out) backwards;
+}
+/* Unknown: a hatched track and no fill (never an empty 0%). */
+.chart-meter.is-unknown {
+  background: repeating-linear-gradient(135deg, color-mix(in oklab, var(--text-tertiary) 70%, transparent) 0 2px, transparent 2px 5px);
+  box-shadow: inset 0 0 0 1px var(--text-tertiary);
+}
+.chart-meter.is-steps {
+  background: none;
+  box-shadow: none;
+  border-radius: 0;
+  overflow: visible;
+}
+.chart-meter.is-steps i {
+  flex: 1;
+  border-radius: var(--radius-full);
+  background: color-mix(in oklab, var(--text-tertiary) 30%, transparent);
+  transition:
+    background-color var(--dur-slow) linear,
+    box-shadow var(--dur-slow) linear;
+}
+.chart-meter.is-steps i.is-done {
+  background: var(--success);
+}
+.chart-meter.is-steps i.is-now {
+  background: var(--working);
+}
+
+/* --- RankedBars --- */
+.chart-rank-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chart-rank {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.chart-rank-row {
+  min-width: 0;
+  transition: opacity var(--dur-base) linear;
+}
+.chart-rank-row.is-dim {
+  opacity: 0.55;
+}
+.chart-rank-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 12px;
+  align-items: baseline;
+  width: 100%;
+  min-width: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+button.chart-rank-body {
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  border-radius: 6px;
+}
+button.chart-rank-body:focus-visible,
+.chart-rank-more:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.chart-rank-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.chart-rank-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chart-rank-value {
+  color: var(--text-secondary);
+}
+.chart-rank-track {
+  --m: var(--accent);
+  grid-column: 1 / -1;
+  display: block;
+  height: 8px;
+  border-radius: var(--radius-full);
+  background: var(--chart-track);
+  box-shadow: inset 0 0 0 1px var(--glass-line);
+  overflow: hidden;
+  transition: background-color var(--dur-fast) linear;
+}
+.chart-rank-row.is-warn .chart-rank-track {
+  --m: var(--warning);
+}
+.chart-rank-row.is-over .chart-rank-track {
+  --m: var(--danger);
+}
+.chart-rank-row.is-unknown .chart-rank-track {
+  background: repeating-linear-gradient(135deg, color-mix(in oklab, var(--text-tertiary) 70%, transparent) 0 2px, transparent 2px 5px);
+  box-shadow: inset 0 0 0 1px var(--text-tertiary);
+}
+.chart-rank-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  transition: width var(--dur-draw) var(--ease-out);
+}
+.chart-rank.is-draw .chart-rank-fill {
+  transform-origin: left center;
+  animation: motion-grow-x var(--dur-draw) var(--ease-out) backwards;
+}
+button.chart-rank-body:hover .chart-rank-track {
+  background-color: color-mix(in oklab, var(--text-primary) 12%, transparent);
+}
+.chart-rank-note {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  line-height: 16px;
+}
+.chart-rank-empty {
+  margin: 0;
+}
+.chart-rank-more {
+  align-self: flex-start;
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 2px 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--accent-text);
+  cursor: pointer;
+  border-radius: 4px;
+}
+.chart-rank-more:hover {
+  text-decoration: underline;
+}
+
+/* --- OutcomeStrip --- */
+.chart-marks {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.chart-marks i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--success);
+  flex: none;
+}
+.chart-marks i.is-failed {
+  border-radius: 1px;
+  background: var(--danger);
+  transform: rotate(45deg) scale(0.85);
+}
+.chart-marks i.is-stopped {
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--text-tertiary);
+}
+/* Running: a ring with a centre dot, so it differs from finished by shape when the pulse is off (reduced or paused motion). */
+.chart-marks i.is-working {
+  background: radial-gradient(circle, var(--working) 0 1.5px, transparent 2px);
+  box-shadow: inset 0 0 0 1.5px var(--working);
+}
+.chart-marks-more {
+  margin-left: 3px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+
+/* --- HeroTile --- */
+.chart-hero {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.chart-hero.is-card {
+  background:
+    radial-gradient(520px 260px at 0% 0%, var(--chart-aura-violet), transparent 70%),
+    radial-gradient(520px 260px at 100% 100%, var(--chart-aura-blue), transparent 70%),
+    var(--glass);
+}
+.chart-hero.is-tile {
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background:
+    radial-gradient(360px 180px at 0% 0%, var(--chart-aura-violet), transparent 70%),
+    radial-gradient(360px 180px at 100% 100%, var(--chart-aura-blue), transparent 70%),
+    var(--tile);
+}
+.chart-hero-h {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 0;
+}
+.chart-hero-h h2 {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.chart-hero-b {
+  padding: 8px 16px 16px;
+}
+.chart-hero-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px 32px;
+  min-width: 0;
+}
+.chart-hero-line.is-bottom {
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+.chart-hero-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.chart-hero-side {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 280px;
+  min-width: 0;
+}
+.chart-hero-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.chart-hero-meter .chart-hero-line {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+.chart-hero-pace {
+  font-size: 12px;
+  line-height: 18px;
+}
+
+
+
+/* A-end */
+/* Keep at least these separator lines between the two sections so the two streams merge without touching. */
+/* ------------------------------------------------------------------------------------------------------------- */
+/* ------------------------------------------------------------------------------------------------------------- */
+
+/* ---------- B. Plots (Columns, ChartTooltip, ChartLegend, ActivityGrid, RunLanes, CostStrip) ---------- */
+/* B-start: the plots engineer adds rules below this line and above B-end. */
+
+/* Visually hidden text (the keyboard hint and the live sentence of a plot). */
+.chart-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* One-shot draws of this section. Durations and stagger come from tokens, so reduced motion (system setting, Appearance >
+   Motion) jumps to the end state; nothing here loops, so Pause motion has nothing to stop. */
+@keyframes chart-plot-grow-y {
+  from {
+    transform: scaleY(0);
+  }
+}
+@keyframes chart-plot-grow-x {
+  from {
+    transform: scaleX(0);
+  }
+}
+@keyframes chart-plot-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes chart-plot-pop {
+  from {
+    opacity: 0;
+    transform: scale(var(--motion-scale-from));
+  }
+}
+
+/* ---- Columns ---- */
+.chart-cols {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0 8px;
+}
+/* Five labels on the four-band grid: the box is 16 px taller than the plot and pulled up 8 px, so the first and last
+   labels centre on the top line and the baseline. */
+.chart-yaxis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: calc(var(--h, 180px) + 16px);
+  margin: -8px 0;
+  text-align: right;
+  font: 400 11px/16px var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--chart-axis);
+}
+.chart-plotwrap {
+  position: relative;
+  min-width: 0;
+}
+.chart-plot {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: var(--h, 180px);
+  padding: 0 6px;
+  border-bottom: 1px solid var(--border-default);
+  border-radius: 8px 8px 0 0;
+  background:
+    linear-gradient(var(--chart-grid) 1px, transparent 1px) 0 0 / 100% 25%,
+    linear-gradient(180deg, var(--chart-well-top), var(--chart-well-base));
+  box-shadow: inset 0 1px 0 var(--glass-line);
+}
+.chart-plot:focus-visible {
+  outline: 2px solid var(--chart-focus);
+  outline-offset: 2px;
+}
+.chart-slot {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  align-items: flex-end;
+  justify-content: center;
+  min-width: 0;
+  height: 100%;
+  transition:
+    flex-grow var(--dur-draw) var(--ease-out),
+    margin-left var(--dur-draw) var(--ease-out),
+    opacity var(--dur-base) linear;
+}
+/* A pool slot past the data collapses and fades; it also gives back its 2 px gap. */
+.chart-slot.is-off {
+  flex-grow: 0.0001;
+  margin-left: -2px;
+  opacity: 0;
+  pointer-events: none;
+}
+.chart-slot:hover,
+.chart-slot.is-rove {
+  background: var(--tile);
+}
+.chart-slot.is-rove {
+  box-shadow: inset 0 0 0 1px var(--chart-focus);
+}
+.chart-slot.is-picked {
+  background: var(--tile);
+  box-shadow: inset 0 0 0 1px var(--accent-text);
+}
+.chart-slot.is-dimmed .chart-bar {
+  opacity: 0.45;
+}
+.chart-bar {
+  --m: var(--accent);
+  position: relative;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 2px;
+  width: min(24px, 72%);
+  min-height: 2px;
+  height: var(--v, 0%);
+  overflow: hidden;
+  border-radius: 4px 4px 0 0;
+  transition:
+    height var(--dur-draw) var(--ease-out) calc(min(var(--i, 0), 5) * var(--motion-stagger)),
+    opacity var(--dur-base) linear;
+}
+.chart-bar.is-now {
+  --m: var(--accent-text);
+}
+/* The current bucket's soft outer glow (a single bar keeps the glass rim inside it). */
+.chart-bar.is-now.chart-glass {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--m) 85%, transparent),
+    inset 0 1px 0 rgb(255 255 255 / 0.65),
+    0 0 20px -4px color-mix(in oklab, var(--m) 70%, transparent);
+}
+.chart-bar.is-stack.is-now {
+  box-shadow: 0 0 20px -4px color-mix(in oklab, var(--accent-text) 70%, transparent);
+}
+.chart-bar.is-part {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--m) 72%, white);
+}
+.chart-seg {
+  flex: 1 1 0;
+  min-height: 1px;
+  transition:
+    flex-grow var(--dur-draw) var(--ease-out),
+    opacity var(--dur-base) linear;
+}
+.chart-seg.is-dim {
+  opacity: 0.28;
+}
+/* Not priced: a hatched full-height bar of the same width, never a bar of height 0. */
+.chart-bar.is-unknown {
+  opacity: 0.75;
+}
+/* The previous period: a 1 px dashed rim (an unknown one is a hollow circle on the baseline). */
+.chart-prev {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  width: min(24px, 72%);
+  height: var(--p, 0%);
+  transform: translateX(-50%);
+  border: 1px dashed var(--text-secondary);
+  border-bottom: 0;
+  border-radius: 4px 4px 0 0;
+  pointer-events: none;
+  transition: height var(--dur-draw) var(--ease-out);
+}
+.chart-prev.is-hollow {
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--text-secondary);
+  border-radius: 50%;
+}
+.chart-plot.is-draw .chart-bar {
+  transform-origin: center bottom;
+  animation: chart-plot-grow-y var(--dur-draw) var(--ease-out) backwards;
+  animation-delay: calc(min(var(--i, 0), 5) * var(--motion-stagger));
+}
+.chart-xaxis {
+  grid-column: 2;
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 6px 0;
+  font: 400 11px/16px var(--font-mono);
+  color: var(--chart-axis);
+}
+.chart-xaxis b {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* ---- ChartTooltip ---- */
+.chart-tip {
+  position: absolute;
+  z-index: 4;
+  display: inline-flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--glass-strong);
+  box-shadow: var(--shadow-pop);
+  backdrop-filter: var(--glass-blur);
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  pointer-events: none;
+  transform-origin: left center;
+  animation: chart-plot-pop var(--dur-base) var(--ease-out) backwards;
+}
+.chart-tip[data-side='left'] {
+  transform-origin: right center;
+}
+.chart-tip-title {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.chart-tip-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.chart-tip-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-secondary);
+}
+.chart-tip-value,
+.chart-tip-total {
+  color: var(--text-primary);
+}
+.chart-tip-value {
+  margin-left: 12px;
+}
+.chart-sw.is-dashed {
+  background: none;
+  box-shadow: none;
+  border: 1px dashed var(--text-secondary);
+}
+
+/* ---- ChartLegend ---- */
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-secondary);
+}
+.chart-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.chart-legend-hit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+}
+/* 24 px target (WCAG 2.5.8); the negative margin keeps the row on the board's 16 px line. */
+button.chart-legend-hit {
+  min-height: 24px;
+  margin: -4px -4px;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+button.chart-legend-hit:hover {
+  color: var(--text-primary);
+}
+button.chart-legend-hit:focus-visible {
+  outline: 2px solid var(--chart-focus);
+  outline-offset: 1px;
+}
+/* A hidden series is struck and dimmed, and its swatch is hollow: shape and a line, not only colour. */
+.chart-legend-item.is-hidden {
+  opacity: 0.6;
+}
+.chart-legend-item.is-hidden .chart-legend-name {
+  text-decoration: line-through;
+}
+.chart-sw.is-hollow {
+  background: none;
+}
+.chart-legend-value {
+  color: var(--text-secondary);
+}
+
+/* ---- ActivityGrid ---- */
+.chart-heat-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chart-heat-body {
+  position: relative;
+}
+.chart-heat {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font: 400 11px/14px var(--font-mono);
+  color: var(--chart-axis);
+}
+.chart-heat-row {
+  display: grid;
+  grid-template-columns: 22px repeat(14, minmax(0, 1fr));
+  gap: 3px;
+  align-items: center;
+}
+.chart-heat-cell,
+.chart-heat-scale i {
+  background: color-mix(in oklab, var(--accent-text) calc(var(--v, 0) * 1%), var(--tile));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.08);
+}
+.chart-heat-cell {
+  height: 14px;
+  border-radius: 3px;
+}
+.chart-heat-cell:hover {
+  outline: 1px solid var(--text-secondary);
+}
+.chart-heat-cell:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid var(--chart-focus);
+  outline-offset: 1px;
+}
+/* Today's column: a 1 px outline. */
+.chart-heat-cell.is-now {
+  box-shadow:
+    0 0 0 1px var(--text-tertiary),
+    inset 0 1px 0 rgb(255 255 255 / 0.08);
+}
+/* A block later today: an outline only, never a zero. */
+.chart-heat-cell.is-future {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--border-default);
+}
+.chart-heat-cell.is-future.is-now {
+  box-shadow:
+    0 0 0 1px var(--text-tertiary),
+    inset 0 0 0 1px var(--border-default);
+}
+.chart-heat-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-left: 25px;
+  font: 400 11px/16px var(--font-mono);
+  color: var(--chart-axis);
+}
+.chart-heat-foot b {
+  font: 600 11px/16px var(--font-sans);
+  color: var(--text-primary);
+}
+.chart-heat-scale {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.chart-heat-scale i {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+.chart-heat-scale i:first-of-type {
+  margin-left: 3px;
+}
+.chart-heat-scale i:last-of-type {
+  margin-right: 3px;
+}
+.chart-heat-wrap.is-draw .chart-heat-cell {
+  animation: chart-plot-fade var(--dur-base) var(--ease-out) backwards;
+  animation-delay: calc((6 + var(--col, 0)) * var(--motion-stagger));
+}
+
+/* ---- RunLanes ---- */
+.chart-lanes-wrap {
+  container-type: inline-size;
+  min-width: 0;
+}
+.chart-lanes {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  gap: 14px 12px;
+  align-items: center;
+  padding: 18px 16px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.03), transparent);
+}
+.chart-lane-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font: 600 12px/16px var(--font-sans);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.chart-lane-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The agent's mark: its project hue tinted over the surface, initials in the primary text colour. */
+.chart-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--hue, var(--accent)) 26%, var(--surface-2));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--hue, var(--accent)) 60%, transparent);
+  color: var(--text-primary);
+  font: 600 9px/16px var(--font-sans);
+}
+.chart-lane {
+  position: relative;
+  height: 28px;
+  border-radius: 6px;
+  background: linear-gradient(180deg, var(--chart-well-top), var(--chart-well-base));
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+.chart-lane-bar {
+  --m: var(--accent);
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  left: var(--l);
+  width: var(--w);
+  min-width: 2px;
+  border-radius: 4px;
+}
+.chart-lane-bar.is-lead {
+  --m: var(--accent-text);
+}
+.chart-lane-bar.is-wait {
+  top: 13px;
+  bottom: 13px;
+  border-radius: 1px;
+  background: color-mix(in oklab, var(--accent-text) 40%, transparent);
+}
+.chart-lanes.is-draw .chart-lane-bar {
+  transform-origin: left center;
+  animation: chart-plot-grow-x var(--dur-draw) var(--ease-out) backwards;
+  animation-delay: calc(6 * var(--motion-stagger));
+}
+.chart-lane-axis {
+  position: relative;
+  grid-column: 2;
+  height: 16px;
+  font: 400 11px/16px var(--font-mono);
+  color: var(--chart-axis);
+}
+.chart-lane-axis span {
+  position: absolute;
+  left: calc(var(--at, 0) * 100%);
+  transform: translateX(calc(var(--at, 0) * -100%));
+  white-space: nowrap;
+}
+.chart-lanes-wrap > .chart-legend {
+  margin-top: 14px;
+}
+/* The numbered pin: on the lane's edge in the picture, in the key beside it, the same circle. */
+.chart-num {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--surface-0);
+  box-shadow: inset 0 0 0 1px var(--accent-text);
+  color: var(--text-primary);
+  font: 600 10px/1 var(--font-mono);
+}
+.chart-lane > .chart-num {
+  position: absolute;
+  z-index: 1;
+  top: -9px;
+  left: var(--l);
+  margin-left: -9px;
+}
+@container (max-width: 560px) {
+  .chart-lanes {
+    gap: 12px 8px;
+    padding: 16px 10px 10px;
+  }
+  .chart-lane-label {
+    display: none;
+  }
+}
+
+/* ---- LaneKey ---- */
+.chart-key {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.chart-key-line {
+  display: grid;
+  grid-template-columns: 18px minmax(56px, max-content) minmax(0, 1fr);
+  gap: 2px 12px;
+  align-items: baseline;
+  padding: 12px 0;
+  border-top: 1px solid var(--border-subtle);
+}
+.chart-key-line:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.chart-key-line > .chart-num {
+  align-self: center;
+}
+.chart-key-value {
+  font-family: var(--font-sans);
+  font-size: var(--text-key);
+  line-height: var(--text-key-lh);
+  letter-spacing: var(--text-key-ls);
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.chart-key-text {
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}
+.chart-key-text strong {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.chart-key-extra {
+  grid-column: 2 / -1;
+  min-width: 0;
+}
+@container (max-width: 560px) {
+  .chart-key-line {
+    grid-template-columns: 18px minmax(0, 1fr);
+  }
+  .chart-key-line > .chart-key-text {
+    grid-column: 2;
+  }
+  .chart-key-extra {
+    grid-column: 1 / -1;
+  }
+}
+
+/* ---- CostStrip ---- */
+.chart-strip-wrap {
+  min-width: 0;
+}
+.chart-strip {
+  position: relative;
+  height: 52px;
+  margin-top: 14px;
+  border-bottom: 1px solid var(--border-default);
+}
+.chart-strip > i {
+  position: absolute;
+  left: var(--l);
+  bottom: var(--b);
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  border-radius: 50%;
+  background: color-mix(in oklab, var(--accent-text) 26%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent-text) 85%, transparent);
+}
+.chart-strip > i.is-out {
+  background: color-mix(in oklab, var(--warning) 55%, transparent);
+  box-shadow: inset 0 0 0 1px var(--warning);
+}
+/* The median: a 1 px primary line. */
+.chart-strip > u {
+  position: absolute;
+  left: var(--l);
+  top: 6px;
+  bottom: 0;
+  border-left: 1px solid var(--text-primary);
+  text-decoration: none;
+}
+.chart-strip-axis {
+  position: relative;
+  height: 16px;
+  margin-top: 4px;
+  font: 400 11px/16px var(--font-mono);
+  color: var(--chart-axis);
+}
+.chart-strip-axis span {
+  position: absolute;
+  left: var(--l);
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+/* Forced colours: the marks keep an outline so shape still reads without their fills. */
+@media (forced-colors: active) {
+  .chart-bar,
+  .chart-seg,
+  .chart-lane-bar,
+  .chart-heat-cell {
+    outline: 1px solid CanvasText;
+  }
+}
+
+/* B-end */

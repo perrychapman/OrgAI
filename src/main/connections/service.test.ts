@@ -64,7 +64,7 @@ function litellmProject(models: [string, 'top' | 'deep' | 'everyday' | 'fast' | 
 async function configureLiteLLM(ctx: ReturnType<typeof setup>): Promise<void> {
   const conn = ctx.settings.get().proxies[0]
   await ctx.service.update({ ...conn, anthropicBaseUrl: 'http://localhost:4000/' })
-  await ctx.service.setSecret({ id: 'litellm', apiKey: KEY })
+  await ctx.service.setSecret({ id: 'litellm', apiKey: KEY, expectedRoute: ctx.settings.get().proxies[0] })
 }
 
 describe('ConnectionService litellm', () => {
@@ -186,7 +186,9 @@ describe('fastModel', () => {
     expect(ctx.service.fastModel({ adapter: 'codex', connection: 'litellm' })).toBeUndefined()
     ctx.settings.setProxies(ctx.settings.get().proxies.map((p) => ({ ...p, tierModels: { fast: 'claude-haiku-4-5' } })))
     expect(ctx.service.fastModel({ adapter: 'claude', connection: 'litellm' })).toBe('claude-haiku-4-5')
-    expect(ctx.service.fastModel({ adapter: 'codex', connection: 'litellm' })).toBe('claude-haiku-4-5')
+    expect(ctx.service.fastModel({ adapter: 'codex', connection: 'litellm' })).toBeUndefined()
+    ctx.settings.setProxies(ctx.settings.get().proxies.map((p) => ({ ...p, tierModels: { fast: 'gpt-5-nano' } })))
+    expect(ctx.service.fastModel({ adapter: 'codex', connection: 'litellm' })).toBe('gpt-5-nano')
   })
 })
 
@@ -257,16 +259,24 @@ describe('prepareNewProject', () => {
     expect(out.provider).toMatchObject({ id: 'codex', connection: 'litellm' })
   })
 
-  it('stays on anthropic when litellm has no model for a tier the roles use', async () => {
+  it('saves a project on a sparse proxy without modifying its tier mapping', async () => {
     const ctx = setup()
     await configureLiteLLM(ctx)
     await ctx.service.connect('litellm')
-    const { everyday: _everyday, ...partial } = ctx.settings.get().proxies[0].tierModels
-    void _everyday
+    const partial = { deep: 'gpt-5', fast: 'gpt-5-mini' }
     ctx.settings.setProxies(ctx.settings.get().proxies.map((p) => ({ ...p, tierModels: partial })))
     ctx.settings.set({ ...ctx.settings.get(), defaultConnection: 'litellm' })
-    const p = fresh(ctx.settings)
-    expect(ctx.service.prepareNewProject(p)).toEqual(p)
+    const path = mkdtempSync(join(tmpdir(), 'orgai-project-'))
+    dirs.push(path)
+    const p = ctx.projects.create({ name: 'Sparse', path, brief: '' }, ctx.settings.get(), {
+      prepare: (project) => ctx.service.prepareNewProject(project)
+    })
+    const saved = new ProjectStore(ctx.dataDir).get(p.id)
+    expect(saved?.provider).toMatchObject({ id: 'codex', connection: 'litellm' })
+    expect(saved?.roles.map((role) => [role.tier, role.model])).toEqual([
+      ['deep', 'gpt-5'], ['everyday', 'gpt-5'], ['everyday', 'gpt-5'], ['everyday', 'gpt-5']
+    ])
+    expect(ctx.settings.get().proxies[0].tierModels).toEqual(partial)
   })
 
   it('falls back to anthropic when litellm is not usable', () => {
@@ -277,12 +287,38 @@ describe('prepareNewProject', () => {
     expect(p.provider).toMatchObject({ id: 'claude', connection: 'anthropic' })
   })
 
+  it('routes an inherited chart on a Codex-only proxy with no tier mappings', async () => {
+    const ctx = setup({ fetch: async () => json({ data: [{ id: 'gpt-5' }] }) })
+    await configureLiteLLM(ctx)
+    await ctx.service.connect('litellm')
+    ctx.settings.setProxies(ctx.settings.get().proxies.map((p) => ({ ...p, tierModels: {} })))
+    ctx.settings.set({ ...ctx.settings.get(), defaultConnection: 'litellm' })
+    const p = fresh(ctx.settings)
+    const out = ctx.service.prepareNewProject({ ...p, roles: p.roles.map((role) => ({ ...role, model: 'inherit' })) })
+    expect(out.provider).toMatchObject({ id: 'codex', connection: 'litellm' })
+    expect(out.roles.every((role) => role.model === 'inherit')).toBe(true)
+  })
+
   it('an enabled openai default gives codex', () => {
     const ctx = setup()
     const s = ctx.settings.get()
     ctx.settings.set({ ...s, defaultConnection: 'openai', connections: { ...s.connections, openai: { ...s.connections.openai, enabled: true } } })
     const out = ctx.service.prepareNewProject(fresh(ctx.settings))
     expect(out.provider).toMatchObject({ id: 'codex', connection: 'openai', label: 'Codex (ChatGPT)' })
+  })
+
+  it('uses sparse OpenAI mappings and honors the stronger-model approval policy', () => {
+    const ctx = setup()
+    const s = ctx.settings.get()
+    const openai = { ...s.connections.openai, enabled: true, tierModels: { deep: 'gpt-5', fast: 'gpt-5-mini' } }
+    ctx.settings.set({ ...s, defaultConnection: 'openai', connections: { ...s.connections, openai } })
+    const p = { ...fresh(ctx.settings), askBeforeStrongerModel: true }
+    const out = ctx.service.prepareNewProject(p)
+    expect(out.provider).toMatchObject({ id: 'codex', connection: 'openai' })
+    expect(out.roles[1]).toMatchObject({ tier: 'everyday', model: 'gpt-5-mini' })
+    expect(out.roles[0]).toMatchObject({ tier: 'deep', model: 'gpt-5' })
+    ctx.settings.set({ ...s, defaultConnection: 'openai', connections: { ...s.connections, openai: { ...openai, tierModels: {} } } })
+    expect(ctx.service.prepareNewProject(p)).toEqual(p)
   })
 })
 
@@ -407,7 +443,7 @@ describe('openai ChatGPT login', () => {
   }
 
   it('the probe checks the Codex runtime for every auth kind: missing or unsupported is an error, never a disconnect (cli-standalone 6.2)', async () => {
-    const refused = { ok: false as const, reason: 'Codex 0.173.0 is not supported; install @openai/codex@0.172.0' }
+    const refused = { ok: false as const, reason: 'Codex 0.173.0 is not supported; install @openai/codex@0.174.0' }
     const { factory } = codexSetup()
     const ctx = setup({ codexFactory: factory, codexRuntime: async () => refused })
     expect(await ctx.service.test('openai')).toMatchObject({ state: 'error', detail: refused.reason })
@@ -554,7 +590,7 @@ describe('LiteLLM spend and pricing', () => {
         budgetUsd: 10,
         resetsAt: Date.parse('2026-11-01T00:00:00Z'),
         budgetDuration: '30d',
-        keyAlias: 'team-a',
+        keyAlias: null,
         totalUsd: 42,
         // UTC calendar periods of updatedAt: 11-04 / 11-02..11-04 / 11-01..11-04 (10-31 and the future 11-05 excluded).
         periods: { day: { usd: 0.5, since: Date.UTC(2026, 10, 4) }, week: { usd: 6.75, since: Date.UTC(2026, 10, 2) }, month: { usd: 8.25, since: Date.UTC(2026, 10, 1) } }

@@ -1,115 +1,1318 @@
-/* ---------- Team tab: side panel (Role | Catalog), assistant tray, catalog ---------- */
+/*
+ * Team page (app redesign P10: docs/design/app-design-system/pages/Team.md, TeamRole.md, TeamAssistant.md).
+ * Replaces team.css, teamHeader.css, teamStartFrom.css, teamFiles.css and roleEditor.css of the old Team view. Built on
+ * the kit (kit/*.css): PageContext, Card, Tabs, ChoiceCards, Switch, the segmented row, Dialog. Only the page's own
+ * layout and the parts no primitive covers live here, prefixed `team-` (page) and `role-` (role panel).
+ */
 
-/* The Team pane owns scrolling; the shared side wrapper must not scroll too. */
-.editor > .side-panel:has(.team-panel) {
+/* ---------- Page frame: context row, then the chart column beside the dock (.og-live, .og-teamcol) ---------- */
+.team-page {
+  min-height: 0;
+  padding-bottom: var(--space-4);
+}
+.team-ctx {
+  flex: none;
+  min-width: 0;
+}
+.team-ctx .ui-ctx-actions {
+  gap: var(--space-2);
+}
+.team-saves-hint {
+  margin-left: var(--space-2);
+}
+.team-saves-hint .ui-chip,
+.team-saves-hint {
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+}
+.team-ctx-pick {
+  gap: 6px;
+}
+.team-ctx-pick svg {
+  flex: none;
+}
+/* The theme mark in the Theme chip: the chart's own look. */
+.team-theme-swatch {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: var(--radius-sm);
+  background: linear-gradient(135deg, var(--accent), var(--working));
+}
+.team-layout {
+  --team-dock-w: 448px;
+  flex: 1 1 auto;
+  min-height: 480px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--team-dock-w);
+  gap: var(--gutter);
+}
+.team-layout[data-panel='hidden'] {
+  grid-template-columns: minmax(0, 1fr) 40px;
+}
+.team-col {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--gutter);
+}
+
+/* ---------- The chart (.og-canvas): pans and zooms itself ---------- */
+.team-canvas {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 300px;
+  min-width: 0;
+  container-type: size;
+  container-name: team-canvas;
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-xl);
+  background: color-mix(in oklab, var(--surface-0) 70%, transparent);
   overflow: hidden;
 }
-
-.team-panel {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
+.team-canvas > .react-flow {
+  position: absolute;
+  inset: 0;
 }
-.team-panel-tabs {
+
+/* Zoom group (bottom right): − 100% + Fit Tidy (.og-zoom). */
+.team-page .react-flow__controls.team-zoom {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 6px;
+  border-radius: var(--radius-md);
+  background: var(--glass-strong);
+  border: 1px solid var(--border-default);
+  box-shadow: none;
+  overflow: visible;
+}
+.team-page .react-flow__controls.team-zoom button {
+  width: auto;
+  min-width: var(--control-sm);
+  height: var(--control-sm);
+  padding: 0 6px;
+  gap: var(--space-1);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+}
+.team-page .react-flow__controls.team-zoom button:hover {
+  background: var(--tile);
+  color: var(--text-primary);
+}
+.team-page .react-flow__controls.team-zoom button:disabled {
+  color: var(--text-disabled, var(--text-tertiary));
+  background: transparent;
+  cursor: default;
+}
+.team-page .react-flow__controls.team-zoom button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.team-page .react-flow__controls.team-zoom button svg {
+  width: 14px;
+  height: 14px;
+  max-width: none;
+  max-height: none;
+  fill: none;
+}
+.team-zoom-level {
+  min-width: 3rem;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+/* Engagement provenance line, top left of the chart. */
+.team-provenance {
+  position: absolute;
+  z-index: 5;
+  top: var(--space-2);
+  left: var(--space-2);
+  max-width: min(46rem, calc(100% - var(--space-4)));
+  display: flex;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-1);
+  border-radius: var(--radius-lg);
+  background: var(--glass-strong);
+  border: 1px solid var(--border-default);
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+.team-provenance-mark {
   flex: none;
-  padding: 0 var(--space-3);
-  border-bottom: 1px solid var(--border-default);
-  background: var(--surface-1);
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--text-on-accent);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  display: grid;
+  place-items: center;
 }
-.team-panel-tabs .tabs-list {
-  border-bottom: 0;
+.team-provenance-text {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-/* The pane scrolls as one column; the tab bar above it stays put. */
-.team-panel-pane {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
+.team-provenance .btn {
+  flex: none;
 }
-.team-panel-pane > .empty-state {
-  margin: auto;
-  padding: var(--space-4);
+.team-provenance-error {
+  flex-basis: 100%;
+  color: var(--danger-text);
+}
+/* A narrow chart: the sentence goes (it is in the title), the two actions stay. */
+@container team-canvas (max-width: 640px) {
+  .team-provenance-text {
+    display: none;
+  }
 }
 
-.role-capabilities {
-  padding-top: var(--space-1);
+/* ---------- Role node (.og-node.is-team, 224 px): avatar, name, slug, chips row, counts line ---------- */
+.role-node {
+  position: relative;
+  box-sizing: border-box;
+  width: 224px;
+  min-height: 112px;
+  padding: 10px 12px;
   container-type: inline-size;
-  container-name: role-cap;
+  container-name: role-node;
+  color: var(--canvas-node-text);
+  font-family: var(--canvas-node-font);
+  background: var(--surface-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
 }
-.role-cap-group {
+.react-flow__node:hover > .role-node:not(.selected) {
+  border-color: var(--border-strong);
+}
+/* Selected: the accent outline plus a 4 px bar on the leading edge, a cue that does not depend on colour alone. */
+.role-node.selected {
+  border-color: var(--accent-text);
+  box-shadow: inset 0 0 0 1px var(--accent-text);
+}
+.role-node.selected::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: var(--space-2);
+  bottom: var(--space-2);
+  width: 4px;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--accent-text);
+  pointer-events: none;
+}
+.role-node .head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.role-node .head-text {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+/* A long unbroken name or ID clips with an ellipsis on one line; the card keeps its size. */
+.role-node .name {
+  font-family: var(--font-display);
+  font-weight: var(--weight-semibold);
+  font-size: var(--text-body);
+  line-height: 20px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.role-node .slug {
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  line-height: 16px;
+  color: var(--canvas-node-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.role-node .meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 8px;
+}
+.role-node .meta .ui-chip {
+  height: 20px;
+  padding: 0 8px;
+  font-size: 11px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.role-node .caps {
+  margin-top: 6px;
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  color: var(--canvas-node-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.role-node .caps-sep {
+  color: var(--canvas-node-text-muted);
+}
+.role-node .caps-elevated {
+  margin-left: 4px;
+  color: var(--warning-text);
+}
+.role-node .caps-part > svg {
+  display: none;
+  vertical-align: -2px;
+  margin-right: 2px;
+}
+/* The card is 224 px (about 198 px of content); the icons only replace the words in a narrower card. */
+@container role-node (max-width: 179px) {
+  .role-node .caps-part > svg {
+    display: inline;
+  }
+  .role-node .caps-word {
+    display: none;
+  }
+}
+/* The selected role's actions (NodeToolbar, .og-node-tools). */
+.role-node-toolbar-row {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: var(--glass-strong);
+  border: 1px solid var(--border-default);
+  white-space: nowrap;
+}
+.role-node-toolbar-row > button {
+  all: unset;
+  box-sizing: border-box;
+  height: var(--control-sm);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+}
+.role-node-toolbar-row > button:hover {
+  background: var(--tile);
+}
+.role-node-toolbar-row > button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.role-node-toolbar-row > button.is-danger {
+  color: var(--danger-text);
+}
+/* Dragging a reporting line: the whole node is a drop target (a transparent second target handle that React Flow gives
+   pointer events only while a connection is in progress) and the node under the pointer is outlined. */
+.react-flow__node .role-node > .react-flow__handle.role-drop {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  transform: none;
+  border: none;
+  border-radius: inherit;
+  background: transparent;
+}
+.role-node[data-drop='valid'] {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 3px;
+}
+.role-node[data-drop='invalid'] {
+  outline: 2px dashed var(--danger-text);
+  outline-offset: 3px;
+}
+.react-flow__node:focus-visible > .role-node {
+  outline: 2px solid var(--canvas-focus-ring);
+  outline-offset: 3px;
+}
+
+/* A key-repeat guard around a control (NoRepeat.tsx): no box of its own. */
+.team-norepeat {
+  display: contents;
+}
+
+/* ---------- Team assistant bar (.og-tray.is-slim) ---------- */
+.team-assistant-slot {
+  display: contents;
+}
+.team-assistant-slot[hidden] {
+  display: none;
+}
+.team-bar {
+  flex: none;
+  max-height: 55vh;
+  overflow-y: auto;
+  scrollbar-width: none;
   display: flex;
   flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px 8px 12px;
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-lg);
+  background: var(--glass);
+}
+.team-bar:focus-within {
+  border-color: var(--accent-hover);
+}
+.team-bar-row {
+  display: flex;
+  align-items: center;
   gap: var(--space-2);
   min-width: 0;
 }
-.role-cap-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
+.team-ask {
+  flex: 1 1 auto;
+  min-width: 0;
 }
-.role-cap-head .side-section-title {
+/* The bar is the box: the ask field inside draws no second one; keyboard focus rings the bar (rule 3.1). */
+.team-bar .ui-askbox {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.team-bar:has(.ui-askbar-input:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.team-bar .ui-askbox:has(.ui-askbar-input:focus-visible) {
+  outline: none;
+}
+.team-bar-vr {
+  flex: none;
+  width: 1px;
+  align-self: stretch;
+  margin: 4px 2px;
+  background: var(--border-subtle);
+}
+.team-suggestions-btn {
+  flex: none;
+}
+.team-bar-hint {
+  padding-left: 28px;
+}
+.team-bar .org-change-pointer {
+  padding-left: 28px;
+}
+.team-warn {
   margin: 0;
-}
-.role-cap-actions {
-  display: flex;
-  gap: var(--space-2);
-}
-.role-cap-summary {
-  margin: 0;
+  color: var(--danger-text);
   font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
-.role-cap-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-2);
+.capability-warn {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--text-small);
 }
-.role-cap-empty-actions {
+/* One quiet line pointing at the open org change session (its cards and composer live on Live). */
+.org-change-pointer {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-3);
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
 }
-.role-cap-list {
+.org-change-pointer-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Notice row (.og-notice): one line under the bar ---------- */
+.team-notice-row {
+  flex: none;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: 0 8px 0 12px;
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-md);
+  background: var(--glass);
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+}
+.team-notice-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.team-notice-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  color: var(--text-secondary);
+}
+.team-notice-icon.kind-error {
+  color: var(--danger-text);
+}
+.team-notice-icon.kind-edit,
+.team-notice-icon.kind-saved {
+  color: var(--success-text);
+}
+.team-notice-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.team-notice-text[data-kind='error'] {
+  color: var(--danger-text);
+}
+.team-notice-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.team-notice-end {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+}
+.team-notice-waiting {
+  width: min(360px, calc(100vw - 16px));
+}
+.team-notice-list {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: var(--space-2);
+  font-size: var(--text-small);
 }
-.role-cap-row {
+.team-notice-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Team files: the chip in the context row, its pop-over, the approval card above the bar ---------- */
+.team-files-pick-wrap {
+  display: inline-flex;
+  min-width: 0;
+}
+.team-files-pick-wrap .popover-wrap {
+  min-width: 0;
+}
+.team-files-pick {
+  max-width: 100%;
+}
+.team-files-pick-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Only a decision (accent), a problem (danger) or something not committed or removed (warning edge) takes colour, so an
+   untouched project never shouts; the words always say the state. */
+.team-files-pick-wrap[data-tone='neutral'] .team-files-pick {
+  color: var(--text-primary);
+}
+.team-files-pick-wrap[data-tone='accent'] .team-files-pick {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+.team-files-pick-wrap[data-tone='attention'] .team-files-pick {
+  color: var(--warning-text);
+  border-color: var(--warning-border);
+}
+.team-files-pick-wrap[data-tone='danger'] .team-files-pick {
+  color: var(--danger-text);
+  border-color: var(--danger-text);
+}
+.popover-panel.team-files-popover {
+  width: 360px;
+  max-width: calc(100vw - 16px);
+  padding: var(--space-3);
+}
+.team-files-pop {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.team-files-pop > * {
+  margin: 0;
+}
+.team-files-pop-title {
+  font-size: var(--text-body);
+  font-weight: var(--weight-semibold);
+}
+.team-files-pop-explainer {
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+}
+.team-files-pop-status p {
+  margin: 0;
+}
+.team-files-pop-status[data-tone='danger'] .team-files-pop-sentence {
+  color: var(--danger-text);
+}
+.team-files-pop > .btn {
+  align-self: flex-start;
+}
+.team-files-pop-message {
+  font-size: var(--text-small);
+  color: var(--text-primary);
+}
+.team-files-pop .team-files-commit-list {
+  max-height: none;
+}
+.team-files-notice {
+  flex: 1 1 100%;
+  min-width: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  gap: var(--space-1) var(--space-2);
+  color: var(--text-primary);
+}
+.team-files-notice-text {
+  flex: 1 1 14rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.team-files-notice[data-tone='success'] .team-files-notice-text {
+  color: var(--text-secondary);
+}
+.team-files-commit-list {
+  margin: 0;
+  padding-left: var(--space-4);
+  max-height: 14em;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+}
+.team-files-warnings {
+  flex: 1 1 100%;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+/* The approval card sits between the chart and the bar; it never takes more than half the column and scrolls inside. */
+.team-col > .team-files-card {
+  flex: 0 1 auto;
+  max-height: 50%;
+  min-height: 160px;
+}
+/* While the approval card is open the chart gives up height so the change list keeps room to be read (1024x640). */
+.team-col:has(> .team-files-card) > .team-canvas {
+  min-height: 180px;
+}
+.team-files-assistant-link {
+  margin-left: auto;
+}
+.team-files-card:focus-visible,
+.team-files-card .decision-body:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.team-files-changes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.team-files-change {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--tile);
+  min-width: 0;
+}
+.team-files-change-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+.team-files-change-name,
+.team-files-change-summary {
+  overflow-wrap: anywhere;
+}
+.team-files-change p,
+.team-files-facts {
+  margin: 0;
+}
+.team-files-change-reason,
+.team-files-change-file {
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.team-files-facts {
+  padding-left: var(--space-4);
+  font-size: var(--text-small);
+}
+.team-files-fact {
+  font-size: var(--text-small);
+}
+.team-files-target-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+.team-files-target {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-small);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.team-files-prompt > summary {
+  cursor: pointer;
+  font-size: var(--text-small);
+}
+.team-files-empty {
+  color: var(--text-secondary);
+}
+.team-files-omitted,
+.team-files-problem {
+  margin: 0 0 var(--space-2);
+  display: flex;
+  gap: var(--space-1);
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+}
+.team-files-omitted {
+  margin: var(--space-2) 0 0;
+  font-weight: var(--weight-semibold);
+}
+.team-files-notes {
+  margin: var(--space-2) 0 0;
+  padding-left: var(--space-4);
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+.team-files-error {
+  margin: 0;
+  padding: 6px var(--space-3);
+  color: var(--danger-text);
+  font-size: var(--text-small);
+}
+.team-files-blocked {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+
+/* ---------- Menus opened from the context row and the role panel (.og-menu) ---------- */
+.popover-panel.team-menu {
+  min-width: 200px;
+  padding: 4px;
+}
+.team-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.team-menu-list .ctx-menu-item {
+  width: 100%;
+  text-align: left;
+}
+.team-menu-list .ctx-menu-item.is-danger {
+  color: var(--danger-text);
+}
+.team-menu-list .ctx-menu-item[aria-disabled='true'] {
+  color: var(--text-tertiary);
+  cursor: default;
+}
+.team-menu-check {
+  display: inline-flex;
+  width: 14px;
+  color: var(--accent-text);
+}
+.team-menu-note {
+  margin: 0;
+  padding: 4px 8px;
+  max-width: 220px;
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+}
+/* Start from menu: title, side count, one line of what it does. */
+.start-from-trigger {
+  position: relative;
+}
+.start-from-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--warning);
+}
+.start-from-popover {
+  width: 300px;
+  max-width: calc(100vw - var(--space-4));
+}
+.start-from-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.start-from-group {
+  display: contents;
+}
+.start-from-sep {
+  height: 1px;
+  margin: 3px 0;
+  background: var(--border-subtle);
+}
+.start-from-item {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  cursor: pointer;
+}
+.start-from-item:hover {
+  background: var(--tile);
+}
+.start-from-item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.start-from-item[aria-disabled='true'] {
+  cursor: default;
+}
+.start-from-item[aria-disabled='true'] .start-from-title {
+  color: var(--text-tertiary);
+}
+.start-from-item[aria-disabled='true']:hover {
+  background: transparent;
+}
+.start-from-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.start-from-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.start-from-side {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+.start-from-side.is-accent {
+  color: var(--accent-text);
+}
+.start-from-desc {
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+}
+/* Add role popover (Add role, Add group, Add a report). */
+.add-role-popover {
+  width: min(320px, calc(100vw - 16px));
+  padding: var(--space-3);
+}
+.add-role-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.add-role-form .field {
+  margin-bottom: 0;
+}
+.add-role-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-title-sm);
+  line-height: var(--text-title-sm-lh);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.add-role-first {
+  margin: 0;
+  color: var(--text-secondary);
+}
+.add-role-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+/* The Architect dialog's lead line. */
+.rationale {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+
+/* ---------- The dock (.og-dock): Role / Catalog switch, Hide panel, the body that scrolls on its own ---------- */
+.team-dock {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.team-dock[data-collapsed='true'] {
+  display: flex;
+  justify-content: center;
+  padding-top: var(--space-2);
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-xl);
+  background: var(--glass);
+}
+.team-dock > .resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 2;
+}
+.team-dock-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 8px 8px 8px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+/* The Role / Catalog switch keeps its tab semantics with the segmented look (.og-seg): no underline, no slide. */
+.team-panel-tabs .tabs-list {
+  height: auto;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-bottom-color: var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--tile);
+}
+.team-panel-tabs .tabs-tab {
+  min-height: 26px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  transition:
+    background-color var(--dur-base) linear,
+    color var(--dur-base) linear;
+}
+.team-panel-tabs .tabs-tab[aria-selected='true'] {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+.team-panel-tabs .tabs-tab:focus-visible {
+  outline-offset: -2px;
+}
+.team-panel-tabs .tabs-indicator {
+  display: none;
+}
+.team-dock-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.team-dock-body:focus {
+  outline: none;
+}
+/* The Catalog body scrolls on its own; the role panel scrolls only its pane. */
+.team-dock-body > .team-catalog {
+  overflow-y: auto;
+  padding: var(--space-3);
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+.team-no-role b {
+  color: var(--text-secondary);
+}
+
+/* ---------- Role panel (TeamRole.md): header, four tabs, one scrolling pane, footer ---------- */
+.role-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.role-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 12px 10px 16px;
+}
+.role-head-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.role-head-main .input.is-title {
+  width: 100%;
+  min-width: 0;
+}
+.role-head-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+}
+/* The quiet inline selector (.og-inl.is-quiet). */
+.select.role-inl {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  height: 22px;
+  min-height: 22px;
+  padding: 0 22px 0 6px;
+  background-position: right 4px center;
+  border-color: var(--border-subtle);
+  background-color: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+}
+.role-more {
+  flex: none;
+  align-self: flex-start;
+}
+.role-tabs.tabs-list {
+  flex: none;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.role-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+.role-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 16px;
+}
+.role-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.role-group-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 24px;
+}
+.role-pane .textarea {
+  width: 100%;
+  resize: vertical;
+}
+/* A row (.og-trow): label and hint on the left, the control on the right; notes span the row. */
+.role-rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.role-trow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 44px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border-subtle);
+}
+.role-rows > .role-trow:first-child,
+.role-rows > :first-child > .role-trow:first-child,
+.role-model-field > .role-trow:first-child {
+  border-top: 0;
+}
+.role-trow.is-tight {
+  min-height: 36px;
+}
+.role-trow-text {
+  flex: 1 1 160px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.role-trow-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+}
+.role-trow > .select,
+.role-trow > .seg,
+.role-trow > .ui-stepper,
+.role-trow > .switch {
+  flex: none;
+  max-width: 60%;
+}
+.role-trow > .select {
+  width: auto;
+  min-width: 140px;
+}
+.role-trow > .team-norepeat > .switch {
+  flex: none;
+}
+.role-trow-note {
+  flex: 1 1 100%;
+}
+/* Model and Exact model (ModelSelect): the label on the left, the select on the right, the description under both. */
+.role-trow.is-select > .model-select {
+  flex: 1 1 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 12px;
+}
+.role-trow.is-select > .model-select > label {
+  grid-column: 1;
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  font-weight: var(--weight-regular);
+}
+.role-trow.is-select > .model-select > .select {
+  grid-column: 2;
+  grid-row: 1;
+  max-width: 220px;
+}
+.role-trow.is-select > .model-select > :not(label):not(.select) {
+  grid-column: 1 / -1;
+}
+.role-skel {
+  width: 160px;
+  height: 28px;
+}
+.role-some-on {
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+}
+.role-elevated-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--warning-text);
+}
+.role-tools-each {
+  margin-top: var(--space-2);
+  padding-left: 14px;
+  border-left: 1px solid var(--border-subtle);
+}
+/* Simple lists inside a pane: responsibilities, reports, folders. */
+.role-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--tile);
+}
+.role-list-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 6px 8px 6px 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.role-list-row:first-child {
+  border-top: 0;
+}
+.role-list-row.is-add .input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+/* A responsibility reads as a line of text and edits in place: the field shows its box only on hover and focus. */
+.role-list-row:not(.is-add) > .input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 6px;
+  border-color: transparent;
+  background: transparent;
+  font-size: var(--text-small);
+}
+.role-list-row:not(.is-add) > .input:hover,
+.role-list-row:not(.is-add) > .input:focus {
+  border-color: var(--border-input);
+  background: var(--surface-2);
+}
+.role-list-who {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.role-list-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-small);
+}
+.role-list-row .seg {
+  flex: none;
+}
+.role-x {
+  flex: none;
+}
+/* A fact about a folder (NEW-FUNCTIONALITY B15): plain words, never a control look. */
+.role-mode-tag {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+}
+.role-branch {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.role-empty {
+  padding: 0;
+}
+/* Disclosures in a pane (.og-det). */
+.role-det > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.role-det-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+.role-det-tag {
+  font-weight: var(--weight-regular);
+}
+/* Access tab: the summary tile (.og-rsum). */
+.role-sum {
+  gap: 4px;
+}
+.role-sum-status {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--text-small);
+}
+.role-sum-status.is-changes {
+  color: var(--warning-text);
+}
+.role-sum-counts {
+  margin: 0;
+}
+.role-sum-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.role-capabilities {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+/* Granted connections and skills (RoleServices, RoleSkills): one flush list of rows. */
+.role-cap-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--tile);
+}
+.role-cap-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
   gap: var(--space-2);
   min-width: 0;
-  padding: var(--space-2);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
+  min-height: 44px;
+  padding: 6px 8px 6px 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.role-cap-row:first-child {
+  border-top: 0;
 }
 .role-cap-row:focus-visible {
   outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 .role-cap-text {
   display: flex;
   flex-direction: column;
-  gap: var(--space-0h);
-  flex: 1 1 var(--space-16);
+  gap: 2px;
+  flex: 1 1 auto;
   min-width: 0;
 }
 .role-cap-sub {
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
@@ -119,101 +1322,76 @@
   align-items: center;
   gap: var(--space-1) var(--space-2);
 }
-.role-cap-group > p,
-.role-cap-empty > p {
-  margin: 0;
-}
 .role-cap-text > .role-cap-tags {
-  margin-top: var(--space-1);
-}
-.role-tool-elevated {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  color: var(--warning-text);
+  margin-top: 2px;
 }
 .role-cap-none {
   flex: 1 1 auto;
-  font-size: var(--text-small);
-  color: var(--text-tertiary);
 }
-.role-cap-group[data-empty='true'] .role-cap-head {
+.role-cap-group[data-empty='true'] .role-group-h {
   flex-wrap: nowrap;
 }
-.role-tool-elevated-text .icon,
-.role-tool-elevated-text svg {
-  vertical-align: -2px;
-  margin-inline-end: var(--space-1);
-}
-.role-tool-group-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.role-tool-group-row .checkbox {
-  display: flex;
-  width: 100%;
-}
-.role-tool-group-label {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1) var(--space-2);
-}
-.role-tool-group-desc {
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  color: var(--text-secondary);
-  overflow-wrap: anywhere;
-}
-.role-tool-group-names {
-  font-family: var(--font-mono);
+.role-service-tile {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  background: hsl(var(--hue) 60% 50% / 0.2);
+  color: hsl(var(--hue) 60% 45%);
   font-size: var(--text-caption);
-  color: var(--text-tertiary);
+  font-weight: var(--weight-semibold);
 }
-.role-tool-group-row .checkbox input:indeterminate + .checkbox-box {
-  background: var(--accent);
-  border-color: var(--accent);
-}
-.role-tool-group-row .checkbox input:indeterminate + .checkbox-box::after {
-  content: '';
-  width: 8px;
-  height: 2px;
-  border-radius: var(--radius-xs);
-  background: var(--text-on-accent);
-}
-.role-tool-group-row .checkbox input:indeterminate + .checkbox-box svg {
-  display: none;
-}
-.role-tool-individual > summary {
-  cursor: pointer;
+.role-service-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
   font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+}
+/* Footer (.og-rfoot): status, hint, Undo. */
+.role-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 8px 0 16px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-caption);
+}
+.role-foot-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--text-secondary);
 }
-.role-tool-individual > summary:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
+.role-foot-status.is-saved {
+  color: var(--success-text);
 }
-.role-tool-individual[open] > summary {
-  margin-bottom: var(--space-2);
+.role-foot-status.is-saved::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--success);
 }
-.role-fold > summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-2);
-  cursor: pointer;
+.role-foot-status.is-error {
+  color: var(--danger-text);
 }
-@container role-cap (min-width: 480px) {
-  .role-cap-list {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+.role-foot-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* Scoped chooser (a dialog): a list of what the role does not have yet. */
+/* ---------- Capability chooser (Add to a role, a dialog) ---------- */
 .capability-chooser-list {
   list-style: none;
   margin: 0;
@@ -229,16 +1407,16 @@
   width: 100%;
   min-width: 0;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border-default);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: var(--surface-2);
+  background: var(--tile);
   color: var(--text-primary);
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
 .capability-chooser-item:hover:not(:disabled) {
-  background: var(--surface-3);
+  border-color: var(--border-strong);
 }
 .capability-chooser-item:focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -272,9 +1450,9 @@
   flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--attention-border, var(--border-default));
+  border: 1px solid var(--warning-border);
   border-radius: var(--radius-md);
-  background: var(--surface-1);
+  background: var(--tile);
   font-size: var(--text-small);
 }
 .capability-chooser-confirm .capability-chooser-meta {
@@ -289,28 +1467,26 @@
   flex-wrap: wrap;
   gap: var(--space-1);
 }
-.role-capabilities > .role-capabilities-title {
-  margin-top: 0;
-  font-size: var(--text-body);
-  color: var(--text-primary);
-}
-.role-capabilities .side-section-title {
-  margin-top: 0;
-}
 
-/* Catalog: the panel is the container, so the settings-col row layouts (stacked under 480 px, three columns from 480) apply. */
+/* ---------- Catalog (the dock's second body): Skills, Tools and services, Plugins as cards ---------- */
 .team-catalog {
   container-type: inline-size;
   container-name: settings-col;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
 }
 .catalog-group {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
   min-width: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--tile);
 }
-/* Actions sit under the heading and lead; beside them only when the catalog panel is wide enough for the lead to stay short. */
 .catalog-group-head {
   display: flex;
   flex-direction: column;
@@ -331,13 +1507,14 @@
 }
 .catalog-group-title {
   margin: 0;
+  font-family: var(--font-display);
   font-size: var(--text-body);
   line-height: var(--text-body-lh);
   font-weight: var(--weight-semibold);
   color: var(--text-primary);
 }
 .catalog-group-lead {
-  margin: var(--space-0h) 0 0;
+  margin: 2px 0 0;
   font-size: var(--text-small);
   line-height: var(--text-small-lh);
   color: var(--text-secondary);
@@ -363,35 +1540,16 @@
 .catalog-used-by-label {
   color: var(--text-secondary);
 }
-.catalog-chip {
-  display: inline-flex;
-  align-items: center;
+/* A role name in "Used by" is a Chip button; a long name ends in an ellipsis (its full name is the title). */
+.catalog-role {
   max-width: 100%;
-  height: var(--space-5);
-  padding: 0 var(--space-2);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-full);
-  background: var(--surface-2);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: var(--text-small);
-  cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.catalog-chip:hover {
-  background: var(--surface-3);
-}
-.catalog-chip:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
 }
 .mcp-row.is-flash,
 .cs-row.is-flash {
   animation: skill-flash calc(var(--dur-slow) * 4) var(--ease-out);
 }
-/* The Evaluate button sits under the folded results. */
 .skill-eval-actions {
   margin-top: var(--space-2);
 }
@@ -400,34 +1558,6 @@
   flex-direction: column;
   gap: var(--space-2);
 }
-
-/* The Team assistant tray: a header row, then the form. The tray scrolls; nothing floats over the chart. */
-.team-assistant {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.team-tray-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-.team-tray-head h2 {
-  margin: 0;
-  font-size: var(--text-body);
-  font-weight: var(--weight-semibold);
-  min-width: 0;
-}
-.team-tray-head .grow {
-  flex: 1;
-}
-.team-tray-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-
 .team-catalog .mcp-row-roles {
   display: flex;
   flex-direction: column;
@@ -435,673 +1565,477 @@
   gap: var(--space-1);
 }
 
-/* Team assistant */
-.team-assistant > .team-tray-head {
-  flex-wrap: wrap;
+/* ---------- Suggestions pop-up (TeamAssistant.md: .og-modal.is-wide, .og-assist-*, .og-sug) ---------- */
+/* Only the results scroll: the options row and the footer stay. */
+.dialog[data-testid='team-suggestions'] .dialog-panel {
+  max-height: calc(100vh - 48px);
 }
-.team-mode-pane[hidden] {
-  display: none;
-}
-.team-recommend {
+.dialog[data-testid='team-suggestions'] .dialog-body {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
-  font-size: var(--text-small);
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
 }
-.team-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
+.team-assist-foot {
+  margin-right: auto;
 }
-.team-scope,
-.team-actions {
+.team-assist {
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+}
+.team-assist-bar {
+  flex: none;
+  display: flex;
   align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border-subtle);
 }
 .team-scope {
-  flex-wrap: nowrap;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.team-scope > .ui-label {
+  flex: none;
 }
 .team-scope .select {
-  width: auto;
+  flex: 0 1 170px;
   min-width: 0;
-  max-width: 14rem;
 }
-.frame-tray[data-compact='true'] .team-recommend .checkbox-desc {
-  display: none;
-}
-.team-scope-label {
-  color: var(--text-secondary);
-  font-size: var(--text-caption);
-}
-.team-cost {
-  margin: 0;
-}
-.team-progress,
-.team-looked-list,
-.capability-gap-list,
-.capability-flags {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.team-progress {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-.team-progress-row,
-.team-looked-list li {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  color: var(--text-secondary);
-}
-.team-looked-list li {
-  justify-content: space-between;
-}
-.team-progress-dot {
-  width: var(--space-2);
-  height: var(--space-2);
-  border-radius: var(--radius-full);
-  background: var(--success);
-  flex: none;
-}
-.team-progress-dot.state-error,
-.team-progress-dot.state-rateLimited {
-  background: var(--warning);
-}
-.team-progress-dot.state-skipped,
-.team-progress-dot.state-missing,
-.team-progress-dot.state-empty {
-  background: var(--border-strong);
-}
-.team-since {
-  margin: 0;
-  font-weight: var(--weight-semibold);
-}
-.team-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-2);
-}
-.team-empty p {
-  margin: 0;
-}
-.team-problem {
-  margin: 0;
-}
-.capability-list {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-2);
-}
-/* A wide tray (about 900 px) sets the cards in two columns; one-line rows span both. */
-@container tray (min-width: 900px) {
-  .capability-list {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
-  }
-  .capability-list > .capability-applied {
-    grid-column: 1 / -1;
-  }
-}
-.capability-card .decision-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1h);
-}
-.capability-card p {
-  margin: 0;
-}
-.capability-location {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-caption);
-}
-.capability-kind-icon {
+.team-assist-switch {
   display: inline-flex;
-  color: var(--text-secondary);
-}
-.capability-reason.clamped {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.capability-pin {
-  display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
-}
-.capability-command {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-.capability-command-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-.capability-target {
-  display: block;
-  max-width: 100%;
-  max-height: 7.5rem;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  padding: var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
-  font-size: var(--text-caption);
-}
-.capability-flags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-}
-.capability-warn {
-  margin: 0;
+  gap: 8px;
+  font-size: var(--text-small);
   color: var(--text-primary);
-  font-size: var(--text-small);
 }
-.capability-access-pick {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-.capability-applied {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-lg);
-  background: var(--surface-2);
-}
-.capability-applied-text {
+.team-assist-go {
   display: inline-flex;
-  align-items: flex-start;
-  gap: var(--space-2);
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.capability-gaps {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-.capability-gap {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: var(--space-1h) 0;
-  border-top: 1px solid var(--border-subtle);
-}
-.capability-gap-text {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-/* Compact frame (under 480 px high): drop the explanations; the tray scrolls inside its share of the frame. */
-.frame-tray[data-compact='true'] .team-cost,
-.frame-tray[data-compact='true'] .capability-desc {
-  display: none;
-}
-@container tray (max-width: 420px) {
-  .team-controls {
-    flex-direction: column;
-    align-items: stretch;
-  }
-}
-
-/* Tray share: while results are open the tray may take about two thirds of the frame (the chart keeps 36%). */
-.frame-grid:has(> .frame-tray .team-results-head) {
-  --stage-min: 36cqh;
-}
-/* One-line header: heading and mode tabs never wrap. */
-.team-assistant > .team-tray-head {
-  flex-wrap: nowrap;
-}
-.team-tray-head h2 {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.team-results-head {
-  margin: var(--space-1) 0 0;
-  font-size: var(--text-small);
-  font-weight: var(--weight-semibold);
-  scroll-margin-top: var(--space-2);
-}
-.team-results-head:focus-visible {
-  outline: 2px solid var(--focus-ring, currentColor);
-  outline-offset: 2px;
-}
-.team-results-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-.team-results-row .team-results-head {
-  margin: 0;
-}
-.capability-location-full {
-  overflow-wrap: anywhere;
-  font-size: var(--text-caption);
-}
-.capability-details > summary {
-  cursor: pointer;
-  font-size: var(--text-caption);
-}
-.team-dismissed > summary {
-  cursor: pointer;
-}
-/* Design: one quiet line pointing at the open org change session (its cards and composer live on Live). */
-.org-change-pointer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-1) var(--space-2);
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: var(--text-small);
-}
-.org-change-pointer-name {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-/* Denser card: tighter body, the command folds away when long. */
-.capability-card .decision-body {
-  gap: var(--space-1);
-}
-.capability-command-fold > summary {
-  cursor: pointer;
-  font-size: var(--text-caption);
-}
-.role-model-advanced {
-  margin-top: var(--space-1);
-}
-
-/* ---------- Team templates: Save and Apply dialogs, the App settings list (engagement-2 section 3) ---------- */
-
-/* New project form: the "Start from a template" radio with its Select beside it. */
-.import-choice-template {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-3);
-  min-width: 0;
-}
-.import-choice-template .select {
-  flex: 1 1 200px;
-  min-width: 0;
-  max-width: 320px;
-}
-
-/* The Templates button keeps its label; its two icons give way first when the toolbar's row is short of width, so the
-   canvas style button stays on the button row (a second row costs the Team assistant tray its height). */
-.team-templates-icon {
-  display: inline-flex;
-}
-@container frame (max-width: 700px) {
-  .team-templates-icon {
-    display: none;
-  }
-}
-
-.team-menu {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0h);
-  min-width: 220px;
-}
-.team-menu-item {
-  all: unset;
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  min-height: var(--control-md);
-  padding: var(--space-1) var(--space-3);
-  border-radius: var(--radius-sm);
-  font-size: var(--text-body);
-  color: var(--text-primary);
-  cursor: pointer;
-}
-.team-menu-item:hover {
-  background: var(--surface-3);
-}
-.team-menu-item:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
-}
-.team-menu-item[aria-disabled='true'] {
-  color: var(--text-tertiary);
-  cursor: default;
-}
-.team-menu-item[aria-disabled='true']:hover {
-  background: transparent;
-}
-.team-menu-reason {
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-}
-
-.template-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  min-width: 0;
-}
-.template-goes-in-title {
-  margin: 0 0 var(--space-1);
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-.template-goes-in ul {
-  margin: 0;
-  padding-left: var(--space-4);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0h);
-  font-size: var(--text-small);
-  color: var(--text-secondary);
-}
-.template-goes-in p {
-  margin: var(--space-2) 0 0;
-  font-size: var(--text-small);
-}
-
-.template-options {
-  border: 0;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
-  max-height: var(--scroll-region-max);
-  overflow-y: auto;
-}
-.template-options legend {
-  padding: 0;
-  margin-bottom: var(--space-1);
-  font-size: var(--text-small);
-  color: var(--text-secondary);
-}
-.template-option {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  column-gap: var(--space-2);
-  row-gap: var(--space-0h);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
-  cursor: pointer;
-}
-.template-option:has(input:checked) {
-  border-color: var(--accent);
-}
-.template-option:has(input:focus-visible) {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-.template-option input {
-  grid-row: 1 / span 3;
-  /* A grid item stretches: without these the radio (and its focus ring) became a tall oval the height of the card. */
-  align-self: start;
-  justify-self: start;
-  margin-top: var(--space-0h);
-}
-.template-option > :not(input) {
-  grid-column: 2;
-  min-width: 0;
-}
-.template-option-name {
-  font-size: var(--text-body);
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-.template-option-desc,
-.template-row-desc {
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-}
-.template-option-meta,
-.template-row-meta {
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  overflow-wrap: anywhere;
-}
-.template-divider {
-  margin: var(--space-1) 0 0;
-  padding-top: var(--space-2);
-  border-top: 1px solid var(--border-subtle);
-  font-size: var(--text-caption);
-}
-
-.template-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.template-list > .template-row + .template-row {
-  border-top: 1px solid var(--border-subtle);
-}
-.template-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-}
-.template-row-main {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0h);
-  min-width: 0;
-}
-.template-row-name {
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-.template-empty {
-  margin: 0;
-  padding: var(--space-3) var(--space-4);
-}
-.template-skeleton {
-  height: var(--space-8);
-}
-
-/* Role inspector: header actions and the Delegation list (one row per role, never a sideways scroll). */
-/* QA P4: one row whatever the name's length: the name truncates, the actions never wrap or shrink. */
-.side-header:has(.role-header-actions) {
-  flex-wrap: nowrap;
-}
-.role-header-actions {
-  display: flex;
-  flex: none;
-  flex-wrap: nowrap;
-  white-space: nowrap;
   gap: var(--space-2);
   margin-left: auto;
 }
-.delegate-list {
+.team-assist-note {
+  flex: none;
+  margin: 0;
+  padding: 0 16px 12px;
+  font-size: var(--text-caption);
+  line-height: 18px;
+  color: var(--text-tertiary);
+}
+/* The outside-sources note sits right under the check note: one block, the gap after it only. */
+.team-assist-note + .team-assist-note-outside {
+  margin-top: -8px;
+}
+.team-assist-work {
+  flex: none;
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
+  gap: 14px;
+  padding: 22px 16px 26px;
+  border-top: 1px solid var(--border-subtle);
 }
-.delegate-row {
+/* The indeterminate pulse (.og-pulse.is-on): stops under reduced motion. */
+.team-pulse {
+  position: relative;
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--radius-full);
+  background: var(--tile);
+}
+.team-pulse::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 30%;
+  border-radius: inherit;
+  background: var(--accent);
+  animation: team-pulse var(--dur-pulse, 1800ms) var(--ease-in-out) infinite;
+}
+@keyframes team-pulse {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .team-pulse::after {
+    animation: none;
+    width: 100%;
+    opacity: 0.5;
+  }
+}
+:root[data-reduce-motion='on'] .team-pulse::after,
+:root[data-motion-paused] .team-pulse::after {
+  animation: none;
+  width: 100%;
+  opacity: 0.5;
+}
+.team-assist-body {
+  flex: 1 1 auto;
+  min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  border-top: 1px solid var(--border-subtle);
 }
-.delegate-row .checkbox,
-.delegate-row .checkbox-text,
-.delegate-row .checkbox-label {
+.team-assist-main {
   min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 18px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
-.delegate-name {
+.team-assist-side {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 14px 16px 18px;
+  border-left: 1px solid var(--border-subtle);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+.team-results-row {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
+  flex-wrap: wrap;
+  gap: 4px 12px;
 }
-.delegate-name .avatar {
+.team-results-row .ui-sect-h {
+  margin-right: auto;
+}
+.team-results-row .ui-sect-h:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.team-no-match {
+  flex-wrap: wrap;
+  padding: 0;
+}
+.team-sug-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.team-sug {
   flex: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--tile);
+  overflow: hidden;
+  transition:
+    border-color var(--dur-base) var(--ease-out),
+    background-color var(--dur-base) var(--ease-out);
 }
-.delegate-name-text {
+.team-sug.is-open {
+  border-color: var(--border-strong);
+}
+.team-sug-h {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.team-sug-h:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.team-sug-kind {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.team-sug-name {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.team-sug-name b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+.team-sug-line {
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  overflow-wrap: anywhere;
+}
+.team-sug-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.team-sug-chev {
+  flex: none;
+  display: inline-flex;
+  color: var(--text-tertiary);
+  transition: transform var(--dur-base) var(--ease-out);
+}
+.team-sug.is-open .team-sug-chev {
+  transform: rotate(90deg);
+}
+.team-sug-b {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 2px 12px 12px 42px;
+}
+.team-sug-why {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}
+.team-sug-meta {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  overflow-wrap: anywhere;
+}
+.team-sug-cmd {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.team-sug-code {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.team-sug-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.team-sug-flags,
+.team-sug-roles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.team-sug-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.team-sug-details {
+  margin-left: auto;
+}
+.team-sug-loc {
+  overflow-wrap: anywhere;
+}
+/* Apply turns the row green in place (.og-sug-done); a dismissed one is dashed (.og-sug-gone). */
+.team-sug.is-applied,
+.team-sug.is-gone {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-height: 44px;
+  padding: 6px 12px;
+}
+.team-sug.is-applied {
+  border-color: color-mix(in oklab, var(--success) 40%, transparent);
+  background: color-mix(in oklab, var(--success) 7%, transparent);
+}
+.team-sug.is-gone {
+  background: none;
+  border-style: dashed;
+}
+.team-sug-done {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}
+.team-sug-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.team-sug.is-applied .team-warn {
+  flex-basis: 100%;
+}
+/* Side column: Gaps, What was checked, Dismissed. */
+.team-side-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.team-side-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.team-side-h:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.team-side-toggle {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.team-side-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.team-side-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--text-small);
+}
+.team-side-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--text-primary);
 }
-.delegate-other {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.delegate-other > summary {
-  cursor: pointer;
+.team-side-state {
+  flex: none;
   color: var(--text-secondary);
   font-size: var(--text-caption);
-  padding: var(--space-1) 0;
 }
-.delegate-other[open] > summary {
-  margin-bottom: var(--space-2);
-}
-
-/* ---------- UI overhaul: glass side panel, Ask bar, Catalog cards (Team and EngagementTeam boards) ----------
-   --glass, --glass-blur, --glass-line and the display and serif faces come from the shared theme tokens; each use has a
-   fallback so the panel reads the same before they land. */
-
-/* The panel floats on the stage as one glass card; the collapsed rail keeps the flat column. */
-.editor > .side-panel:has(.team-panel):not([data-collapsed='true']) {
-  background: transparent;
-  border-left-color: transparent;
-}
-.team-panel {
-  margin: 0 var(--space-2) var(--space-2);
-  border: 1px solid var(--glass-line, var(--border-subtle));
-  border-radius: var(--radius-xl);
-  background: var(--glass, var(--surface-2));
-  -webkit-backdrop-filter: var(--glass-blur, none);
-  backdrop-filter: var(--glass-blur, none);
-  box-shadow: var(--elev-2);
-  overflow: hidden;
-  animation: motion-rise-lg var(--dur-slow) var(--ease-out) backwards;
-}
-.team-panel-tabs {
-  background: transparent;
-  border-bottom-color: var(--glass-line, var(--border-default));
-}
-
-/* Catalog: each group is a glass card. */
-.team-catalog {
-  gap: var(--space-3);
-}
-.catalog-group {
-  padding: var(--space-3);
-  border: 1px solid var(--glass-line, var(--border-subtle));
-  border-radius: var(--radius-lg);
-  background: var(--glass-strong, var(--surface-1));
-}
-.catalog-group-title {
-  font-family: var(--font-display, inherit);
-}
-.catalog-chip {
-  background: var(--field-bg);
-}
-
-/* The Team assistant tray: the glass "Ask the Architect" bar. */
-.team-ask {
+.team-gap-list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
-  min-width: 0;
-}
-.team-ask-bar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
-  border: 1px solid var(--glass-line, var(--border-subtle));
-  border-radius: var(--radius-lg);
-  background: var(--glass, var(--surface-2));
-  -webkit-backdrop-filter: var(--glass-blur, none);
-  backdrop-filter: var(--glass-blur, none);
-  color: var(--accent-text);
-}
-.team-ask-bar:has(.input:focus-visible) {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-.team-ask-bar > svg {
-  flex: none;
-}
-/* The shared Input, flattened into the glass bar: the bar draws the border and the focus ring. */
-.team-ask-bar > .input {
-  flex: 1 1 auto;
-  width: auto;
-  min-width: 0;
-  height: var(--space-8);
+  gap: 8px;
+  margin: 0;
   padding: 0;
-  border: 0;
-  border-radius: 0;
-  outline: 0;
-  box-shadow: none;
-  background: transparent;
-  font: inherit;
-  font-size: var(--text-body);
+  list-style: none;
 }
-.team-ask-bar > .input:focus {
-  border: 0;
-  box-shadow: none;
+.team-gap {
+  gap: 8px;
 }
-.team-ask-bar > .input::placeholder {
-  text-overflow: ellipsis;
+.team-gap-text {
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
 }
-.team-ask-hint {
-  padding: 0 var(--space-3);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .team-panel {
-    animation: none;
+@media (max-width: 860px) {
+  .team-assist-body {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-y: auto;
+  }
+  .team-assist-main {
+    overflow: visible;
+  }
+  .team-assist-side {
+    border-left: 0;
+    border-top: 1px solid var(--border-subtle);
+    overflow: visible;
+  }
+  .team-sug-b {
+    padding-left: 12px;
   }
 }
-:root[data-reduce-motion='on'] .team-panel {
-  animation: none;
+@media (prefers-reduced-motion: reduce) {
+  .team-sug,
+  .team-sug-chev {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='on'] :is(.team-sug, .team-sug-chev) {
+  transition: none;
+}
+
+/* ---------- Sizes: under 1100 px the dock keeps its minimum width beside the chart (the window is never under 1024 px
+   wide); only under 760 px does the dock sit under the chart and the page scrolls as one ---------- */
+@media (max-width: 1100px) {
+  .team-page {
+    overflow-y: auto;
+  }
+  /* The dock stays beside the chart at its minimum width whatever width was saved; the drag handle goes with the choice. */
+  .team-layout:not([data-panel='hidden']) {
+    grid-template-columns: minmax(0, 1fr) min(var(--team-dock-w), 360px);
+  }
+  .team-dock > .resize-handle {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .team-layout:not([data-panel='hidden']),
+  .team-layout[data-panel='hidden'] {
+    flex: none;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .team-canvas {
+    flex: none;
+    height: clamp(320px, 56vh, 560px);
+  }
+  .team-dock:not([data-collapsed='true']) {
+    max-height: none;
+  }
+  .team-dock[data-collapsed='true'] {
+    justify-content: flex-end;
+    padding: var(--space-1);
+  }
+  .role-scroll {
+    overflow: visible;
+  }
+}
+@media (max-width: 760px) {
+  .team-bar-row {
+    flex-wrap: wrap;
+  }
+  .team-bar-vr {
+    display: none;
+  }
+  .role-trow,
+  .role-list-row {
+    min-height: 44px;
+  }
+  .team-assist-go {
+    margin-left: 0;
+  }
 }

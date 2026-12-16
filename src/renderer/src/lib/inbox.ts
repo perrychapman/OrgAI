@@ -1,4 +1,5 @@
 import type { ProjectKind, ProposalKind } from '@shared/types'
+import { decidedByText } from '@shared/view/answeredDecisions'
 import { waitingItems, type WaitingKind, type WaitRun } from './needsYou'
 import { sinceLastSeen, errorFirstLine, type EndedRunLike } from './dashboard'
 import type { TeamAttentionItem } from './teamFiles'
@@ -48,10 +49,22 @@ const FILTER_OF: Record<InboxKind, InboxFilter> = {
   failed: 'finished'
 }
 
+/** What became of an answered decision, from the `*.resolved` events. */
+export interface InboxAnswer {
+  /** "Allowed once", "Answered: 50", "Merged"... Untrusted parts (a question's answer) are plain text. */
+  text: string
+  /** Who decided, in words, when it was not this window ("Decided by a saved rule", "Answered in the terminal"). */
+  by: string | null
+  /** When the answer arrived, epoch ms. */
+  at: number
+}
+
 export interface InboxItem {
-  /** Stable across renders: `w:<runId>/<key>`, `t:<team key>` or `f:<runId>`. */
+  /** Stable across renders: `w:<runId>/<key>`, `t:<team key>`, `f:<runId>` or `a:<runId>/<key>` (answered). */
   id: string
-  group: 'waiting' | 'finished'
+  group: 'waiting' | 'finished' | 'answered'
+  /** Set on an answered item: what was chosen and by whom. */
+  answer?: InboxAnswer
   filter: InboxFilter
   kind: InboxKind
   kindLabel: string
@@ -248,22 +261,154 @@ export function buildFinished<T extends InboxFinishedIn>({ summaries, seenAt, re
   return out.slice(0, cap)
 }
 
+/**
+ * The Show selector (Inbox.md section 3): the four board entries, then the kind filter of the old chips as a second group
+ * (OPEN-QUESTIONS 23: nothing the app could do is lost).
+ */
+export type InboxShow = 'all' | 'answer' | 'read' | 'answered'
+export const SHOW_LABEL: Record<InboxShow, string> = { all: 'All', answer: 'To answer', read: 'To read', answered: 'Answered' }
+export const INBOX_SHOWS: readonly InboxShow[] = ['all', 'answer', 'read', 'answered']
+
 export interface InboxFilters {
-  filter: InboxFilter | 'all'
+  filter: InboxShow | InboxFilter
   /** A project id, or 'all'. */
   project: string
 }
 export const NO_FILTERS: InboxFilters = { filter: 'all', project: 'all' }
 
-export function applyFilters(items: readonly InboxItem[], f: InboxFilters): InboxItem[] {
-  return items.filter((it) => (f.project === 'all' || it.projectId === f.project) && (f.filter === 'all' || it.filter === f.filter))
+/** The label of a Show value: a board entry or a kind ("Permissions"). */
+export function showLabel(filter: InboxFilters['filter']): string {
+  return (SHOW_LABEL as Record<string, string>)[filter] ?? FILTER_LABEL[filter as InboxFilter] ?? 'All'
 }
 
-/** Chip counts under the project filter. `all` and every kind that has at least one item; zero-count kinds are absent. */
-export function filterCounts(items: readonly InboxItem[], project: string): { all: number; kinds: { filter: InboxFilter; count: number }[] } {
+/** True when the item is listed under this Show value. A kind lists open and unread items only; answered ones are history. */
+function shows(it: InboxItem, filter: InboxFilters['filter']): boolean {
+  switch (filter) {
+    case 'all':
+      return true
+    case 'answer':
+      return it.group === 'waiting'
+    case 'read':
+      return it.group === 'finished'
+    case 'answered':
+      return it.group === 'answered'
+    default:
+      return it.group !== 'answered' && it.filter === filter
+  }
+}
+
+export function applyFilters(items: readonly InboxItem[], f: InboxFilters): InboxItem[] {
+  return items.filter((it) => (f.project === 'all' || it.projectId === f.project) && shows(it, f.filter))
+}
+
+export interface InboxCounts {
+  all: number
+  answer: number
+  read: number
+  answered: number
+  /** Kinds with at least one open or unread item; zero-count kinds are absent. */
+  kinds: { filter: InboxFilter; count: number }[]
+}
+
+/** Show menu counts under the project filter (the search never changes them). */
+export function filterCounts(items: readonly InboxItem[], project: string): InboxCounts {
   const scoped = project === 'all' ? items : items.filter((it) => it.projectId === project)
-  const kinds = INBOX_FILTERS.map((filter) => ({ filter, count: scoped.filter((it) => it.filter === filter).length })).filter((k) => k.count > 0)
-  return { all: scoped.length, kinds }
+  const open = scoped.filter((it) => it.group !== 'answered')
+  const kinds = INBOX_FILTERS.map((filter) => ({ filter, count: open.filter((it) => it.filter === filter).length })).filter((k) => k.count > 0)
+  return {
+    all: scoped.length,
+    answer: scoped.filter((it) => it.group === 'waiting').length,
+    read: scoped.filter((it) => it.group === 'finished').length,
+    answered: scoped.filter((it) => it.group === 'answered').length,
+    kinds
+  }
+}
+
+/** A Show value that no longer lists anything (a kind that left) falls back to All; the four board entries always stay. */
+export function effectiveFilter(filter: InboxFilters['filter'], counts: InboxCounts): InboxFilters['filter'] {
+  if ((INBOX_SHOWS as readonly string[]).includes(filter)) return filter
+  return counts.kinds.some((k) => k.filter === filter) ? filter : 'all'
+}
+
+/**
+ * One line of the message, for the list row and the search (Inbox.md "Preview source"): built from real fields only,
+ * never invented prose. Untrusted text: the row renders it as plain text.
+ */
+export function previewText(item: InboxItem, detail?: string): string {
+  if (item.group === 'answered') return item.answer?.text ?? ''
+  if (item.kind === 'plan') return 'Plan: blocked and needs your decision'
+  if (item.kind === 'team') return 'The team files changed on disk'
+  const d = (detail ?? '').split(/\r?\n/).find((l) => l.trim()) ?? ''
+  return d.trim() || item.who
+}
+
+/**
+ * Who a message is from, for the list row and the message header. A decision is from the agent that asks; a finished or
+ * failed run is from its team (`who` then holds the run's one-line outcome, which is the preview).
+ */
+export function senderOf(item: InboxItem): string {
+  return item.group === 'finished' ? 'The team' : item.who
+}
+
+/** What one waiting card holds for its preview line (the loose shapes of the run's card lists). */
+export interface PreviewRunIn {
+  permissions?: readonly { id: string; summary?: string; toolName?: string; input?: unknown }[]
+  questions?: readonly { id: string; question: string }[]
+  ruleRequests?: readonly { id: string; rules: readonly string[] }[]
+  mergeReviews?: readonly { id: string; branch?: string; changedFiles?: readonly string[] }[]
+  proposals?: readonly { id: string; title?: string }[]
+  mcpInstalls?: readonly { id: string; spec?: { name?: string }; name?: string }[]
+}
+
+/** The preview source of a waiting card (Inbox.md "Preview source"); '' when the card is not in the run. */
+export function waitingDetail(run: PreviewRunIn | undefined, kind: InboxKind, key: string | undefined): string {
+  if (!run || !key) return ''
+  switch (kind) {
+    case 'permission': {
+      const p = run.permissions?.find((x) => x.id === key)
+      const input = p?.input as { command?: unknown } | undefined
+      const command = typeof input?.command === 'string' ? input.command : ''
+      return command || p?.summary || ''
+    }
+    case 'question':
+      return run.questions?.find((x) => x.id === key)?.question ?? ''
+    case 'rules':
+      return run.ruleRequests?.find((x) => x.id === key)?.rules[0] ?? ''
+    case 'merge': {
+      const m = run.mergeReviews?.find((x) => x.id === key)
+      if (!m) return ''
+      const n = m.changedFiles?.length ?? 0
+      return `${n} file${n === 1 ? '' : 's'} changed${m.branch ? ` on ${m.branch}` : ''}`
+    }
+    case 'proposal':
+      return run.proposals?.find((x) => x.id === key)?.title ?? ''
+    case 'install': {
+      const i = run.mcpInstalls?.find((x) => x.id === key)
+      return i?.spec?.name ?? i?.name ?? ''
+    }
+    default:
+      return ''
+  }
+}
+
+/** Plain, case-insensitive text match over sender, project, subject and preview. An empty query matches everything. */
+export function matchesQuery(item: InboxItem, preview: string, query: string): boolean {
+  const q = query.trim().toLocaleLowerCase()
+  if (!q) return true
+  return [item.who, item.projectName, item.title, preview, item.kindLabel].some((s) => (s ?? '').toLocaleLowerCase().includes(q))
+}
+
+/**
+ * Waiting decisions the current Show, project and search leave out of the list. The page says this number whenever it
+ * is above zero, so a filter never hides a pending decision silently.
+ */
+export function hiddenWaitingCount(waiting: readonly InboxItem[], shownIds: ReadonlySet<string>): number {
+  return waiting.filter((it) => !shownIds.has(it.id)).length
+}
+
+/** "1 decision waiting is not shown", "3 decisions waiting are not shown". */
+export function hiddenWaitingText(n: number): string {
+  return n === 1 ? '1 decision waiting is not shown.' : `${n} decisions waiting are not shown.`
 }
 
 /** Projects that have items, by name, with their counts. */
@@ -292,6 +437,24 @@ export function nextSelection(prevIds: readonly string[], prevSelected: string |
   return nextIds[0]
 }
 
+/**
+ * The selection after the list changed, waiting first (Inbox.md section 4, "Answering selects the next message that is
+ * waiting"): kept when still present; else the nearest waiting item that followed it in the old list, else the first
+ * waiting item, else `nextSelection`.
+ */
+export function nextAfterAnswer(prevIds: readonly string[], prevSelected: string | null, nextIds: readonly string[], waitingIds: ReadonlySet<string>): string | null {
+  if (nextIds.length === 0) return null
+  if (prevSelected !== null && nextIds.includes(prevSelected)) return prevSelected
+  const at = prevSelected === null ? -1 : prevIds.indexOf(prevSelected)
+  if (at >= 0) {
+    const alive = new Set(nextIds)
+    for (let i = at + 1; i < prevIds.length; i++) if (alive.has(prevIds[i]) && waitingIds.has(prevIds[i])) return prevIds[i]
+    const firstWaiting = nextIds.find((id) => waitingIds.has(id))
+    if (firstWaiting) return firstWaiting
+  }
+  return nextSelection(prevIds, prevSelected, nextIds)
+}
+
 /** J / K: one step, stopping at the ends (no wrap, so the user always knows where the list ends). */
 export function stepSelection(ids: readonly string[], selected: string | null, delta: 1 | -1 | 'first' | 'last'): string | null {
   if (ids.length === 0) return null
@@ -302,20 +465,65 @@ export function stepSelection(ids: readonly string[], selected: string | null, d
   return ids[Math.min(ids.length - 1, Math.max(0, at + delta))]
 }
 
-/** "N waiting on you · M finished". */
+/** "N to answer · M to read" (the board's words, the same names as the Show entries). */
 export function summaryText(waiting: number, finished: number): string {
-  return `${waiting} waiting on you · ${finished} finished`
+  return `${waiting} to answer · ${finished} to read`
 }
 
-/** "just now", "5 min", "3 h", "2 d". */
+// ---------------------------------------------------------------- answered decisions
+
+export { ANSWERED_CAP, ANSWERED_TTL, answeredChoice, decidedByText, resolvedItemId, type ResolvedEvent } from '@shared/view/answeredDecisions'
+
+/** A restored record has no request payload or action. */
+export function restoredItem(run: import('@shared/types').RunSummary, d: import('@shared/types').AnsweredDecision, projectName: string): InboxItem {
+  return {
+    id: `a:${run.id}/${d.key}`, runId: run.id, key: d.key, group: 'answered',
+    kind: d.kind, kindLabel: KIND_LABEL[d.kind], filter: FILTER_OF[d.kind], title: KIND_LABEL[d.kind],
+    projectId: run.projectId, projectName, who: 'The team', at: d.at, atSource: 'ended',
+    answer: { at: d.at, text: d.outcome, by: d.surface ? decidedByText({ surface: d.surface }) : null }
+  }
+}
+
+/** The answered copy of a waiting item. */
+export function answeredItem(waiting: InboxItem, answer: InboxAnswer): InboxItem {
+  return { ...waiting, id: `a:${waiting.id.slice(2)}`, group: 'answered', answer, at: answer.at, atSource: 'ended' }
+}
+
+
+// ---------------------------------------------------------------- pointer guards (a list or pane that moved under the pointer)
+
+/** After the list's order changes, a row press is ignored for this long: the row under the pointer may not be the one aimed at. */
+export const ROW_SETTLE_MS = 350
+/** After a message replaced another by itself (an answer, the list moving), its reply bar ignores presses for this long. */
+export const REPLY_SETTLE_MS = 450
+
+/**
+ * True when a pointer press on a reply-bar button may answer. Never when the press began before this message was shown
+ * (the pointer was aimed at the message before it), never for the second click of a double click, and not during the
+ * settle time after the message arrived by itself. A press on a message the user picked is never delayed.
+ */
+export function replyPressAllowed(p: { downAt: number | null; shownAt: number; now: number; auto: boolean; detail: number }): boolean {
+  if (p.detail > 1) return false
+  if (p.downAt !== null && p.downAt < p.shownAt) return false
+  if (p.auto && p.now - p.shownAt < REPLY_SETTLE_MS) return false
+  return true
+}
+
+/** True when a pointer press on a row may select it: the list did not change order since just before the press began. */
+export function rowPressAllowed(downAt: number | null, movedAt: number): boolean {
+  if (downAt === null) return true
+  return movedAt <= downAt - ROW_SETTLE_MS
+}
+
+/** Compact row age, refreshed by the Inbox clock. */
 export function relativeAgo(at: number, now: number): string {
   if (!Number.isFinite(at) || at >= Number.MAX_SAFE_INTEGER) return ''
   const ms = Math.max(0, now - at)
   const MIN = 60_000
   if (ms < MIN) return 'just now'
-  if (ms < 60 * MIN) return `${Math.floor(ms / MIN)} min`
-  if (ms < 24 * 60 * MIN) return `${Math.floor(ms / (60 * MIN))} h`
-  return `${Math.floor(ms / (24 * 60 * MIN))} d`
+  if (ms < 60 * MIN) return `${Math.floor(ms / MIN)}m ago`
+  if (ms < 24 * 60 * MIN) return `${Math.floor(ms / (60 * MIN))}h ago`
+  return `${Math.floor(ms / (24 * 60 * MIN))}d ago`
 }
 
 // ---------------------------------------------------------------- teams with a run going
@@ -394,16 +602,23 @@ export function selectionText(item: InboxItem, index: number, total: number): st
   return `${item.kindLabel}: ${item.title}, ${item.projectName}. ${index + 1} of ${total}.`
 }
 
+export function spokenAge(when: string): string {
+  return when.replace(/^(\d+)([mhd]) ago$/, (_, n, unit) => {
+    const word = unit === 'm' ? 'minute' : unit === 'h' ? 'hour' : 'day'
+    return `${n} ${word}${n === '1' ? '' : 's'} ago`
+  })
+}
+
 /** The accessible name of a list row: everything the row shows, in reading order. */
 export function rowName(item: InboxItem, when: string): string {
   const who = item.who ? `, ${item.who}` : ''
-  const ago = when === 'just now' ? when : `${when} ago`
+  const ago = spokenAge(when)
   const at = !when
     ? ''
     : item.group !== 'waiting'
       ? `, ended ${ago}`
       : item.atSource === 'decision'
-        ? `, waiting ${when}`
+        ? when === 'just now' ? ', waiting just now' : `, waiting for ${ago.replace(/ ago$/, '')}`
         : `, run started ${ago}`
   return `${item.kindLabel}: ${item.title}${who}, ${item.projectName}${at}`
 }

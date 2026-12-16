@@ -29,8 +29,8 @@ export type NavTarget =
   | { kind: 'usage'; section?: 'usage-efficiency' | 'usage-runs' }
   /** The app-wide Schedules page (docs/design/schedules.md section 5). */
   | { kind: 'schedules' }
-  /** App settings: `target` is a pane or section id (requestAppSettingsSection); `advanced` opens that disclosure first. */
-  | { kind: 'app'; target: string; advanced?: 'app-general' | 'app-connections' }
+  /** App settings: `target` is a pane or section id (requestAppSettingsSection). */
+  | { kind: 'app'; target: string }
   | {
       kind: 'project'
       view: ProjectViewId
@@ -38,8 +38,6 @@ export type NavTarget =
       pane?: ProjectSettingsPane
       /** Section deep link inside the pane (requestProjectSettingsSection). */
       section?: ProjectSettingsSection
-      /** The pane's Advanced disclosure to open. */
-      advanced?: 'project-permissions' | 'project-limits'
       /** Open the New run page. */
       draft?: true
     }
@@ -49,10 +47,10 @@ export type NavTarget =
   | { kind: 'shell'; what: 'sidebar' | 'needs-you' | 'account' | 'shortcuts' }
   | { kind: 'menu' }
 
-const app = (target: string, advanced?: 'app-general' | 'app-connections'): NavTarget => ({ kind: 'app', target, ...(advanced ? { advanced } : {}) })
+const app = (target: string): NavTarget => ({ kind: 'app', target })
 const proj = (view: ProjectViewId, extra: Omit<Extract<NavTarget, { kind: 'project' }>, 'kind' | 'view'> = {}): NavTarget => ({ kind: 'project', view, ...extra })
-const settings = (pane: ProjectSettingsPane, section?: ProjectSettingsSection, advanced?: 'project-permissions' | 'project-limits'): NavTarget =>
-  proj('settings', { pane, ...(section ? { section } : {}), ...(advanced ? { advanced } : {}) })
+const settings = (pane: ProjectSettingsPane, section?: ProjectSettingsSection): NavTarget =>
+  proj('settings', { pane, ...(section ? { section } : {}) })
 
 /** One target per atlas surface. */
 export const SURFACE_TARGETS: Readonly<Record<AtlasSurfaceId, NavTarget>> = {
@@ -88,17 +86,19 @@ export const SURFACE_TARGETS: Readonly<Record<AtlasSurfaceId, NavTarget>> = {
   'project-team-import': proj('team'),
   'project-team-assistant': proj('team'),
   'project-settings-general': settings(PROJECT_SETTINGS_PANES.general),
-  'project-settings-connection': settings(PROJECT_SETTINGS_PANES.general, PROJECT_SETTINGS_SECTIONS.connection),
+  'project-settings-models': settings(PROJECT_SETTINGS_PANES.models),
+  'project-settings-connection': settings(PROJECT_SETTINGS_PANES.models, PROJECT_SETTINGS_SECTIONS.connection),
   'project-settings-engagement-plan': settings(PROJECT_SETTINGS_PANES.general, PROJECT_SETTINGS_SECTIONS.engagementPlan),
   'project-settings-context-notes': settings(PROJECT_SETTINGS_PANES.general, PROJECT_SETTINGS_SECTIONS.contextNotes),
   'project-settings-permissions': settings(PROJECT_SETTINGS_PANES.permissions, PROJECT_SETTINGS_SECTIONS.permissions),
   'project-settings-allowed-folders': settings(PROJECT_SETTINGS_PANES.permissions, PROJECT_SETTINGS_SECTIONS.allowedFolders),
   'project-settings-reference-folders': settings(PROJECT_SETTINGS_PANES.permissions, PROJECT_SETTINGS_SECTIONS.allowedFolders),
   'project-settings-rules': settings(PROJECT_SETTINGS_PANES.permissions, PROJECT_SETTINGS_SECTIONS.rules),
-  'project-settings-folder-trust': settings(PROJECT_SETTINGS_PANES.permissions),
-  'project-settings-team-assistant': settings(PROJECT_SETTINGS_PANES.permissions, PROJECT_SETTINGS_SECTIONS.teamAssistant),
+  'project-settings-folder-trust': settings(PROJECT_SETTINGS_PANES.permissions, PROJECT_SETTINGS_SECTIONS.folderTrust),
   'project-settings-limits': settings(PROJECT_SETTINGS_PANES.limits),
-  'project-settings-plan-guard': settings(PROJECT_SETTINGS_PANES.limits, undefined, 'project-limits'),
+  'project-settings-plan-guard': settings(PROJECT_SETTINGS_PANES.limits, PROJECT_SETTINGS_SECTIONS.planGuard),
+  'project-settings-runs': settings(PROJECT_SETTINGS_PANES.runs),
+  'project-settings-team-assistant': settings(PROJECT_SETTINGS_PANES.runs, PROJECT_SETTINGS_SECTIONS.teamAssistant),
   'project-settings-maintenance': settings(PROJECT_SETTINGS_PANES.maintenance),
   'app-settings-general': app(APP_SETTINGS_PANES.general),
   'app-settings-general-appearance': app(APP_SETTINGS_SECTIONS.appearance),
@@ -108,15 +108,17 @@ export const SURFACE_TARGETS: Readonly<Record<AtlasSurfaceId, NavTarget>> = {
   // ui-overhaul: Motion moved to the renderer-only Appearance pane (lib/settingsMenu.ts maps 'appearance').
   'app-settings-general-motion': app('appearance'),
   'app-settings-general-assistant-models': app(APP_SETTINGS_SECTIONS.assistantModels),
-  'app-settings-general-new-projects-advanced': app(APP_SETTINGS_PANES.general, 'app-general'),
-  // ui-overhaul: the orgai command row is visible on General ("On this computer"), not in Advanced.
-  'app-settings-general-terminal': app(APP_SETTINGS_PANES.general),
+  'app-settings-general-new-projects-advanced': app(APP_SETTINGS_PANES.general),
+  // App redesign (P13): the orgai command row lives in About and updates.
+  'app-settings-general-terminal': app(APP_SETTINGS_SECTIONS.terminal),
+  'app-settings-general-spending': app(APP_SETTINGS_SECTIONS.spending),
   'app-settings-connections': app(APP_SETTINGS_PANES.connections),
   'app-settings-connections-proxies': app(APP_SETTINGS_PANES.connections),
   'app-settings-connections-costs': app(APP_SETTINGS_SECTIONS.costs),
   'app-settings-connections-model-prices': app(APP_SETTINGS_SECTIONS.modelPrices),
   'app-settings-connectors': app(APP_SETTINGS_PANES.mcpLibrary),
   'app-settings-connectors-custom': app(APP_SETTINGS_SECTIONS.mcpLibrary),
+  'app-settings-connectors-github': app(APP_SETTINGS_PANES.mcpLibrary),
   'app-settings-skill-library': app(APP_SETTINGS_SECTIONS.skillLibrary),
   'app-settings-kit': app(APP_SETTINGS_PANES.kit),
   'app-settings-kit-templates': app(APP_SETTINGS_SECTIONS.templates),

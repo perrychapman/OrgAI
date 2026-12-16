@@ -104,6 +104,92 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
   Unverified live: the user's LiteLLM deployment, the CLI's handling of the error event, and resets produced by
   LiteLLM itself or the network between the gateway and the proxy (those now log `upstream-dropped`).
 
+- In-stream error events (issue #76, 2026-12-10; a Codex run on a LiteLLM connection ended "stream disconnected before
+  completion: Provider request failed." after five reconnects: the proxy answered `POST /responses` with HTTP 200 and
+  an SSE `error` / `response.failed` event, and the gateway replaced its code with `api_error`).
+  - Reporting: `GatewayFailureReason` `upstream-error-event` (phase `stream`) fires for an in-stream `error` event
+    (Claude route) and an `error` / `response.failed` event (Codex route), via `ProviderGatewayProtocol.errorEvent`.
+    The event is still relayed; at most one report per request, so an error event and then a dropped stream report
+    once, as the event. After an `upstream-error-event`, a later failure reason in the same request (a drop, an invalid
+    or oversized event) is not reported; the agent still gets the cut or error frame. `GatewayFailure.upstreamCode`
+    holds the event's code only when it is on the route's report allowlist (`RELAYED_ERROR_TYPES` for Claude,
+    `REPORTED_RESPONSES_ERROR_CODES` for Codex; exact match, the constant's own string via `allowlisted`, so keys such
+    as `__proto__` or `toString` never match); otherwise it is absent. `gatewayFailureLogger` adds it to the fixed line, e.g.
+    `Proxy gateway failure in relaying the proxy's response (upstream-error-event, context_length_exceeded) on responses after 12 ms. ...`,
+    and drops any value not shaped `[a-z_]{1,64}` as a second guard. Upstream message text is never relayed or logged.
+    The non-streaming JSON path (`claudeToolGateway.ts`, `prepared.decode(parsed)` for an `application/json` body)
+    decodes an allowlisted code the same way but does not report through `errorEvent`.
+  - Two Codex allowlists (review M1, `codexToolGateway.ts`): `RELAYED_RESPONSES_ERROR_CODES` (sent to Codex as they
+    are) = context_length_exceeded, invalid_prompt, model_not_found, content_policy_violation,
+    api_key_spend_limit_exceeded, project_spend_limit_exceeded, organization_spend_limit_exceeded, rate_limit_exceeded,
+    slow_down, api_error. `LOG_ONLY_RESPONSES_ERROR_CODES` = insufficient_quota, credit_balance_exhausted.
+    `REPORTED_RESPONSES_ERROR_CODES` (report, logger line, user line) = both. A log-only code reaches Codex as
+    `api_error`.
+  - Codex relay: `decode` keeps a relayed code (`error`: top-level `code`, else `error.code`; `response.failed`:
+    `response.error.code`), else `api_error`; message stays `Provider request failed.`. An `error` event now carries
+    the code both top-level (the Responses shape, as before) and in a nested `error` object: Codex 0.172.0 reads an
+    `error` event's code only from `event.error` (`process_responses_event` / `parse_error_event`), so the old
+    top-level-only event was ignored and Codex saw the stream end without `response.completed`.
+  - Allowlist evidence. Source read with `gh api repos/openai/codex/contents/...?ref=rust-v0.172.0` (installed
+    `@openai/codex` 0.172.0): `codex-api/src/sse/responses.rs`, `sse/responses_error.rs`, `codex-api/src/error.rs`
+    (`parse_terminal_provider_error`), `codex-api/src/api_bridge.rs`, `protocol/src/error.rs` (`retry_policy`).
+    Then confirmed against the installed binary offline: `codexInstalled.test.ts` "installed Codex behind the gateway"
+    (opt-in, `ORGAI_TEST_INSTALLED_CODEX=1`, Windows; app-server -> gateway -> loopback fake, `stream_max_retries=1`)
+    counts requests and reads the failed turn's `codexErrorInfo`:
+    - one request, turn failed (never retried): context_length_exceeded (`contextWindowExceeded`), invalid_prompt and
+      content_policy_violation (`other`), model_not_found (`modelNotFound`), api_key / project /
+      organization_spend_limit_exceeded (`*SpendLimitExceeded`); the same for an `error` event with
+      context_length_exceeded. When relayed as they are (5e946b32), insufficient_quota and credit_balance_exhausted
+      also failed at once as `usageLimitExceeded`, on `response.failed` and on an `error` event; since review M1 they
+      reach Codex as `api_error` and the test expects 2 requests for them;
+    - retried with backoff: rate_limit_exceeded and slow_down (`rateLimitExceeded`, "rate limit exceeded: ..."), and
+      api_error or any unknown code ("stream disconnected before completion: Provider request failed.", `other`,
+      the issue's message). An `error` event with an unknown code is ignored by Codex (the stream then ends early).
+    - Against the brief's unverified list: context_length_exceeded, insufficient_quota and invalid_prompt fail at once (confirmed);
+      usage_not_included also does but is left out, because Codex then says "To use Codex with your ChatGPT plan,
+      upgrade to Plus", wrong on a proxy; rate_limit_exceeded is retried (confirmed); server_is_overloaded and
+      policy_capacity_unavailable are retried only with a retry-after (`RetryPolicy::ServerDirected`), which the
+      gateway does not relay inside an event, so relaying them would make them final; left out (tested: 2 requests).
+  - OrgAI side effects of the relayed codes (adapter code read, not changed): `usageLimitExceeded`, and
+    `rateLimitExceeded` once Codex stops retrying, set `usageLimit` in `codexEvents.ts` (`error` case), so
+    `onUsageLimit` logs "Codex usage limit reached ..." and calls `ctx.rateLimited`; at the root turn's end the adapter
+    stops the session (`codex.ts` `rootTurnCompleted`), and RunManager turns that end into `paused` with
+    `autoResume: true` until the reset time, or for `DEFAULT_PAUSE_MS` (5 minutes) when none is known (a proxy
+    connection is expected to give none; unverified live), cancelling pending cards at each pause. On resume a
+    lasting refusal pauses again, with no limit. For rate_limit_exceeded / slow_down that is the intended behaviour
+    (a rate limit usually clears). Before, these failed the turn as `other`.
+  - Why quota codes are log-only: relayed, insufficient_quota and credit_balance_exhausted became
+    `usageLimitExceeded` (installed-binary test), which pauses and auto-resumes as above; for a proxy key that stays out
+    of quota that is an endless unattended loop. As `api_error` Codex retries (`stream_max_retries`), then the turn
+    fails, as before issue #76 (installed-binary test 2026-12-10: 2 requests with `stream_max_retries=1`, turn failed
+    with `codexErrorInfo` `other`, "stream disconnected before completion: Provider request failed." on
+    `response.failed`, "... stream closed before response.completed" on an `error` event, which Codex ignores with
+    `api_error`; `other` is lasting for `codexFailureTransient`, so no OrgAI provider-recovery retry). The spend-limit
+    run the same day: 1 request each, `apiKeySpendLimitExceeded` / `projectSpendLimitExceeded` /
+    `organizationSpendLimitExceeded`. The report, logger line and user line still name the code; the
+    user line says Codex retries briefly, the turn then fails and the run does not wait for quota or credit.
+  - Spend-limit codes stay relayed: Codex maps them to `apiKeySpendLimitExceeded` / `projectSpendLimitExceeded` /
+    `organizationSpendLimitExceeded` (installed-binary test, one request, turn failed). `codexEvents.ts` sets
+    `usageLimit` only for `usageLimitExceeded` and a final `rateLimitExceeded` (`codexEvents.test.ts` "0.172.0 spend-limit and policy error infos are plain failures ...":
+    `usageLimit: false` for all three), and `codexFailureTransient` treats them as lasting (`codexExec.test.ts`
+    `LASTING_INFOS`), so the turn fails once with no pause and no provider-recovery retry. contextWindowExceeded and
+    modelNotFound are lasting too.
+  - User line (Codex adapter, `upstreamErrorEventNotifier` in `codexToolGateway.ts`, wired in `codex.ts` `buildLaunch`
+    beside the logger): a run-log warn naming the connection's display name (`RunConnection.name`, control characters
+    removed, at most 80 characters, "proxy" when unnamed; never its URL or key) and the code with plain advice, e.g.
+    `The proxy connection Team LiteLLM answered with error code context_length_exceeded. The conversation is longer than the model accepts: start a new session or pick a model with a larger context window.`,
+    or, with no allowlisted code, "... answered with an error inside its response and gave no error code OrgAI
+    recognises. Codex treats this as a dropped response and retries; if it keeps failing, check the proxy's own logs
+    for these requests." At most once per code a minute and at most 3 lines a minute in all (review L2; lines over the
+    cap are counted and summed up in one line at the next logged event a minute or more later, as
+    `gatewayFailureLogger` does). The Claude adapter gets the logger line only.
+  - Checked by `codexToolGateway.test.ts` (loopback fake upstream: relayed, log-only, unknown and hostile codes
+    including `__proto__` / `constructor` / `toString` / `hasOwnProperty`, top-level and nested `error` events, error
+    then drop, ordinary events, line builder, per-code and overall rate limit), `claudeToolGateway.test.ts`
+    (in-stream error report once with type, hostile types and keys, error then drop, logger with and without code),
+    `codex.test.ts` (fake app-server plus loopback proxy: the user line and logger line in the run log, no upstream
+    text, URL or key in any event) and the offline installed-binary test above. Live LiteLLM/Bedrock unverified.
+
 - Responses namespace compatibility evidence: installed Codex 0.166.0 sends MCP tools as a namespace plus nested
   function names. An offline app-server capture observed namespace length 52 and nested names 60/61/5; the combined
   name is not one Codex function name. LiteLLM commit `7bcc46246bb977aa206f23860b6aefc0d0101e23`
@@ -138,6 +224,8 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
   everyday tier (`Project.preferEverydayNearLimit`, unset = automatic, see Self-configuration; the legacy
   `preferSonnetNearLimit` is mirrored on renderer saves).
   Verified by unit tests.
+- A legacy Claude alias that cannot resolve through a tier resolves to undefined outside Anthropic. An exact
+  alias-shaped catalog ID on that connection remains usable. The shared defaults tests cover both cases.
 - Proxy model labels: `makeDiscoveredModel` uses an explicit non-empty provider label (Codex `model/list`, Claude SDK list), else `friendlyModelName(id)` from `src/shared/modelNames.ts` (pure, strips routes, Bedrock regions/vendors, `-v1:0`, Vertex `@date`, trailing dates; spells Claude, GPT, o-series, Gemini, Llama, Mistral, DeepSeek, Qwen with a version, Grok; an unknown id such as `team-fast` stays as written). The id stays exact everywhere (run, settings, pricing, permissions, tier inference). `uniqueModelLabels` (catalog.ts, applied in `buildLiteLLMModels`, `fetchProxyModels`, `mockProxyModels`) disambiguates colliding labels with route/date in parentheses, then the raw id. Checked by `modelNames.test.ts` and `catalog.test.ts`; live proxy lists unverified.
 - Model discovery: Anthropic via `ClaudeAdapter.listModels` (SDK `supportedModels()`, typings 0.3.312 sdk.d.ts:3096,
   no prompt, `strictMcpConfig`, 10 s timeout). The live list (whether it has 'default', which ids, descriptions that
@@ -146,7 +234,9 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
 - Community prices (LiteLLM's public JSON) are unit-tested with a fake fetch; the live JSON shape is unverified.
 - Connections and adapters are separate. The connections are `anthropic`, `openai` and `litellm`, and the adapters are
   `claude` and `codex`. `adapterForProject` (`src/shared/defaults.ts`) picks the adapter from the connection, or for
-  LiteLLM from the root role's model family. Mixed families (owner decision 2026-11-03; one connection per project
+  a proxy from the root role's model family. An inherited or absent root or an inherited role on another
+  proxy uses Codex when that proxy has a nonempty catalog served entirely by Codex. Mixed and empty
+  catalogs retain their fallback. The shared defaults tests cover these routes. Mixed families (owner decision 2026-11-03; one connection per project
   stays): on LiteLLM the orchestrator's model picks the adapter and reports may run any model the proxy serves;
   `adapterForProject` still lists them in `mismatched` (meant for an informational notice; the renderer's `project-start-refusal` now follows `lib/remap.ts` `projectStartRefusal`, see Renderer "Multi-provider org charts") and RunManager
   `choose` logs one info line naming them and starts. `defaults.ts` `mixedFamilyRefusal` refuses a work run before
@@ -192,11 +282,54 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
     `[mock:bridged-bg]`.
   - Verified by unit tests, fakes and the mock only; nothing live.
 - Proxy connections (2026-11-06; ARCHITECTURE.md "Proxy connections"): the single LiteLLM connection became `AppSettings.proxies` (`ProxyConnection`, kind 'litellm' | 'openai-compatible', at most 20); older text in this file that says `connections.litellm` / `'litellm'` means "a proxy" now (the migrated original keeps id 'litellm' and its key). Use `connectionIds(settings)`, `connectionRecord` / `proxyOf`, `connectionName`, `isBuiltinConnectionId` (never `=== 'litellm'`); `CONNECTION_IDS` is built-ins only. IPC `connections:createProxy` / `removeProxy`, CLI `orgai connections proxy ...`, event `connections.changed`, mock host `mock-proxy.example.com` (key `mock-bad-key` is refused). Never put a real proxy host or key in code, tests or docs. Unit-tested only; the renderer still shows each proxy with the old LiteLLM card (compile fixes only) until the UI pass.
-- Default connection: `projects:create` passes `ConnectionService.prepareNewProject` to `ProjectStore.create`. A new
-  project takes the effective default connection (`effectiveDefault()`, see Self-configuration) when `creationConnection` (`defaults.ts`) finds it usable (anthropic
-  always, openai when enabled, litellm when enabled with a base URL and a stored key) and the connection maps every
-  tier the roles use; otherwise it stays on anthropic. It gets that connection's provider label, tier models (the
-  'switched' remap) and adapter. Mock projects and existing projects are untouched. Verified by unit tests.
+- Proxy CLI: `orgai connections proxy add --name Gateway --openai-url https://mock-proxy.example.com/v1` stores
+  that normalized URL in both existing base fields. Add and edit accept either `--base-url` or
+  `--anthropic-url`. Passing both is a usage error. Supply `--base-url` and `--openai-url` together for
+  separate endpoints. Use the proxy ID from `orgai connections list` with `orgai models --help`'s connection flags.
+  The CLI unit tests and mock `e2e/cli-connections.mjs` cover the flags and saved addresses.
+- Proxy edits clear the old key and verify its absence before storing a new origin. Shared CLI sessions serialize
+  endpoint edits and key updates with the data-folder write lock. Network calls use a consistent snapshot of the
+  addresses and key. Stale probe, discovery, and spend results are discarded, including results from an earlier
+  proxy in a batch. The spend response omits the proxy-controlled key alias, and duration text that echoes a
+  credential is discarded. A nonempty key save must include
+  the three saved address fields in `ConnectionSecretInput.expectedRoute`. An absent optional URL equals an
+  empty one. A stale save is refused without retry and asks the caller to reload. The CLI binds the write to
+  the first connection record it reads. Environment keys are removed before host startup, and piped keys are
+  read after that first record. Clearing a key needs no route. Proxy service, IPC, and CLI unit tests cover
+  refused stale writes, failed revocation, shared lock contention, and stale probe results.
+- Proxy address edits through `connections:update` submit the saved addresses as a top-level `expectedRoute`.
+  The dispatcher allows omission when the submitted addresses equal the stored addresses. Main compares the expectation
+  under the data-folder lock before changing settings or clearing a key, and keeps it out of saved and returned records.
+  A stale tier submission from the CLI, TUI or desktop is refused when it would restore an old route. The real dispatcher
+  test checks the stale refusal, the saved route, and the newer vault key. CLI unit tests check address flags and refusal text.
+- A CLI environment overlay key is bound to the proxy's startup route under the data-folder lock. A different route
+  refuses the overlay for run launch, probes, discovery, and spend. The shared-session unit test moves the route and
+  saves a new key in one session, then checks that the other session's overlay reaches no endpoint.
+- Proxy discovery refuses model IDs containing the raw key or SHA-256 before trimming or deriving fields. It omits
+  credential-bearing owners and enrichment. A short key can coincide with a legitimate ID substring and prevent that ID
+  from being listed. Fake-fetch unit tests check embedded matches and unaffected IDs. The legacy `models.json` format
+  cannot establish that its proxy rows were filtered, so main skips them and clears their freshness stamps for discovery.
+  Built-in entries still load. The proxy service test seeds a legacy cache, lists before discovery, and checks the new file.
+  Main identifies old model IDs that match a credential currently readable for the proxy and withholds references from
+  settings, connection and project reads. Affected roles use `inherit` in the read view. Startup leaves the saved chart
+  and settings intact. The next catalog write records separate digests of quarantined IDs so later sessions can keep
+  withholding them after the original cache is gone. The cache also keeps fingerprints for unresolved legacy IDs and
+  checks those references against the current route-bound key at read time, including immediately after key restoration.
+  A historic key that remains unavailable cannot establish which saved references were echoes. IPC restart and restored-key
+  tests cover credential quarantine and verify that the saved tier and role mappings are not rewritten.
+  Discovery also omits numeric context or prices that exactly match the key before or after numeric conversion.
+  Live provider behavior is unverified.
+- Codex proxy runs receive catalog IDs served by Codex and omit tier entries that map to Claude. An explicitly OpenAI-owned exact bare legacy alias is classified
+  as OpenAI. Its name alone supplies no OpenAI tier. Full Claude IDs and unowned bare aliases retain Claude routing.
+  Fast title selection uses the same filtered tiers. Everyday one-shot completions use that run mapping or a compatible
+  role model on the same proxy. Proxy service and recording-adapter unit tests verify the routing.
+- Proxy tier suggestions use provider recommendation followed by catalog order. Explicit mappings are kept
+  under the existing rules. The catalog unit tests cover mixed-family ordering.
+- Default connection: `projects:create` passes `ConnectionService.prepareNewProject` to `ProjectStore.create`.
+  Sparse Codex or proxy mappings resolve locally to the nearest mapped tier, subject to the project's stronger-model
+  approval setting. Roles keep their desired tier. A project stays on Anthropic if no usable mapping can serve
+  the chart. The service unit tests cover the saved provider and role models, sparse OpenAI mappings,
+  and stronger-model approval. Live provider behavior is unverified.
 - Child env isolation (`src/main/runtime/childEnv.ts` `isolateClaudeEnv`, used by claude.ts `buildEnv`,
   `completionEnv` and `probeUsage`, and by `claude auth status`): the inherited env loses every routing, model,
   gateway and cloud-provider variable (`ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`,
@@ -250,8 +383,36 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
   `error` with that one-line message, writes a harness system row whose detail is the scrubbed raw text, and
   `complete()` throws it. `[mock:auth-fail]` drives the mock the same way. The live failure shape is unverified
   (from the 0.3.312 typings and the user's report).
-- Codex (`@openai/codex` 0.172.0 pinned since 2026-11-27; facts below were checked on 0.166.0 unless they name 0.167.0,
-  0.169.0 or 0.172.0):
+- Codex (`@openai/codex` 0.174.0 pinned since 2026-12-11; facts below were checked on 0.166.0 unless they name 0.167.0,
+  0.169.0, 0.172.0 or 0.174.0):
+  - Move to 0.174.0 (Dependabot PR #78, 2026-12-11; crosses 0.173.x). `CODEX_PINNED_VERSION` / `CODEX_SUPPORTED_RANGE`
+    are now 0.174.0 / 0.174.x (`codexBinary.ts`); 0.172.x and the never-tested 0.173.x are refused like any other
+    untested version, except through `ORGAI_CODEX_PATH` (a warning). How it was checked, all token-free (no login, no
+    model call):
+    - `codex app-server generate-ts --experimental` of 0.172.0 (installed into a temp folder) and 0.174.0 diffed:
+      `ServerRequest`, `ServerNotification` (method lists identical), `InitializeParams`, thread start / resume params,
+      approval params, `SandboxPolicy`, the rate-limit shapes, `GetAccountResponse`, `ThreadItem` and `CodexErrorInfo` are
+      unchanged. Additive: client methods `account/voiceSettings/read` and `/write`; optional
+      `DynamicToolCallParams.supportedResultFormat` (`structuredContent`) with a new `DynamicToolCallResult` union whose
+      first arm is the `{ contentItems, success }` reply OrgAI sends (`toolResponse`), so harness tool answers are
+      unchanged; `durationMs` on MCP status updates; `promptWellbeingResults` in agentMessage `moderation`; hook
+      `onFailure`; `ListMcpServerStatusParams.connectorId`; image `imageMetadata`; `FsGetMetadataResponse.sizeBytes`;
+      `ThreadDeleteParams.savedSideChatIds`; a `--startup-oauth` gateway target and notification. Removed:
+      `Config.client_search_provider` (`WebSearchProvider`) and the realtime `voice` param. Changed: `thread/guardianReview`
+      now takes a `toolCall` and always returns an assessment. OrgAI sends, reads or calls none of the removed or changed
+      shapes, so the adapter needed no mapping change (comment in `codexProtocol.ts`).
+    - Real 0.174.0 binary: `ORGAI_CODEX_INTEGRATION=1 ORGAI_TEST_INSTALLED_CODEX=1` runs of `codexAppServer.test.ts`
+      and `codexInstalled.test.ts` (loopback fake Responses and MCP endpoints) pass, 51 of 51, none skipped (Windows);
+      `scripts/probe-codex-trust.mjs`: with the untrusted override every scenario (B in all four sandbox and approval
+      combinations, C, E, G, G2, H dotted path, I old trust on disk) keeps a folder's config, hooks and MCP servers
+      disabled; only the no-override danger-full-access case (A) and the trusted control (T) load them, as on 0.172.0.
+      The no-login thread/start default model is still `gpt-6.2-sol`.
+    - `codexToolGateway.ts` error allowlist: codex-api `error.rs`, `sse/responses_error.rs`, `sse/responses.rs` and
+      protocol `error.rs` fetched at rust-v0.172.0 and rust-v0.174.0 (`gh api .../contents/...?ref=`) and diffed: identical
+      bar one `ErrorEvent` field (`rejected_audio_file_ids`) dropped from `to_error_event`, so `parse_terminal_provider_error`
+      and `retry_policy` read as before and the relayed / log-only code sets stand.
+    - Release notes were not read; live behaviour with a model (turn event order, approvals in a real turn, the
+      `supportedResultFormat` a real turn sends) is unverified.
   - Move to 0.172.0 (Dependabot PR #71, 2026-11-27; crosses 0.170.0 and 0.171.0). `CODEX_PINNED_VERSION` /
     `CODEX_SUPPORTED_RANGE` are now 0.172.0 / 0.172.x (`codexBinary.ts`); 0.169.x is refused like any other untested
     version, except through `ORGAI_CODEX_PATH` (a warning). How it was checked, all token-free (no login, no model call):
@@ -873,6 +1034,79 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
     slack.com endpoints are the fallback only); Zoom's resource metadata names `https://mcp.zoom.us/...`, not the
     documented URL; PayPal's POST /http answers 404, not 401, though resource metadata exists. Advertised metadata
     only: no sign-in was attempted, so DCR plus loopback acceptance is still unverified everywhere.
+- Sign in with GitHub (device sign-in through OrgAI's own app, 2026-12-10):
+  - Contract (`src/shared/types.ts`): `ConnectorAuth` kind `oauthDevice` (`clientId`, `scopes`,
+    `deviceAuthorizationEndpoint`, `tokenEndpoint`, `issuer`, `verificationHost`; curated presets only, a custom preset
+    cannot use it), `connectorEase` 'signIn'; `McpOAuthConfig.clientSource` 'builtin'; `McpAuthStatus.errorCode`
+    (`McpSignInErrorCode`: expired, declined, deviceFlowDisabled, badClientId, network, badResponse, badVerificationHost,
+    cancelled, superseded, surfaceRefused; device sign-ins only); `McpDeviceSignInUpdate` on the desktop-only push
+    `mcp:deviceSignIn` (`window.orgai.mcp.onDeviceSignIn`); `McpAuthorizeUrlUpdate.device` for `orgai mcp auth`.
+    Typecheck and the unit tests below.
+  - Catalog (`src/shared/connectors.ts`): `GITHUB_DEVICE_CLIENT_ID` is set (2026-12-11) to the public client id of
+    OrgAI's registered GitHub OAuth app (`Ov23liYXrY9NcA78izyr`; no secret exists or may be added), so
+    `signin-readonly` (X-MCP-Readonly) and `signin-full` are listed first and `signin-readonly` is the default in every
+    surface (gallery, CLI, agents' proposals). `githubConnector('')` (pure; empty or unusable id, `isUsableClientId`)
+    still yields only the token and own-app variants with default `readonly`. Checked by `connectors.test.ts`.
+    One live fact: one `curl` POST to `https://github.com/login/device/code` with this client id and scope
+    `repo read:org read:user` on 2026-12-11 returned device_code, user_code (XXXX-XXXX), verification_uri
+    `https://github.com/login/device`, expires_in 899, interval 5. Nothing else was tried live: a full sign-in, GitHub's
+    MCP server accepting the token, and the scopes it needs remain unverified.
+  - Mock never reaches GitHub: with `McpService` `mock` set (ORGAI_MOCK=1) `authorizeDevice` always takes
+    `mockDeviceFlow` (no fetch, no browser), whatever client id the catalog holds and whether or not
+    `ORGAI_MOCK_DEVICE_SIGNIN` is set (unset: one success). `enableMockGitHubDeviceSignIn` is now a no-op (the real id
+    is set). Outside mock mode the stand-in id is still refused (`badClientId`). Checked by `serviceDeviceSignIn.test.ts`.
+  - Flow (`src/main/mcp/deviceFlow.ts`, injected fetch, clock and sleep): POST the device code endpoint (client_id,
+    scope), check every field (bounded device code and user code, user code only letters, digits and '-', expires_in
+    capped at 30 minutes, interval 1 to 60 s, default 5), require verification_uri https on exactly `github.com` (no
+    credentials, port or fragment) before anything is shown or opened, never use verification_uri_complete, then poll
+    the token endpoint with the device-code grant: authorization_pending waits, slow_down adds 5 s (or takes a larger
+    named interval), expired_token / access_denied / device_flow_disabled / incorrect_client_credentials end with their
+    code, two network failures in a row are retried and the third ends the sign-in; it stops at the code's expiry, on
+    cancel, on quit (`dispose`) and when a newer sign-in for the same server starts (one flow per server; the older one
+    resolves 'superseded'). Messages are fixed sentences: no response text, device code or token. Checked by
+    `deviceFlow.test.ts` (fake fetch, no network).
+  - Service (`McpService.authorize` -> `authorizeDevice`): the code goes only to the surface that called
+    (`McpAuthorizeOptions`, decided in `host/dispatcher.ts`): the calling window by webContents id
+    (`DesktopHooks.deviceSignIn`, never the bus or a socket), or a terminal call that set announceUrl (the
+    `mcp.authorize` announcement, which the socket server delivers only to that socket; run events are the only
+    journaled pushes). Any other caller gets 'surfaceRefused' before a request. A window gone when the code arrives
+    stops the sign-in. The token goes to the vault slots of a browser sign-in and the config records issuer, token
+    endpoint, granted scopes, the client id and clientSource 'builtin' (no client secret: a stale one is never sent on
+    refresh, and the browser flow never reuses a 'builtin' client id). Refresh only when a refresh token was issued;
+    an OAuth App token has none and no expiry, and a 401 from the server reads as needs authorization (Authorize
+    again). A 403 on a GitHub test after a built-in sign-in adds the organisation approval hint (owner approves on
+    `https://github.com/organizations/<org>/settings/oauth_application_policy`, link pattern from GitHub's MCP host
+    integration guide). Sign-out is `mcp:revokeAuth` as for any OAuth entry. Checked by
+    `serviceDeviceSignIn.test.ts` (including: the user code, device code and token appear in no log call, library
+    broadcast, connectors list or stored file) and `dispatcher.test.ts`.
+  - Agents cannot start one: mcp:authorize is no harness tool; on the socket it needs the 'configure' scope; agents may
+    not run `orgai` (self-control gate); and the device path needs a window sender or an announcing terminal call.
+  - CLI: `orgai mcp auth <server>` prints the page and the code from the announcement and waits (timeout 32 minutes);
+    Ctrl+C cancels. Checked by `src/cli/commands/mcp/auth.test.ts` (lines only; no host run).
+  - Mock (ORGAI_MOCK=1 only): `ORGAI_MOCK_DEVICE_SIGNIN` lists the outcomes of successive sign-ins,
+    comma-separated, the last repeating: success, declined, expired, pending (waits for cancel or a newer sign-in),
+    disabled, badclient, network; any other value (such as `1`) means success. The code `MOCK-2468` on
+    `https://github.com/login/device` arrives at once (browser never opened); the outcome lands after 1.5 s.
+    Checked by `serviceDeviceSignIn.test.ts` and, through the connector dialog, by `e2e/connectors-device.mjs`
+    (renderer facts: `docs/agent-notes/renderer.md` "Sign in with GitHub, renderer").
+  - Security review Low fixes (2026-12-10), each checked by a unit test with a fake fetch and sink, no network:
+    - L1: the preset's `verificationPath` ('/login/device') must match exactly, with no query or trailing slash, else
+      'badVerificationHost' (`deviceFlow.test.ts`; `connectors.test.ts` checks the preset field).
+    - L2: a token `expires_in` that is not a finite positive number up to 10 years means no expiry, and any other
+      error on the device path shows the fixed 'badResponse' sentence (`deviceFlow.test.ts`, `serviceDeviceSignIn.test.ts`).
+    - L3: `DesktopHooks.watchDeviceSignIn` (index.ts: webContents 'destroyed' and main-frame navigation) cancels the
+      pending sign-in through `McpAuthorizeOptions.watchSink`, removed at settle (`serviceDeviceSignIn.test.ts`, fake
+      sink; the Electron listeners themselves are unverified).
+    - L4: a curated entry naming a variant its preset lacks resolves to no connector, gets no stored token on resolve and
+      can still be removed (`connectors.test.ts`, `serviceDeviceSignIn.test.ts`).
+    - L5: both device refusals (client id or secret entered, no surface) run before the older sign-in is superseded;
+      'surfaceRefused' is not remembered (`serviceDeviceSignIn.test.ts`).
+  - Unverified (no OrgAI app exists yet, nothing was tried live): GitHub's endpoints, field names, error codes,
+    slow_down rule and expiry come from GitHub's docs as remembered when this was written; the answer for an unknown
+    client id (read as badClientId on 401 / 404); the scopes the MCP server needs (undocumented; repo, read:org,
+    read:user); that a GitHub App's refresh works without a client secret. GitHub's MCP host integration guide
+    (github/github-mcp-server docs/host-integration.md, read 2026-12-10) confirms a host signs users in through its own
+    GitHub App or OAuth App, has no dynamic registration and should not ship a client secret.
 
 ## Renderer
 

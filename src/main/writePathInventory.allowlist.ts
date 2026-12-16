@@ -93,6 +93,7 @@ const DATA_MKDIR = 'data folder creation: idempotent recursive mkdir'
 const COMPILE_CACHE =
   "compile cache: <data>/run/compile-cache/<version> (mode 0700, inside the folder agent tools are kept out of); V8 writes its own entries there with unique names; the folder's creation is idempotent and only another version's folder unused for 14 days is removed (a session that still used it would only lose cached code)"
 export const WRITE_SITES: Record<string, string> = {
+  'src/main/transcriptPreview.ts:previewTranscriptFile:openSync': 'read only: contextPackOpenFlags uses O_RDONLY, identity and handle checked before read',
   'src/cli/commands/exec.ts:writeLastMessage:openSync': EXEC_OUTPUT_FILE,
   'src/cli/commands/exec.ts:writeLastMessage:renameSync': EXEC_OUTPUT_FILE,
   'src/cli/commands/exec.ts:writeLastMessage:rmSync': EXEC_OUTPUT_FILE,
@@ -148,6 +149,8 @@ export const WRITE_SITES: Record<string, string> = {
   'src/main/connections/service.ts:ConnectionService.persistModels:writeFileSync': WRITE_LOCK,
   'src/main/evolve/ratchet.ts:readLedger:renameSync': EVOLVE_LOCKED,
   'src/main/evolve/ratchet.ts:writeLedger:writeFileDurable': EVOLVE_LOCKED,
+  // F5 A3 / A5: the Chat scratch root (<data>/quick) a Chat or ask-target draft runs in; same folder quick runs use.
+  'src/main/host/bootstrap.ts:draftChatProject:mkdirSync': DATA_MKDIR,
   'src/main/host/fsRetry.ts:renameSyncRetry:fsRenameSync#ref': 'single owner',
   'src/main/host/ownership.ts:acquire:mkdirSync': OWNERSHIP_PRIMITIVE,
   'src/main/host/ownership.ts:acquire:rmSync': OWNERSHIP_PRIMITIVE,
@@ -275,6 +278,8 @@ export const WRITE_SITES: Record<string, string> = {
   'src/main/runtime/codexNativeCatalog.ts:write:writeFileSync': 'single owner',
   'src/main/runtime/contextPack.ts:openGuardedFile:openSync': 'single owner',
   'src/main/runtime/folderConfigTrust.ts:openPlain:openSync': 'single owner',
+  // F5 A3 / A5 review M2: <data>/draft-spend.json; drafts are desktop-only, so only the desktop host (owner) writes it.
+  'src/main/runtime/helperSpendLedger.ts:HelperSpendLedger.persist:writeFileDurable': DATA_FOLDER_OWNER,
   'src/main/runtime/mock.ts:MockSession.step:mkdirSync': 'single owner',
   'src/main/runtime/mock.ts:MockSession.step:writeFileSync': 'single owner',
   'src/main/runtime/mock.ts:MockSession.toolRan:writeFileSync': 'single owner',
@@ -289,6 +294,7 @@ export const WRITE_SITES: Record<string, string> = {
   'src/main/runtime/repoLock.ts:release:rmSync': REPO_LOCK_PRIMITIVE,
   'src/main/runtime/runManager.ts:RunManager.start:mkdirSync': 'single owner',
   'src/main/runtime/worktrees.ts:evacuateNested:mkdirSync': 'single owner',
+  'src/main/runtime/worktrees.ts:moveCopyAside:renameSync': REPO_LOCK,
   'src/main/runtime/worktrees.ts:removeMergeScratch:rmSync': SCRATCH_TEMP,
   'src/main/runtime/worktrees.ts:newMergeScratchPath:mkdirSync': SCRATCH_TEMP,
   'src/main/runtime/worktrees.ts:newMergeScratchPath:mkdtempSync': SCRATCH_TEMP,

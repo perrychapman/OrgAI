@@ -19,7 +19,7 @@ const start = async (kind, projectId, marker) => page.evaluate(async ({ kind, pr
 async function viewShowsMainStatus() {
   const status = await page.evaluate(async (id) => (await window.orgai.runs.get(id)).summary.status, viewRunId)
   await view.waitForFunction((want) => document.querySelector('[data-testid=live-model-switch]')?.dataset.runStatus === want, status, { timeout: t(15000) }).catch(async (error) => {
-    const shown = await view.evaluate(() => ({ status: document.querySelector('[data-testid=live-model-switch]')?.dataset.runStatus, tab: document.querySelector('.run-tab[aria-selected=true]')?.closest('[data-run]')?.getAttribute('data-run') })).catch(() => ({}))
+    const shown = await view.evaluate(() => ({ status: document.querySelector('[data-testid=live-model-switch]')?.dataset.runStatus, tab: document.querySelector('.run-tab[aria-selected=true], [data-testid=chat-thread]')?.closest('[data-run]')?.getAttribute('data-run') })).catch(() => ({}))
     throw new Error(`run window status never matched main for ${viewRunId}: main "${status}", window ${JSON.stringify(shown)}. ${error.message}`)
   })
 }
@@ -54,7 +54,8 @@ async function open(run) {
   await view.locator('[data-testid=live-model-change]').waitFor({ timeout: t(20000) })
   // The window must show the run it was opened for. A second window once settled onto another window's remembered tab
   // (shared localStorage) and every later status check compared the wrong run (CI macOS: viewShowsMainStatus timed out).
-  await view.waitForFunction((id) => document.querySelector('.run-tab[aria-selected=true]')?.closest('[data-run]')?.getAttribute('data-run') === id, run.id, { timeout: t(15000) })
+  // A work or setup run shows its selected run tab; Chat and the helpers show the conversation in place (P4: chat-thread).
+  await view.waitForFunction((id) => document.querySelector('.run-tab[aria-selected=true], [data-testid=chat-thread]')?.closest('[data-run]')?.getAttribute('data-run') === id, run.id, { timeout: t(15000) })
   await view.evaluate(() => {
     window.modelFocusTrace = []
     window.modelStatusLog = []
@@ -87,7 +88,7 @@ async function openPicker(connection) {
   await view.keyboard.press('Enter')
   await view.waitForFunction(() => document.activeElement?.matches('[data-testid=live-model-search]'))
   await view.locator('[data-testid=live-model-choice]').first().waitFor({ timeout: t(15000) })
-  const marked = '[data-testid=live-model-choice][aria-pressed=true]'
+  const marked = '[data-testid=live-model-choice][aria-selected=true]'
   connection ||= await view.evaluate((sel) => document.querySelector(sel)?.dataset.connection, marked)
   const adapter = await view.evaluate((sel) => document.querySelector(sel)?.dataset.adapter, marked)
   const select = view.locator(`[data-testid=live-model-choice]${connection ? `[data-connection="${connection}"]` : ''}${adapter ? `[data-adapter="${adapter}"]` : ''}`)
@@ -124,8 +125,8 @@ const rowGeometry = () => view.evaluate(() => {
       offsetHeight: row.offsetHeight,
       clientHeight: row.clientHeight,
       scrollbar: row.offsetHeight - row.clientHeight > 0,
-      layout: document.querySelector('.run-body')?.getAttribute('data-layout'),
-      dock: document.querySelector('.run-body')?.getAttribute('data-dock'),
+      layout: document.querySelector('.live-split')?.getAttribute('data-layout'),
+      dock: document.querySelector('.live-split')?.getAttribute('data-dock'),
       viewport: `${innerWidth}x${innerHeight}`
     }
   }
@@ -229,6 +230,8 @@ try {
       const { next, connection: pickerConnection } = await openPicker(primary)
       const bounds = await view.locator('[data-testid=live-model-picker]').boundingBox()
       check(bounds.y >= 0 && bounds.y + bounds.height <= height, `${kind} expanded picker bounded ${width} ${theme}`)
+      const footer = await view.locator('[data-testid=live-model-pending]').boundingBox()
+      check(footer && footer.y >= bounds.y && footer.y + footer.height <= bounds.y + bounds.height + 1, `${kind} the picker footer is inside the panel, not clipped ${width} ${theme}`, JSON.stringify({ footer, bounds }))
       check((await view.locator('[data-testid=live-model-apply], [data-testid=live-model-cancel]').count()) === 0, `${kind} the picker has no apply or cancel button ${width} ${theme}`)
       await view.screenshot({ path: `e2e/shots/model-switch-picker-${kind}-${width}-${theme}.png` })
       // Enter on a focused option applies it (a native button); arrowing to it only moved focus.
@@ -294,7 +297,7 @@ try {
       await view.keyboard.press('Escape')
       await app.evaluate(({ ipcMain }) => ipcMain._invokeHandlers.set('models:list', globalThis.modelCatalogOriginal))
       await openPicker(primary)
-      const marked = view.locator('[data-testid=live-model-choice][aria-pressed=true]')
+      const marked = view.locator('[data-testid=live-model-choice][aria-selected=true]')
       const markedBefore = await marked.getAttribute('value')
       const titleBefore = await view.locator('[data-testid=live-model-change]').getAttribute('title')
       await marked.focus()
@@ -305,8 +308,26 @@ try {
       check((await view.evaluate(() => document.activeElement?.matches('[data-testid=live-model-choice]'))) && (await identity()) !== first, 'ArrowDown moves focus to the next model')
       await view.keyboard.press('ArrowDown')
       await view.keyboard.press('ArrowUp')
-      check((await view.locator('[data-testid=live-model-choice][aria-pressed=true]').getAttribute('value')) === markedBefore && (await view.locator('[data-testid=live-model-change]').getAttribute('title')) === titleBefore, 'arrowing through models changes nothing')
+      check((await view.locator('[data-testid=live-model-choice][aria-selected=true]').getAttribute('value')) === markedBefore && (await view.locator('[data-testid=live-model-change]').getAttribute('title')) === titleBefore, 'arrowing through models changes nothing')
       check((await view.locator('[data-testid=live-model-confirm]').count()) === 0 && (await view.locator('[data-testid=live-model-picker]').isVisible()), 'arrowing through models opens no dialog and keeps the picker open')
+      // The listbox pattern: a listbox of named groups of options, one Tab stop, and a held Enter or Space never chooses.
+      const pattern = await view.evaluate(() => {
+        const list = document.querySelector('[data-testid=live-model-list]')
+        const options = [...list.querySelectorAll('[data-testid=live-model-choice]')]
+        const repeat = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true })
+        options[0].dispatchEvent(repeat)
+        return {
+          role: list.getAttribute('role'), name: list.getAttribute('aria-label'),
+          groups: [...list.querySelectorAll('[role=group]')].every((g) => g.getAttribute('aria-label')),
+          options: options.every((o) => o.getAttribute('role') === 'option' && o.hasAttribute('aria-selected')),
+          selected: options.filter((o) => o.getAttribute('aria-selected') === 'true').length,
+          stops: options.filter((o) => o.tabIndex === 0).length,
+          repeatPrevented: repeat.defaultPrevented,
+          dialog: document.querySelector('[data-testid=live-model-picker]').getAttribute('role')
+        }
+      })
+      check(pattern.role === 'listbox' && pattern.name === 'Models' && pattern.groups && pattern.options && pattern.selected === 1 && pattern.stops === 1 && pattern.dialog === 'dialog', 'the picker is a dialog holding a listbox of named groups and options, one selected, one Tab stop', JSON.stringify(pattern))
+      check(pattern.repeatPrevented, 'a held Enter on a model option is stopped')
       await view.locator('[data-testid=live-model-search]').focus()
       await view.keyboard.type('a')
       check((await view.locator('[data-testid=live-model-change]').getAttribute('title')) === titleBefore, 'typing in the search only filters')
@@ -433,7 +454,7 @@ try {
       await view.getByRole('button', { name: 'Cancel', exact: true }).click()
       await view.locator('[data-testid=live-model-search]').waitFor()
       await view.waitForFunction(() => document.querySelectorAll('[data-testid=live-model-choice]').length > 0)
-      check((await view.locator(`[data-testid=live-model-choice][aria-pressed=true]`).getAttribute('value')) === before.summary.modelSelection.model, 'confirmation Cancel keeps the applied model marked')
+      check((await view.locator(`[data-testid=live-model-choice][aria-selected=true]`).getAttribute('value')) === before.summary.modelSelection.model, 'confirmation Cancel keeps the applied model marked')
       check((await page.evaluate((id) => window.orgai.runs.get(id), run.id)).summary.status === 'idle', 'confirmation Cancel leaves session live')
       // A double click on a handoff model opens one dialog; Cancel then reopens the picker as before.
       await option(next, alternative).evaluate((el) => { el.click(); el.click() })

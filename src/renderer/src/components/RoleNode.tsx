@@ -1,14 +1,16 @@
 import { BookOpen, Plug, TriangleAlert, Wrench } from 'lucide-react'
 import { Icon } from './ui/Icon'
+import { chipClass } from './ui/Chip'
 import type { CSSProperties, KeyboardEvent, ReactElement, SyntheticEvent } from 'react'
 import { memo } from 'react'
 import { Handle, NodeToolbar, useConnection, useNodesStore, useViewportStore, type Position, type Node, type NodeProps } from '@xyflow/react'
 import { useRoleNodeActions } from './team/roleNodeActions'
 import { handlesFor, stationGeometry, stationHandleStyle, useCanvasOptions, useHandleRefresh } from '../lib/canvas'
-import { TOOL_CATALOG, type CanvasLayout, type CanvasNodeStyle, type Role } from '@shared/types'
+import { TOOL_CATALOG, type CanvasLayout, type CanvasNodeStyle, type ConnectionId, type Role } from '@shared/types'
 import { projectConnection, roleConnection } from '@shared/defaults'
 import { selectedProject, useAppStore } from '../store/useAppStore'
 import { connectionTagTitle } from '../lib/roleConnection'
+import { connectionLabel } from '../lib/connectionLabel'
 import { initials } from '../lib/layout'
 import { roleChipLabel } from '../lib/roleModels'
 import { elevatedTools, toolsAriaLabel } from '../lib/roleCapabilities'
@@ -18,6 +20,7 @@ import { capabilityLabel, capabilityParts, type CapabilityCounts } from '../lib/
 export type RoleFlowNode = Node<
   {
     role: Role
+    runModel?: { role: Pick<Role, 'model' | 'tier'>; provider: ConnectionId }
     delegateCount: number
     capabilities: CapabilityCounts
     arrived?: boolean
@@ -90,14 +93,16 @@ function RoleNodeView({ id, data, selected }: NodeProps<RoleFlowNode>): ReactEle
     const p = selectedProject(s)
     return p ? roleConnection(role, p) : undefined
   })
-  const pinnedOn = on && base && on !== base ? on : undefined
-  const catalog = useAppStore((s) => s.models[pinnedOn ?? base ?? 'anthropic'])
-  const chip = roleChipLabel(role, pinnedOn, base, catalog)
-  const pinnedTitle = pinnedOn && base ? connectionTagTitle(pinnedOn, base) : undefined
+  const pinnedOn = !data.runModel && on && base && on !== base ? on : undefined
+  const catalog = useAppStore((s) => s.models[data.runModel?.provider ?? pinnedOn ?? base ?? 'anthropic'])
+  const modelRole = data.runModel?.role ?? role
+  const chip = roleChipLabel(modelRole, pinnedOn, base, catalog)
+  const providerTitle = data.runModel ? `New runs use ${connectionLabel(data.runModel.provider)}`
+    : pinnedOn && base ? connectionTagTitle(pinnedOn, base) : undefined
   // Screen readers get the provider too (every node style), not only the tooltip (review M4).
-  const capsLabel = `${role.name}. ${delegateCount > 0 ? `Delegates to ${delegateCount}. ` : ''}${capabilityLabel(capabilities)}${elevated.length > 0 ? `. ${toolsAriaLabel(role.tools, TOOL_CATALOG)}` : ''}${pinnedTitle ? `. ${pinnedTitle}` : ''}`
+  const capsLabel = `${role.name}. ${delegateCount > 0 ? `Delegates to ${delegateCount}. ` : ''}${capabilityLabel(capabilities)}${elevated.length > 0 ? `. ${toolsAriaLabel(role.tools, TOOL_CATALOG)}` : ''}${providerTitle ? `. ${providerTitle}` : ''}`
   const tip = compact
-    ? [role.name, role.slug, chip, pinnedTitle ?? '', delegateCount > 0 ? `Delegates to ${delegateCount}` : '', parts.length === 0 ? 'No tools' : capabilityLabel(capabilities)]
+    ? [role.name, role.slug, chip, providerTitle ?? '', delegateCount > 0 ? `Delegates to ${delegateCount}` : '', parts.length === 0 ? 'No tools' : capabilityLabel(capabilities)]
         .filter(Boolean)
         .join('\n')
     : undefined
@@ -143,16 +148,16 @@ function RoleNodeView({ id, data, selected }: NodeProps<RoleFlowNode>): ReactEle
       )}
       {!compact && <div className="meta">
         <span
-          className="chip"
+          className={chipClass('neutral')}
           data-testid="role-model-chip"
-          data-connection={pinnedOn}
-          title={[pinnedTitle, role.model === 'inherit' ? '' : role.model].filter(Boolean).join('\n') || undefined}
+          data-connection={data.runModel?.provider ?? pinnedOn}
+          title={[providerTitle, modelRole.model === 'inherit' ? '' : modelRole.model].filter(Boolean).join('\n') || undefined}
         >
           {chip}
         </span>
-        {delegateCount > 0 && <span className="chip" data-testid="role-node-leads">Delegates to {delegateCount}</span>}
+        {delegateCount > 0 && <span className={chipClass('neutral')} data-testid="role-node-leads">Delegates to {delegateCount}</span>}
         {typeof role.maxConcurrent === 'number' && (
-          <span className="chip" data-testid="role-node-many" title={`At most ${role.maxConcurrent} of this role at once`}>
+          <span className={chipClass('neutral')} data-testid="role-node-many" title={`At most ${role.maxConcurrent} of this role at once`}>
             up to {role.maxConcurrent}
           </span>
         )}

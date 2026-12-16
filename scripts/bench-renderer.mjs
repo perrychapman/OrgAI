@@ -216,7 +216,7 @@ const INIT = `(() => {
     const ts = e.timeStamp
     requestAnimationFrame(() => setTimeout(() => B.keys.push(performance.now() - ts), 0))
   }, true)
-  const ready = () => document.querySelector('.sidebar') && document.querySelector('[data-testid=dashboard], .editor, [data-testid=project-home]')
+  const ready = () => document.querySelector('#sidebar') && document.querySelector('[data-testid=dashboard], .editor, [data-testid=project-home]')
   const mo = new MutationObserver(() => { if (B.shellAt == null && ready()) { B.shellAt = performance.now(); mo.disconnect() } })
   const start = () => mo.observe(document.documentElement, { childList: true, subtree: true })
   if (document.documentElement) start(); else addEventListener('DOMContentLoaded', start)
@@ -245,7 +245,7 @@ async function launchApp(dataDir, scriptFile) {
   page.on('pageerror', (e) => log('pageerror:', e.message.slice(0, 160)))
   page.on('dialog', (d) => void d.accept())
   page.setDefaultTimeout(30_000)
-  await page.waitForSelector('.sidebar', { timeout: 90_000 })
+  await page.waitForSelector('#sidebar', { timeout: 90_000 })
   const tSidebar = performance.now() - t0
   await page.waitForSelector('[data-testid=dashboard], .editor, [data-testid=project-home]', { timeout: 90_000 })
   const tShell = performance.now() - t0
@@ -452,13 +452,13 @@ async function profStop(cdp, n = 25) {
 
 // Candidate element finders for every version: [css, textRegex?]. The first visible match wins.
 const VIEWS = {
-  home: [['[data-testid=nav-home]'], ['.sidebar .nav-item', '^(Home|Dashboard|Projects)$'], ['.sidebar [aria-label="Dashboard"]'], ['.sidebar [aria-label="All projects"]']],
-  project: [[`.sidebar [data-testid=nav-project][data-name="${PROJECT}"]`], ['.sidebar .nav-item', `^${PROJECT}`]],
+  home: [['[data-testid=nav-home]'], ['#sidebar .ui-nav-item', '^(Home|Dashboard|Projects)$'], ['#sidebar [aria-label="Dashboard"]'], ['#sidebar [aria-label="All projects"]']],
+  project: [[`#sidebar [data-testid=nav-project][data-name="${PROJECT}"]`], ['#sidebar .ui-nav-item', `^${PROJECT}`]],
   team: [['[data-testid=tab-team]'], ['[data-testid=tab-org]'], ['[role=tab]', '^(Team|Org chart)\\b']],
   live: [['[data-testid=tab-live]'], ['[role=tab]', '^Live\\b']],
   settings: [['[data-testid=tab-settings]'], ['[role=tablist] [role=tab]', '^Settings\\b']],
-  appSettings: [['button[aria-label="App settings"]'], ['.sidebar [aria-label="Settings"]']],
-  usage: [['[data-testid=nav-usage]'], ['.sidebar .nav-item', '^Usage$']]
+  appSettings: [['button[aria-label="App settings"]'], ['#sidebar [aria-label="Settings"]']],
+  usage: [['[data-testid=nav-usage]'], ['#sidebar .ui-nav-item', '^Usage$']]
 }
 
 /** Click a view's control in the page and time it: the synchronous handler, then the first frame after the DOM went quiet. */

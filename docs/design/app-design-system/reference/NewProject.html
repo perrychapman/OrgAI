@@ -1,0 +1,13 @@
+<!doctype html>
+<!-- New project dialog. Resting state. Reference markup from the approved design canvas (2026-12-11). Classes: ../orgai.css. Sample data is invented. Theme: change data-theme on the .og element to "light". -->
+<title>New project dialog</title><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@500;600&display=swap"><link rel="stylesheet" href="../orgai.css"><style>body{margin:0}</style><div class="og is-bare" data-theme="dark" style="min-height: 693px">
+<section class="og-card og-dialog" role="dialog" aria-label="New project">
+<div class="og-card-h"><h2>New project</h2><span class="og-spacer"></span><button class="og-btn is-ghost is-sm">Close</button></div>
+<div class="og-card-b"><div class="og-seg"><button class="is-active">New idea</button><button>Existing code</button><button>From GitHub</button></div>
+<div class="og-auto" style="--min: 200px"><button class="og-tile is-selected"><span class="og-strong">Code project</span><span class="og-hint">The team works in a repository and leaves commits.</span></button><button class="og-tile"><span class="og-strong">Engagement</span><span class="og-hint">The team works from documents and leaves files and notes.</span></button></div>
+<div class="og-field"><label class="og-label" for="np-what">What do you want to build?</label><textarea id="np-what" class="og-input" placeholder="A small API for shared notes"></textarea></div>
+<div class="og-field"><label class="og-label" for="np-folder">Folder</label><div class="og-line"><input id="np-folder" class="og-input" style="flex: 1 1 200px; width: auto" value="~/code/harbor-notes-api"><button class="og-btn ">Choose</button></div></div>
+<div class="og-field"><span class="og-label">How should the team start?</span><div><div class="og-seg"><button class="is-active">Recommend a team</button><button>Use a template</button><button>Skip AI setup</button></div></div></div></div>
+<div class="og-dialog-foot"><button class="og-btn is-ghost">Cancel</button><a class="og-btn is-primary" href="Project.html">Create project</a></div>
+</section>
+</div>

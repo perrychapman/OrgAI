@@ -1,0 +1,31 @@
+/* Temporary (CSS-MIGRATION 2.3 step 2): the old static .chip (Team found panel, Import skills dialog) and .card-block (MCP and Skills lists), kept until their last pages move to Chip and Card. Deleted at close-out. Do not add rules here. */
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-caption);
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+  border: 1px solid var(--border-default);
+  color: var(--text-secondary);
+  font-weight: var(--weight-semibold);
+}
+.chip.warn {
+  color: var(--warning-text);
+  border-color: var(--warning-border);
+}
+
+.card-block {
+  background: var(--surface-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  min-width: 0;
+}
+.card-block > .card-sec {
+  padding: var(--space-3) var(--space-4);
+}
+.card-block > .card-sec + .card-sec {
+  border-top: 1px solid var(--border-subtle);
+}

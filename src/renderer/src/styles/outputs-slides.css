@@ -141,8 +141,9 @@
   display: flex;
   justify-content: center;
   align-items: flex-start;
-  background: var(--surface-1);
-  border-radius: var(--radius-sm);
+  background: var(--surface-0);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
   min-width: 0;
 }
 .slide-stage:focus-visible,
@@ -308,6 +309,47 @@
   }
   .slide-thumb {
     width: auto;
+  }
+}
+
+/* The Files page's deck (pages/Files.md "Deck"): the stage, then the thumbnails in one row under it at every width. */
+.output-slides[data-layout='files'] {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.output-slides[data-layout='files'] .slide-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4) 0;
+}
+.output-slides[data-layout='files'] .slide-stage {
+  flex: 1 1 auto;
+  min-height: 160px;
+  aspect-ratio: auto;
+  padding: var(--space-4);
+  container-type: size;
+  align-items: center;
+}
+.output-slides[data-layout='files'] .slide-stage .slide-paper {
+  width: min(100cqw, calc(100cqh * var(--slide-aspect, 1.7778)));
+}
+.output-slides[data-layout='files'] .slide-fidelity,
+.output-slides[data-layout='files'] > .output-preview-note {
+  padding: var(--space-2) var(--space-4) 0;
+}
+@container slides (min-width: 700px) {
+  .output-slides[data-layout='files'] .slide-strip {
+    flex-direction: row;
+    height: 96px;
+    min-height: 0;
+    contain: none;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+  .output-slides[data-layout='files'] .slide-thumb {
+    width: calc((96px - var(--space-2) * 2) * 1.7778 + 2px);
   }
 }
 

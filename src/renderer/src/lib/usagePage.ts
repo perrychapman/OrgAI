@@ -4,10 +4,9 @@
  */
 import type { ProjectKind, RunStatus, TokenUsage, UsageOverviewRow, UsageProjectKind, UsageProjectRollup } from '@shared/types'
 import { VIRTUAL_PROJECT_LABELS, isVirtualProjectId } from '@shared/types'
-import { projectKindOf } from '@shared/defaults'
-import { costView, formatDuration, formatTokens, type CostInput } from './cost'
+import { costView, type CostInput } from './cost'
 import { ASSISTANT_ORDER } from './assistants'
-import { groupByClient } from './clientGroups'
+import { groupProjects } from './clientGroups'
 import {
   USAGE_KIND_LABELS,
   USAGE_KINDS,
@@ -87,154 +86,19 @@ export function runCosts(rows: readonly UsageOverviewRow[], model: string | null
   return { known, unknown }
 }
 
-/** "up 12% on the previous 30 days"; null when the earlier figure is zero or unusable (never a made-up zero). */
-export function percentDelta(cur: number, prev: number, words: string): string | null {
-  if (!Number.isFinite(cur) || !Number.isFinite(prev) || prev <= 0) return null
-  const pct = Math.round((Math.abs(cur - prev) / prev) * 100)
-  if (pct === 0) return `about the same as ${words}`
-  return `${cur > prev ? 'up' : 'down'} ${pct}% on ${words}`
-}
-
-/** Percentage-point change of a share ("up 4 points on ..."). */
-export function pointsDelta(cur: number, prev: number, words: string): string | null {
-  const pts = Math.round(Math.abs(cur - prev) * 100)
-  if (pts === 0) return `about the same as ${words}`
-  return `${cur > prev ? 'up' : 'down'} ${pts} ${pts === 1 ? 'point' : 'points'} on ${words}`
-}
-
+/** The figures a page names (lib/usageDashboard.ts maps them to chart metrics and sparklines). */
 export type SummarySignal = 'cost' | 'tokens' | 'runs' | 'cost-per-run' | 'cache' | 'wall'
-
-export interface SummaryItemModel {
-  signal: SummarySignal
-  label: string
-  /** The figure: a cost (through costView page) ... */
-  cost?: CostInput
-  /** ... or plain text. */
-  text?: string
-  /** "At least " shown before a cost that is a lower bound over folded or truncated data. */
-  atLeast?: boolean
-  /** Text for a cost with no price at all ("Not priced"). */
-  noPriceText?: string
-  title?: string
-  delta: string | null
-  /** Why there is no delta although a previous span exists ("not compared: runs without a price"). */
-  deltaNote?: string
-}
-
-export interface CostCoverage {
-  line: string
-  noPrice: number
-  /** "1 run has no price". */
-  noPriceLabel: string
-}
-
-/** "from 3 of 4 runs" plus the no-price link text whenever any run is partial or unknown (4.3); null when all are known. */
-export function costCoverage(t: { runs: number; costKnownRuns: number; costUnknownRuns: number }): CostCoverage | null {
-  if (t.costUnknownRuns <= 0 || t.runs <= 0) return null
-  const n = t.costUnknownRuns
-  return { line: `from ${t.costKnownRuns} of ${t.runs} runs`, noPrice: n, noPriceLabel: `${n} ${n === 1 ? 'run has' : 'runs have'} no price` }
-}
 
 export function liveNote(n: number): string | null {
   if (n <= 0) return null
   return n === 1 ? '1 run is still going; its figures will grow.' : `${n} runs are still going; their figures will grow.`
 }
 
-export const PARTIAL_COST_TITLE = 'A lower bound. Runs with no known price are left out of the sum.'
-export const MODEL_COST_TITLE = 'Cost of this model only, not of the whole runs.'
-
-/** One earlier span's data for the deltas. */
-export interface PreviousSpan {
-  data: UsageData
-  truncated: boolean
-}
-
-const tokenTotal = (t: TokenUsage): number => t.input + t.output + t.cacheRead + t.cacheWrite
-
-function costExact(c: CostInput): c is CostInput & { costUsd: number } {
-  return c.costUsd !== null && !c.costPartial && c.costSource !== 'unknown' && c.costSource !== 'none'
-}
-
-/**
- * The five summary figures (4.3) with their deltas against the previous equal span. A delta is null (the line is
- * omitted) whenever either side is a lower bound, unknown, truncated where it needs rows, or zero.
- */
-export function summaryModel(data: UsageData, prev: PreviousSpan | null, o: { truncated: boolean; words: string; model: string | null }): SummaryItemModel[] {
-  const t = data.totals
-  const model = data.modelCost
-  const lowerBound = data.lowerBound
-  const cost: CostInput = lowerBound && t.cost.costUsd !== null ? { ...t.cost, costPartial: true } : t.cost
-  const view = costView(cost, { precision: 'page' })
-  const p = prev && !prev.data.lowerBound ? prev.data : null
-
-  // Cost per run: the median of the rows' known costs.
-  const { known, unknown } = runCosts(data.rows, o.model)
-  const med = median(known)
-  const mean = known.length > 0 ? known.reduce((a, b) => a + b, 0) / known.length : null
-  const rowsAreAll = !o.truncated || data.folded
-  let perRunTitle = mean !== null ? `Mean ${costView({ costUsd: mean, costSource: 'computed', sourceMixed: true }, { precision: 'page' }).text}.` : ''
-  if (unknown > 0) perRunTitle += ` ${runsPhrase(unknown)} with no price ${unknown === 1 ? 'is' : 'are'} left out.`
-  if (o.truncated) perRunTitle += ` Median of the newest ${TRUNCATED_LIMIT_LABEL} runs.`
-  const prevRows = p && !prev?.truncated ? runCosts(p.rows, o.model) : null
-  const prevMed = prevRows ? median(prevRows.known) : null
-
-  const cur = cacheHit(t.tokens)
-  const prevCache = p ? cacheHit(p.totals.tokens) : null
-
-  return [
-    {
-      signal: 'cost',
-      label: model ? 'Model cost' : 'Estimated cost',
-      cost,
-      atLeast: lowerBound && t.cost.costUsd !== null,
-      ...(view.kind === 'unknown' ? { noPriceText: 'Not priced' } : {}),
-      ...(model ? { title: MODEL_COST_TITLE } : {}),
-      delta: p && costExact(cost) && costExact(p.totals.cost) && !lowerBound ? percentDelta(cost.costUsd, p.totals.cost.costUsd, o.words) : null,
-      // A lower bound on either side is not compared; say so instead of "no prior data" (post-rebuild walk H2).
-      ...(p && p.totals.runs > 0 && !(costExact(cost) && costExact(p.totals.cost) && !lowerBound)
-        ? { deltaNote: p.totals.cost.costUsd === null ? `No priced runs in ${o.words}` : 'not compared: some runs have no price' }
-        : {})
-    },
-    {
-      signal: 'tokens',
-      label: model ? 'Model tokens' : 'Tokens',
-      text: formatTokens(tokenTotal(t.tokens)),
-      ...(lowerBound ? { atLeast: true } : {}),
-      delta: p && !lowerBound ? percentDelta(tokenTotal(t.tokens), tokenTotal(p.totals.tokens), o.words) : null
-    },
-    {
-      signal: 'runs',
-      label: 'Runs',
-      text: String(t.runs),
-      ...(lowerBound ? { atLeast: true } : {}),
-      delta: p && !lowerBound ? percentDelta(t.runs, p.totals.runs, o.words) : null
-    },
-    {
-      signal: 'cost-per-run',
-      label: model ? 'Model cost per run' : 'Cost per run',
-      ...(med !== null ? { cost: { costUsd: med, costSource: 'computed' as const, sourceMixed: true } } : { noPriceText: t.runs > 0 ? 'Not priced' : '—' }),
-      ...(perRunTitle ? { title: perRunTitle.trim() } : {}),
-      delta: rowsAreAll && med !== null && prevMed !== null ? percentDelta(med, prevMed, o.words) : null
-    },
-    {
-      signal: 'cache',
-      label: 'Cache hit',
-      text: cur === null ? 'Not reported' : percentText(cur),
-      delta: cur !== null && prevCache !== null ? pointsDelta(cur, prevCache, o.words) : null
-    },
-    {
-      signal: 'wall',
-      label: 'Wall time',
-      text: formatDuration(t.wallMs),
-      delta: p && !lowerBound && t.wallMs > 0 ? percentDelta(t.wallMs, p.totals.wallMs, o.words) : null
-    }
-  ]
-}
-
 // ---------- notes ----------
 
 export interface DataNotes {
-  truncated: { text: string; offerThirtyDays: boolean } | null
+  /** `offerWeek`: the period is longer than a week, so "Use Week" can bring every run back into the list. */
+  truncated: { text: string; offerWeek: boolean } | null
   partial: string | null
   unpriced: string | null
   legacy: string | null
@@ -262,7 +126,7 @@ export function dataNotes(a: { data: UsageData; truncated: boolean; oldestInclud
       : ' Totals, spend and the project, model and role lists count every run. Efficiency and run tables use the listed ones.'
     truncated = {
       text: `Showing the newest ${TRUNCATED_LIMIT_LABEL} of ${a.matchedRuns.toLocaleString('en-GB')} runs.${cut}${figures} Narrow the period to see all.`,
-      offerThirtyDays: a.spanDays > 30
+      offerWeek: a.spanDays > 7
     }
   }
   const allUnknown = t.cost.costUsd === null && t.cost.costSource === 'unknown' && t.runs > 0
@@ -284,15 +148,17 @@ export interface EmptyModel {
   description: string
   /** Clear all filters is useful (some narrowing besides the period is set). */
   canClear: boolean
-  /** The period is not 30 days: offer "Use 30 days". */
-  canUseThirtyDays: boolean
+  /** The period is not Month: offer "Use Month" (it replaced "Use 30 days"). */
+  canUseMonth: boolean
 }
 
+/** "today", "in the last 7 days", "this month", "last month": the period as it follows "No runs". */
 function periodWords(p: UsagePeriod): string {
-  if (p.kind === 'days') return `the last ${p.days} days`
+  if (p.kind === 'today') return 'today'
+  if (p.kind === 'days') return `in the last ${p.days} days`
   if (p.kind === 'this-month') return 'this month'
   if (p.kind === 'last-month') return 'last month'
-  return 'that period'
+  return 'in that period'
 }
 
 /** "No runs match these filters" with the strongest cause (11): chips first, then projects or kinds, then the period. */
@@ -300,13 +166,13 @@ export function emptyModel(f: UsageFilters, chips: readonly UsageChip[], lastRun
   const narrowing = chips.filter((c) => c.kind !== 'period' && c.kind !== 'project' && c.kind !== 'kind')
   const barNarrowed = f.projectIds.length > 0 || (f.kinds.length > 0 && f.kinds.length < USAGE_KINDS.length)
   const canClear = narrowing.length > 0 || barNarrowed
-  const canUseThirtyDays = !(f.period.kind === 'days' && f.period.days === 30)
+  const canUseMonth = f.period.kind !== 'this-month'
   let description: string
-  if (narrowing.length > 0) description = `No runs in ${periodWords(f.period)} match ${narrowing.map((c) => c.text).join(', ')}.`
-  else if (barNarrowed) description = `No runs in ${periodWords(f.period)} for the projects or kinds you chose.`
-  else description = `No runs in ${periodWords(f.period)}.`
+  if (narrowing.length > 0) description = `No runs ${periodWords(f.period)} match ${narrowing.map((c) => c.text).join(', ')}.`
+  else if (barNarrowed) description = `No runs ${periodWords(f.period)} for the projects or kinds you chose.`
+  else description = `No runs ${periodWords(f.period)}.`
   if (lastRunAt !== null) description += ` The most recent run was on ${dateWithYearIfOld(lastRunAt, now)}.`
-  return { title: 'No runs match these filters', description, canClear, canUseThirtyDays }
+  return { title: 'No runs match these filters', description, canClear, canUseMonth }
 }
 
 // ---------- announcements ----------
@@ -432,15 +298,15 @@ export function projectOptionGroups(stored: readonly StoredProject[], stats: Rea
     const r = stats.get(id)
     return { id, name, kind, removed, runs: r?.runs ?? 0, cost: costOfRollup(r) }
   }
-  const code = real.filter((p) => projectKindOf(p) !== 'engagement').map((p) => opt(p.id, p.name, 'code'))
-  const eng = real.filter((p) => projectKindOf(p) === 'engagement')
+  // The sidebar's grouping (F6 groupProjects): code projects, then engagements, split by client from two clients on.
+  const split = groupProjects(real)
+  const code = split.code.map((p) => opt(p.id, p.name, 'code'))
+  const eng = split.engagement.items
   const groups: ProjectOptionGroup[] = []
   if (code.length > 0) groups.push({ key: 'code', label: 'Code projects', options: code.sort(byUse) })
   if (eng.length > 0) {
-    const g = groupByClient(eng.map((p) => ({ ...p, kind: 'engagement' as const })))
-    const clients = g.groups.filter((x) => x.type === 'client')
-    if (clients.length >= 2) {
-      for (const cg of g.groups) {
+    if (split.engagement.showClients) {
+      for (const cg of split.engagement.groups) {
         groups.push({
           key: `eng:${cg.key}`,
           label: cg.type === 'client' ? `Engagements: ${cg.label}` : 'Engagements: no client',
@@ -487,4 +353,3 @@ export function showConnectionSelect(connections: readonly { connection: string 
 }
 
 export const SEARCH_FROM_PROJECTS = 8
-export const COMPACT_FILTERS_PX = 880

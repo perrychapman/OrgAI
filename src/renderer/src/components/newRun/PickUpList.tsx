@@ -7,17 +7,19 @@ import { useAppStore, useProjectSummaries } from '../../store/useAppStore'
 import { useTodosStore } from '../../store/todosStore'
 import { startSessionFromTodo } from '../../lib/todoStart'
 import { displayRunName } from '../../lib/orgChange'
-import { promptLine } from '../../lib/runLabels'
 import { relativeTime } from '../../lib/runChains'
 import { useConfirm } from '../ui/ConfirmDialog'
+import { Card } from '../ui/Card'
+import { Row } from '../ui/Row'
+import { Button } from '../ui/Button'
 import { pickUpRuns } from './newRunData'
-import '../../styles/new-run.css'
 
 const TODO_LIMIT = 2
 
 /**
- * "Or pick up from": the project's earlier work runs (opens the run) and its open to-dos (fills this page's message box;
- * nothing is sent). Built only from records the renderer already holds; nothing shows when there are none.
+ * "Or pick up from": the project's earlier work runs (Open shows the run) and its open to-dos (Start session fills this
+ * page's message box; nothing is sent). Built only from records the renderer already holds; nothing shows when there are
+ * none. Run titles and to-do titles are plain text.
  */
 export function PickUpList({ project }: { project: Project }): ReactElement | null {
   const summaries = useProjectSummaries()
@@ -30,31 +32,37 @@ export function PickUpList({ project }: { project: Project }): ReactElement | nu
   const open = useMemo(() => (todos ?? []).filter((t) => t.status !== 'done').slice(0, TODO_LIMIT), [todos])
   if (runs.length === 0 && open.length === 0) return null
   return (
-    <section className="nr-pickup" aria-labelledby="nr-pickup-title" data-testid="new-run-pickup">
-      <h3 className="nr-pickup__title" id="nr-pickup-title">
-        Or pick up from
-      </h3>
-      <ul className="nr-pickup__list">
-        {runs.map((r) => (
-          <li key={r.id}>
-            <button type="button" className="nr-pickup__row" data-testid="new-run-pickup-run" title={promptLine(r.summary.prompt)} onClick={() => void openRun(r.id)}>
-              <span className="nr-pickup__tag">Earlier</span>
-              <span className="nr-pickup__text">{displayRunName(r.summary)}</span>
-              <span className="nr-pickup__when">{relativeTime(r.at)}</span>
-            </button>
-          </li>
-        ))}
+    <Card title="Or pick up from" count={runs.length + open.length} testId="new-run-pickup">
+      <div className="ui-list">
+        {runs.map((r) => {
+          const name = displayRunName(r.summary)
+          return (
+            <Row
+              key={r.id}
+              title={name}
+              meta={`Earlier run · ${relativeTime(r.at)}`}
+              end={
+                <Button size="sm" testId="new-run-pickup-run" ariaLabel={`Open ${name}`} onClick={() => void openRun(r.id)}>
+                  Open
+                </Button>
+              }
+            />
+          )
+        })}
         {open.map((t) => (
-          <li key={t.id}>
-            <button type="button" className="nr-pickup__row" data-testid="new-run-pickup-todo" title={t.title} onClick={() => void startSessionFromTodo(t, confirm)}>
-              <span className="nr-pickup__tag">To-do</span>
-              <span className="nr-pickup__text">{t.title}</span>
-              <span className="nr-pickup__when">fills the message</span>
-            </button>
-          </li>
+          <Row
+            key={t.id}
+            title={t.title}
+            meta="To-do · fills the message box, nothing is sent"
+            end={
+              <Button size="sm" testId="new-run-pickup-todo" ariaLabel={`Start session from ${t.title}`} onClick={() => void startSessionFromTodo(t, confirm)}>
+                Start session
+              </Button>
+            }
+          />
         ))}
-      </ul>
+      </div>
       {dialog}
-    </section>
+    </Card>
   )
 }

@@ -92,12 +92,27 @@ export interface ProxyFormValues {
 
 export type ProxyFormErrors = Partial<Record<'name' | 'anthropicBaseUrl' | 'openaiBaseUrl' | 'modelsUrl', string>>
 
+/** Keep the explicit OpenAI base intact when it also supplies the required shared base. */
+export function proxyFormBaseUrls(v: Pick<ProxyFormValues, 'anthropicBaseUrl' | 'openaiBaseUrl'>): {
+  anthropicBaseUrl: string
+  openaiBaseUrl?: string
+} {
+  const openaiBaseUrl = v.openaiBaseUrl.trim()
+  return {
+    anthropicBaseUrl: v.anthropicBaseUrl.trim() || openaiBaseUrl,
+    openaiBaseUrl: openaiBaseUrl || undefined
+  }
+}
+
 export function validateProxyForm(v: ProxyFormValues, taken: readonly string[]): ProxyFormErrors {
   const out: ProxyFormErrors = {}
   const n = nameProblem(v.name, taken)
   if (n) out.name = n
-  const a = urlProblem(v.anthropicBaseUrl, 'Proxy base URL', true)
+  const a = urlProblem(v.anthropicBaseUrl, 'Proxy base URL', false)
   if (a) out.anthropicBaseUrl = a
+  else if (!v.anthropicBaseUrl.trim() && !v.openaiBaseUrl.trim()) {
+    out.anthropicBaseUrl = 'Enter a proxy base URL or an OpenAI base URL.'
+  }
   const o = urlProblem(v.openaiBaseUrl, 'OpenAI URL', false)
   if (o) out.openaiBaseUrl = o
   const m = urlProblem(v.modelsUrl, 'Models endpoint', false)

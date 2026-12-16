@@ -62,7 +62,7 @@ function setup(anthropic: { state: ConnectionStatus['state'] } = { state: 'conne
   })
   const addLiteLLM = async () => {
     await service.update({ ...settings.get().proxies[0], anthropicBaseUrl: 'http://localhost:4000/' })
-    await service.setSecret({ id: 'litellm', apiKey: 'sk-test-key' })
+    await service.setSecret({ id: 'litellm', apiKey: 'sk-test-key', expectedRoute: settings.get().proxies[0] })
   }
   return { settings, service, logs, probe, fetchImpl, addLiteLLM, cipher, defaultChanged, statuses }
 }
@@ -115,7 +115,7 @@ describe('review hardening (self-configuration fix-up)', () => {
     expect(ctx.statuses.at(-1)).toEqual({ connection: 'litellm', state: 'disconnected' })
     expect(ctx.settings.get().defaultConnection).toBe('litellm')
     expect(ctx.service.effectiveDefault()).toBe('litellm')
-    await ctx.service.setSecret({ id: 'litellm', apiKey: 'sk-other' })
+    await ctx.service.setSecret({ id: 'litellm', apiKey: 'sk-other', expectedRoute: ctx.settings.get().proxies[0] })
     expect(ctx.settings.get().defaultConnection).toBe('litellm')
     expect(ctx.service.effectiveDefault()).toBe('litellm')
     expect(ctx.logs.length).toBe(logs)

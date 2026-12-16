@@ -249,7 +249,7 @@ describe('desktopOnlySettingChanges (pure)', () => {
     expect(desktopOnlySettingChanges(DEFAULT_APP_SETTINGS, { ...DEFAULT_APP_SETTINGS, closeBehavior: 'quit', openAtLogin: false })).toEqual([])
   })
 
-  it('names each of the four guarded fields, in either direction', () => {
+  it('names guarded fields in either direction', () => {
     expect(desktopOnlySettingChanges(stored, { ...stored, openAtLogin: true })).toEqual(['openAtLogin'])
     expect(desktopOnlySettingChanges(stored, { ...stored, closeBehavior: 'keepRunning' })).toEqual(['closeBehavior'])
     expect(desktopOnlySettingChanges(stored, { ...stored, keepAwakeDuringRuns: true })).toEqual(['keepAwakeDuringRuns'])
@@ -257,6 +257,8 @@ describe('desktopOnlySettingChanges (pure)', () => {
     expect(desktopOnlySettingChanges(stored, { ...stored, spendWarnPercent: null })).toEqual(['spendWarnPercent'])
     expect(desktopOnlySettingChanges({ ...stored, spendWarnPercent: null }, { ...stored, spendWarnPercent: 60 })).toEqual(['spendWarnPercent'])
     expect(desktopOnlySettingChanges({ ...stored, openAtLogin: true }, { ...stored, openAtLogin: false })).toEqual(['openAtLogin'])
+    expect(desktopOnlySettingChanges(stored, { ...stored, projectRunProvider: 'openai' })).toEqual(['projectRunProvider'])
+    expect(desktopOnlySettingChanges({ ...stored, projectRunProvider: 'openai' }, stored)).toEqual(['projectRunProvider'])
   })
 })
 

@@ -197,6 +197,7 @@ export function useRegionKeys(opts: { slide?: number; labelsIn?: (box: SlideBox)
       return true
     }
     if (e.key === 'Escape') {
+      if (!own && c.surface === 'pane') return false
       if (own) {
         setDraft(null)
         c.announce('Area cancelled.')

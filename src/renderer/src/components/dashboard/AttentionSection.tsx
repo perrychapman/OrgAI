@@ -1,10 +1,11 @@
-import type { CSSProperties, FocusEvent, ReactElement, ReactNode, RefObject } from 'react'
+import type { CSSProperties, FocusEvent, ReactElement, ReactNode, Ref, RefObject } from 'react'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useArrival } from '../../lib/useArrival'
 import { exitProps, tokenMs } from '../../lib/useExitPresence'
-import type { LucideIcon } from 'lucide-react'
-import { Button } from '../ui/Button'
-import { Icon } from '../ui/Icon'
+import { buttonClass } from '../ui/Button'
+
+/** The page's heading: the top bar's h1 (Home draws F2's TopBar; project pages wrap it in `.topbar`). */
+export const PAGE_HEADING = 'main h1'
 
 /** How long a user-removal mark waits for its row to leave (an answer's `*.resolved` event) before it is forgotten. */
 const EXIT_MARK_TTL_MS = 10_000
@@ -57,33 +58,6 @@ export function rowMotionProps(motion: RowMotion, className: string): { classNam
   return { className }
 }
 
-export interface AttentionSectionProps<T> {
-  testId: string
-  title: string
-  /** Decorative glyph before the h2 (the section card's header icon). */
-  icon?: LucideIcon
-  /** Shown in mono beside the title when above zero. */
-  count: number
-  items: readonly T[]
-  /** Visible rows before "Show N more". */
-  cap: number
-  itemKey: (item: T) => string
-  /** Returns the row's `li`. It must carry `data-row-key={itemKey(item)}` and mark its main button `data-row-main`. */
-  renderItem: (item: T, motion: RowMotion) => ReactNode
-  /** One quiet line when there are no items; without it an empty section renders nothing. */
-  empty?: string
-  /** With no items the section stays mounted but `hidden`, with no empty line (the layout folds the column away). Needs `empty` unset. */
-  quiet?: boolean
-  /** A control for the header (e.g. Mark all seen). */
-  action?: ReactNode
-  /** Test id of the Show more button (default `${testId}-more`). */
-  moreTestId?: string
-  /** Rows that arrive after this turns true enter with `.motion-enter`; what is shown when it turns true is the baseline. */
-  arrive?: boolean
-  /** Keys the user removed, so those rows play their exit (see `useRowExits`). */
-  exits?: RowExits
-}
-
 const visible = (el: HTMLElement): boolean => !el.closest('[hidden]') && el.getClientRects().length > 0
 
 /**
@@ -94,13 +68,13 @@ export function headingAfter(section: Element | null): HTMLElement | null {
   const all = Array.from(document.querySelectorAll<HTMLElement>('[data-section-heading]')).filter((h) => !section?.contains(h) && visible(h))
   const next = section ? all.find((h) => section.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_FOLLOWING) : undefined
   const prev = section ? [...all].reverse().find((h) => section.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_PRECEDING) : undefined
-  return next ?? prev ?? document.querySelector<HTMLElement>('main .topbar h1')
+  return next ?? prev ?? document.querySelector<HTMLElement>(PAGE_HEADING)
 }
 
 /** Focus `target` after React has removed what is going away; never leaves focus on body. */
 export function focusAfterRemoval(target: HTMLElement | null): void {
   requestAnimationFrame(() => {
-    const t = target && target.isConnected ? target : document.querySelector<HTMLElement>('main .topbar h1')
+    const t = target && target.isConnected ? target : document.querySelector<HTMLElement>(PAGE_HEADING)
     if (!t) return
     if (!t.hasAttribute('tabindex')) t.tabIndex = -1
     t.focus({ preventScroll: true })
@@ -280,47 +254,22 @@ export function AttentionRows<T>({ model, renderItem, moreTestId, className }: {
   return (
     <>
       {rows.length > 0 && (
-        <ul className={className ? `dash-rows ${className}` : 'dash-rows'} ref={listRef} onFocus={onFocus} onBlur={onBlur}>
+        <ul className={className ? `ui-list hp-rows ${className}` : 'ui-list hp-rows'} ref={listRef} onFocus={onFocus} onBlur={onBlur}>
           {rows.map((r) => renderItem(r.item, r.leaving ? { arrived: false, index: 0, leaving: true } : (motionOf.get(itemKey(r.item)) as RowMotion)))}
         </ul>
       )}
-      {hiddenCount > 0 && (
-        <Button id={moreId} variant="ghost" size="sm" onClick={toggle} testId={moreTestId}>
-          {expanded ? 'Show fewer' : `Show ${hiddenCount} more`}
-        </Button>
-      )}
+      {hiddenCount > 0 && <MoreLink id={moreId} expanded={expanded} hidden={hiddenCount} onToggle={toggle} testId={moreTestId} />}
     </>
   )
 }
 
-/**
- * One section of the attention column (spec 4): h2 with a count and the list of `useAttentionList`. Used by Waiting on
- * you and To finish setting up; Pick up uses the hook inside `DashSection`.
- */
-export function AttentionSection<T>({ testId, title, icon, count, items, cap, itemKey, renderItem, empty, quiet, action, moreTestId, arrive, exits }: AttentionSectionProps<T>): ReactElement | null {
-  const headingId = useId()
-  const headingRef = useRef<HTMLHeadingElement>(null)
-  const sectionRef = useRef<HTMLElement>(null)
-  const model = useAttentionList({ items, cap, itemKey, quiet, arrive, exits, headingRef, sectionRef })
-  const { rows } = model
-
-  if (rows.length === 0 && !empty && !quiet) return null
+/** The card footer link that shows the rest of a capped list ("Show 9 more") and folds it again ("Show fewer"). */
+export function MoreLink({ id, expanded, hidden, onToggle, testId, buttonRef }: { id?: string; expanded: boolean; hidden: number; onToggle: () => void; testId: string; buttonRef?: Ref<HTMLButtonElement> }): ReactElement {
   return (
-    <section ref={sectionRef} className="dash-section" data-testid={testId} aria-labelledby={headingId} hidden={rows.length === 0 && quiet ? true : undefined}>
-      <div className="dash-section-head">
-        {icon && (
-          <span className="dash-section-icon" aria-hidden="true">
-            <Icon icon={icon} size="sm" />
-          </span>
-        )}
-        <h2 id={headingId} ref={headingRef} tabIndex={-1} data-section-heading="">
-          {title}
-        </h2>
-        {count > 0 && <span className="dash-count">{count}</span>}
-        {action && <span className="dash-section-action">{action}</span>}
-      </div>
-      {rows.length === 0 && empty ? <p className="dash-empty">{empty}</p> : null}
-      <AttentionRows model={model} renderItem={renderItem} moreTestId={moreTestId ?? `${testId}-more`} />
-    </section>
+    <div className="ui-card-f hp-more">
+      <button type="button" id={id} ref={buttonRef} className={buttonClass('link', 'sm')} onClick={onToggle} data-testid={testId} aria-expanded={expanded}>
+        {expanded ? 'Show fewer' : `Show ${hidden} more`}
+      </button>
+    </div>
   )
 }

@@ -269,21 +269,21 @@ export function radiiOf(totals: readonly number[], drawn?: Uint8Array): number[]
 
 export type Lod = 'full' | 'medium' | 'low'
 
+/**
+ * What each tier draws. Drift and ambient pulses are gone since the app redesign (OPEN-QUESTIONS 37: only motion that
+ * traces to a run event stays), so a tier differs only in soft rings, curved links and the frame cap of real motion.
+ */
 export interface LodSpec {
-  /** Nodes with a halo (largest first); Infinity = all. */
+  /** Nodes with a soft ring (largest first); Infinity = all. */
   halos: number
   curved: boolean
-  /** Nodes that drift. */
-  drift: number
-  /** Ambient pulses at once. */
-  ambient: number
   fps: number
 }
 
 export const LOD_SPECS: Record<Lod, LodSpec> = {
-  full: { halos: Infinity, curved: true, drift: Infinity, ambient: 12, fps: 30 },
-  medium: { halos: 100, curved: false, drift: 100, ambient: 8, fps: 30 },
-  low: { halos: 24, curved: false, drift: 0, ambient: 4, fps: 20 }
+  full: { halos: Infinity, curved: true, fps: 30 },
+  medium: { halos: 100, curved: false, fps: 30 },
+  low: { halos: 24, curved: false, fps: 20 }
 }
 
 /** The tier for the number of drawn nodes: up to 300 full, 301-800 medium, more low. */
@@ -1112,7 +1112,8 @@ export function extremeNode(spots: readonly NamedSpot[], which: 'largest' | 'sma
 
 // ---------------------------------------------------------------- card
 
-export const CARD_WIDTH = 280
+/** The hover card's width: the board's `.og-gtip` (pages/Knowledge.md part B). */
+export const CARD_WIDTH = 236
 export const CARD_MAX_HEIGHT = 240
 export const CARD_GAP = 12
 export const CARD_MARGIN = 8
@@ -1237,11 +1238,12 @@ export function sharedNeighbourLine(model: Pick<NeuralModel, 'edges' | 'names' |
 
 /**
  * The option's spoken name (section 1.8): "Acme Corp, organisation. Comes up 14 times: 9 relations, 4 mentions, 1 note.
- * Top relations: Jane Doe works at this, owns Billing platform. Press Enter to open." Retired adds ", retired".
+ * Top relations: Jane Doe works at this, owns Billing platform. Press Enter to open." Retired adds ", retired". With
+ * `recordedBy` (the hover card's "recorded by", which the card shows), "Recorded by Analyst." follows the kind.
  */
-export function spokenName(input: { name: string; kind: string; retired: boolean; appearance: KnowledgeAppearance; relations: readonly string[] }): string {
+export function spokenName(input: { name: string; kind: string; retired: boolean; appearance: KnowledgeAppearance; relations: readonly string[]; recordedBy?: string }): string {
   const kind = cleanLabel(kindLabel(input.kind)).toLowerCase()
-  const head = `${input.name}, ${kind}${input.retired ? ', retired' : ''}.`
+  const head = `${input.name}, ${kind}${input.retired ? ', retired' : ''}.${input.recordedBy ? ` Recorded by ${input.recordedBy}.` : ''}`
   const rel = input.relations.length ? ` Top relations: ${input.relations.join(', ')}.` : ''
   return `${head} ${comesUpLine(input.appearance)}${rel} Press Enter to open.`
 }

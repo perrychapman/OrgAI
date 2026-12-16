@@ -9,9 +9,7 @@
  */
 import { pageCost } from '@shared/view/usageInsights'
 import { monthBounds, monthKey } from './trends'
-import { periodSpan, rowFigures, type UsagePeriod } from './usageOverview'
-import { costView } from './cost'
-import type { UsageOverviewRow } from '@shared/types'
+import { periodSpan, type UsagePeriod } from './usageOverview'
 
 /** A projection needs at least this share of the period to have passed. */
 export const PROJECTION_MIN_FRACTION = 0.2
@@ -27,6 +25,11 @@ const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/
 /** The whole period, including the part that has not happened yet: [since, end). */
 export function periodBounds(p: UsagePeriod, now: number): { since: number; end: number } {
   const span = periodSpan(p, now)
+  if (p.kind === 'today') {
+    const d = new Date(span.since)
+    d.setDate(d.getDate() + 1)
+    return { since: span.since, end: d.getTime() }
+  }
   if (p.kind === 'days') {
     const d = new Date(span.since)
     d.setDate(d.getDate() + p.days)
@@ -46,47 +49,11 @@ export function elapsedFraction(since: number, end: number, now: number): number
   return Math.min(1, Math.max(0, (now - since) / (end - since)))
 }
 
-/** One run of the previous period, reduced to what pacing needs. */
-export interface PacingRun {
-  startedAt: number
-  /** The run's known cost; null = no price. */
-  usd: number | null
-  /** False for a lower bound (partly priced) or no price. */
-  exact: boolean
-}
-
-/** The runs' cost as pacing reads it (the Model chip narrows to that model's own cost, like every figure on the page). */
-export function pacingRuns(rows: readonly UsageOverviewRow[], model: string | null): PacingRun[] {
-  return rows.map((r) => {
-    const v = costView(rowFigures(r, model).cost)
-    if (v.kind === 'none') return { startedAt: r.startedAt, usd: 0, exact: true }
-    if (v.kind === 'unknown') return { startedAt: r.startedAt, usd: null, exact: false }
-    return { startedAt: r.startedAt, usd: rowFigures(r, model).cost.costUsd, exact: v.kind === 'known' }
-  })
-}
-
-/** What the previous period had spent at the same point. */
+/** What the previous period had spent at the same point (lib/usageBoard.ts statChanges cuts it). */
 export interface PreviousPoint {
   usd: number
   /** False when a run before the point has no price or only a lower bound: the figure is "at least". */
   exact: boolean
-}
-
-/**
- * Where the previous period stood at the same elapsed time: runs that started before `prevSince + elapsedMs`, capped
- * at the previous period's own end (a 30-day month against a 31-day one). A period that is over compares in full.
- */
-export function previousAtPoint(runs: readonly PacingRun[], prev: { since: number; until: number }, elapsedMs: number, ended: boolean): PreviousPoint {
-  const cutoff = ended ? prev.until : Math.min(prev.until, prev.since + Math.max(0, elapsedMs))
-  let usd = 0
-  let exact = true
-  for (const r of runs) {
-    if (r.startedAt < prev.since || r.startedAt >= cutoff) continue
-    if (r.usd === null) exact = false
-    else usd += r.usd
-    if (!r.exact) exact = false
-  }
-  return { usd, exact }
 }
 
 export interface PacingInput {

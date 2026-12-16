@@ -111,6 +111,60 @@ export function parseRunLimit(text: string, projectCap?: number): { ok: true; us
   return { ok: true, usd: typeof projectCap === 'number' && projectCap > 0 ? Math.min(usd, projectCap) : usd }
 }
 
+/** One choice of the Spending limit selector. `text` is what the per-run field holds when it is chosen ('' = none typed). */
+export interface SpendLimitOption {
+  value: string
+  label: string
+  description: string
+  text: string
+}
+
+/** The selector value of the project's own limit (nothing typed for this run), and of "type an amount". */
+export const SPEND_DEFAULT = 'default'
+export const SPEND_CUSTOM = 'custom'
+
+const cents = (n: number): string => (Math.round(n * 100) / 100).toString()
+/** Two decimals, rounded down: a cap with a fraction of a cent never reads as more than it is. */
+const money = (n: number): string => `$${(Math.floor(n * 100 + 1e-9) / 100).toFixed(2)}`
+
+/**
+ * The Spending limit selector's choices for a project (docs/design/app-design-system/pages/NewRun.md, Spending limit).
+ * First the project's own limit (nothing typed for this run: main applies the project cap, or none when the project has
+ * none), then amounts that are always strictly lower than a project cap (half of it and $1.00 when below it; $1.00 and
+ * $5.00 when the project has no cap), then "Custom". A preset never removes or raises a project cap: "No limit" is offered
+ * only for a project without one, exactly as the empty field means today.
+ */
+export function spendLimitOptions(projectCap?: number): SpendLimitOption[] {
+  const capped = typeof projectCap === 'number' && Number.isFinite(projectCap) && projectCap > 0
+  const out: SpendLimitOption[] = [
+    capped
+      ? { value: SPEND_DEFAULT, label: money(projectCap), description: 'The project default', text: '' }
+      : { value: SPEND_DEFAULT, label: 'No limit', description: 'This project sets none', text: '' }
+  ]
+  const amounts: { usd: number; description: string }[] = []
+  if (capped) {
+    const half = Math.floor(projectCap * 50) / 100
+    if (half >= 0.01 && half < projectCap) amounts.push({ usd: half, description: 'Half the project limit' })
+    if (1 < projectCap && Math.abs(half - 1) > 0.001) amounts.push({ usd: 1, description: 'A small task' })
+  } else {
+    amounts.push({ usd: 1, description: 'A small task' }, { usd: 5, description: 'A bigger task' })
+  }
+  amounts.sort((a, b) => a.usd - b.usd)
+  for (const a of amounts) out.push({ value: cents(a.usd), label: money(a.usd), description: a.description, text: cents(a.usd) })
+  out.push({ value: SPEND_CUSTOM, label: 'Custom', description: 'Type an amount', text: '' })
+  return out
+}
+
+/** Which choice the selector shows: Custom while the field is open, else the preset whose amount is typed, else Custom. */
+export function spendLimitChoice(options: readonly SpendLimitOption[], text: string, custom: boolean): string {
+  if (custom) return SPEND_CUSTOM
+  const t = text.trim().replace(/^\$/, '')
+  if (t === '') return SPEND_DEFAULT
+  const n = Number(t)
+  const hit = options.find((o) => o.value !== SPEND_DEFAULT && o.value !== SPEND_CUSTOM && Number.isFinite(n) && Number(o.text) === n)
+  return hit ? hit.value : SPEND_CUSTOM
+}
+
 /** "Lead, Writer, Editor" for a group's roles, capped so a big group stays one line ("and 4 more"). */
 export function roleNamesLine(names: readonly string[], max = 3): string {
   if (names.length <= max) return names.join(', ')

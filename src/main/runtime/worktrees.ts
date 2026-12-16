@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { scrubControlEnv } from './childEnv'
-import { type Stats, appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { type Stats, appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { devNull, tmpdir } from 'node:os'
@@ -10,6 +11,7 @@ import { gitExecutable, neutralCwd, system32Path } from '../host/systemBinaries'
 import { trackChildProcess } from '../host/shutdown'
 import { REPORT_BRANCH_PREFIX } from './branchNames'
 import { recordOrgAiMove, type HeadState } from './orgaiMoves'
+import { displayPath, parseNumstatZ, statFieldsOf, type ChangedFileStatFields } from './numstat'
 import type { MergeDecision, PendingWorktree, WorktreeDiff, WorktreeInfo } from '@shared/types'
 
 /**
@@ -57,6 +59,12 @@ const ADD_PATHSPEC = ['--', '.', ...NEVER_COMMIT.flatMap((d) => [`:(exclude)${d}
 
 export function isGitRepo(root: string): boolean {
   return existsSync(join(root, '.git'))
+}
+
+/** `info` with exactly these stat fields: earlier ones are dropped so a stale list never survives. */
+function withStatFields(info: WorktreeInfo, fields: ChangedFileStatFields): WorktreeInfo {
+  const { changedFileStats: _s, changedFileStatsOmitted: _o, ...rest } = info
+  return { ...rest, ...fields }
 }
 
 function git(root: string, args: string[]): Promise<{ ok: boolean; out: string; err: string }> {
@@ -582,6 +590,9 @@ export type RemoveFailure =
   | 'agent-running'
   | 'unlock-failed'
   | 'links'
+  | 'in-use'
+  | 'move-refused'
+  | 'submodules'
   | 'git-busy'
   | 'git-delete'
   | 'git-timeout'
@@ -599,6 +610,9 @@ export const REMOVE_FAILURE_SENTENCES: Readonly<Record<RemoveFailure, string>> =
   'agent-running': 'an agent that may still be running holds its lock',
   'unlock-failed': 'its agent lock could not be released',
   links: 'the links inside it could not be checked or removed',
+  'in-use': 'a program or an agent is still using it',
+  'move-refused': 'git would not move it aside before removing it',
+  submodules: 'it contains a submodule, which git cannot move aside before removing it',
   'git-busy': 'it is locked by another program',
   'git-delete': 'git could not delete the folder',
   'git-timeout': 'git timed out removing it',
@@ -853,6 +867,17 @@ function lstatOrNull(path: string): Stats | null {
  * (Windows), the copy is scanned once more (Windows; a link found now refuses the removal, nothing more is unlinked), and
  * git removes the copy. Ignored files in it go with it.
  *
+ * All or nothing at the agent's path: a copy that still has its `.git` entry is first renamed to a fresh sibling
+ * (`agent-<id>-removing-<8 hex>`, `git worktree move`, same guarded runner) and git removes it there. git deletes `.git` early
+ * and stops at the first file a program holds open, so a direct removal could leave a gutted folder at the agent's path with no
+ * `.git` and no record, and git run from inside it would resolve to the checkout the copy sits in. The rename of a folder a
+ * program is using fails at once and changes nothing: that is failure `in-use` and the copy stays whole and registered at its
+ * path. A copy that holds a submodule cannot be moved by git (`remove --force` would take it): failure `submodules`, kept. If
+ * the removal at the aside path then fails with the record still there, the copy is moved back (best effort; if that also fails
+ * it stays registered at the aside path, still an `agent-*` copy the sweeps and findWorktree see). If git dropped the record
+ * and left a folder, the leftover below is the aside folder, never the agent's path. A copy with no `.git` entry (an earlier
+ * half removal) takes the direct path. Callers hold the repository lock, so nothing sees the aside name in between.
+ *
  * When git fails part way or leaves the folder behind after dropping the record, what is left is deleted with fs.rm
  * under the guards of leftoverDeletionRefusal. When the record is still there, nothing more is touched. Errors never carry
  * git's stderr (it can hold repository-controlled paths): `failure` is a fixed kind, `error` a fixed sentence (a user's lock
@@ -909,6 +934,12 @@ export async function removeWorktree(root: string, path: string, opts: RemoveOpt
     if (!unlocked.ok) return fail('unlock-failed')
   }
   let gitFailure: { failure: RemoveFailure; error: string } | undefined
+  /** Where the copy is when git removes it: the agent's path, or the aside folder it was moved to first. */
+  let target = path
+  // After a merge (`carried` given) the removal runs neutral, with the snapshot's line-ending settings: a filter or
+  // core.attributesFile in the user's global config cannot change what it writes.
+  const carried = opts.carried
+  const gitOpts = (timeoutMs?: number) => ({ ...(carried ? { neutral: true } : {}), ...(timeoutMs ? { timeoutMs } : {}) })
   if (st) {
     await evacuateNested(root, path)
     const stopped = unlinkCollectedLinks(links)
@@ -921,23 +952,126 @@ export async function removeWorktree(root: string, path: string, opts: RemoveOpt
       if ('refusal' in again) return fail('links', again.refusal)
       if (again.links.length) return fail('links', 'a link appeared inside it while it was being removed, so git was not run')
     }
-    // After a merge (`carried` given) the removal runs neutral, with the snapshot's line-ending settings: a filter or
-    // core.attributesFile in the user's global config cannot change what it writes.
-    const carried = opts.carried
-    const res = await gitGuarded(root, [...(carried ?? []), 'worktree', 'remove', '--force', path], { ...(carried ? { neutral: true } : {}), timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS })
+    // A copy that still has its `.git` entry is moved aside first (an atomic rename). git deletes a folder's entries one by
+    // one, `.git` (the link to the record) near the start, and stops at the first file a program holds open: what is left
+    // at the agent's path has no `.git`, git run from inside it walks up into the checkout the copy sits in, and the record
+    // is pruned for want of the link. A rename of a folder something is using fails at once and changes nothing, so a copy
+    // that cannot be moved is simply kept, whole and registered. A copy without a `.git` entry (an earlier half removal)
+    // has nothing to lose and keeps the direct path below.
+    if (hasGitEntry(path)) {
+      const aside = await moveCopyAside(root, path, [...(carried ?? [])], gitOpts())
+      if ('failure' in aside) return fail(aside.failure)
+      target = aside.path
+    }
+    const res = await gitGuarded(root, [...(carried ?? []), 'worktree', 'remove', '--force', target], gitOpts(WORKTREE_REMOVE_TIMEOUT_MS))
     if (!res.ok) gitFailure = gitRemoveFailure(res)
   }
   await gitGuarded(root, ['worktree', 'prune'])
-  if (!existsSync(path)) return { removed: true }
+  const targetKey = pathKey(target)
+  if (!existsSync(target)) return { removed: true }
   // The folder is still there. Only when git no longer lists it is it a leftover to delete; a record that is still there
-  // (or a list that cannot be read) means git's removal did not happen, and nothing more is touched.
+  // (or a list that cannot be read) means git's removal did not happen, and nothing more is touched, except that a copy
+  // moved aside goes back to the agent's path (its record and its `.git` are still whole).
+  const kept = async (f: { failure: RemoveFailure; error: string }): Promise<RemoveOutcome> => {
+    if (target !== path) await restoreCopy(root, target, path, [...(carried ?? [])], gitOpts())
+    return fail(f.failure, f.error)
+  }
   const after = await listWorktreeEntries(root)
   if (!after) return gitFailure ? fail(gitFailure.failure, gitFailure.error) : fail('list-failed')
-  if (after.some((e, i) => i > 0 && pathKey(e.path) === key)) return gitFailure ? fail(gitFailure.failure, gitFailure.error) : fail('still-registered')
-  const guard = leftoverDeletionRefusal(path, { main: after[0]?.path, anchors: [root, after[0]?.path], others: after.map((e) => e.path) })
+  if (after.some((e, i) => i > 0 && pathKey(e.path) === targetKey)) return kept(gitFailure ?? { failure: 'still-registered', error: REMOVE_FAILURE_SENTENCES['still-registered'] })
+  const guard = leftoverDeletionRefusal(target, { main: after[0]?.path, anchors: [root, after[0]?.path], others: after.map((e) => e.path) })
   if ('refusal' in guard) return fail(gitFailure?.failure ?? 'location', gitFailure ? `${gitFailure.error} (${guard.refusal})` : guard.refusal)
   const failed = await deleteTree(guard.target)
   return failed ? fail('delete-failed', failed) : { removed: true }
+}
+
+/** True unless nothing is at `<copy>/.git` (an unreadable entry counts as there: the cautious answer). */
+function hasGitEntry(copy: string): boolean {
+  try {
+    return lstatOrNull(join(copy, '.git')) !== null
+  } catch {
+    return true
+  }
+}
+
+/** A fresh sibling name for a copy being removed: still `agent-*` in the same `.claude/worktrees` folder, so the location rule and the orphan sweep apply. */
+function asidePathFor(copy: string): string | null {
+  const rest = basename(copy).replace(/-removing-[0-9a-f]{8}$/, '')
+  for (let i = 0; i < 5; i++) {
+    const candidate = join(dirname(copy), `${rest}-removing-${randomBytes(4).toString('hex')}`)
+    if (!lstatOrNull(candidate)) return candidate
+  }
+  return null
+}
+
+/**
+ * Rename the copy to a fresh sibling with `git worktree move` (git rewrites the record and the copy's `.git` file). Nothing
+ * else is touched. On Windows the rename fails while a program has its working folder or a file open inside the copy; the
+ * copy is then exactly as it was (a half-done move, where the folder moved but git could not rewrite its record, is moved back).
+ * git's own words never leave this function. git refuses to move a copy that contains a submodule, which `remove --force`
+ * accepts: that copy is kept, with its own kind.
+ */
+async function moveCopyAside(root: string, copy: string, carried: string[], gitOpts: { neutral?: boolean }): Promise<{ path: string } | { failure: RemoveFailure }> {
+  let aside: string | null
+  try {
+    aside = asidePathFor(copy)
+  } catch {
+    return { failure: 'in-use' }
+  }
+  if (!aside) return { failure: 'in-use' }
+  const moved = await gitGuarded(root, [...carried, 'worktree', 'move', copy, aside], gitOpts)
+  if (moved.ok) {
+    // git moves a copy INTO a folder that already exists at the destination (`<aside>/<name>`), so something made at the
+    // aside name after the check above (a folder or a link) would leave the copy elsewhere and `remove` aimed at the wrong
+    // folder (review L1). The move counts only when git lists exactly `aside` and it is a real folder with the copy's `.git`.
+    if (await movedExactlyTo(root, aside)) return { path: aside }
+    const inside = join(aside, basename(copy))
+    const entries = await listWorktreeEntries(root)
+    if (entries?.some((e, i) => i > 0 && pathKey(e.path) === pathKey(inside)) && !lstatOrNullSafe(copy)) {
+      await gitGuarded(root, [...carried, 'worktree', 'move', inside, copy], gitOpts)
+    }
+    return { failure: 'move-refused' }
+  }
+  if (!existsSync(copy) && existsSync(aside)) {
+    // The folder moved and git failed afterwards: put it back where its record says it is.
+    try {
+      renameSync(aside, copy)
+    } catch {
+      /* the folder stays at the aside path; the next sweep or removal finds it there */
+    }
+  }
+  if (/submodule/i.test(moved.err)) return { failure: 'submodules' }
+  // A rename refused by the system (a program has its working folder or a file open in the copy) is `in-use`; any other
+  // refusal by git (the destination exists, a lock, a failed check) has its own kind (review L2). Never git's words.
+  return { failure: /failed to move|permission denied|access is denied|resource busy|being used by another process|invalid argument/i.test(moved.err) ? 'in-use' : 'move-refused' }
+}
+
+/** lstat, or null when nothing is there or it cannot be read. */
+function lstatOrNullSafe(path: string): Stats | null {
+  try {
+    return lstatOrNull(path)
+  } catch {
+    return null
+  }
+}
+
+/** After `git worktree move <copy> <aside>`: git lists exactly `aside`, which is a real folder (not a link) holding a `.git` entry. */
+async function movedExactlyTo(root: string, aside: string): Promise<boolean> {
+  const entries = await listWorktreeEntries(root)
+  if (!entries?.some((e, i) => i > 0 && pathKey(e.path) === pathKey(aside))) return false
+  const st = lstatOrNullSafe(aside)
+  if (!st || st.isSymbolicLink() || !st.isDirectory()) return false
+  return lstatOrNullSafe(join(aside, '.git')) !== null
+}
+
+/** After a failed removal of a copy that was moved aside and is still registered: move it back to the agent's path (best effort). */
+async function restoreCopy(root: string, aside: string, copy: string, carried: string[], gitOpts: { neutral?: boolean }): Promise<void> {
+  try {
+    if (lstatOrNull(copy)) return
+  } catch {
+    return
+  }
+  await gitGuarded(root, [...carried, 'worktree', 'move', aside, copy], gitOpts)
 }
 
 /** Locate the worktree Claude Code created for a subagent, if any. */
@@ -1292,7 +1426,7 @@ export async function integrateWorktree(
   info: WorktreeInfo,
   commitMessage: string,
   /** Optional gate before merging (review-before-merge). Not called when there is nothing to merge. */
-  review?: (changedFiles: string[], tip: string) => Promise<GateDecision>,
+  review?: (changedFiles: string[], tip: string, stats?: ChangedFileStatFields) => Promise<GateDecision>,
   opts: IntegrateOptions = {}
 ): Promise<IntegrateResult> {
   const wt = info.path
@@ -1300,7 +1434,7 @@ export async function integrateWorktree(
   // The target's lock is held for the git work but not while the user reviews the merge, which can take as
   // long as the user likes; another run's merge into the same checkout then waits only for git.
   // `tip` is the branch's commit recorded before the gate (review card, test command) runs; that commit is what merges.
-  const prepared = await withRepoLock(root, async (): Promise<IntegrateResult | { changedFiles: string[]; tip: string; carried: readonly string[]; merged?: IntegrateResult }> => {
+  const prepared = await withRepoLock(root, async (): Promise<IntegrateResult | { changedFiles: string[]; statFields: ChangedFileStatFields; tip: string; carried: readonly string[]; merged?: IntegrateResult }> => {
     if (!existsSync(wt)) {
       return { info: { ...info, status: 'removed' }, message: 'Worktree was already removed; nothing to integrate.' }
     }
@@ -1331,31 +1465,47 @@ export async function integrateWorktree(
         // Fixed text for the orchestrator: the removal's own sentence can carry a lock's reason.
         if (e instanceof WorktreeRemovalError) {
           return {
-            info: { ...info, status: 'empty', changedFiles: [] },
+            info: { ...withStatFields(info, {}), status: 'empty', changedFiles: [] },
             message: `The report made no changes. Its copy at ${wt} could not be removed (${REMOVE_FAILURE_SENTENCES[e.failure ?? 'git-refused']}), so branch ${info.branch} was kept; OrgAI removes it once it is idle and its run has ended.`
           }
         }
         throw e
       }
-      return { info: { ...info, status: 'empty', changedFiles: [] }, message: 'The report made no changes; worktree removed.' }
+      return { info: { ...withStatFields(info, {}), status: 'empty', changedFiles: [] }, message: 'The report made no changes; worktree removed.' }
     }
 
-    const changed = await git(root, ['diff', '--name-only', `${head.out}...${info.branch}`])
-    const changedFiles = changed.ok ? changed.out.split(/\r?\n/).filter(Boolean) : []
+    // One call gives the names (a rename lists its new path, as --name-only does) and the per-file counts.
+    // No external diff driver or textconv runs (repository config never runs a program here). Line counting reads every
+    // blob, so a failure (a timeout on huge files) falls back to the names alone; with neither, nothing merges (the merge's
+    // attribute check needs the list).
+    const range = `${head.out}...${info.branch}`
+    const changed = await git(root, ['diff', '--no-ext-diff', '--no-textconv', '--numstat', '-z', range])
+    let parsed = changed.ok ? parseNumstatZ(changed.out) : undefined
+    if (!parsed) {
+      const names = await git(root, ['diff', '--no-ext-diff', '--name-only', '-z', range])
+      if (!names.ok) return { info: { ...info, status: 'conflict' }, message: `Could not read the changes on branch ${info.branch}; it is kept at ${wt}.` }
+      parsed = { changedFiles: names.out.split('\0').filter(Boolean), stats: [], omitted: 0 }
+    }
+    const changedFiles = parsed.changedFiles
+    const statFields = statFieldsOf(parsed)
     const tip = await branchTip(root, info.branch)
     if (!tip) return { info: { ...info, status: 'conflict' }, message: `Could not read branch ${info.branch}; it is kept at ${wt}.` }
     // Without a review gate the merge follows under the same lock.
-    return review ? { changedFiles, tip, carried } : { changedFiles, tip, carried, merged: await mergeInto(root, info, commitMessage, changedFiles, tip, carried, lockOpts.releaseLiveAgentLock) }
+    return review
+      ? { changedFiles, statFields, tip, carried }
+      : { changedFiles, statFields, tip, carried, merged: await mergeInto(root, withStatFields(info, statFields), commitMessage, changedFiles, tip, carried, lockOpts.releaseLiveAgentLock) }
   })
   if ('info' in prepared) return prepared
   if (prepared.merged) return prepared.merged
   const { changedFiles } = prepared
+  // From here every result carries the stats beside changedFiles.
+  info = withStatFields(info, prepared.statFields)
   let approvedTip = prepared.tip
   let carried: readonly string[] = prepared.carried
   let verifyRoot: (() => Promise<string | undefined>) | undefined
 
   if (review) {
-    const decision = await review(changedFiles, prepared.tip)
+    const decision = await review(changedFiles, prepared.tip, prepared.statFields)
     if (decision.behavior === 'merge' && decision.sha) approvedTip = decision.sha
     if (decision.behavior === 'merge') {
       verifyRoot = decision.verify
@@ -1480,7 +1630,7 @@ async function mergeInto(root: string, info: WorktreeInfo, commitMessage: string
   }
   return {
     info: { ...info, status: 'merged', changedFiles },
-    message: `Merged ${info.branch} into ${into} (${changedFiles.length} file${changedFiles.length === 1 ? '' : 's'}: ${changedFiles.slice(0, 12).join(', ')}${changedFiles.length > 12 ? ', …' : ''}).${leftover}`
+    message: `Merged ${info.branch} into ${into} (${changedFiles.length} file${changedFiles.length === 1 ? '' : 's'}: ${changedFiles.slice(0, 12).map(displayPath).join(', ')}${changedFiles.length > 12 ? ', …' : ''}).${leftover}`
   }
 }
 
@@ -1733,7 +1883,7 @@ export async function mergeAttributeRefusal(root: string, sha: string, files: re
     if (typeof there === 'string') return there
     const filters = [...here.filter, ...there.filter]
     if (filters.length) {
-      const named = [...new Set(filters.map((b) => `${b.path} (filter=${b.value})`))].slice(0, 3).join(', ')
+      const named = [...new Set(filters.map((b) => `${displayPath(b.path)} (filter=${b.value})`))].slice(0, 3).join(', ')
       return (
         `a filter is set for ${named}${filters.length > 3 ? ', ...' : ''} (git-lfs, or another clean/smudge filter). OrgAI's merge runs no filter program, so it would write the stored form of those files ` +
         `(for git-lfs, pointer files instead of the content) and the folder would show them as modified. Merge it by hand with git in the project folder (git merge ${sha.slice(0, 12)}), where your filters run; the branch is kept.`
@@ -1741,7 +1891,7 @@ export async function mergeAttributeRefusal(root: string, sha: string, files: re
     }
     const bad = [...here.merge, ...there.merge]
     if (!bad.length) return undefined
-    const named = [...new Set(bad.map((b) => `${b.path} (merge=${b.value})`))].slice(0, 3).join(', ')
+    const named = [...new Set(bad.map((b) => `${displayPath(b.path)} (merge=${b.value})`))].slice(0, 3).join(', ')
     return `a merge attribute selects a custom merge for ${named}${bad.length > 3 ? ', ...' : ''}, which could make the merged content differ from the reviewed commit. Only git's own text merge is used here: remove the merge attribute (in .gitattributes or .git/info/attributes), then integrate again.`
   } finally {
     removeMergeScratch(scratch)
@@ -1783,7 +1933,8 @@ export async function diffWorktree(root: string, branch: string, ref: string = b
   const [stat, patch, names] = await Promise.all([
     git(root, ['diff', '--stat', range]),
     git(root, ['diff', range]),
-    git(root, ['diff', '--name-only', range])
+    // NUL-separated and unquoted, as integrateWorktree reads them (F5 A12), so the card's list matches changedFileStats.
+    git(root, ['diff', '--no-ext-diff', '--name-only', '-z', range])
   ])
   let text = patch.ok ? patch.out : `Could not compute the diff: ${patch.err}`
   if (Buffer.byteLength(text, 'utf8') > MAX_PATCH_BYTES) {
@@ -1793,7 +1944,7 @@ export async function diffWorktree(root: string, branch: string, ref: string = b
   return {
     stat: stat.ok ? stat.out : stat.err,
     patch: text,
-    changedFiles: names.ok ? names.out.split(/\r?\n/).filter(Boolean) : []
+    changedFiles: names.ok ? names.out.split('\0').filter(Boolean) : []
   }
 }
 

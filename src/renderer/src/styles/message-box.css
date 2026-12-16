@@ -1,0 +1,186 @@
+/* ---------- Message box (Composer.tsx, F7) ----------
+   One element, three forms (data-form): page (Chat, project Home), banner (New run: the settings bar is the foot of the box),
+   compact (the run view: .live-composer-region is the box). Layout inside: mode row, notices, error, images, the field, then
+   one foot row (.composer-foot): Attach, the settings bar, a spacer and the primary button.
+   Exactly one focus highlight per box (FOUNDATIONS rule 3.3): the border turns --accent-hover on focus, and keyboard focus adds the
+   2 px ring on the same box. run.css still styles `.composer` until P12; the doubled-up selectors below win. */
+
+/* ---------- Page and banner: the kit box (.ui-composer) ---------- */
+.composer.ui-composer[data-form='page'],
+.composer.ui-composer[data-form='banner'] {
+  background: var(--glass-strong);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
+  box-shadow: none;
+  padding: var(--space-3);
+  gap: var(--space-2);
+}
+.composer.ui-composer[data-form='page'] > .composer-field,
+.composer.ui-composer[data-form='banner'] > .composer-field {
+  gap: var(--space-2);
+}
+.composer.ui-composer[data-form='page']:focus-within,
+.composer.ui-composer[data-form='banner']:focus-within {
+  border-color: var(--accent-hover);
+}
+.composer.ui-composer[data-form='page']:has(textarea:focus-visible),
+.composer.ui-composer[data-form='banner']:has(textarea:focus-visible) {
+  border-color: var(--accent-hover);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+/* New run, two columns: the composer is display: contents and its field is the box (the New run page draws the card). */
+.composer.ui-composer.composer--with-side > .composer-field {
+  border-color: var(--border-default);
+}
+.composer.ui-composer.composer--with-side:focus-within > .composer-field {
+  border-color: var(--accent-hover);
+}
+.composer.ui-composer.composer--with-side:has(textarea:focus-visible) > .composer-field {
+  border-color: var(--accent-hover);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.composer.ui-composer.composer--with-side.drag > .composer-field {
+  outline: 2px dashed var(--accent);
+  outline-offset: calc(-1 * var(--space-1));
+}
+
+/* ---------- Foot row: Attach, settings, spacer, primary button ---------- */
+.composer.ui-composer .composer-foot.composer-actions {
+  display: flex; /* run.css makes it display: contents in short windows */
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+.composer-foot > * {
+  flex: none;
+}
+/* The settings bar's items join the foot row directly, so the row wraps as one and Send stays at the end of the last line.
+   The foot owns the hairline: the bar draws none. */
+.composer-foot > .composer-foot-settings,
+.composer-foot .ui-setbar {
+  display: contents;
+}
+.composer-foot .ui-setbar {
+  border-top: 0;
+  padding-top: 0;
+}
+.composer-foot > .composer-send {
+  margin-inline-start: auto;
+}
+/* Compact form with actions (the run's Interrupt turn, End session ...): quiet icon buttons, a gap and a hairline, then Send. */
+.composer-foot > .composer-trail {
+  margin-inline-start: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.composer-trail-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-inline-end: var(--space-2);
+  border-inline-end: 1px solid var(--border-subtle);
+}
+.composer-trail-actions:empty {
+  display: none;
+}
+.composer.ui-composer .composer-row .btn {
+  flex: none;
+}
+.composer.ui-composer .composer-row {
+  flex-direction: column; /* the field alone: the foot row holds Attach and Send now */
+}
+.composer.ui-composer .composer-row textarea {
+  flex: none;
+  width: 100%;
+}
+
+/* ---------- Compact: the region is the box ---------- */
+.composer.ui-composer[data-form='compact'] {
+  background: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  outline: none;
+  margin: 0;
+  padding: var(--space-1) var(--space-3) var(--space-2);
+}
+.composer.ui-composer[data-form='compact']:focus-within,
+.composer.ui-composer[data-form='compact']:has(textarea:focus-visible) {
+  border: 0;
+  outline: none;
+}
+.composer.ui-composer[data-form='compact'] .composer-foot.composer-actions {
+  padding-top: 0;
+  border-top: 0;
+}
+.composer.ui-composer[data-form='compact'] .composer-row textarea {
+  outline: none;
+}
+
+/* All message boxes keep a full-width writing area at every window height. */
+.composer.ui-composer .composer-row {
+  position: relative;
+  overflow: clip;
+}
+.composer.ui-composer .composer-row :is(textarea, .composer-measure) {
+  /* Keep the measurement and field on the same metrics as the kit composer, even mid-transition. */
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 22px;
+  max-height: none;
+  scrollbar-width: none;
+  padding: var(--space-1) var(--space-1h);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 0;
+}
+.composer.ui-composer .composer-measure {
+  min-height: 0;
+  position: absolute;
+  inset: 0 0 auto;
+  visibility: hidden;
+  pointer-events: none;
+  overflow: hidden;
+}
+.composer.ui-composer .composer-row textarea {
+  height: var(--draft-height, 34px);
+  overflow-y: hidden;
+  transition: height var(--dur-base) var(--ease-out);
+}
+.composer.ui-composer[data-form='compact'] .composer-row :is(textarea, .composer-measure) {
+  min-height: 34px;
+}
+.composer.ui-composer[data-form='compact'] .composer-foot {
+  column-gap: var(--space-1);
+}
+.composer[data-form='compact'] .composer-foot > .composer-mode {
+  flex: 1 1 0;
+  flex-wrap: nowrap;
+  gap: var(--space-1);
+}
+.composer[data-form='compact'] .composer-mode-label {
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-regular);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.composer[data-form='compact'] .composer-hint {
+  flex: none;
+  margin: 0;
+}
+.composer.ui-composer .composer-notices:empty {
+  display: none;
+}
+.composer.ui-composer .composer-notices {
+  padding-inline: var(--space-1h);
+}

@@ -1,5 +1,7 @@
 # Proxy connections (renderer spec)
 
+> Screen note (app redesign, built 2026-12): AI providers shows a tile per provider and each opens a pop-up (proxies are added with Add a proxy). Where this document names controls, panes or layout of that screen, `docs/agent-notes/renderer.md` "App redesign (built 2026-12)" and `docs/design/app-design-system/impl/P14.md` say what is built; the behaviour rules here still hold.
+
 ## Unified setup (2026-11-10)
 
 Add proxy is one setup flow, without a Kind selector. New records use the generic

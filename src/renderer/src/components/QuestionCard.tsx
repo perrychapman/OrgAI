@@ -6,6 +6,7 @@ import { Button } from './ui/Button'
 import { Checkbox } from './ui/Checkbox'
 import { Textarea } from './ui/Textarea'
 import { oneLine, questionTitle } from '../lib/decisionTitle'
+import { isPlanApproval, PlanApprovalBody } from './PlanApprovalBody'
 
 interface Props {
   runId: string
@@ -38,8 +39,6 @@ export default function QuestionCard({ runId, question, who, onAnswer }: Props):
   }
 
   // The title carries the question; a very long one is clipped there, so the full text goes behind Details.
-  const title = questionTitle(question.question)
-  const clipped = title.endsWith('…')
   // A question of several lines (a plan to approve: a goal, then a step per line) is shown whole, line by line, as plain
   // text: the first line is its heading, the title above only holds it flattened.
   const nl = question.question.indexOf('\n')
@@ -47,6 +46,9 @@ export default function QuestionCard({ runId, question, who, onAnswer }: Props):
   const head = multiline ? question.question.slice(0, nl).trim() : ''
   const rest = multiline ? question.question.slice(nl + 1).replace(/^\s*\n/, '') : ''
   const fullId = useId()
+  const plan = multiline && isPlanApproval(head, question.options)
+  const title = plan ? head : questionTitle(question.question)
+  const clipped = title.endsWith('…')
   // The group is named by one bounded line; a multi-line question hangs its whole text on it as the description.
   const groupLabel = oneLine(multiline && head ? head : question.question, multiline ? 120 : 300)
 
@@ -56,6 +58,7 @@ export default function QuestionCard({ runId, question, who, onAnswer }: Props):
       error={error}
       runId={runId}
       title={title}
+      focusDetails={plan}
       inline
       who={who}
       agentId={question.agentId}
@@ -74,10 +77,19 @@ export default function QuestionCard({ runId, question, who, onAnswer }: Props):
       <div className="stack-3">
         {/* The title clips a long question; its whole text leads the body, above the options it is about. */}
         {multiline ? (
-          // Scrolls past a set height; focusable so the keyboard can scroll it. Plain React text only.
-          <div className="question-full" id={fullId} data-testid="question-full" data-multiline="true" role="group" aria-label="Full question" tabIndex={0}>
-            <span className="question-full-head">{head}</span>
-            {rest && <span className="question-full-rest">{rest}</span>}
+          // Plans share the card's scroller. Leave their text available as the options' description.
+          <div
+            className="question-full"
+            id={fullId}
+            data-testid="question-full"
+            data-multiline="true"
+            data-plan={plan || undefined}
+            role={plan ? undefined : 'group'}
+            aria-label={plan ? undefined : 'Full question'}
+            tabIndex={plan ? undefined : 0}
+          >
+            <span className={plan ? 'question-full-head sr-only' : 'question-full-head'}>{head}</span>
+            {plan ? <PlanApprovalBody text={rest} /> : rest && <span className="question-full-rest">{rest}</span>}
           </div>
         ) : (
           clipped && (

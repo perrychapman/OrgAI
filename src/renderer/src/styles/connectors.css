@@ -1,10 +1,5 @@
-/* ---------- Connectors gallery and connect dialog (App settings > Connectors) ---------- */
-.connectors-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  min-width: 0;
-}
+/* ---------- Services card and connect dialog (App settings > Tools and services; pages/Settings.md Part 3) ---------- */
+/* The search field of the project's Add a service dialog (AddServiceDialog.tsx); the Services card uses SearchField. */
 .connector-search {
   position: relative;
   display: flex;
@@ -21,62 +16,12 @@
   color: var(--text-tertiary);
   pointer-events: none;
 }
+/* The tile grid is the kit's .ui-auto (220 px tiles); only the list reset is ours. */
 .connector-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-3);
+  --min: 220px;
   margin: 0;
   padding: 0;
   list-style: none;
-}
-/* The Connectors pane uses the width it has: the settings column stops at 720 px elsewhere, which would leave a 1600 px
-   window two columns wide. The grid itself steps 1 / 2 / 3 columns on the column's own width. */
-.settings-col:has(.connectors-body) {
-  max-width: 1240px;
-}
-/* Tools board: the gallery shares the row with the detail panel, so the grid fills by tile width, not the column's. */
-.connectors-gallery .connector-grid {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
-}
-.connectors-gallery .settings-gallery-main {
-  gap: var(--space-4);
-}
-.connector-tile {
-  cursor: default;
-}
-.connectors-gallery .connector-tile.is-selected {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
-.connector-detail-signin {
-  color: var(--text-secondary);
-}
-.settings-detail-hint {
-  margin: 0;
-  font-size: var(--text-small);
-}
-.settings-detail-help {
-  align-self: flex-start;
-  /* A long label wraps inside the panel; it must not run under a horizontal scrollbar. */
-  max-width: 100%;
-  height: auto;
-  white-space: normal;
-  text-align: left;
-}
-@media (forced-colors: active) {
-  .connectors-gallery .connector-tile.is-selected {
-    outline: 2px solid Highlight;
-  }
-}
-@container settings-col (min-width: 560px) {
-  .connector-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@container settings-col (min-width: 900px) {
-  .connector-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
 }
 .connector-sections {
   display: flex;
@@ -88,89 +33,10 @@
   flex-direction: column;
   gap: var(--space-2);
 }
-.connector-group-title {
-  margin: 0;
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  font-weight: var(--weight-semibold);
-  color: var(--text-secondary);
-}
-.connector-group-n {
-  font-weight: var(--weight-regular, 400);
-}
-.connector-filterbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2) var(--space-4);
-}
-.connector-chips {
-  display: flex;
-  /* Wraps instead of scrolling sideways: a strip with its scrollbar hidden cut the chips off at the edge ("Proje"), and
-     a mouse could not reach the rest. */
-  flex-wrap: wrap;
-  flex: 1 1 320px;
-  gap: var(--space-1);
-  min-width: 0;
-}
-.connector-chip {
-  flex: none;
-  white-space: nowrap;
-}
-.connector-chip {
-  padding: 0 var(--space-3);
-  height: var(--control-sm);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-full);
-  background: var(--surface-1);
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: var(--text-small);
-  cursor: pointer;
-}
-.connector-chip:hover {
-  background: var(--surface-2);
-  color: var(--text-primary);
-}
-.connector-chip[aria-pressed='true'] {
-  background: var(--accent-soft);
-  border-color: var(--accent-soft-border);
-  color: var(--text-primary);
-}
-.connector-chip:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-.connector-chip-n {
-  color: var(--text-tertiary);
-}
-.connector-count {
-  margin: 0;
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-}
-.connector-empty-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-/* A tile is one row: logo, name + method badge + one line, and one button. About 80 px tall. */
+/* A Services tile (ui-tile): logo, name and the state at the right; one line; the button row. */
 .connector-tile {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
-  padding: var(--space-3);
-  background: var(--glass, var(--surface-1));
-  -webkit-backdrop-filter: var(--glass-blur, none);
-  backdrop-filter: var(--glass-blur, none);
-  border: 1px solid var(--glass-line, var(--border-default));
-  border-radius: var(--radius-xl);
-  transition: border-color var(--dur-fast) var(--ease-out);
   content-visibility: auto;
-  contain-intrinsic-size: auto 80px;
+  contain-intrinsic-size: auto 96px;
 }
 /* Brief highlight of the tile a deep link (requestConnector) scrolled to; the attribute is removed after ~2 s. */
 .connector-tile[data-highlight] {
@@ -178,18 +44,29 @@
   box-shadow: inset 0 0 0 2px var(--accent-soft-border);
   animation: highlight-fade calc(var(--dur-slow) * 8) var(--ease-in);
 }
-.connector-tile[data-state='connected'] {
-  border-color: var(--success-border);
-}
-.connector-tile-main {
+.connector-tile-head {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: var(--space-2);
   min-width: 0;
+}
+.connector-tile-head > .connector-name {
+  flex: 1;
+  min-width: 0;
+}
+.connector-tile-state {
+  flex: none;
+  display: inline-flex;
+  max-width: 55%;
+  overflow: hidden;
+  font-size: var(--text-small);
+  white-space: nowrap;
 }
 .connector-tile-act {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  gap: var(--space-2);
 }
 .connector-name {
   margin: 0;
@@ -200,13 +77,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.connector-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
 }
 .connector-desc {
   font-size: var(--text-small);
@@ -240,35 +110,17 @@
 .connector-have {
   align-self: flex-start;
 }
-.connector-state {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1) var(--space-2);
-  min-width: 0;
-}
-.connector-account {
-  max-width: 24ch;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-caption);
-  color: var(--text-secondary);
-}
 .connector-sk {
-  height: var(--space-16);
+  height: 96px;
 }
-.connector-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-2);
-  padding: var(--space-4);
-  border: 1px dashed var(--border-default);
-  border-radius: var(--radius-md);
-  color: var(--text-secondary);
+/* "What the team can do" in the connect dialog (ConnectorDetail.tsx). */
+.connector-facts-label {
+  margin: 0;
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
 }
-.connector-empty p {
+.connector-facts p {
   margin: 0;
 }
 
@@ -301,8 +153,7 @@
   color: var(--text-primary);
 }
 .connector-logo .brand-mark,
-.conn-mark .brand-mark,
-.pconn-mark .brand-mark {
+.conn-mark .brand-mark {
   width: 60%;
   height: 60%;
   display: block;
@@ -387,6 +238,81 @@
 }
 .connector-variants:disabled .connector-variant {
   cursor: default;
+}
+/* Access choices grouped by how the user connects (only for a service that offers "Sign in with ..."). */
+.connector-variant-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.connector-variant-group + .connector-variant-group {
+  margin-top: var(--space-2);
+}
+.connector-group-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.connector-group-title {
+  margin: 0;
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+  font-weight: var(--weight-semibold);
+}
+.connector-group-line {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+}
+.connector-variant-detail {
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+}
+/* "Technical details" after the grouped choices: scopes and headers, closed until asked for. */
+.connector-tech {
+  margin-top: var(--space-2);
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+}
+.connector-tech > summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.connector-tech-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+/* A failed sign-in: the sentence and its way out, where the code step was (top of the body). */
+.connector-failure {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--danger-border, var(--border-default));
+  border-radius: var(--radius-md);
+}
+.connector-failure .connector-error {
+  overflow-wrap: anywhere;
+}
+.connector-why {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+}
+.connector-access-summary {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
 }
 .connector-variant.on {
   border-color: var(--accent-soft-border);
@@ -540,6 +466,69 @@
   align-self: center;
 }
 
+/* ---------- Device sign-in step (DeviceSignIn.tsx; connector dialog and the MCP authorize control) ---------- */
+.device-signin {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+.device-signin-title {
+  margin: 0;
+  font-size: var(--text-title-sm);
+  line-height: var(--text-title-sm-lh);
+  font-weight: var(--weight-semibold);
+}
+.device-code-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.device-code {
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-display);
+  line-height: var(--text-display-lh);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.08em;
+  background: var(--code-bg);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+.device-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--text-small);
+  min-width: 0;
+}
+.device-page-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.device-page-row code {
+  font-size: var(--text-mono);
+  line-height: var(--text-mono-lh);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+a.device-open {
+  text-decoration: none;
+}
+.device-note {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+}
+
 /* Small logo for the role inspector. */
 .connector-logo.size-sm {
   width: 20px;
@@ -654,19 +643,6 @@
   }
 }
 
-/* Back to Team: in flow at the top of the Connectors pane after a deep link from the Team tab. */
-.connectors-back {
-  display: flex;
-  position: sticky;
-  /* The settings scroller pads its top by --space-5; stick to its real top edge so tiles never show above the bar. */
-  top: calc(-1 * var(--space-5));
-  z-index: var(--z-sticky);
-  padding-block: var(--space-2);
-  margin-block: calc(-1 * var(--space-2)) calc(-1 * var(--space-1));
-  box-shadow: 0 calc(-1 * var(--space-5)) 0 var(--bg);
-  background: var(--bg);
-  border-bottom: 1px solid var(--border-subtle);
-}
 /* Elevated tools named in a Tools summary. */
 .role-tool-elevated-text {
   color: var(--warning-text);
@@ -680,20 +656,6 @@
 }
 
 /* ---------- Custom presets: tiles, dialog, "Your presets" section, form ---------- */
-/* The badge sits after the name; a long name gives way to it with an ellipsis. */
-.connector-name-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.connector-name-row .connector-name {
-  flex: 0 1 auto;
-  min-width: 0;
-}
-.connector-name-row .badge {
-  flex: none;
-}
 .addsvc-name {
   display: flex;
   flex-wrap: wrap;
@@ -729,103 +691,13 @@
   overflow-wrap: anywhere;
 }
 
-.presets-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  min-width: 0;
-}
-.preset-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-1);
-  padding: var(--space-4);
-  color: var(--text-secondary);
-}
-.preset-empty strong {
-  color: var(--text-primary);
-  font-size: var(--text-body);
-}
-.preset-empty p {
-  margin: 0;
-}
-.preset-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.preset-list > li + li {
-  border-top: 1px solid var(--border-subtle);
-}
-.preset-item {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-3);
-  min-width: 0;
-}
-.preset-item-main {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0h);
-  min-width: 0;
-}
-.preset-item-name {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.preset-item-title {
-  font-size: var(--text-body);
-  line-height: var(--text-body-lh);
-  font-weight: var(--weight-semibold);
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.preset-item-desc {
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.preset-item-meta {
+/* A row of "Your presets" (ui-row): the end holds the badges, the state, Edit and the More menu. */
+.preset-item .ui-row-end {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1) var(--space-2);
-}
-.preset-item-count {
-  font-size: var(--text-caption);
-}
-.preset-item-act {
-  display: flex;
+  justify-content: flex-end;
   align-items: center;
   gap: var(--space-2);
-}
-/* Wide: name, description and badges share one line. */
-@container settings-col (min-width: 900px) {
-  .preset-item-main {
-    flex-direction: row;
-    align-items: center;
-    gap: var(--space-4);
-  }
-  .preset-item-name {
-    flex: 0 1 26ch;
-  }
-  .preset-item-desc {
-    flex: 1 1 0;
-    min-width: 0;
-  }
-  .preset-item-meta {
-    flex: none;
-  }
 }
 .preset-menu {
   display: flex;

@@ -28,6 +28,54 @@ function record(summary: RunSummary, over: Partial<RunRecord> = {}): RunRecord {
 const recordFiles = (): string[] => (existsSync(join(dataDir, 'runs')) ? readdirSync(join(dataDir, 'runs')).sort() : [])
 
 describe('RunStore', () => {
+  it('strips untrusted desktop projections and invalidates history on index overflow', () => {
+    const runs = Array.from({ length: 500 }, (_, i) => ({ ...run('r' + i), answeredDecisions: 'malformed' }))
+    writeFileSync(join(dataDir, 'runs.json'), JSON.stringify({ version: 1, runs }))
+    const s = new RunStore(dataDir)
+    expect(s.list('p1')[0].answeredDecisions).toBeUndefined()
+    expect(s.desktopList('p1')[0].answeredDecisions).toBeUndefined()
+    s.recordDecision({ type: 'permission.resolved', runId: 'r0', requestId: 'p', scope: 'once' })
+    const evicted = vi.fn()
+    s.onHistoryEvicted = evicted
+    s.upsert(run('newest'))
+    expect(evicted).toHaveBeenCalledWith('r0')
+  })
+  it('keeps only closed outcomes, follows promotions and refuses late answers after deletion', () => {
+    const s = new RunStore(dataDir)
+    s.upsert(run('a', { projectId: 'chat' }))
+    const event = { type: 'question.resolved', runId: 'a', questionId: 'q', answer: { selected: [], text: 'private text' } } as const
+    s.recordDecision({ ...event, answer: { selected: [], text: 'private text' } })
+    s.recordDecision({ ...event, questionId: 'cancel', answer: { selected: [] }, cancelled: true })
+    expect(readFileSync(join(dataDir, 'runs.json'), 'utf8')).not.toContain('private text')
+    expect(s.list('chat')[0].answeredDecisions).toBeUndefined()
+    s.moveToProject(['a'], 'new')
+    const reopened = new RunStore(dataDir)
+    expect(reopened.desktopList('new')[0].answeredDecisions).toEqual([expect.objectContaining({ key: 'q', outcome: 'Answered' })])
+    reopened.removeProject('new')
+    reopened.recordDecision({ ...event, answer: { selected: [] } })
+    expect(JSON.parse(readFileSync(join(dataDir, 'runs.json'), 'utf8')).decisions).toBeUndefined()
+  })
+
+  it('limits history to the latest 500 decisions and expires after 30 days', () => {
+    const s = new RunStore(dataDir)
+    s.upsert(run('a'))
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const file = join(dataDir, 'runs.json')
+      const decisions = Array.from({ length: 500 }, (_, i) => ({ runId: 'a', key: String(i), kind: 'permission', at: now, outcome: 'Allowed once' }))
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), decisions }))
+      const loaded = new RunStore(dataDir)
+      loaded.recordDecision({ type: 'permission.resolved', runId: 'a', requestId: '500', scope: 'once' })
+      const rows = loaded.desktopList('p1')[0].answeredDecisions!
+      expect(rows).toHaveLength(500)
+      expect(rows[0].key).toBe('500')
+      clock.mockReturnValue(now + 30 * 86_400_000)
+      expect(loaded.desktopList('p1')[0].answeredDecisions).toBeUndefined()
+    } finally {
+      clock.mockRestore()
+    }
+  })
   it('upserts and lists runs per project, newest first', () => {
     const s = new RunStore(dataDir)
     s.upsert(run('a', { startedAt: 1 }))
@@ -253,6 +301,17 @@ describe('RunStore image store', () => {
     expect(JSON.stringify(missing.transcript)).not.toContain(data)
     expect(JSON.stringify(missing.transcript)).not.toContain('"ref"')
     expect(JSON.stringify(missing.transcript)).toContain('"data":""')
+  })
+
+  it('externalizes and rehydrates returned playback bytes', () => {
+    const store = new RunStore(dataDir)
+    const data = Buffer.from('RIFF1234WAVEfmt ').toString('base64')
+    const transcript: TranscriptEntry[] = [{ id: 'a', agentId: 'root', at: 1, block: {
+      kind: 'media', media: { kind: 'playback', clip: { mediaType: 'audio/wav', data } }
+    } }]
+    store.saveRecord(record(run('audio'), { transcript }))
+    expect(readFileSync(join(dataDir, 'runs', 'audio.json'), 'utf8')).not.toContain(data)
+    expect(store.getRecord('audio')?.transcript).toEqual(transcript)
   })
 
   const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]).toString('base64')

@@ -1,10 +1,12 @@
 import type { AgentInstance, MergeReview, WorktreeInfo, WorktreeStatus } from '@shared/types'
 import { ROOT_AGENT_ID, type RuntimeContext } from './types'
 import { INTEGRATE_TOOL } from './harnessTools'
+import type { ChangedFileStatFields } from './numstat'
 import { branchTip, commitLeftovers, diffWorktree, findWorktree, inspectPending, integrateWorktree, mergeCarriedConfigArgs, prepareRepo, type GateDecision, type IntegrateOptions, type IntegrateResult } from './worktrees'
 import { runTestGate, testGateCommand, testGateMissingCommand } from './testGate'
 import { attributeDirsOf, folderChangeNote, pinDriftMessage, pinRoot, rootDrift, rootVerdict, type RootPin } from './rootPin'
 import { withRepoLock } from './repoLock'
+import { orphanedAgentCopy } from './worktreeGuard'
 
 /**
  * The per-run worktree state machine, shared by every adapter whose writing reports work in git
@@ -27,6 +29,14 @@ import { withRepoLock } from './repoLock'
  *
  * Merges into the same working directory are serialized (git takes one index lock per worktree),
  * including the review wait, so a reviewed diff is the diff that gets merged.
+ *
+ * Finished means really ended (core-runtime.md "Leads that end a turn with work still running", 2026-12-12). A report whose
+ * turn ends while it still has work of its own going (a live report it spawned, isolated or not, a background command, a
+ * message queued for it, a hand-back it is about to be resumed with: the adapter answers IntegratorHost.busyWith) waits in
+ * 'waiting-children' as well, and the adapter calls recheck() when that work ends. A waiting report that runs again
+ * (agentResumed) is 'active' again and merges at its next finish; a merge whose git step has not started yet is called off
+ * the same way. A report whose copy is merged, removed or being merged, or whose working folder is an agent copy that is no
+ * longer a git worktree, gets its tool calls refused (toolRefusal), so git never walks up to another checkout from it.
  */
 
 /** How many times the user is asked about one branch when its tip moves while the gate runs (the first review plus one re-ask). */
@@ -39,6 +49,19 @@ export interface IntegratorHost {
   setWorktree(agentId: string, info: WorktreeInfo): void
   /** Deliver a harness message to the orchestrator (starting a new turn if it is idle). */
   notify(text: string): void
+  /**
+   * What the agent still has running or waiting, as the adapter sees it, or null when nothing: live reports it spawned
+   * (isolated or not), background commands it started, messages queued for it, a hand-back it is about to be resumed with.
+   * A short phrase for the run log ("2 reports still running"). While this answers non-null the agent is not finished: its
+   * branch is not merged and its copy is not removed. Every reason must end on its own (a bounded wait at most), and the
+   * adapter calls WorktreeIntegrator.recheck(agentId) when one ends. Optional: an adapter without it is never busy.
+   */
+  busyWith?(agentId: string): string | null
+  /**
+   * Deliver a harness message to one report (on its next turn or tool call), e.g. a lead whose child's branch was kept on a
+   * conflict. Optional: the orchestrator is told through notify either way.
+   */
+  tellAgent?(agentId: string, text: string): void
 }
 
 /** States in which an agent's branch is still on its way; a parent waits for children in these. */
@@ -76,6 +99,12 @@ export class WorktreeIntegrator {
   private exclusiveInFlight = 0
   /** Integrations (and finished-report handling) started and not settled. */
   private busy = 0
+  /** Agents set to 'merging' whose git step has not started: agentResumed can still call their merge off. */
+  private pendingGit = new Set<string>()
+  /** `${agentId}:${status}` of the refusals already told to the orchestrator and the parent (once each). */
+  private refusalsTold = new Set<string>()
+  /** Agents the orchestrator was told are not merged yet because of work of their own still going (once each). */
+  private deferralTold = new Set<string>()
 
   constructor(
     private ctx: RuntimeContext,
@@ -209,17 +238,43 @@ export class WorktreeIntegrator {
     return this.counted(() => this.subagentFinished(agentId))
   }
 
+  /** The adapter's account of what the agent still has going (IntegratorHost.busyWith); a throwing adapter counts as not busy. */
+  private busyOf(agentId: string): string | null {
+    try {
+      return this.host.busyWith?.(agentId) || null
+    } catch (e) {
+      this.log('warn', `${this.nameOf(agentId)}: could not tell whether it still has work running (${errorText(e)}).`)
+      return null
+    }
+  }
+
   private async subagentFinished(agentId: string): Promise<void> {
     const wt = this.worktrees.get(agentId)
     if (!wt || wt.status !== 'active') return
     const waitingOn = this.unsettledChildren(agentId)
-    if (!waitingOn) {
+    const busy = this.busyOf(agentId)
+    if (!waitingOn && !busy) {
       this.set(agentId, { ...wt, status: 'merging' })
       return this.integrate(agentId)
     }
     this.set(agentId, { ...wt, status: 'waiting-children' })
     const name = this.nameOf(agentId)
-    this.log('info', `${name} finished; its branch ${wt.branch} merges after its ${waitingOn} isolated report${waitingOn === 1 ? '' : 's'} are integrated into it.`)
+    if (busy) {
+      // Not finished: the turn ended with its own work still going, and it may be resumed with it. Nothing is merged or removed.
+      this.log('info', `${name} ended its turn with work of its own still going (${busy}); its branch ${wt.branch} merges once that has ended and it has finished.`)
+      // The orchestrator hears once per report why no merge note comes yet (a background command can run for the whole session).
+      if (!this.deferralTold.has(agentId)) {
+        if (this.deferralTold.size >= 500) this.deferralTold.delete(this.deferralTold.values().next().value!)
+        this.deferralTold.add(agentId)
+        this.host.notify(
+          `Harness: ${name}'s turn ended with work of its own still going (${busy}), so its branch ${wt.branch} is not merged yet. ` +
+            `The harness merges it once that work has ended and ${name} has finished, at the latest when the session ends. Do not merge it yourself.`
+        )
+      }
+    } else {
+      this.log('info', `${name} finished; its branch ${wt.branch} merges after its ${waitingOn} isolated report${waitingOn === 1 ? '' : 's'} are integrated into it.`)
+    }
+    if (!waitingOn) return
     // Commit the parent's own work now, so its reports merge into a clean, committed worktree.
     const path = (await findWorktree(this.root, agentId))?.path ?? wt.path
     const brief = this.briefs.get(agentId) ?? this.host.agent(agentId)?.activity ?? ''
@@ -265,13 +320,95 @@ export class WorktreeIntegrator {
     this.set(agentId, { ...rest, status: 'active' })
   }
 
-  /** Integrate a parent that is waiting for children once none is left unsettled. */
+  /**
+   * The agent runs again (a message, a child's hand-back or a SendMessage resumed it). Call it at the first sign of the new
+   * activation, before its first tool call. A report waiting in 'waiting-children', or set to 'merging' whose git step has not
+   * started, is 'active' again and merges when it next finishes (what it committed so far stays committed). A delegation-held
+   * branch is active again (unhold). Any other state is left as it is: a copy already merged, removed or being merged is
+   * refused through toolRefusal.
+   */
+  agentResumed(agentId: string): void {
+    const wt = this.worktrees.get(agentId)
+    if (!wt) return
+    if (wt.status === 'held') return this.unhold(agentId)
+    const callOff = wt.status === 'merging' && this.pendingGit.delete(agentId)
+    if (wt.status !== 'waiting-children' && !callOff) return
+    this.set(agentId, { ...wt, status: 'active' })
+    this.log('info', `${this.nameOf(agentId)} is working again; its branch ${wt.branch} merges when it next finishes.`)
+  }
+
+  /**
+   * Something IntegratorHost.busyWith reported for this agent has ended (a report it spawned, a background command, a
+   * message delivered, the wait for a hand-back): a waiting report that is now really finished is integrated.
+   */
+  recheck(agentId: string): Promise<void> {
+    return this.counted(() => this.settle(agentId))
+  }
+
+  /** Integrate a parent that is waiting once no child is left unsettled and the adapter reports nothing of its own still going. */
   private async settle(agentId: string | undefined): Promise<void> {
     if (!agentId) return
     const wt = this.worktrees.get(agentId)
     if (!wt || wt.status !== 'waiting-children' || this.unsettledChildren(agentId)) return
+    // Still busy: recheck() comes back when that ends; agentResumed makes it active if it runs again first.
+    if (this.busyOf(agentId)) return
     this.set(agentId, { ...wt, status: 'merging' })
     await this.integrate(agentId)
+  }
+
+  /**
+   * Why a tool call of this agent must be refused, or null. Refused: a tracked agent whose copy is being merged ('merging',
+   * 'review') or is gone ('merged', 'empty', 'removed'), and any agent whose working folder `cwd` is in an agent copy that is
+   * no longer a git worktree (gone, or no `.git` entry: worktreeGuard.ts). From such a folder git walks up to the checkout
+   * holding `.claude/worktrees` and would run there. The first refusal per agent and state is told to the orchestrator and,
+   * for a nested report, to its parent. The text is for the agent itself (the adapter denies the call with it).
+   */
+  toolRefusal(agentId: string, cwd?: string): string | null {
+    const wt = this.worktrees.get(agentId)
+    let why: string | null = null
+    let key = ''
+    if (wt && (wt.status === 'merging' || wt.status === 'review')) {
+      why = `its branch ${wt.branch} is being merged right now`
+      key = 'merging'
+    } else if (wt && GONE.has(wt.status)) {
+      why = wt.status === 'merged' ? `its branch ${wt.branch} was already merged and its copy removed` : `its copy (branch ${wt.branch}) was already removed`
+      key = 'gone'
+    } else {
+      // No path in the text: the folder name below `.claude/worktrees` is the agent's own choice (review L3).
+      if (cwd && orphanedAgentCopy(cwd)) {
+        why = 'its working folder is no longer a git worktree'
+        key = 'orphan'
+      }
+    }
+    if (!why) return null
+    this.tellRefusal(agentId, key, why, wt)
+    return (
+      `Refused by the harness: ${why}, so this is no longer your copy and a git command here would run against another checkout. ` +
+      `Do not run commands or edit files. End your turn now and say in your report what is left to do; whoever delegated to you will re-delegate it.`
+    )
+  }
+
+  private tellRefusal(agentId: string, key: string, why: string, wt: WorktreeInfo | undefined): void {
+    const told = `${agentId}:${key}`
+    if (this.refusalsTold.has(told)) return
+    if (this.refusalsTold.size >= 500) this.refusalsTold.delete(this.refusalsTold.values().next().value!)
+    this.refusalsTold.add(told)
+    const name = this.nameOf(agentId)
+    this.log('warn', `${name} ran again after ${why}; its tool calls are refused.`)
+    const text =
+      `Harness: ${name} ran again after ${why}. Its tool calls are refused so that nothing runs against another checkout, and anything new it does is not merged. ` +
+      `If it still had work to do, delegate that again to a new report.`
+    this.host.notify(text)
+    const parentId = wt?.parentAgentId
+    if (parentId && parentId !== ROOT_AGENT_ID) this.tellAgentSafe(parentId, text)
+  }
+
+  private tellAgentSafe(agentId: string, text: string): void {
+    try {
+      this.host.tellAgent?.(agentId, text)
+    } catch {
+      /* the orchestrator was told anyway */
+    }
   }
 
   /** Where an agent's branch merges right now: its live parent's worktree, or the main checkout. */
@@ -287,7 +424,9 @@ export class WorktreeIntegrator {
     return { root: path, parent: { id: parentId, name: this.nameOf(parentId), branch: located?.branch ?? parent.branch, path } }
   }
 
+  /** Call right after setting the agent to 'merging' (no await between), so agentResumed can call it off until git starts. */
   private integrate(agentId: string): Promise<void> {
+    this.pendingGit.add(agentId)
     return this.counted(() => this.integrateNow(agentId), true)
   }
 
@@ -301,9 +440,21 @@ export class WorktreeIntegrator {
     // The git layer can throw now (the cross-process repository lock: a timeout against another OrgAI process, an
     // unwritable owner file). Callers fire and forget, so a throw would leave the worktree 'merging' for good and its
     // parent waiting forever: settle it as a conflict the orchestrator can retry with the integrate tool.
-    const result = await this.exclusive(target.root, () =>
-      integrateWorktree(target.root, info, `${name}: ${brief}`.slice(0, 120), this.reviewGate(agentId, info, target.root), this.optionsFor(target))
-    ).catch((e: unknown) => integrationFailure(info, e))
+    const result = await this.exclusive(target.root, async (): Promise<IntegrateResult | null> => {
+      // Last look before git touches anything: resumed meanwhile (agentResumed took it off pendingGit and made it active), or
+      // busy again (a new report, a background command): not finished after all, so nothing is merged or removed.
+      if (!this.pendingGit.delete(agentId)) return null
+      const busy = this.busyOf(agentId)
+      if (busy) {
+        const now = this.worktrees.get(agentId)
+        if (now?.status === 'merging') this.set(agentId, { ...now, status: 'waiting-children' })
+        this.log('info', `${name}: not merged yet, it still has work of its own going (${busy}).`)
+        return null
+      }
+      return integrateWorktree(target.root, info, `${name}: ${brief}`.slice(0, 120), this.reviewGate(agentId, info, target.root), this.optionsFor(target))
+    }).catch((e: unknown) => integrationFailure(info, e))
+    // Called off: the agent is active or waiting again and its parent keeps waiting for it.
+    if (!result) return
     this.set(agentId, result.info)
     const level = result.info.status === 'conflict' ? 'warn' : 'info'
     this.log(level, `${name}: ${result.message}`)
@@ -326,6 +477,17 @@ export class WorktreeIntegrator {
     this.host.notify(
       `Harness: ${name}'s report was NOT merged${into}. ${message} Its changes are not in the checkout; do not build on them and do not merge branch ${info.branch} yourself.`
     )
+    if (parent) this.tellParent(parent, `Harness: your report ${name}'s branch ${info.branch} was NOT merged into your branch ${parent.branch}: the project's merge checks refused it. Its changes are not in your worktree; do not build on them. Say so in your own report.`)
+  }
+
+  /**
+   * A nested report's parent hears what happened to its child's branch directly (it is the one building on it). Fixed
+   * sentences with branch names only (as git lists them: a report can rename its branch, but a ref name holds no spaces or
+   * control characters): integrateWorktree's message can carry git's output and file names chosen
+   * by the child, which reach the orchestrator but never a lead as a harness note (review M1).
+   */
+  private tellParent(parent: NonNullable<MergeTarget['parent']>, text: string): void {
+    this.tellAgentSafe(parent.id, text)
   }
 
   /** Messages for a report that merged (or not) into the main checkout. */
@@ -362,15 +524,23 @@ export class WorktreeIntegrator {
         `Harness: the user reviewed ${name}'s report (spawned by ${parent.name}) and chose to hold it instead of merging it into ${parent.name}'s branch ${parent.branch}. ` +
           `Its changes stay on branch ${info.branch} (worktree "${info.path}"). ${later} Do not build on them; if they are needed, ask the user or call ${INTEGRATE_TOOL}.`
       )
+      this.tellParent(parent, `Harness: the user held your report ${name}'s branch ${info.branch} instead of merging it into your branch ${parent.branch}. Its changes are NOT in your worktree; do not build on them. Say so in your own report.`)
     } else if (info.status === 'removed' && info.changedFiles?.length) {
       this.host.notify(
         `Harness: the user reviewed ${name}'s report (spawned by ${parent.name}) and discarded it. None of its changes reached ${parent.name}'s branch ${parent.branch}. Redo or reassign that work if it is still needed.`
       )
+      this.tellParent(parent, `Harness: the user discarded your report ${name}'s changes; none of them reached your branch ${parent.branch}. Redo or reassign that work if it is still needed.`)
     } else if (info.status === 'conflict') {
       this.host.notify(
         `Harness: ${name}'s report (spawned by ${parent.name}) could not be merged into ${parent.name}'s worktree automatically. ${message} ` +
           `Child branch: ${info.branch} (worktree "${info.path}"). Parent branch: ${parent.branch} (worktree "${parent.path}"). ${later} ` +
           `After that, integrate ${info.branch} in the main checkout (git merge ${info.branch}, resolve conflicts, then git worktree remove --force <its worktree> and git branch -d ${info.branch}), or call ${INTEGRATE_TOOL}.`
+      )
+      this.tellParent(
+        parent,
+        `Harness: your report ${name}'s branch ${info.branch} could not be merged into your branch ${parent.branch} automatically. ` +
+          `It was kept on its branch; its changes are NOT in your worktree. Either merge it yourself in your own worktree (git merge ${info.branch}, resolve the conflicts, commit) ` +
+          `so they travel with your branch, or leave it and say in your report that ${info.branch} is still pending.`
       )
     }
   }
@@ -444,11 +614,15 @@ export class WorktreeIntegrator {
     agentId: string | null,
     info: WorktreeInfo,
     targetRoot: string = this.root
-  ): ((changedFiles: string[], tip: string) => Promise<GateDecision>) | undefined {
+  ): ((changedFiles: string[], tip: string, stats?: ChangedFileStatFields) => Promise<GateDecision>) | undefined {
     const testCommand = testGateCommand(this.ctx.project)
     const missingCommand = testGateMissingCommand(this.ctx.project)
     if (!this.ctx.project.reviewMerges && !testCommand && !missingCommand) return undefined
-    return async (changedFiles, tip) => {
+    return async (changedFiles, tip, stats) => {
+      // The per-file counts travel beside changedFiles on every state this gate sets.
+      const setState = (status: 'review' | 'merging'): void => {
+        if (agentId) this.set(agentId, { ...info, ...(stats ?? {}), status, changedFiles })
+      }
       const owner = agentId ? this.host.agent(agentId) : undefined
       const ownerName = owner?.name ?? agentId ?? undefined
       // Tests are required but no command is set: an untested merge is not what the project asked for, so refuse it
@@ -471,7 +645,7 @@ export class WorktreeIntegrator {
       let gateCarried: readonly string[] | undefined
       for (let round = 1; round <= MERGE_REVIEW_ROUNDS; round++) {
         const checks: NonNullable<MergeReview['checks']> = { tests: 'unknown', review: 'unknown' }
-        if (agentId) this.set(agentId, { ...info, status: 'review', changedFiles })
+        setState('review')
         const diff = await diffWorktree(targetRoot, info.branch, approved)
         const into = targetRoot === this.root ? '' : ` into ${info.parentBranch ?? targetRoot}`
         this.log('info', `${ownerName ?? info.branch}: waiting for the user to review ${info.branch} before merging${into}.`)
@@ -486,7 +660,7 @@ export class WorktreeIntegrator {
           checks
         })
         if (decision.behavior !== 'merge') return decision
-        if (agentId) this.set(agentId, { ...info, status: 'merging', changedFiles })
+        setState('merging')
         let verify: (() => Promise<string | undefined>) | undefined
         // The settings the merge carries from the user's git config: read where the root pin is read, before any test command
         // runs (runTests); with no test command no repository code runs here, so they are read now, after the approval.
@@ -502,7 +676,7 @@ export class WorktreeIntegrator {
             // cannot tell them apart). The user is asked once more, with the reason, before the merge lands in it as it is.
             this.log('warn', `${ownerName ?? info.branch}: the project folder changed while the tests ran; asking the user again.`)
             const again = await diffWorktree(targetRoot, info.branch, approved)
-            if (agentId) this.set(agentId, { ...info, status: 'review', changedFiles })
+            setState('review')
             const second = await this.ctx.requestMergeReview({
               agentId: agentId ?? ROOT_AGENT_ID,
               agentName: ownerName ?? info.branch,
@@ -514,7 +688,7 @@ export class WorktreeIntegrator {
               checks: { tests: 'passed', review: 'unknown' }
             })
             if (second.behavior !== 'merge') return second
-            if (agentId) this.set(agentId, { ...info, status: 'merging', changedFiles })
+            setState('merging')
             // The state the user just approved: the soft parts are read now, the config, hooks and attributes stay as they were.
             const seen = gate.reask.pin
             const fresh = await withRepoLock(targetRoot, () => pinRoot(targetRoot, { attrDirs: seen.attrDirs }))

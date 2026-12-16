@@ -15,6 +15,13 @@ import {
   type RunEstimateQuery,
   type RunHold,
   type RunSummary,
+  type ScheduleDraftResult,
+  type TodoBreakDownResult,
+  type TodoItem,
+  type TodoSuggestion,
+  type SetRunEffortInput,
+  type SetRunEffortResult,
+  isEffort,
   type ScheduleCostReport,
   type ScheduleHistoryEntry,
   type SkipReviewInput,
@@ -26,6 +33,8 @@ import type { HostActivityTrackerApi } from './host/types'
 import type { ProjectStore } from './store/projects'
 import type { RunManager } from './runtime/runManager'
 import type { ScheduleService } from './schedules/service'
+import type { TodoService } from './todos/service'
+import { DraftCalls } from './drafts'
 import type { TemplateService } from './setup/templates'
 import type { ConnectionService } from './connections/service'
 import type { SkillServiceApi } from './skills/types'
@@ -47,11 +56,29 @@ import { log } from './log'
 export interface OverhaulIpcServices {
   projects: ProjectStore
   runs: RunManager
-  schedules?: ScheduleService
+  schedules?: ScheduleService & Partial<ScheduleDrafting>
+  /** To-dos (desktop host): the break-down and the team suggestions. Absent = those channels refuse in words. */
+  todos?: TodoService & Partial<TodoDrafting>
+  /** The one-draft-per-kind bookkeeping; a registration builds its own when none is given (tests share one). */
+  drafts?: DraftCalls
   templates: TemplateService
   connections: ConnectionService
   skills: SkillServiceApi
   maintenance: MaintenanceService
+}
+
+/**
+ * The draft methods ScheduleService (schedules/draft.ts) and TodoService (todos/breakDown.ts) offer. Each validates its own
+ * input and settles within the signal; structural so this file does not depend on the order the services landed in.
+ */
+export interface ScheduleDrafting {
+  draft(input: unknown, signal: AbortSignal): Promise<ScheduleDraftResult>
+}
+export interface TodoDrafting {
+  breakDown(input: unknown, signal: AbortSignal): Promise<TodoBreakDownResult>
+  suggestions(scope: unknown): TodoSuggestion[]
+  acceptSuggestion(input: unknown): TodoItem
+  dismissSuggestion(input: unknown): void
 }
 
 type Handler = (e: IpcMainInvokeEvent, ...args: never[]) => unknown
@@ -86,12 +113,48 @@ function stringList(v: unknown, max = 200): string[] | undefined {
   return v.map((s) => idArg(s, 'role id'))
 }
 
+/** runs:setEffort input rebuilt: a run id, an optional expected run id and a known effort; other fields are dropped. Exported for tests. */
+export function setEffortArgs(v: unknown): SetRunEffortInput {
+  const i = obj<Record<string, unknown>>(v)
+  if (!isEffort(i.effort)) throw new Error('Invalid effort level')
+  return { runId: idArg(i.runId, 'run id'), effort: i.effort, ...(i.expectedRunId !== undefined && i.expectedRunId !== null ? { expectedRunId: idArg(i.expectedRunId, 'run id') } : {}) }
+}
+
+/** drafts:schedule input rebuilt: only text, target and requestId go on (ScheduleService.draft checks each). Exported for tests. */
+export function scheduleDraftArgs(v: unknown): { text: unknown; target: unknown; requestId?: unknown } {
+  const i = obj<Record<string, unknown>>(v)
+  return { text: i.text, target: i.target, ...(i.requestId !== undefined && i.requestId !== null ? { requestId: i.requestId } : {}) }
+}
+
+/** drafts:todos input rebuilt: only scope, goal and requestId go on (TodoService.breakDown checks each). Exported for tests. */
+export function todoBreakDownArgs(v: unknown): { scope: unknown; goal: unknown; requestId?: unknown } {
+  const i = obj<Record<string, unknown>>(v)
+  return { scope: i.scope, goal: i.goal, ...(i.requestId !== undefined && i.requestId !== null ? { requestId: i.requestId } : {}) }
+}
+
+/** todos:acceptSuggestion / todos:dismissSuggestion input rebuilt: a scope and a suggestion id. Exported for tests. */
+export function suggestionArgs(v: unknown): { scope: unknown; id: unknown } {
+  const i = obj<Record<string, unknown>>(v)
+  return { scope: i.scope, id: idArg(i.id, 'suggestion id') }
+}
+
 export function registerOverhaulIpc(
   handle: (channel: string, fn: Handler) => void,
   handleRead: (channel: string, fn: Handler) => void,
   services: OverhaulIpcServices
 ): void {
   const { projects, runs } = services
+  const drafts = services.drafts ?? new DraftCalls()
+  const todos = (): NonNullable<OverhaulIpcServices['todos']> => {
+    const t = services.todos
+    if (!t) throw new Error('To-dos are not available here.')
+    return t
+  }
+  const todoDrafts = (): TodoDrafting => {
+    const t = todos()
+    if (!t.breakDown || !t.suggestions || !t.acceptSuggestion || !t.dismissSuggestion) throw new Error('To-dos are not available here.')
+    return t as TodoDrafting
+  }
   const projectOf = (id: unknown): NonNullable<ReturnType<ProjectStore['get']>> => {
     const p = projects.get(idArg(id, 'project id'))
     if (!p) throw new Error('Project not found')
@@ -123,7 +186,8 @@ export function registerOverhaulIpc(
   handleRead(OVERHAUL_IPC.projectsSpend, (e, projectId: unknown): ProjectSpend => {
     requireWindow(e)
     const project = projectOf(projectId)
-    return projectSpend(project, runs.list(project.id), Date.now())
+    // Priced drafts (F5 A3 / A5) count too, as they do toward the caps (RunManager.spendNow).
+    return projectSpend(project, runs.list(project.id), Date.now(), runs.helperSpendOf(project.id))
   })
 
   // ---- run actions (explicit user actions; RunManager enforces) ----
@@ -158,6 +222,44 @@ export function registerOverhaulIpc(
     requireWindow(e)
     const i = obj<{ runId: string; agentId: string }>(raw)
     return runs.stopAgent({ runId: idArg(i.runId, 'run id'), agentId: idArg(i.agentId, 'agent id') })
+  })
+  // App redesign F5 A2: the root's effort, live at an idle safe boundary or saved for the continuation (RunManager decides).
+  handle(OVERHAUL_IPC.runsSetEffort, (e, raw: unknown): Promise<SetRunEffortResult> => {
+    requireWindow(e)
+    return runs.setEffort(setEffortArgs(raw))
+  })
+
+  // ---- App redesign F5 A3 / A5 / A7: drafts and team suggestions ----
+  // A draft spends (RunManager.completeCapped: caps, unpriced models, fixed error sentences) and saves nothing; DraftCalls keeps
+  // one per kind, stops it after DRAFT_TIMEOUT_MS and on drafts:cancel.
+  handle(OVERHAUL_IPC.draftsSchedule, (e, raw: unknown): Promise<ScheduleDraftResult> => {
+    requireWindow(e)
+    const input = scheduleDraftArgs(raw)
+    const s = services.schedules
+    if (!s?.draft) throw new Error('Schedules are not available here.')
+    return drafts.run('schedule', input.requestId, (signal) => s.draft!(input, signal))
+  })
+  handle(OVERHAUL_IPC.draftsTodos, (e, raw: unknown): Promise<TodoBreakDownResult> => {
+    requireWindow(e)
+    const input = todoBreakDownArgs(raw)
+    const t = todoDrafts()
+    return drafts.run('todos', input.requestId, (signal) => t.breakDown(input, signal))
+  })
+  handleRead(OVERHAUL_IPC.draftsCancel, (e, requestId: unknown): boolean => {
+    requireWindow(e)
+    return drafts.cancel(requestId)
+  })
+  handleRead(OVERHAUL_IPC.todoSuggestionsList, (e, scope: unknown): TodoSuggestion[] => {
+    requireWindow(e)
+    return todoDrafts().suggestions(scope)
+  })
+  handle(OVERHAUL_IPC.todoSuggestionsAccept, (e, raw: unknown): TodoItem => {
+    requireWindow(e)
+    return todoDrafts().acceptSuggestion(suggestionArgs(raw))
+  })
+  handle(OVERHAUL_IPC.todoSuggestionsDismiss, (e, raw: unknown): void => {
+    requireWindow(e)
+    todoDrafts().dismissSuggestion(suggestionArgs(raw))
   })
 
   // ---- git (read-only) ----

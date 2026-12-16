@@ -177,7 +177,7 @@ const SCOPE_TABLE: Readonly<Record<ChannelScope, readonly string[]>> = {
     'projects:pickDirectory', 'skillLibrary:addFromFolder', 'kit:pickExportPath', 'kit:pickImportPath', 'kit:export',
     'kit:previewImport', 'kit:applyImport', 'menu:setState', 'app:openPath', 'app:openLogs', 'app:setNotifications',
     'app:cliCommandStatus', 'app:installCliCommand', 'app:cancelCliInstall', 'app:removeOldCliShim', 'projects:parseRepoSource', 'projects:repoTools',
-    'projects:cloneRepo', 'projects:cancelClone', 'projects:setFolderConfigTrust', 'projects:commitActivity', 'teamFiles:approve', 'teamFiles:reject',
+    'projects:cloneRepo', 'projects:cancelClone', 'projects:setFolderConfigTrust', 'projects:commitActivity', 'runs:previewMedia', 'teamFiles:approve', 'teamFiles:reject',
     'teamFiles:undo', 'teamFiles:enable', 'teamFiles:commit',
     'outputs:open', 'outputs:reveal', 'outputs:saveAs', 'outputs:saveImage',
     'updates:get', 'updates:check', 'updates:download', 'updates:install', 'updates:openReleasePage'
@@ -198,6 +198,7 @@ const PUSH_TABLE: Readonly<Record<string, Omit<PushChannelEntry, 'direction'>>> 
   [IPC.appFocusRun]: { delivery: 'desktop_only', source: 'notifications.ts (notification click focuses a run)' },
   [IPC.menuAction]: { delivery: 'desktop_only', source: 'appMenu.ts (application menu item click)' },
   [IPC.projectsCloneProgress]: { delivery: 'desktop_only', source: 'ipc.ts registerRepoIpc (progress of a clone the window started)' },
+  [IPC.mcpDeviceSignIn]: { delivery: 'desktop_only', source: 'host/dispatcher.ts mcp:authorize -> DesktopHooks.deviceSignIn (index.ts, only the window that started the device sign-in; never on the bus, never a socket)' },
   [IPC.appNavigate]: { delivery: 'desktop_only', source: 'RunManager open_in_app -> SelfKnowledgeHooks.navigate -> DesktopHooks.navigate (index.ts, the live main window; never on the bus, never a socket)' },
   [TEAM_FILES_IPC.teamFilesChanged]: { delivery: 'desktop_only', source: 'host/bootstrap.ts TeamFilesService broadcastStatus -> DesktopHooks.teamFilesChanged (index.ts, every window; never on the bus, never a socket)' },
   [SCHEDULES_IPC.schedulesChanged]: { delivery: 'desktop_only', source: 'schedules/service.ts changed event -> index.ts (every window; never on the bus, never a socket)' },
@@ -260,6 +261,7 @@ const SOURCE_TABLE: Readonly<Record<string, readonly string[]>> = {
   ],
   'outputsIpc.ts registerOutputsIpc (desktop-only; shell and save dialog)': [OUTPUTS_IPC.outputsOpen, OUTPUTS_IPC.outputsReveal, OUTPUTS_IPC.outputsSaveAs, OUTPUTS_IPC.outputsSaveImage],
   'ipc.ts registerIpc (desktop-only; projects/commitActivity.ts)': [IPC.projectsCommitActivity],
+  'ipc.ts registerIpc (desktop-only; transcriptPreview.ts)': [IPC.runsPreviewMedia],
   'ipc.ts registerUpdatesIpc (desktop-only; updater.ts)': [
     UPDATES_IPC.updatesGet, UPDATES_IPC.updatesCheck, UPDATES_IPC.updatesDownload, UPDATES_IPC.updatesInstall, UPDATES_IPC.updatesOpenReleasePage
   ],

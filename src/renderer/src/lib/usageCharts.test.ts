@@ -14,6 +14,7 @@ import {
   fillBuckets,
   formatTick,
   niceTicks,
+  seriesVar,
   OTHER_KEY,
   rankByCost,
   readoutText,
@@ -240,5 +241,42 @@ describe('assignSeries', () => {
     expect(first.map.get('f')).toBeUndefined()
     expect(assignSeries(first, [p('b'), p('a')], 'k')).toBe(first)
     expect(assignSeries(first, [p('z')], 'k2').map.get('z')).toBe(0)
+  })
+})
+
+describe('niceTicks four intervals (chart kit)', () => {
+  it('always gives five labels on a four-band grid', () => {
+    expect(niceTicks(8, false, { intervals: 4 })).toEqual({ max: 8, ticks: [0, 2, 4, 6, 8] })
+    // 4 is not a nice step, so the board's sample axis "$16 $12 $8 $4 $0" reads $0 to $20 here.
+    expect(niceTicks(16, false, { intervals: 4 })).toEqual({ max: 20, ticks: [0, 5, 10, 15, 20] })
+    expect(niceTicks(13.2, false, { intervals: 4 })).toEqual({ max: 20, ticks: [0, 5, 10, 15, 20] })
+    expect(niceTicks(200_000, false, { intervals: 4 })).toEqual({ max: 200_000, ticks: [0, 50_000, 100_000, 150_000, 200_000] })
+    expect(niceTicks(0.9, false, { intervals: 4 })).toEqual({ max: 1, ticks: [0, 0.25, 0.5, 0.75, 1] })
+    for (const v of [0.003, 0.7, 3, 9.99, 41, 777, 12_345]) {
+      const t = niceTicks(v, false, { intervals: 4 })
+      expect(t.ticks).toHaveLength(5)
+      expect(t.max).toBeGreaterThanOrEqual(v)
+      expect(t.max / 4).toBeLessThan(v)
+    }
+  })
+
+  it('keeps counts whole with a smallest axis of 0 to 4', () => {
+    expect(niceTicks(1, true, { intervals: 4 })).toEqual({ max: 4, ticks: [0, 1, 2, 3, 4] })
+    expect(niceTicks(0, true, { intervals: 4 })).toEqual({ max: 4, ticks: [0, 1, 2, 3, 4] })
+    expect(niceTicks(9, true, { intervals: 4 })).toEqual({ max: 20, ticks: [0, 5, 10, 15, 20] })
+    for (const v of [5, 7, 13, 99]) expect(niceTicks(v, true, { intervals: 4 }).ticks.every(Number.isInteger)).toBe(true)
+  })
+
+  it('gives an empty chart a plain axis', () => {
+    expect(niceTicks(0, false, { intervals: 4 })).toEqual({ max: 1, ticks: [0, 0.25, 0.5, 0.75, 1] })
+  })
+})
+
+describe('seriesVar', () => {
+  it('maps the first five series to s1..s5 and folds the rest into Other', () => {
+    expect(seriesVar(0)).toBe('var(--chart-s1)')
+    expect(seriesVar(4)).toBe('var(--chart-s5)')
+    expect(seriesVar(-1)).toBe('var(--chart-other)')
+    expect(seriesVar(5)).toBe('var(--chart-other)')
   })
 })

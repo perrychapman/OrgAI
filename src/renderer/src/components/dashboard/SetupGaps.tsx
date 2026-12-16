@@ -121,21 +121,21 @@ export function SetupGaps(): ReactElement | null {
           {word}
         </>
       }
-      triggerClassName="btn ghost sm dash-setup-line"
+      triggerClassName="btn ghost sm hp-setup-line"
       triggerTestId="dash-setup-line"
       label="To set up"
-      className="dash-setup-panel"
+      className="hp-setup-panel"
       testId="dash-setup"
     >
-      <ul className="dash-setup-rows">
+      <ul className="hp-setup-rows">
         {rows.map((r) => (
-          <li key={`${r.kind}/${r.id}`} className="dash-setup-row" data-testid="dash-setup-row" data-kind={r.kind} data-id={r.id}>
-            <div className="dash-setup-text">
-              <span className="dash-setup-line-text" title={r.line}>
+          <li key={`${r.kind}/${r.id}`} className="hp-setup-row" data-testid="dash-setup-row" data-kind={r.kind} data-id={r.id}>
+            <div className="hp-setup-text">
+              <span className="hp-setup-line-text" title={r.line}>
                 {r.line}
               </span>
               {r.caption && (
-                <span className="dash-setup-caption" title={r.caption}>
+                <span className="hp-setup-caption" title={r.caption}>
                   {r.caption}
                 </span>
               )}

@@ -18,7 +18,7 @@ tools:
   - "SendMessage"
   - "TodoWrite"
   - "Write"
-tier: "top"
+model: "claude-fable-5-2"
 canSpawn: true
 spawnable:
   - "adapter-engineer"

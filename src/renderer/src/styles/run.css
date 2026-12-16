@@ -18,44 +18,6 @@
   transform: translateY(-2px);
   box-shadow: var(--elev-2);
 }
-/* The state dot (card style): cyan working, amber waiting, green done, red failed, neutral queued. Shape and the state words stay too. */
-.agent-node .state-dot {
-  flex: none;
-  align-self: flex-start;
-  margin-top: 3px;
-  width: 9px;
-  height: 9px;
-  border-radius: var(--radius-full);
-  background: var(--border-strong);
-}
-.agent-node.state-thinking .state-dot,
-.agent-node.state-tool .state-dot,
-.agent-node.state-delegating .state-dot,
-.agent-node.state-starting .state-dot {
-  background: var(--working);
-  box-shadow: 0 0 0 3px var(--working-soft);
-}
-.agent-node.state-waiting .state-dot {
-  background: var(--warning);
-  box-shadow: 0 0 0 3px var(--warning-soft);
-}
-.agent-node.state-done .state-dot {
-  background: var(--success);
-}
-.agent-node.state-error .state-dot {
-  background: var(--danger);
-}
-/* The pulse is the board's expanding ring (a-pulse), only on the first 12 working nodes; waiting always breathes. Compositor-cheap: the ring is a box-shadow on a 9 px dot. */
-[data-breathe].state-thinking .state-dot,
-[data-breathe].state-tool .state-dot,
-[data-breathe].state-delegating .state-dot,
-[data-breathe].state-starting .state-dot {
-  animation: node-pulse var(--dur-pulse) var(--ease-out) infinite;
-  animation-delay: calc(var(--i, 0) * 150ms);
-}
-.agent-node.state-waiting .state-dot {
-  animation: breathe var(--dur-pulse) var(--ease-in-out) infinite;
-}
 @keyframes node-pulse {
   0% {
     box-shadow: 0 0 0 0 color-mix(in oklab, var(--working) 55%, transparent);
@@ -69,15 +31,9 @@
   .agent-node[data-style='card']:hover {
     transform: none;
   }
-  .agent-node .state-dot {
-    animation: none !important;
-  }
 }
 :root[data-reduce-motion='on'] .agent-node[data-style='card']:hover {
   transform: none;
-}
-:root[data-reduce-motion='on'] .agent-node .state-dot {
-  animation: none !important;
 }
 /* Keyboard focus is the outline (2 px, 3 px out). Selection is drawn after the state rules below, so it wins over them. */
 .react-flow__node:focus-visible > .agent-node,
@@ -425,111 +381,6 @@
   border-style: solid;
 }
 
-/* ---------- Live view ---------- */
-
-/* The workspace is a column: run tabs, then the panel. Nothing in it is positioned over the canvas. */
-.run-workspace {
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-.run-panel {
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-.run-view {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-/* Row 1: CanvasFrame (stage, tray, footer), row 2: composer. The side panel spans both rows. */
-.run-body {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  /* Side column narrows with the main area (cqi of .main), capped at 400px, unless the user dragged it (--side-panel-w). */
-  grid-template-columns: minmax(0, 1fr) var(--side-panel-w, clamp(280px, 28cqi, 400px));
-  grid-template-rows: minmax(0, 1fr) auto;
-}
-.run-body:has(> .side-panel[data-collapsed='true']) {
-  grid-template-columns: minmax(0, 1fr) 40px;
-}
-.run-body > .canvas-frame {
-  grid-row: 1;
-  grid-column: 1;
-  min-height: 200px;
-}
-.run-body > .side-panel {
-  grid-row: 1 / span 2;
-  grid-column: 2;
-  /* The run panel is a bounded column: its tab panel is the only scroller. The outer .side must never grow a
-     second scrollbar of its own (sub-pixel rounding or an escaping positioned box would otherwise cause one). */
-  overflow: hidden;
-}
-/* Wide panel (SidePanel sets data-side-wide from 480 px): the composer moves under the transcript, in the panel column.
-   Same element, so the draft and attachments survive; the canvas frame takes both rows. */
-.run-body[data-side-wide='true'] > .canvas-frame {
-  grid-row: 1 / span 2;
-}
-.run-body[data-side-wide='true'] > .side-panel {
-  grid-row: 1;
-}
-.run-body[data-side-wide='true'] > .live-composer-region {
-  grid-column: 2;
-  border-left: 1px solid var(--border-default);
-}
-/* Conversation dock (UI overhaul board "Run"): the run panel and the composer are one glass card in the right column and
-   the canvas takes the stage beside it. data-dock is set by LiveRunView: open, hidden (the toolbar's Conversation button
-   shows it again) or rail (no room for the dock: the old rail and the composer under the canvas). */
-.run-body[data-dock='open'] > .canvas-frame {
-  grid-row: 1 / span 2;
-}
-.run-body[data-dock='open'] > .side-panel {
-  grid-row: 1;
-  margin: var(--space-2) 0 0 0;
-  background: var(--glass-strong);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--glass-line);
-  border-bottom: 0;
-  border-radius: var(--radius-xl) 0 0 0;
-  border-right: 0;
-  box-shadow: var(--elev-1);
-}
-.run-body[data-dock='open'] > .live-composer-region {
-  grid-column: 2;
-  margin: 0 0 var(--space-2) 0;
-  border-top: 1px solid var(--border-default);
-  border-radius: 0 0 0 var(--radius-xl);
-  border-right: 0;
-}
-/* Hidden: the stage has the whole width. The panel stays mounted (its tabs, the picker, the draft and focus state survive)
-   but is not drawn or focusable; the composer region stays mounted the same way. */
-.run-body.run-body[data-dock='hidden'] {
-  grid-template-columns: minmax(0, 1fr) 0;
-}
-.run-body[data-dock='hidden'] > .side-panel {
-  visibility: hidden;
-  border: 0;
-  min-width: 0;
-}
-.run-body[data-dock='hidden'] > .live-composer-region {
-  display: none;
-}
-.live-panel {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
 /* A decision card with the run it belongs to named above it. */
 .decision {
   display: flex;
@@ -646,16 +497,6 @@
 .composer-hint svg {
   flex: none;
 }
-/* An expanded proposal takes a compact frame (layout.css): the composer under it folds to one line, textarea kept. */
-.run-body:has(.frame-tray[data-compact='true'] .decision-card.kind-proposal[data-expanded='true']) .composer-mode,
-.run-body:has(.frame-tray[data-compact='true'] .decision-card.kind-proposal[data-expanded='true']) .composer-hint {
-  display: none;
-}
-/* Keep the label and mode control while giving compact decisions more room. */
-.run-body:has(.frame-tray[data-compact='true']) .composer-row textarea {
-  min-height: 32px;
-  max-height: 32px;
-}
 /* A narrow composer keeps the keyboard part of the hint (Enter sends) and drops the paste part; the hint wraps to its own line so "Replying to <agent>" stays whole. */
 @container composer (max-width: 560px) {
   .composer-hint {
@@ -735,9 +576,6 @@
 }
 .composer-notice.info {
   color: var(--text-secondary);
-}
-.composer-notice .link-btn {
-  margin-left: var(--space-2);
 }
 /* Cut by OrgAI closing: a warning-tone plain-text notice above the field (no live-region role). */
 .composer-notice.cut {
@@ -868,54 +706,7 @@
   min-width: 0;
 }
 /* Finished list (side panel): the agent a folded member ran under, when it is not a direct report. */
-/* Provider tag on a live agent that runs on another connection than its run (multi-provider). Quiet: a hairline chip. */
-/* With a tag the handle and model give way first (ellipsis), so the tag is never cut to one letter at the card edge. */
-.agent-node .sub:has(.agent-connection, .agent-staffing-chip) {
-  min-width: 0;
-  overflow: hidden;
-}
-.agent-node .sub:has(.agent-connection, .agent-staffing-chip) > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-/* Shrink order: the model first (it can vanish), the handle next (ellipsis down to 4ch, the full handle is in its tooltip), the chip
-   only once the handle is at its floor (a card that also carries a provider tag), the tag never. */
-.agent-node .sub:has(.agent-connection, .agent-staffing-chip) > span:first-child {
-  flex: 0 1000 auto;
-  min-width: 4ch;
-}
-.agent-node .sub:has(.agent-connection, .agent-staffing-chip) > span:not(:first-child):not(.agent-connection):not(.agent-staffing-chip) {
-  flex: 0 1000000 auto;
-  min-width: 0;
-}
-.agent-node .sub > .agent-connection {
-  flex: 0 0 auto;
-  white-space: nowrap;
-  min-width: 5ch;
-  max-width: 45%;
-  color: var(--canvas-node-text-muted);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 0 var(--space-1);
-  font-family: var(--font-sans);
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-}
-/* Resolved tier and effort ("everyday / medium") in the card's sub line: shown in full on a card without a provider tag; it gives way
-   last (ellipsis, the tooltip has the reason and the model). Its shrink factor is tiny so it loses nothing while the handle can
-   still give way: a fraction of a pixel would already draw the ellipsis. */
-.agent-node .sub > .agent-staffing-chip {
-  flex: 0 0.001 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--canvas-node-text-muted);
-  font-family: var(--font-sans);
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-}
+/* The provider tag and the staffing chip on the agent card's model line moved to live.css (.node-model). */
 .finished-under {
   font-size: var(--text-caption);
   color: var(--text-tertiary);
@@ -1168,54 +959,4 @@
   flex-direction: column;
   gap: 0;
   overflow: visible;
-}
-
-/* "Recorded N items" (RunMeta, engagements): drops with the other counts in a narrow frame (layout.css run-meta rules). */
-@container frame (max-width: 420px) {
-  .run-meta-recorded {
-    display: none;
-  }
-}
-
-/* ---------- Run strip helpers ---------- */
-
-.run-act {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-.run-act-end {
-  display: inline-flex;
-  margin-left: var(--space-2);
-}
-
-/* In the dock the settings row is one line, so the feed keeps its height (the chips are still ordinary buttons in Tab order).
-   The chips shrink (their values end in an ellipsis, the full text is in the title) down to a floor; only below that does the
-   row scroll, with the app's own slim scrollbar (a `scrollbar-width` here would bring back the arrowed system one). `position:
-   relative` holds the chips' screen-reader-only text inside the row: positioned against the region it widened the region's
-   scroll area and drew a second scrollbar along the card's bottom edge. */
-.run-body[data-dock='open'] .live-composer-bar .run-settings-row {
-  position: relative;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  padding-bottom: var(--space-0h);
-}
-.run-body[data-dock='open'] .live-composer-bar .run-settings-row > * {
-  flex: 0 4 auto;
-  /* Never below what cannot shrink (icon, "Permission:", chevron): the value is what ends in an ellipsis. A fixed floor let
-     the label of a shorter chip draw over the next one. */
-  min-width: auto;
-}
-/* The read-only Effort and Goal chips end in an ellipsis too (full text in the title) instead of being cut by the row's
-   scroll edge: a floor that holds the label and a few letters of the value. */
-.run-body[data-dock='open'] .live-composer-bar .run-settings-row > .run-chip--static {
-  min-width: calc(var(--space-16) * 2);
-}
-/* The model is the chip that matters most: it gives up room last, and keeps enough to name the model. */
-.run-body[data-dock='open'] .live-composer-bar .run-settings-row > .live-model-switch {
-  flex-shrink: 1;
-  min-width: calc(var(--space-16) * 2);
-}
-.run-body[data-dock='open'] .live-composer-bar .run-settings-row > .run-setting--permission {
-  flex-shrink: 2;
 }

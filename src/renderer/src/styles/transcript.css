@@ -1,5 +1,11 @@
 /* ---------- Transcript ---------- */
 
+.live-stream :is([data-testid="transcript-media"], [data-testid="local-media"]) :is(video, audio) {
+  display: block;
+  max-width: 100%;
+  max-height: 40vh;
+}
+
 .transcript {
   padding: var(--space-3);
   display: flex;
@@ -190,40 +196,6 @@
 .entry.tool_result .entry-detail summary {
   font-size: var(--text-caption);
 }
-/* A non-root agent's transcript reads as a vertical timeline: a hairline down the left, a dot on each tool row. */
-.transcript.timeline {
-  gap: 0;
-  padding-left: var(--space-4);
-}
-.transcript.timeline > .entry {
-  margin-block: var(--space-1h);
-}
-.transcript.timeline > .entry.tool_use,
-.transcript.timeline > .entry.tool_result,
-.transcript.timeline > .entry.system {
-  position: relative;
-  margin-block: 0;
-  padding: var(--space-1) 0 var(--space-1) var(--space-3);
-  border-left: 1px solid var(--border-default);
-}
-.transcript.timeline > .entry.tool_use::before,
-.transcript.timeline > .entry.tool_result::before,
-.transcript.timeline > .entry.system::before {
-  content: '';
-  position: absolute;
-  left: calc(var(--space-0h) * -1 - 1px);
-  top: calc(var(--space-1) + var(--space-1));
-  width: var(--space-1h);
-  height: var(--space-1h);
-  border-radius: var(--radius-full);
-  background: var(--border-strong);
-}
-.transcript.timeline > .entry.tool_use::before {
-  background: var(--accent);
-}
-.transcript.timeline > .entry.tool_result.error::before {
-  background: var(--danger);
-}
 .entry.tool_use > svg,
 .entry.tool_result > svg,
 .entry.system > svg {
@@ -276,59 +248,6 @@
   display: flex;
   justify-content: space-between;
   gap: var(--space-2);
-}
-
-.agent-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-0h) var(--space-4);
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--border-default);
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  color: var(--text-secondary);
-}
-.agent-meta > span {
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* No separator characters: a wrapped line never starts or ends with a dot; the gap separates the items. */
-/* Shared with the proposal card's key/value block. */
-.agent-summary {
-  padding: var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--border-default);
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px 12px;
-  font-size: var(--text-small);
-}
-.agent-summary .k {
-  color: var(--text-tertiary);
-}
-.agent-summary .v {
-  font-family: var(--font-mono);
-}
-
-.logs {
-  font-family: var(--font-mono);
-  font-size: var(--text-caption);
-  padding: var(--space-3);
-  color: var(--text-secondary);
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.log-time {
-  opacity: 0.6;
-}
-.logs .warn {
-  color: var(--warning-text);
-}
-.logs .error {
-  color: var(--danger-text);
 }
 
 /* ---------- Markdown in transcript entries ---------- */
@@ -485,73 +404,6 @@
 }
 
 
-/* ---------- Finished-report list ---------- */
-
-.finished-list {
-  padding: var(--space-3);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.finished-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  font-size: var(--text-small);
-  color: var(--text-secondary);
-  margin-bottom: 4px;
-}
-.finished-row {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-3);
-  text-align: left;
-  background: var(--surface-2);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  padding: var(--space-2) var(--space-3);
-  cursor: pointer;
-  color: var(--text-primary);
-}
-.finished-row:hover {
-  border-color: var(--border-strong);
-}
-.finished-body {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.finished-title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-  font-size: var(--text-small);
-}
-.finished-sub {
-  font-size: var(--text-caption);
-  color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.finished-row .avatar {
-  width: var(--space-6);
-  height: var(--space-6);
-  font-size: var(--text-caption);
-  flex: none;
-}
-.finished-meta {
-  font-family: var(--font-mono);
-  font-size: var(--text-caption);
-  color: var(--text-tertiary);
-  text-align: right;
-  flex: none;
-}
-
 /* ---------- Plan tab: the orchestrator's plan and the automatic continuation ---------- */
 
 .plan-view {
@@ -562,15 +414,6 @@
   font-size: var(--text-small);
   overflow: auto;
 }
-.plan-head {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.plan-goal {
-  color: var(--text-primary);
-  font-weight: var(--weight-semibold);
-}
 .plan-blocked {
   border: 1px solid var(--warning-border);
   background: var(--warning-soft);
@@ -578,171 +421,7 @@
   border-radius: var(--radius-md);
   padding: var(--space-2) var(--space-3);
 }
-.plan-steps {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.plan-step {
-  display: flex;
-  gap: var(--space-2);
-  align-items: flex-start;
-  padding: var(--space-2);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-2);
-}
-.plan-step.in_progress {
-  border-color: var(--accent-soft-border);
-  background: var(--accent-soft);
-}
-.plan-step.done .plan-title,
-.plan-step.skipped .plan-title {
-  color: var(--text-tertiary);
-}
-.plan-step.skipped .plan-title {
-  text-decoration: line-through;
-}
-.plan-step.blocked {
-  border-color: var(--warning-border);
-}
-.plan-icon {
-  flex: none;
-  display: inline-flex;
-  margin-top: var(--space-0h);
-  color: var(--text-tertiary);
-}
-.plan-step.in_progress .plan-icon {
-  color: var(--accent-text);
-}
-.plan-step.done .plan-icon {
-  color: var(--success-text);
-}
-.plan-step.blocked .plan-icon {
-  color: var(--warning-text);
-}
-.plan-body {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.plan-title {
-  color: var(--text-primary);
-  word-break: break-word;
-}
-.plan-pills {
-  gap: var(--space-1h);
-  flex-wrap: wrap;
-}
-.plan-owner {
-  margin-left: var(--space-2);
-  font-size: var(--text-caption);
-  color: var(--text-tertiary);
-}
-.plan-note {
-  font-size: var(--text-caption);
-  color: var(--text-secondary);
-}
-.plan-state,
-.plan-staff {
-  font-size: var(--text-caption);
-  color: var(--text-tertiary);
-  word-break: break-word;
-}
-.plan-state[data-state='running'],
-.plan-state[data-state='ready'] {
-  color: var(--accent-text);
-}
-.plan-summary {
-  border-top: 1px solid var(--border-default);
-  padding-top: 8px;
-  color: var(--text-secondary);
-}
-
-/* The run details line (RunMeta, impl-run-header.md "Canvas drawer") between the dock's title and its tabs: one row of
-   chips; what does not fit folds into its "more" menu. Block level, so its width is the column's, never its chips'. */
-.side-run-details {
-  display: block;
-  min-width: 0;
-  padding-block: var(--space-0h);
-}
-.side-run-details > .run-meta {
-  width: 100%;
-}
-
-/* Side-panel header: name and role once, then the compact underline tabs under them. */
-.side-header.side-header-col {
-  flex-direction: column;
-  align-items: stretch;
-  gap: var(--space-1);
-  padding-bottom: 0;
-}
-/* The run panel is a bounded column: header and meta stay put, only the tab panel body scrolls. */
-.side-run {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-.side-run > .side-header,
-.side-run > .agent-meta,
-.side-run > .agent-staffing {
-  flex: none;
-}
-.side-run > .side-header {
-  position: static;
-}
-.side-run > [role='tabpanel'] {
-  position: relative; /* positioned descendants are clipped by this scroller, not by .side-panel */
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-}
-.side-title {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.side-role {
-  flex: none;
-  max-width: 40%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-  color: var(--text-tertiary);
-}
-.side-header .tabs-list {
-  margin-inline: calc(var(--space-1) * -1);
-}
 /* Five tabs (Transcript, Plan, Usage, Knowledge, Logs) must fit a 280 px panel without clipping the last. */
-@container (max-width: 340px) {
-  .side-header .tabs-list.compact {
-    gap: var(--space-0h);
-  }
-  .side-header .tabs-list.compact .tabs-tab {
-    font-size: var(--text-small);
-    /* Six tabs (with Agents and Files) are 18 px too wide for a 270 px dock in Inter: less padding, never a cut word. */
-    padding-inline: var(--space-0h);
-  }
-}
-/* "Show thinking" sits at the end of the title line (it used to take a 30 px row of its own under the agent details). */
-.side-title-end {
-  margin-left: auto;
-  flex: none;
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-}
-.side-title:has(.side-title-end) {
-  align-items: center;
-}
 .md .md-link-host {
   color: var(--text-secondary);
   text-decoration: none;
@@ -751,15 +430,6 @@
 .md .md-image-alt {
   color: var(--text-tertiary);
   font-size: var(--text-caption);
-}
-
-/* Status badge in History: a dot in the badge's text colour, next to the status word. */
-.badge .status-dot {
-  width: var(--space-1h);
-  height: var(--space-1h);
-  border-radius: var(--radius-full);
-  background: currentColor;
-  flex: none;
 }
 
 /* A row appended while the user follows the end (motion.md 3.11): fade + 4px rise, no stagger. */
@@ -793,4 +463,11 @@
   padding-top: var(--space-1);
   color: var(--text-tertiary);
   word-break: break-word;
+}
+.transcript.conversation-list.live-stream {
+  scrollbar-width: none;
+}
+
+.transcript.conversation-list.live-stream::-webkit-scrollbar {
+  display: none;
 }

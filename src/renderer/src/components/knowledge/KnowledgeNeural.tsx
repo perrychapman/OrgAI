@@ -1,10 +1,11 @@
 import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, ReactElement, Ref } from 'react'
 import { flushSync } from 'react-dom'
-import { Maximize, ZoomIn, ZoomOut } from 'lucide-react'
+import { ZoomIn, ZoomOut } from 'lucide-react'
 import type { KnowledgeGraph as KnowledgeGraphData, KnowledgeInferredResult } from '@shared/types'
 import { KNOWLEDGE_KEY_RE } from '@shared/types'
-import { applyFilter, itemsOf, kindColor, kindMark, searchRank, type KnowledgeFilter } from '../../lib/knowledge'
+import { applyFilter, itemsOf, searchRank, sourceOf, type KnowledgeFilter } from '../../lib/knowledge'
+import { boardMark, cardMetaLine, nodeColor, recordedBy } from '../../lib/knowledgeBoard'
 import { useReducedMotion } from '../../lib/canvas'
 import {
   RecallGate,
@@ -37,7 +38,6 @@ import { useAppStore } from '../../store/useAppStore'
 import { Button } from '../ui/Button'
 import { IconButton } from '../ui/IconButton'
 import { NeuralCard, type NeuralCardData } from './NeuralCard'
-import { NeuralLegend } from './NeuralLegend'
 import { NeuralEngine, type EngineHost, type Hit } from './neuralEngine'
 import '../../styles/knowledge-neural.css'
 
@@ -88,8 +88,8 @@ const TYPE_AHEAD_MS = 500
 const CARD_SHOW_MS = 60
 const CARD_HIDE_MS = 120
 /**
- * Stage changes within this time of the last one are part of a window resize: the panel (a 120 ms timer in SidePanel), sidebar
- * and filter band (its compact flip is a second render) follow a few frames later. On a slow or busy machine one link of that
+ * Stage changes within this time of the last one are part of a window resize: the sidebar (its rail) and the page's one-column
+ * switch follow a few frames later. On a slow or busy machine one link of that
  * chain can come more than 300 ms after the one before it (a CPU-throttled window showed it: the stage narrowed late and the
  * graph stayed where the wider stage had put it), so the gap allowed is generous. It only widens what counts as the window's
  * own reflow, never what a person does: every user pan, zoom and Fit ends the following.
@@ -133,8 +133,8 @@ const NeuralOption = memo(function NeuralOption(p: OptionProps): ReactElement {
       data-testid="knowledge-node"
       data-id={safeNodeId(p.id)}
       data-kind={safeKind}
-      data-color={safeKind ? kindColor(safeKind) : undefined}
-      data-mark={safeKind ? kindMark(safeKind) : undefined}
+      data-color={safeKind ? nodeColor(safeKind) : undefined}
+      data-mark={safeKind ? boardMark(safeKind) : undefined}
       data-radius={r.toFixed(1)}
       data-total={p.total}
       data-x={Math.round(p.x)}
@@ -179,6 +179,8 @@ function NeuralInner(props: KnowledgeNeuralProps): ReactElement {
   const [arranging, setArranging] = useState(false)
   const [fired, setFired] = useState<ReadonlyMap<string, number>>(new Map())
   const [themeTick, setThemeTick] = useState(0)
+  /** The view's zoom as a whole percent, for the zoom group (set at most once a frame). */
+  const [zoomPct, setZoomPct] = useState(100)
 
   // ---- data
   const model = useMemo(() => buildNeuralModel(graph, inferred, projectId), [graph, inferred, projectId])
@@ -268,14 +270,16 @@ function NeuralInner(props: KnowledgeNeuralProps): ReactElement {
     const i = model.index.get(card.id)
     if (i === undefined || drawn[i] !== 1) return null
     const nd = model.nodes[i]
+    const kind = KNOWLEDGE_KEY_RE.test(nd.kind) ? nd.kind : 'item'
+    const rows = relationRows(model, i, drawn, filter.showRetired)
     return {
       id: safeNodeId(nd.id),
       name: model.names[i],
-      kind: KNOWLEDGE_KEY_RE.test(nd.kind) ? nd.kind : 'item',
-      retired: !!nd.retired,
+      kind,
+      meta: cardMetaLine({ kind, source: nd.source, retired: nd.retired }, rows.length),
       excerpt: cardExcerpt(nd),
       appearance: model.appearances[i],
-      rows: relationRows(model, i, drawn, filter.showRetired),
+      rows,
       shared: sharedNeighbourLine(model, i, drawn, filter.showRetired)
     }
   }, [card, model, drawn, filter.showRetired])
@@ -298,6 +302,7 @@ function NeuralInner(props: KnowledgeNeuralProps): ReactElement {
     const pulses = pulseRef.current
     if (!root || !stage || !field || !pulses) return
     let viewRaf = 0
+    let lastK = 1
     const host: EngineHost = {
       hover: (hit: Hit | null) => {
         setHoverId(hit ? hit.id : null)
@@ -312,10 +317,12 @@ function NeuralInner(props: KnowledgeNeuralProps): ReactElement {
       userMoved: () => hideCard(0),
       view: (v) => {
         applyView(v)
+        lastK = v.k
         if (!viewRaf) {
           viewRaf = requestAnimationFrame(() => {
             viewRaf = 0
             placeRef.current()
+            setZoomPct(Math.round(lastK * 100))
           })
         }
       },
@@ -482,9 +489,6 @@ function NeuralInner(props: KnowledgeNeuralProps): ReactElement {
     return [...set].sort((a, b) => a - b)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model, drawn, drawnCount, focusId, selectedId, hoverId, lastFocused, tabStop, forceId, emphasis.active, nbrs])
-  if (drawnCount <= OPTIONS_ALL_UP_TO && forceId !== null) {
-    /* every drawn node renders already */
-  }
   const ranks = useMemo(() => {
     const out = new Int32Array(drawn.length)
     let n = 0
@@ -496,7 +500,8 @@ function NeuralInner(props: KnowledgeNeuralProps): ReactElement {
     let s = spokenCache.get(i)
     if (s === undefined) {
       const rows = relationRows(model, i, drawn, filter.showRetired).slice(0, 3)
-      s = spokenName({ name: model.names[i], kind: model.nodes[i].kind, retired: !!model.nodes[i].retired, appearance: model.appearances[i], relations: rows.map((r) => r.text) })
+      const nd = model.nodes[i]
+      s = spokenName({ name: model.names[i], kind: nd.kind, retired: !!nd.retired, appearance: model.appearances[i], relations: rows.map((r) => r.text), recordedBy: recordedBy(sourceOf(nd.source)) })
       spokenCache.set(i, s)
     }
     return s
@@ -689,13 +694,6 @@ function NeuralInner(props: KnowledgeNeuralProps): ReactElement {
   const none = drawnCount > 0 && emphasis.lit === 0
   const notesOnly = filter.kinds.length > 0 && filter.kinds.every((k) => k === 'note')
   const noneText = notesOnly ? 'Notes are not drawn in the graph.' : query ? `No items match ${cleanLabel(query).slice(0, 60)}.` : 'No items match these filters.'
-  const kindsInUse = useMemo(() => {
-    const seen = new Set<string>()
-    model.nodes.forEach((n, i) => {
-      if (drawn[i] === 1) seen.add(n.kind)
-    })
-    return [...seen].sort()
-  }, [model, drawn])
 
   return (
     <div ref={rootRef} className={props.enter ? 'knowledge-neural motion-view' : 'knowledge-neural'} data-testid="knowledge-neural">
@@ -760,23 +758,37 @@ function NeuralInner(props: KnowledgeNeuralProps): ReactElement {
         )}
       </div>
       {props.limit && (
-        <div className="neural-limit glass" data-testid="knowledge-limit">
+        <div className="neural-limit" data-testid="knowledge-limit">
           <span className="neural-limit-text" data-testid="knowledge-limit-note">
             {props.limit.text}
           </span>
           {props.limit.action && (
-            <Button size="sm" testId="knowledge-limit-action" onClick={props.limit.action.onClick}>
+            <Button size="sm" variant="ghost" testId="knowledge-limit-action" onClick={props.limit.action.onClick}>
               {props.limit.action.label}
             </Button>
           )}
         </div>
       )}
-      <div className="neural-controls">
-        <IconButton icon={ZoomOut} label="Zoom out" testId="knowledge-neural-zoom-out" onClick={() => engineRef.current?.zoomBy(0.8)} />
-        <IconButton icon={ZoomIn} label="Zoom in" testId="knowledge-neural-zoom-in" onClick={() => engineRef.current?.zoomBy(1.25)} />
-        <IconButton icon={Maximize} label="Fit to view" testId="knowledge-neural-fit" onClick={() => engineRef.current?.fitNow()} />
+      <div className="neural-zoom" role="group" aria-label="Zoom" data-testid="knowledge-neural-zoom">
+        <IconButton icon={ZoomOut} size="sm" label="Zoom out" testId="knowledge-neural-zoom-out" onClick={() => engineRef.current?.zoomBy(0.8)} />
+        <span className="neural-zoom-pct" data-testid="knowledge-neural-zoom-pct">
+          {zoomPct}%
+        </span>
+        <IconButton icon={ZoomIn} size="sm" label="Zoom in" testId="knowledge-neural-zoom-in" onClick={() => engineRef.current?.zoomBy(1.25)} />
+        <Button size="sm" variant="ghost" testId="knowledge-neural-fit" ariaLabel="Fit to view" title="Fit to view" onClick={() => engineRef.current?.fitNow()}>
+          Fit
+        </Button>
       </div>
-      <NeuralLegend kinds={kindsInUse} />
+      <div className="neural-key" aria-label="Key" role="group" data-testid="knowledge-neural-key">
+        <span className="neural-key-item">
+          <span className="neural-key-line" aria-hidden="true" />
+          Recorded
+        </span>
+        <span className="neural-key-item">
+          <span className="neural-key-line is-inferred" aria-hidden="true" />
+          Inferred from the text
+        </span>
+      </div>
     </div>
   )
 }

@@ -1,5 +1,7 @@
 # UI overhaul: Foundation implementation notes
 
+> History: replaced for layout, look, copy and motion by docs/design/app-design-system (built 2026-12). Behaviour and safety notes here still hold where CLAUDE.md or docs/agent-notes say so.
+
 Area: tokens, global and motion styles, shared primitives (`components/ui`), decision cards and tray. Boards:
 `project/tokens.css`, `Components.dc.html`, `ComponentsLight.dc.html`. Branch `worktree-agent-a8f37efa01be9630f`.
 

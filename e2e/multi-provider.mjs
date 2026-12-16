@@ -38,21 +38,20 @@ async function selectReviewer() {
   await openModelReveal()
 }
 
-const modelFold = () => page.locator('[data-testid=role-model-advanced]')
+const modelTab = () => page.locator('[data-testid=role-tab-model]')
 /**
- * The Runs on select sits in the Model section's "Choose an exact model" reveal. It opens by itself only while the role's
- * connection is not connected (CI has no login, so it does there); on a logged-in machine it starts closed and a person
- * opens it with a click on its summary, as here. Once open it must stay open: nothing below re-opens it.
+ * The Runs on select is a row of the role panel's Model tab (TeamRole.md 3.3): Model, Exact model, Runs on, Effort. The
+ * tab stays selected while the same role stays selected: nothing below re-selects it.
  */
 async function openModelReveal() {
-  await modelFold().waitFor({ state: 'attached', timeout: t(20_000) })
-  if (!(await modelFold().evaluate((d) => d.open))) await modelFold().locator('summary').first().click()
+  await modelTab().waitFor({ state: 'attached', timeout: t(20_000) })
+  if ((await modelTab().getAttribute('aria-selected')) !== 'true') await modelTab().click()
   await page.locator('[data-testid=role-runs-on]').waitFor({ state: 'visible', timeout: t(20_000) })
 }
-/** The reveal is still open, and the Runs on select is on screen, with nothing having re-opened it. */
+/** The Model tab is still selected, and the Runs on select is on screen, with nothing having re-selected it. */
 async function revealStillOpen(what) {
-  const open = await modelFold().evaluate((d) => d.open).catch(() => false)
-  check(open, `the Model reveal stays open ${what}`)
+  const open = (await modelTab().getAttribute('aria-selected').catch(() => null)) === 'true'
+  check(open, `the Model tab stays selected ${what}`)
   await page.locator('[data-testid=role-runs-on]').waitFor({ state: 'visible', timeout: t(20_000) })
 }
 
@@ -66,12 +65,15 @@ async function pinReviewer(name, id) {
   check(/^Project default \(/.test(labels[0] ?? ''), `Runs on starts with "Project default (...)" on ${name}`, labels.join(' | '))
   check(labels.some((l) => l.startsWith(PROXY)), 'Runs on lists the proxy by its own name', labels.join(' | '))
   const order = await page.evaluate(() => {
-    const fold = document.querySelector('[data-testid=role-section-model]')
-    const runs = fold?.querySelector('[data-testid=role-runs-on]')
-    const model = fold?.querySelector('[data-testid=role-model]')
-    return !!runs && !!model && !!(runs.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING)
+    const pane = document.querySelector('#role-tabs-panel-model')
+    const runs = pane?.querySelector('[data-testid=role-runs-on]')
+    const exact = pane?.querySelector('[data-testid=role-exact-model]')
+    const effort = pane?.querySelector('[data-testid=role-effort]')
+    // Connected: Model, Exact model, Runs on, Effort. Not connected (no login): Runs on leads, since it is the way to fix it.
+    if (!exact || !effort) return !!runs
+    return !!runs && !!(exact.compareDocumentPosition(runs) & Node.DOCUMENT_POSITION_FOLLOWING) && !!(runs.compareDocumentPosition(effort) & Node.DOCUMENT_POSITION_FOLLOWING)
   })
-  check(order, 'Runs on is the first control in the Model and effort section, above Model')
+  check(order, 'Runs on is a row of the Model tab (after Exact model and before Effort when the connection is connected)')
   await sel.selectOption(id)
   await sleep(900)
   const p = await findProject(page, name)
@@ -106,7 +108,7 @@ try {
   check(![proxyId, otherId].includes(projM.provider.connection) && ![proxyId, otherId].includes(projR.provider.connection), 'neither project is on a test proxy')
   // The proxies appear in the open views once the store reloads its connection list.
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: t(30_000) })
+  await page.waitForSelector('#sidebar', { timeout: t(30_000) })
 
   const pinnedM = await pinReviewer(M, proxyId)
   check(pinnedM?.connection === proxyId, 'picking the proxy in Runs on stores Role.connection', String(pinnedM?.connection))
@@ -144,10 +146,10 @@ try {
 
   // The root has no Runs on; its Model section says where it runs.
   await page.locator('.react-flow__node', { hasText: 'Orchestrator' }).first().click()
+  // Another role opens on About: a person picks its Model tab.
+  await modelTab().waitFor({ state: 'attached', timeout: t(10_000) })
+  if ((await modelTab().getAttribute('aria-selected')) !== 'true') await modelTab().click()
   await page.waitForFunction(() => !!document.querySelector('[data-testid=role-section-model]'), undefined, { timeout: t(10_000) })
-  // Another role opens its own reveal (a person clicks the summary when it starts closed).
-  await modelFold().waitFor({ state: 'attached', timeout: t(10_000) })
-  if (!(await modelFold().evaluate((d) => d.open))) await modelFold().locator('summary').first().click()
   const rootLine = page.locator('[data-testid=role-runs-on-root]')
   await rootLine.waitFor({ timeout: t(10_000) })
   check(/The orchestrator runs on the project's connection \(.+\); change it in Project settings > Connection\./.test((await rootLine.textContent()) ?? ''), 'the root role shows its one quiet "runs on" line', (await rootLine.textContent()) ?? '')
@@ -184,7 +186,9 @@ try {
   check(answered, 'the bridged report\'s answer ("Mock bridged report done.") is in the run record')
   // The side panel inspector of the bridged agent says where it runs.
   await bridgedNode.click()
-  const meta = page.locator('[data-testid=agent-meta] [data-testid=agent-connection], .side-panel [data-testid=agent-connection]').first()
+  // Canvas selection opens the agent's conversation. Its provider is in Agents.
+  await page.locator('[data-testid=side-tab-agents]').click()
+  const meta = page.locator('[data-testid=agent-meta] [data-testid=agent-connection], .live-dock [data-testid=agent-connection]').first()
   await meta.waitFor({ timeout: t(5000) }).catch(() => {})
   check((await meta.count()) === 1, 'the agent inspector names the provider')
   await shot('bridged-run')
@@ -192,7 +196,7 @@ try {
 
   // --- Project settings of the mock project: roles line
   await projectTab(page, 'Settings').click()
-  await page.getByRole('tab', { name: 'Basics', exact: true }).click()
+  await page.getByRole('tab', { name: 'Models', exact: true }).click()
   const rolesLine = page.locator('[data-testid=project-connection-roles-line]')
   await rolesLine.waitFor({ timeout: t(10_000) })
   check(/1 runs on its own connection/.test((await rolesLine.textContent()) ?? ''), 'the roles line counts the pinned role', (await rolesLine.textContent()) ?? '')
@@ -203,7 +207,7 @@ try {
   const pinnedR = await pinReviewer(R, proxyId)
   check(pinnedR?.connection === proxyId, 'Reviewer pinned on the real-adapter project')
   await projectTab(page, 'Settings').click()
-  await page.getByRole('tab', { name: 'Basics', exact: true }).click()
+  await page.getByRole('tab', { name: 'Models', exact: true }).click()
   await page.waitForSelector('#settings-section-connection', { timeout: t(10_000) })
   await page.locator(`[data-testid=project-connection-option][data-id="${otherId}"]`).click()
   await page.getByRole('button', { name: 'Review changes', exact: true }).click()
@@ -218,10 +222,23 @@ try {
   await page.getByRole('button', { name: 'Cancel', exact: true }).click()
 
   // --- Turn the pinned proxy off: the refusal shows before Start, Start stays enabled
-  await page.evaluate(async (id) => {
-    const c = (await window.orgai.connections.list()).find((x) => x.connection.id === id)
-    await window.orgai.connections.update({ ...c.connection, enabled: false })
+  const staleTierRefusal = await page.evaluate(async (id) => {
+    const { connection } = (await window.orgai.connections.list()).find((x) => x.connection.id === id)
+    const { anthropicBaseUrl, openaiBaseUrl, modelsUrl } = connection
+    await window.orgai.connections.update({
+      ...connection,
+      enabled: false,
+      modelsUrl: new URL('/stale-tier-check/models', anthropicBaseUrl).href,
+      expectedRoute: { anthropicBaseUrl, openaiBaseUrl, modelsUrl }
+    })
+    try {
+      await window.orgai.connections.update({ ...connection, tierModels: { ...connection.tierModels, fast: 'stale-model' } })
+      return ''
+    } catch (error) {
+      return error.message
+    }
   }, proxyId)
+  check(/Reload the connection/.test(staleTierRefusal), 'a stale tier update cannot restore the prior route or re-enable the proxy')
   await sleep(1200)
 
   for (const [w, h] of [[1024, 640], [1600, 1000]]) {
@@ -232,7 +249,7 @@ try {
 
       await openProject(page, R)
       await projectTab(page, 'Settings').click()
-      await page.getByRole('tab', { name: 'Basics', exact: true }).click()
+      await page.getByRole('tab', { name: 'Models', exact: true }).click()
       const refusal = page.locator('[data-testid=project-start-refusal]')
       await refusal.waitFor({ timeout: t(10_000) }).catch(() => {})
       const rt = (await refusal.textContent().catch(() => '')) ?? ''

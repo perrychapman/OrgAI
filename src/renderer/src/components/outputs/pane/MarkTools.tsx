@@ -6,13 +6,12 @@
 // Raw `icon-btn` buttons rather than IconButton: the shared wrapper has no aria-pressed, aria-describedby or data attribute.
 import type { LucideIcon } from 'lucide-react'
 import { Circle, Eraser, Highlighter, MousePointer2, Pen, Square } from 'lucide-react'
-import type { ReactElement, RefObject } from 'react'
+import type { ReactElement } from 'react'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Icon } from '../../ui/Icon'
-import { useRovingFocus } from '../../connectors/useRovingFocus'
 import { activeTool, loadingTools, toolAnnouncement, toolChangeNeedsGuard, toolState, toolsFor, type MarkToolId, type MarkToolSpec } from '../../../lib/outputMarks'
 import { useOutputDetail } from '../outputDetailContext'
-import '../../../styles/output-marks.css'
+import '../../../styles/file-sheet-marks.css'
 
 const ICONS: Record<MarkToolId, LucideIcon> = {
   select: MousePointer2,
@@ -59,7 +58,6 @@ export default function MarkTools(): ReactElement | null {
   const bar = useRef<HTMLDivElement>(null)
   const ctxRef = useRef(ctx)
   ctxRef.current = ctx
-  const roving = useRovingFocus(bar as RefObject<HTMLElement | null>, 'button[data-mark-tool]')
   // The reason a dimmed tool is off, drawn under the strip on hover and focus (M8): also spoken through its description.
   const [tip, setTip] = useState<{ text: string; left: number } | null>(null)
   const showTip = useCallback((btn: HTMLElement, text: string | null): void => {
@@ -109,7 +107,7 @@ export default function MarkTools(): ReactElement | null {
     <div
       ref={bar}
       className="mark-tools"
-      role="toolbar"
+      role="group"
       aria-label="Mark-up tools"
       data-testid="mark-tools"
       data-kind={kind}
@@ -122,13 +120,11 @@ export default function MarkTools(): ReactElement | null {
           setTip(null)
           return
         }
-        roving.onKeyDown(e)
       }}
-      onFocus={roving.onFocus}
       onMouseLeave={() => setTip(null)}
       onBlur={() => setTip(null)}
     >
-      {tools.map((t) => {
+      {tools.filter((t) => t.enabled).map((t) => {
         const on = t.id === pressed
         const describedBy = t.reason ? reasonId(t.reason) : t.id === 'erase' ? eraseHintId : undefined
         return (

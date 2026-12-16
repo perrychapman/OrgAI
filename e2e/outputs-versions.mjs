@@ -147,18 +147,17 @@ async function versionChecks(label, wide) {
   const bodyTop = await detail().evaluate((d) => Math.round(d.querySelector('.output-detail-body').getBoundingClientRect().top - d.getBoundingClientRect().top))
   check(bodyTop <= 200, `${label}: the preview body starts ${bodyTop} px below the top of the detail (head, tabs and toolbar on one row)`, String(bodyTop))
   check((await detail().locator('[data-testid=output-edit]').count()) === 1, `${label}: a Markdown output offers Edit on its current version`)
-  check((await detail().locator('[data-testid=output-revise]').count()) === 0, `${label}: Revise is not in the toolbar at rest`)
-  // At most four controls at rest: Edit, Add note, Larger view, More.
-  const toolbarCount = await detail().evaluate((d) => [...d.querySelectorAll('[role=group][aria-label="Output actions"] button')].filter((b) => !b.closest('.popover-panel')).length)
-  check(toolbarCount > 0 && toolbarCount <= 4, `${label}: the toolbar at rest has at most four controls`, String(toolbarCount))
+  // The Files header shows Edit, Ask the team to revise and Open together (pages/Files.md section 5); More holds the rest.
+  const head = detail().locator('[data-testid=output-detail-toolbar]')
+  check((await head.locator('[data-testid=output-revise]').count()) === 1 && (await head.locator('[data-testid=output-detail-open]').count()) === 1, `${label}: Ask the team to revise and Open are header buttons`)
+  check(/^Ask the team to revise…$/.test(clean(await head.locator('[data-testid=output-revise]').innerText())), `${label}: the header keeps the code's "Ask the team to revise…"`)
   await detail().locator('[data-testid=output-more]').click()
-  await page.locator('[data-testid=output-revise]').waitFor({ state: 'visible', timeout: t(4000) })
-  check((await detail().locator('[data-testid=output-revise]').count()) === 1, `${label}: Revise is offered in the More menu`)
+  await page.locator('[data-testid=output-actions]').waitFor({ state: 'visible', timeout: t(4000) })
   const menuIds = await page.locator('[data-testid=output-actions] [role=menuitem]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')))
-  check(menuIds.indexOf('output-open') >= 0 && menuIds.indexOf('output-revise') < menuIds.indexOf('output-reveal') && menuIds.indexOf('output-reveal') < menuIds.indexOf('output-forget') && menuIds.at(-1) === 'output-delete', `${label}: More lists Open, Revise, then Show in folder ... Remove, Delete`, JSON.stringify(menuIds))
+  check(!menuIds.includes('output-open') && !menuIds.includes('output-revise') && !menuIds.includes('output-edit') && menuIds.indexOf('output-reveal') < menuIds.indexOf('output-forget') && menuIds.at(-1) === 'output-delete', `${label}: More lists Show in folder ... Remove, Delete and nothing the header shows`, JSON.stringify(menuIds))
   await snap(`${label}-more`)
   await page.keyboard.press('Escape')
-  await page.locator('[data-testid=output-revise]').waitFor({ state: 'detached', timeout: t(4000) }).catch(() => undefined)
+  await page.locator('[data-testid=output-actions]').waitFor({ state: 'hidden', timeout: t(4000) }).catch(() => undefined)
   await snap(`${label}-detail`)
   check(await until(async () => (await active()).id === 'output-more'), `${label}: Esc closes More and focus returns to its button`, JSON.stringify(await active()))
   check((await live().count()) === 1, `${label}: one output-live region on the panel`)
@@ -227,6 +226,49 @@ async function versionChecks(label, wide) {
   await dlg.waitFor({ state: 'hidden', timeout: t(5000) })
   check(await until(async () => (await active()).id === 'output-detail-expand'), `${label}: Esc closes the Larger view and focus returns to its button`)
   void wide
+}
+
+/** The Files page's CSV and JSON bars (pages/Files.md section 3): Table / Raw, Filter rows, counts, Wrap; Tree / Raw, Expand / Collapse. */
+async function barChecks(label) {
+  await select('Report')
+  const bar = detail().locator('[data-testid=output-pv-bar]')
+  await bar.waitFor({ timeout: t(8000) })
+  check((await bar.getAttribute('role')) === 'toolbar' && (await bar.getAttribute('aria-label')) === 'Table controls', `${label}: the CSV bar is a named toolbar`)
+  check(clean(await bar.locator('[data-testid=output-csv-count]').innerText()) === '2 rows · 2 columns', `${label}: the CSV bar counts rows and columns`, clean(await bar.locator('[data-testid=output-csv-count]').innerText()))
+  await bar.locator('[data-testid=output-csv-filter]').fill('3')
+  const shownRows = () => detail().locator('[data-testid=output-csv-table] tbody tr:not([hidden])').count()
+  check(await until(async () => (await shownRows()) === 2), `${label}: Filter rows keeps the header and the matching row`, String(await shownRows()))
+  check(clean(await bar.locator('[data-testid=output-csv-count]').innerText()) === '1 of 2 rows · 2 columns', `${label}: the count follows the filter`)
+  // Escape empties the filter and stays in the field (it does not jump to the list).
+  await bar.locator('[data-testid=output-csv-filter]').press('Escape')
+  check((await bar.locator('[data-testid=output-csv-filter]').inputValue()) === '' && (await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))) === 'output-csv-filter', `${label}: Escape clears Filter rows and keeps focus in it`)
+  check(await until(async () => (await shownRows()) === 3), `${label}: every row is back after the filter is cleared`)
+  await bar.locator('[data-testid=output-wrap]').click()
+  check((await bar.locator('[data-testid=output-wrap]').getAttribute('aria-pressed')) === 'true' && (await detail().locator('.output-pv-stage').getAttribute('data-wrap')) === 'on', `${label}: Wrap is a pressed toggle`)
+  await bar.locator('[data-testid=output-wrap]').click()
+  await bar.locator('[data-testid=output-csv-view] label', { hasText: 'Raw' }).click()
+  check(/^a,b/.test(clean(await detail().locator('[data-testid=output-text]').innerText())) && (await detail().locator('[data-testid=output-csv-table]').count()) === 0, `${label}: Raw shows the file's text`)
+  await bar.locator('[data-testid=output-csv-view] label', { hasText: 'Table' }).click()
+  await select('Config')
+  const tree = detail().locator('[data-testid=output-json-tree]')
+  await tree.waitFor({ timeout: t(8000) })
+  check((await tree.getAttribute('role')) === 'tree' && (await tree.locator('[role=treeitem][tabindex="0"]').count()) === 1, `${label}: the JSON tree is one tree with one Tab stop`)
+  const items = (await tree.locator('[role=treeitem]').allInnerTexts()).map(clean)
+  check(items.length === 2 && /1 key/.test(items[0]) && /^"mode"\s*:\s*"two"$/.test(items[1]), `${label}: the tree shows the key and its value as JSON text`, JSON.stringify(items))
+  await tree.locator('[role=treeitem]').first().focus()
+  await page.keyboard.press('ArrowLeft')
+  check(await until(async () => (await tree.locator('[role=treeitem]').count()) === 1 && (await tree.locator('[role=treeitem]').first().getAttribute('aria-expanded')) === 'false'), `${label}: ArrowLeft closes the root`)
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowRight')
+  check(await until(async () => (await page.evaluate(() => document.activeElement?.textContent ?? '')).includes('"mode"')), `${label}: ArrowRight opens, then moves into the first member`)
+  await detail().locator('[data-testid=output-json-collapse]').click()
+  check((await tree.locator('[role=treeitem]').count()) === 1, `${label}: Collapse all leaves the root`)
+  await detail().locator('[data-testid=output-json-expand]').click()
+  check((await tree.locator('[role=treeitem]').count()) === 2, `${label}: Expand all opens every member`)
+  await detail().locator('[data-testid=output-json-view] label', { hasText: 'Raw' }).click()
+  check(/"mode"/.test(clean(await detail().locator('[data-testid=output-text]').innerText())), `${label}: Raw shows the JSON text`)
+  await detail().locator('[data-testid=output-json-view] label', { hasText: 'Tree' }).click()
+  await noScroll(`${label}: CSV and JSON bars`)
 }
 
 /** Mutating checks, once. */
@@ -371,6 +413,11 @@ try {
       check(false, `${label}: version checks`, errDetail(e))
     }
     await runParts(label, [c.w, c.h], c.theme)
+  }
+  try {
+    await barChecks('1024x640 light')
+  } catch (e) {
+    check(false, 'bar checks', errDetail(e))
   }
   try {
     await mutatingChecks('1024x640 light')

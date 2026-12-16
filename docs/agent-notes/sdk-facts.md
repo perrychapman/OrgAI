@@ -453,3 +453,86 @@ from the installed SDK 0.3.322 `sdk.d.ts`; no smoke run, no tokens spent.
   `BaseHookInput`, no reason type; output `retry?: boolean`. OrgAI does not register it.
 - OrgAI uses the stream message plus its own PreToolUse sighting for the input (permissions.md "Auto mode denials").
   Checked by fake-query tests only.
+
+## Move to 0.3.339 (Dependabot PR #78, 2026-12-11; typings, fake-SDK-event tests and one token-free probe)
+
+Read: `sdk.d.ts` and `sdk-tools.d.ts` of 0.3.339 diffed against a temp install of 0.3.331 (the package ships no
+changelog; the 0.3.332-0.3.339 items came from the release notes summary in the task brief). Bundled CLI 2.1.339. No
+smoke run, no tokens spent.
+
+- Unchecked auto mode (0.3.337). Where auto mode's safety check cannot run (`no_check_in_session`, e.g. a gateway that
+  drops it, or `no_verdict`, an outage), the call is refused and the turn ends with a `'success'` result whose
+  `is_error` is true, whose `result` is the final assistant text and whose `permission_denials` entries carry
+  `auto_mode_unchecked`. Before the fix `apiErrorFrom` read that shape as a dropped connection (transient, retried up
+  to 4 times, each a paid turn) and `authFailureFrom` could read a final text mentioning 401 / unauthorized as an auth
+  failure. Now `uncheckedAutoModeResult` makes it an ordinary ok turn end (a warn log line, the text as the root's
+  result, no recovery); the refused call's `permission_denied` message (decision_reason_type 'classifier', per the CLI's
+  strings) still goes through the existing auto mode denial card. Checked by fake-event tests in
+  `claudeApiError.test.ts`. Not done, needs the Reviewer: `askWhenAutoModeCannotCheck` (would send such calls to
+  `canUseTool` marked `autoModeUnchecked`) and `CLAUDE_CODE_DISABLE_UNCHECKED_ACTIONS_ERROR` are not set. Unverified
+  live: the exact shape, and whether the streaming CLI exits (the SDK then throws with that text) after such a result.
+  Review fix M1: `permission_denials` covers the whole turn, so a turn with an unchecked denial that then ended on a
+  529, a 5xx or a dropped connection matched the shape too and ended ok (no retry, the error text as the answer, exec
+  success). The exemption is now `uncheckedAutoModeOnly(msg, lastAssistantError)`: the unchecked shape with no
+  `api_error_status` and no root assistant error this turn. `apiErrorFrom`, the `provider.retry` ok event and the warn
+  log line all use it; otherwise the turn goes through provider recovery as before. Fake-event tests in
+  `claudeApiError.test.ts` (529 status, `overloaded` assistant error, plain unchecked result); typings only, unverified live.
+- MCP server delivery. `mcpServersDelivery` now defaults to `'initialize'` (stdin) instead of `'argv'`
+  (`--mcp-config` on the command line). The session sets `'initialize'` explicitly (claude.test.ts checks the option).
+  Needs Claude Code 2.1.326+, so an older CLI named by `ORGAI_CLAUDE_PATH` fails at startup. Verified token-free on the
+  bundled 2.1.339 (a throwaway `CLAUDE_CONFIG_DIR`, API base URL on a closed loopback port, no user message sent): a
+  stdio server's `${VAR}` in `env` and `args` is expanded from the CLI's environment under both `'argv'` and
+  `'initialize'`, so the `ORGAI_MCP_<hex>` placeholders keep working. URL and header expansion were not probed.
+- `aborted: true` assistant messages (0.3.339 adds a broken stream to the interrupt case): the text is shown once as
+  written and one harness row ("This reply was cut off before it finished.") follows it; a retry's full answer arrives
+  under a new message id and is shown after it. `replaces` (uuids a later message supersedes) is still not acted on.
+  Checked by a fake-event test in `claudeApiError.test.ts`; live shape unverified.
+- `Query.setPermissionMode` now resolves with `{ mode }`, the mode in effect, which may differ from the one asked for
+  (`claude -p` names it; other hosts may answer with nothing). Review fix M2: `permissionModeAnswer` classifies the answer
+  with `canNarrowPermissionMode` (runOverrides.ts) and the session tracks the mode in effect, not the one it asked for:
+  `liveMode` (so `agentModes`, `modesInForce` and the card grant check) becomes the answered mode. A narrower mode is
+  tracked and logged (warn) and the switch resolves as applied; a wider or not comparable one (e.g. `dontAsk` answered
+  for `plan`) is tracked and refused with a `PermissionModeRefusal` ("The session kept <mode> ..."), so RunManager does
+  not show the requested mode as applied; an unknown or missing answer keeps the requested mode with a warn line. The
+  re-issue after an in-flight accept-edits grant checks its answer the same way (a wider answer keeps the grant flag set).
+  Fake-query tests in `claude.test.ts` (same, narrower, wider, not comparable, unknown, missing, re-issue); typings
+  only, unverified live.
+- Open after the review (not fixed): (L1) a `no_check_in_session` turn ends ok, so the continuation driver can still
+  nudge it up to `maxAutoContinues` times, each meeting the same refusal: the same exposure as before 0.3.337. (L2) The
+  denial card for an unchecked call depends on the `permission_denied` message carrying
+  `decision_reason_type === 'classifier'` (unverified), and its wording says the classifier blocked the call, not that
+  the check could not run. (L3) `initializationResult().mcp_servers_applied` is never read, and a Claude Code older than
+  2.1.326 named by `ORGAI_CLAUDE_PATH` fails at startup with the SDK's own text, not an OrgAI message. (L4) A provider
+  handoff transcript carries both the aborted partial reply and the full one.
+- No change needed (grep and fake-event tests): `task_notification.reason` `'unfinished_at_resume'` with `task_type`
+  (an unknown task id is ignored; an open report ends as `Task stopped`), `duration_ms`, new `startup_failure_reason`
+  values, `rewindFiles()` error text and the Agent tool's `tool_use_result` content are not read or switched on
+  exhaustively; Read's PDF page images arriving through `tool_result` go through the existing bounded media normalizer;
+  `ClaudeDesign` tool types were removed and were never used; `PreSkillShellCommand` hooks do not apply since sessions set
+  `disableSkillShellExecution`; the new `Interrupt` hook is not registered.
+
+## Interim stops of a report with work of its own (observed in a live run, 2026-12-12; NOT verified by a smoke script)
+
+- Observed four times in one OrgAI run (SDK 0.3.339, Windows): a lead report in an isolation worktree, with reports of its
+  own started in the background (or a background Bash), ended its turn; the orchestrator got a task notification saying
+  the lead "stopped with background work of its own still running ... may resume on its own", and the lead was in fact
+  resumed later (when a child finished, or when the orchestrator sent it a message) and kept working in its worktree. The
+  full sentence, read from the bundled `claude.exe`: "This agent stopped with background work of its own still running. It
+  may resume on its own when that work completes or reports, and the same task-id notifies again if it does; the result
+  below may be interim." A second string nearby: messages that "arrived after this run's last step, too late for the
+  result below. The agent is being resumed with them and will notify again." So a subagent's `completed` notification is
+  not its end while it has live descendants or queued messages: the same task id can run and notify again.
+- Which side removes what: the CLI creates the isolation worktree and locks it (`claude agent agent-<id> (pid <n>)`); in
+  this run the removal that went wrong was OrgAI's own (`removeWorktree` after a merge: "could not be removed (the folder
+  could not be deleted); OrgAI removes it once it is idle"), not the SDK's. Whether the CLI itself removes an isolation
+  worktree that has no changes when its agent stops was not checked.
+- From the typings (0.3.339, not seen live): `system` `background_tasks_changed` carries the full set of live background
+  tasks (REPLACE semantics, entries with `task_id`, `run_id`, `task_type`, `parent_task_id`, `ambient`; reset to empty when
+  the CLI process restarts; `ambient` covers every `skip_transcript` task); `run_id` is new per run of a task ("A resumed
+  task keeps its task_id and gets a new one"); SubagentStop and Stop carry `background_tasks` (in-flight work of the whole
+  session, so not per agent).
+- Not known: whether SubagentStop fires for an interim stop (OrgAI handles both it and the notification), whether a resumed
+  lead gets a `task_started` (OrgAI also takes its first hook as the sign), how soon after its work ends the CLI resumes it
+  (OrgAI waits at most 30 s), and whether a SendMessage always resumes a stopped report. OrgAI's guard does not depend on
+  these: it never merges or removes a report the adapter still sees busy, refuses tool calls from a copy that is gone or
+  lost its `.git`, and removes a copy all or nothing (core-runtime.md "Leads that end a turn with work still running").

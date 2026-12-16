@@ -1,0 +1,91 @@
+/* The model picker (F7): the panel of the Model selector on the live run and on New run. The 95% surface, search field and
+   `.ui-opt` rows come from the kit (`.ui-pop`, `.ui-pop-search`, `.ui-opt`); this file only sizes the panel and styles the
+   lines the kit has no class for. Tokens only, both themes, no motion of its own. */
+
+/* The wrapper of the live switch holds the selector and its status region; it takes no box of its own so the selector sits
+   in the bar like any other. */
+.live-model-switch {
+  display: contents;
+}
+
+/* The panel: wider than a plain menu, bounded in height, the list scrolls inside. */
+.popover-panel.ui-pop.model-pop {
+  width: min(440px, calc(100vw - 48px));
+  max-height: min(540px, calc(100vh - 16px));
+}
+/* The panel's padding (4px) and border (1px) on both sides come off the body, so the footer is never clipped. */
+.model-pop .ui-pop-body {
+  max-height: min(530px, calc(100vh - 26px));
+}
+.model-pop .ui-pop-body > * {
+  flex: none;
+}
+.model-pop .ui-pop-body > .model-pop-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+.model-pop p {
+  margin: 0;
+}
+
+/* "Current: Opus · Anthropic (not in the available catalog)". */
+.model-pop-current {
+  padding: 2px 10px 6px;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* The connection heading: the friendly label, then the exact connection id in mono. */
+.model-pop-g {
+  overflow-wrap: anywhere;
+}
+.model-pop-cid {
+  margin-inline-start: var(--space-1);
+  font-family: var(--font-mono);
+  font-weight: var(--weight-regular);
+}
+
+/* The exact model id under the friendly name. */
+.model-pop-id {
+  font-family: var(--font-mono);
+}
+
+/* A reply still being applied: rows look busy, not broken. */
+.model-pop .ui-opt[aria-disabled='true'] {
+  cursor: progress;
+}
+
+/* Loading, empty and error lines under the list. */
+.model-pop-note {
+  padding: 10px;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  color: var(--text-tertiary);
+  overflow-wrap: anywhere;
+}
+.model-pop .model-pop-error {
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--danger-text);
+  overflow-wrap: anywhere;
+}
+.model-pop .ui-pop-body > .model-pop-error {
+  padding: 4px 10px;
+}
+.model-pop-retry {
+  padding: 4px 10px 6px;
+}
+
+/* The footer lines: what choosing does, then the error (an alert that is empty until a switch fails). */
+.model-pop-foot p + p {
+  margin-top: 4px;
+}
+.model-pop-foot .model-pop-error:empty {
+  margin-top: 0;
+}
+.model-pop-foot .btn.link {
+  margin-top: 4px;
+}

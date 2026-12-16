@@ -185,7 +185,7 @@
   overflow: hidden;
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
-  background: var(--surface-1);
+  background: var(--surface-0);
 }
 .pz-viewport {
   position: absolute;

@@ -20,14 +20,16 @@ import { cloneTarget, emptyRepoFields, readLastCloneParent, repoBridge, setupCho
 import { clearRepoFailure, forgetRepoClone, repoSession, useRepoSession } from '../../lib/repoCloneSession'
 import { Button } from '../ui/Button'
 import { Checkbox } from '../ui/Checkbox'
+import { Field } from '../ui/Field'
 import { IconButton } from '../ui/IconButton'
 import { Input } from '../ui/Input'
 import { SegmentedControl } from '../ui/SegmentedControl'
 import { Icon } from '../ui/Icon'
 import { Textarea } from '../ui/Textarea'
+import { tileClass } from '../ui/Tile'
 import { APP_SETTINGS_SECTIONS, requestAppSettingsSection } from '../../lib/settingsTarget'
 import { RepoStartPanel } from './RepoStartPanel'
-import '../../styles/onboarding.css'
+import '../../styles/new-project.css'
 import { scrollContainerOf, scrollWithin } from '../../lib/scrollWithin'
 
 const KINDS: { value: StartKind; label: string }[] = [
@@ -36,24 +38,18 @@ const KINDS: { value: StartKind; label: string }[] = [
   { value: 'github', label: 'From GitHub' }
 ]
 
+/** The two kind tiles. One line each replaces the old "How they differ" table (pages/NewProject.md, SPEC section 7). */
 const PROJECT_KIND_CARDS: { value: ProjectKind; title: string; text: string }[] = [
   {
     value: 'code',
     title: 'Code project',
-    text: 'Software in a repository. Agents change the code and run tests.'
+    text: 'The team works in a repository and leaves commits.'
   },
   {
     value: 'engagement',
     title: 'Engagement',
-    text: 'Research, analysis and documents. Agents read your material and write in one folder.'
+    text: 'The team works from documents and leaves files and notes.'
   }
-]
-
-/** "How they differ" (ui-overhaul NewProject board): plain statements of what the app does for each kind. */
-const KIND_DIFFERENCES: { label: string; code: string; engagement: string }[] = [
-  { label: 'Where the team works', code: 'Your project folder, in separate copies', engagement: 'One working folder, plus folders read for reference' },
-  { label: 'What it leaves behind', code: 'Code changes you review and merge', engagement: 'Documents in Files, notes in Knowledge' },
-  { label: 'Extra tabs', code: 'None', engagement: 'Knowledge' }
 ]
 
 /**
@@ -88,16 +84,17 @@ export function hasParkedDraft(): boolean {
 }
 
 /**
- * 'card' (default): its own card with an h2 and a ghost Cancel in the header. 'dialog': inside a Dialog, so no h2 and no
- * second card border. 'inline': in a page panel (first launch), no h2. In 'dialog' and 'inline' Cancel (when given) is a
- * secondary Button in the submit row, so the submit stays the only primary.
+ * 'dialog': inside the New project Dialog (the dialog is the card, its title the heading); the foot row is the dialog's foot,
+ * kept in view while the body scrolls. 'inline' (default): in a page panel (first launch), named "New project" for assistive
+ * tech. Cancel (when given) is a ghost Button before the submit, so the submit stays the only primary
+ * (docs/design/app-design-system/pages/NewProject.md).
  */
-export type NewProjectFormVariant = 'card' | 'dialog' | 'inline'
+export type NewProjectFormVariant = 'dialog' | 'inline'
 
 export function NewProjectForm({
   mockAvailable,
   onCancel,
-  variant = 'card',
+  variant = 'inline',
   autoFocus = true,
   onKindChange
 }: {
@@ -128,8 +125,24 @@ export function NewProjectForm({
     parkedDraft = null
     return d
   })
-  // None picked on first launch; afterwards the kind of the last project created here.
-  const [projectKind, setProjectKind] = useState<ProjectKind | null>(draft ? draft.projectKind : readLastProjectKind())
+  // None picked on first launch; afterwards the kind of the last project created here. The sidebar's + per group asks for
+  // its own kind (openNewProject(kind)): that wins, also over a parked draft's kind, but never while a clone runs.
+  const [projectKind, setProjectKind] = useState<ProjectKind | null>(() => {
+    const requested = useAppStore.getState().newProjectKind
+    if (requested && repoSession().status !== 'running') return requested
+    return draft ? draft.projectKind : readLastProjectKind()
+  })
+  const requestedKind = useAppStore((s) => s.newProjectKind)
+  useEffect(() => {
+    if (!requestedKind) return
+    // Taken once: the next form opened without a kind (the Dashboard's own button) uses the last kind again.
+    useAppStore.setState({ newProjectKind: null })
+    // Locked like the kind tiles: while a clone runs, or once the project exists and waits on the user.
+    if (repoSession().status === 'running' || pending) return
+    setProjectKind(requestedKind)
+    setError(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedKind])
   useEffect(() => {
     onKindChange?.(projectKind)
   }, [projectKind, onKindChange])
@@ -281,14 +294,14 @@ export function NewProjectForm({
     if (!cloned || !revealChoice.current) return undefined
     const line = document.getElementById(`${uid}-repo-cloned`)
     const form = line?.closest('form')
-    const choice = form?.querySelector<HTMLElement>('.form-options')
+    const choice = form?.querySelector<HTMLElement>('.np-start')
     if (!line || !form || !choice) return undefined
     // The cloned block rises in over --dur-base; scroll once it has settled (never delayed under reduced motion).
     let raf = 0
     const scrollToCloned = (): void => {
       scrollWithin(line, 'start')
       const box = scrollContainerOf(line)
-      const bar = form.querySelector<HTMLElement>('.form-submit')
+      const bar = form.querySelector<HTMLElement>('.np-foot')
       if (box && bar) {
         const c = choice.getBoundingClientRect()
         const over = c.bottom - bar.getBoundingClientRect().top + 8
@@ -543,10 +556,12 @@ export function NewProjectForm({
   }
 
   const pathField = (label: string, placeholder: string, hint: string): ReactElement => (
-    <div className="field">
-      <label htmlFor={ids.path}>{label}</label>
-      <div className="row">
-        <div className="grow">
+    <div className="ui-field">
+      <label className="ui-label" htmlFor={ids.path}>
+        {label}
+      </label>
+      <div className="np-pick">
+        <div className="np-grow">
           <Input
             id={ids.path}
             mono
@@ -574,9 +589,9 @@ export function NewProjectForm({
       {bridge && (
         <span id={`${uid}-bridge`} className="field-msg info" data-testid="repo-bridge">
           {bridge.line}{' '}
-          <button type="button" className="link-btn" data-testid="repo-bridge-clone" onClick={cloneInstead}>
+          <Button variant="link" size="sm" testId="repo-bridge-clone" onClick={cloneInstead}>
             Clone it instead
-          </button>
+          </Button>
         </span>
       )}
       {found && (
@@ -590,15 +605,36 @@ export function NewProjectForm({
         </span>
       )}
       {/* The hint talks about a folder that is there; under a blocking error or an address it would contradict the line above. */}
-      {!bridge && !(pickedKind === 'existing' && !engagement && status?.blocking) && <span className="hint">{hint}</span>}
+      {!bridge && !(pickedKind === 'existing' && !engagement && status?.blocking) && <span className="ui-hint">{hint}</span>}
     </div>
   )
 
   const nameField = (placeholder: string): ReactElement => (
-    <div className="field">
-      <label htmlFor={ids.name}>Name</label>
+    <Field label="Name">
       <Input id={ids.name} value={name} onChange={setName} placeholder={placeholder} />
-    </div>
+    </Field>
+  )
+
+  /** A long optional brief field (the Architect's notes). */
+  const briefField = (label: string, placeholder: string, rows?: number): ReactElement => (
+    <Field label={label}>
+      <Textarea id={ids.brief} rows={rows} value={brief} onChange={setBrief} placeholder={placeholder} />
+    </Field>
+  )
+
+  const connectionLink = (text: string): ReactElement => (
+    <Button
+      variant="link"
+      size="sm"
+      testId="new-project-connection-change"
+      onClick={() => {
+        parkedDraft = snapshot.current
+        requestAppSettingsSection(APP_SETTINGS_SECTIONS.connections)
+        useAppStore.getState().setView('appSettings')
+      }}
+    >
+      {text}
+    </Button>
   )
 
   const teamPanel = team ? (
@@ -606,80 +642,44 @@ export function NewProjectForm({
   ) : null
 
   return (
-    <form
-      className={`card project-form${variant === 'dialog' ? ' in-dialog' : variant === 'inline' ? ' in-panel' : ''}`}
-      aria-label={variant === 'inline' ? 'New project' : undefined}
-      onSubmit={submit}
-    >
+    <form className={`np-form is-${variant}`} data-testid="new-project-form" aria-label={variant === 'inline' ? 'New project' : undefined} onSubmit={submit}>
       <span className="sr-only" role="status" data-testid="new-project-status">
         {liveText}
       </span>
-      {variant === 'card' && (
-        <div className="row between">
-          <h2 className="form-title">New project</h2>
-          {onCancel && (
-            <Button variant="ghost" size="sm" onClick={onCancel}>
-              Cancel
-            </Button>
-          )}
-        </div>
-      )}
-      <fieldset className="project-kind" data-testid="project-kind" ref={kindRef} disabled={!!pending || cloning}>
-        <legend>What is this project for?</legend>
-        <div className="project-kind-options">
+      {/* Native radios inside the two kind tiles: the tile's title names the radio, its line describes it. Selected is the
+          outline plus the radio's own state, never colour alone. */}
+      <fieldset className="np-set" data-testid="project-kind" ref={kindRef} disabled={!!pending || cloning}>
+        <legend className="sr-only">What is this project for?</legend>
+        <div className="np-kinds">
           {PROJECT_KIND_CARDS.map((c) => (
-            <label key={c.value} className="project-kind-option" data-kind={c.value} data-testid="project-kind-option">
-              <input
-                type="radio"
-                name={`${uid}-project-kind`}
-                value={c.value}
-                checked={projectKind === c.value}
-                onChange={() => {
-                  setProjectKind(c.value)
-                  setError(null)
-                }}
-                aria-labelledby={`${uid}-kind-${c.value}-t`}
-                aria-describedby={`${uid}-kind-${c.value}-d`}
-              />
-              <span id={`${uid}-kind-${c.value}-t`} className="project-kind-title">
-                {c.title}
+            <label key={c.value} className={tileClass({ selected: projectKind === c.value, className: 'np-kind' })} data-kind={c.value} data-testid="project-kind-option">
+              <span className="np-kind-head">
+                <input
+                  type="radio"
+                  name={`${uid}-project-kind`}
+                  value={c.value}
+                  checked={projectKind === c.value}
+                  onChange={() => {
+                    setProjectKind(c.value)
+                    setError(null)
+                  }}
+                  aria-labelledby={`${uid}-kind-${c.value}-t`}
+                  aria-describedby={`${uid}-kind-${c.value}-d`}
+                />
+                <span id={`${uid}-kind-${c.value}-t`} className="np-kind-title">
+                  {c.title}
+                </span>
               </span>
-              <span id={`${uid}-kind-${c.value}-d`} className="project-kind-text">
+              <span id={`${uid}-kind-${c.value}-d`} className="ui-hint np-kind-text">
                 {c.text}
               </span>
             </label>
           ))}
         </div>
-        {/* Only while no kind is chosen: it helps the first choice and never pushes the fields that follow down. */}
-        {!projectKind && (
-        <details className="project-kind-diff" data-testid="project-kind-diff">
-          <summary>How they differ</summary>
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">
-                  <span className="sr-only">Aspect</span>
-                </th>
-                <th scope="col">Code project</th>
-                <th scope="col">Engagement</th>
-              </tr>
-            </thead>
-            <tbody>
-              {KIND_DIFFERENCES.map((d) => (
-                <tr key={d.label}>
-                  <th scope="row">{d.label}</th>
-                  <td data-kind="code">{d.code}</td>
-                  <td data-kind="engagement">{d.engagement}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </details>
-        )}
       </fieldset>
 
       {projectKind === 'code' && (
-        <fieldset className="repo-lock" disabled={cloning}>
+        <fieldset className="np-set" disabled={cloning}>
           <SegmentedControl
             label="Project type"
             value={pickedKind}
@@ -693,9 +693,9 @@ export function NewProjectForm({
       )}
 
       {projectKind === 'code' && session.status === 'done' && !cloned && (
-        <p className="repo-offer" data-testid="repo-offer">
+        <p className="np-offer" data-testid="repo-offer">
           <span className="field-msg">
-            Cloned {session.display} to <span className="repo-path">{session.result.path}</span>.
+            Cloned {session.display} to <span className="np-path">{session.result.path}</span>.
           </span>
           <Button size="sm" onClick={useClonedFolder} testId="repo-use-cloned">
             Use the folder you cloned
@@ -707,26 +707,29 @@ export function NewProjectForm({
       {engagement ? (
         <>
           {nameField('Name this engagement')}
-          <div className="field">
-            <label htmlFor={ids.client}>Who or what it is for (optional)</label>
+          <Field label="Who or what it is for (optional)">
             <Input id={ids.client} value={client} onChange={setClient} maxLength={PROJECT_CLIENT_MAX_CHARS} data-testid="new-project-client" />
-          </div>
+          </Field>
           {pathField('Working folder', examplePath('engagement'), 'Where the team saves what it writes.')}
-          <div className="field ref-folders">
-            <label htmlFor={ids.ref}>Folders the team may read (optional)</label>
-            <ul className="ref-folder-list" aria-label="Folders the team may read">
-              {refs.map((p) => (
-                <li key={p} className="ref-folder-row" data-testid="new-project-ref-row">
-                  <Icon icon={Lock} size="sm" />
-                  <span className="ref-folder-path" title={p}>
-                    {p}
-                  </span>
-                  <IconButton icon={X} size="sm" label={`Remove ${p}`} onClick={() => removeRef(p)} />
-                </li>
-              ))}
-            </ul>
-            <div className="ref-folder-add">
-              <div className="grow">
+          <div className="ui-field">
+            <label className="ui-label" htmlFor={ids.ref}>
+              Folders the team may read (optional)
+            </label>
+            {refs.length > 0 && (
+              <ul className="np-refs" aria-label="Folders the team may read">
+                {refs.map((p) => (
+                  <li key={p} className="np-ref" data-testid="new-project-ref-row">
+                    <Icon icon={Lock} size="sm" />
+                    <span className="np-path" title={p}>
+                      {p}
+                    </span>
+                    <IconButton icon={X} size="sm" label={`Remove ${p}`} onClick={() => removeRef(p)} />
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="np-pick">
+              <div className="np-grow">
                 <Input
                   id={ids.ref}
                   mono
@@ -759,21 +762,11 @@ export function NewProjectForm({
                 {refError}
               </span>
             )}
-            <span id={`${ids.ref}-hint`} className="hint">
+            <span id={`${ids.ref}-hint`} className="ui-hint">
               {REFERENCE_FOLDERS_HINT}
             </span>
           </div>
-          {askBrief && (
-            <div className="field">
-              <label htmlFor={ids.brief}>What is the engagement about? (optional)</label>
-              <Textarea
-                id={ids.brief}
-                value={brief}
-                onChange={setBrief}
-                placeholder="What it is for, who it is for, what the team must not touch."
-              />
-            </div>
-          )}
+          {askBrief && briefField('What is the engagement about? (optional)', 'What it is for, who it is for, what the team must not touch.')}
         </>
       ) : projectKind === null ? null : github ? (
         <>
@@ -789,7 +782,7 @@ export function NewProjectForm({
             announce={setLiveText}
           >
             {error && (
-              <span id={ids.pathErr} className="field-msg error repo-error" role="alert" tabIndex={-1}>
+              <span id={ids.pathErr} className="field-msg error np-msg" role="alert" tabIndex={-1}>
                 {error}
               </span>
             )}
@@ -813,34 +806,15 @@ export function NewProjectForm({
             <>
               {nameField('Defaults to the folder name')}
               {teamPanel}
-              {askBrief && (
-                <div className="field">
-                  <label htmlFor={ids.brief}>Anything the Architect should know? (optional)</label>
-                  <Textarea
-                    id={ids.brief}
-                    value={brief}
-                    onChange={setBrief}
-                    placeholder="e.g. areas to leave alone, or conventions not written down."
-                  />
-                </div>
-              )}
-              <p className="hint repo-tail-hint">{repoHint}</p>
+              {askBrief && briefField('Anything the Architect should know? (optional)', 'e.g. areas to leave alone, or conventions not written down.')}
+              <p className="ui-hint np-msg">{repoHint}</p>
             </>
           )}
         </>
       ) : kind === 'new' ? (
         <>
           {nameField('My app')}
-          <div className="field">
-            <label htmlFor={ids.brief}>What do you want to build?</label>
-            <Textarea
-              id={ids.brief}
-              rows={5}
-              value={brief}
-              onChange={setBrief}
-              placeholder="The idea, who it is for, stack, constraints, must-haves."
-            />
-          </div>
+          {briefField('What do you want to build?', 'The idea, who it is for, stack, constraints, must-haves.', 5)}
           {pathField('Folder to create it in', examplePath('new-folder'), 'Created if it does not exist.')}
         </>
       ) : (
@@ -848,22 +822,12 @@ export function NewProjectForm({
           {pathField('Repository folder', examplePath('repo'), repoHint)}
           {nameField('Defaults to the folder name')}
           {teamPanel}
-          {askBrief && (
-            <div className="field">
-              <label htmlFor={ids.brief}>Anything the Architect should know? (optional)</label>
-              <Textarea
-                id={ids.brief}
-                value={brief}
-                onChange={setBrief}
-                placeholder="e.g. areas to leave alone, or conventions not written down."
-              />
-            </div>
-          )}
+          {askBrief && briefField('Anything the Architect should know? (optional)', 'e.g. areas to leave alone, or conventions not written down.')}
         </>
       )}
 
       {projectKind && !(github && !cloned) && (
-      <div className="stack-2 form-options">
+      <div className="np-start">
         {team ? (
           // A found team is the start. The Architect stays as one secondary choice; there is no default chart or import here.
           !existingId && (
@@ -876,8 +840,8 @@ export function NewProjectForm({
             />
           )
         ) : hasAgents || hasTemplates ? (
-          <fieldset className={choiceEnter ? 'import-choice motion-enter' : 'import-choice'} data-testid="setup-choice">
-            <legend>How should the team start?</legend>
+          <fieldset className={choiceEnter ? 'np-set np-choices motion-enter' : 'np-set np-choices'} data-testid="setup-choice">
+            <legend className="ui-label">How should the team start?</legend>
             {(hasTemplates
               ? hasAgents
                 ? (['architect', 'template', 'import', 'default'] as const)
@@ -885,7 +849,7 @@ export function NewProjectForm({
               : (['import', 'architect', 'default'] as const)
             ).map((c) =>
                 c === 'template' ? (
-                  <div key={c} className="import-choice-template">
+                  <div key={c} className={choice === c ? 'np-choice is-on' : 'np-choice'}>
                     <label>
                       <input
                         type="radio"
@@ -898,7 +862,7 @@ export function NewProjectForm({
                       {setupChoiceLabel(c, agentTotal, formKind, hasAgents)}
                     </label>
                     <select
-                      className="select"
+                      className="select np-template"
                       aria-label="Template"
                       value={templateId}
                       disabled={choice !== 'template'}
@@ -929,13 +893,16 @@ export function NewProjectForm({
                     </select>
                   </div>
                 ) : (
-                  <label key={c}>
-                    <input type="radio" name={`${uid}-setup`} value={c} checked={choice === c} onChange={() => setPicked(c)} />
-                    {setupChoiceLabel(c, agentTotal, formKind, hasAgents)}
-                  </label>
+                  <div key={c} className={choice === c ? 'np-choice is-on' : 'np-choice'}>
+                    <label>
+                      <input type="radio" name={`${uid}-setup`} value={c} checked={choice === c} onChange={() => setPicked(c)} />
+                      {setupChoiceLabel(c, agentTotal, formKind, hasAgents)}
+                    </label>
+                  </div>
                 )
               )}
-            {choice === 'template' && <span className="hint">{templateChoiceHint(formKind)}</span>}            {choice === 'import' && <span className="hint">Roles are reviewed after the project is created. Nothing is added until you import.</span>}
+            {choice === 'template' && <span className="ui-hint">{templateChoiceHint(formKind)}</span>}
+            {choice === 'import' && <span className="ui-hint">Roles are reviewed after the project is created. Nothing is added until you import.</span>}
           </fieldset>
         ) : (
           <Checkbox
@@ -946,13 +913,15 @@ export function NewProjectForm({
             testId="architect-setup"
           />
         )}
-        {mockAvailable && <div className="form-mock"><Checkbox checked={useMock} onChange={setUseMock} label="Use the mock adapter (no tokens are spent)" testId="use-mock" /></div>}
+        {mockAvailable && <Checkbox checked={useMock} onChange={setUseMock} label="Use the mock adapter (no tokens are spent)" testId="use-mock" />}
       </div>
       )}
 
       {showConnectionSelect ? (
-        <div className="form-connection field" data-testid="new-project-connection">
-          <label htmlFor={ids.conn}>Connection</label>
+        <div className="ui-field" data-testid="new-project-connection">
+          <label className="ui-label" htmlFor={ids.conn}>
+            Connection
+          </label>
           <select
             id={ids.conn}
             className="select"
@@ -974,52 +943,45 @@ export function NewProjectForm({
               </optgroup>
             )}
           </select>
-          <span id={ids.connHint} className="hint" data-testid="new-project-connection-hint">
-            {pickedProxy ? PROXY_TIER_NOTE : 'Roles use this connection’s models.'}{' '}
-            <button
-              type="button"
-              className="link-btn"
-              data-testid="new-project-connection-change"
-              onClick={() => {
-                parkedDraft = snapshot.current
-                requestAppSettingsSection(APP_SETTINGS_SECTIONS.connections)
-                useAppStore.getState().setView('appSettings')
-              }}
-            >
-              Manage connections
-            </button>
+          <span id={ids.connHint} className="ui-hint" data-testid="new-project-connection-hint">
+            {pickedProxy ? PROXY_TIER_NOTE : 'Roles use this connection’s models.'} {connectionLink('Manage connections')}
           </span>
         </div>
       ) : (
-      <p className="form-connection muted" data-testid="new-project-connection">
-        {connectionView.text}
-        {connectionView.link && (
-          <>
-            {' '}
-            <button
-              type="button"
-              className="link-btn"
-              data-testid="new-project-connection-change"
-              onClick={() => {
-                parkedDraft = snapshot.current
-                requestAppSettingsSection(APP_SETTINGS_SECTIONS.connections)
-                useAppStore.getState().setView('appSettings')
-              }}
-            >
-              {connectionView.link}
-            </button>
-          </>
-        )}
-      </p>
+        <p className="ui-hint np-msg" data-testid="new-project-connection">
+          {connectionView.text}
+          {connectionView.link && (
+            <>
+              {' '}
+              {connectionLink(connectionView.link)}
+            </>
+          )}
+        </p>
       )}
 
       {pending && (
-        <p id={ids.extrasErr} className="field-msg error" role="alert" data-testid="new-project-extras-error">
+        <p id={ids.extrasErr} className="field-msg error np-msg" role="alert" data-testid="new-project-extras-error">
           The project was created, but not everything was saved. {pending.message} Set the rest in its settings.
         </p>
       )}
 
-      <div className="row form-submit" ref={submitRef}>
+      <div className="np-foot" data-testid="new-project-foot" ref={submitRef}>
+        {blocker && !busy && !pending && (
+          <span id={ids.why} className="ui-hint np-why">
+            {blocker}
+          </span>
+        )}
+        {/* A folder with a team files project holds its .orgai/: a second project on it would be a second writer. */}
+        {existingId && !pending && !team && (!github || cloned) && (
+          <Button onClick={() => void submit(null, true)} disabled={!!blocker || busy}>
+            {setupSubmitLabel(choice, busy, projectKind ?? 'code')} anyway
+          </Button>
+        )}
+        {onCancel && !pending && (
+          <Button variant="ghost" onClick={onCancel}>
+            Cancel
+          </Button>
+        )}
         {/* A blocked submit stays focusable (aria-disabled) so the keyboard reaches it and hears the reason; submit() ignores it. */}
         {!pending && blocker && !busy ? (
           <Button type="submit" variant="primary" inert ariaDescribedBy={ids.why} testId="new-project-submit">
@@ -1033,22 +995,6 @@ export function NewProjectForm({
                 ? `Open ${current?.existingProjectName ?? 'project'}`
                 : setupSubmitLabel(choice, busy, projectKind ?? 'code')}
           </Button>
-        )}
-        {variant !== 'card' && onCancel && !pending && (
-          <Button variant="secondary" onClick={onCancel}>
-            Cancel
-          </Button>
-        )}
-        {/* A folder with a team files project holds its .orgai/: a second project on it would be a second writer. */}
-        {existingId && !pending && !team && (!github || cloned) && (
-          <Button onClick={() => void submit(null, true)} disabled={!!blocker || busy}>
-            {setupSubmitLabel(choice, busy, projectKind ?? 'code')} anyway
-          </Button>
-        )}
-        {blocker && !busy && !pending && (
-          <span id={ids.why} className="hint">
-            {blocker}
-          </span>
         )}
       </div>
     </form>

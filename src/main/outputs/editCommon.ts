@@ -29,8 +29,20 @@ export interface EditResult {
 }
 
 export type OpOf<N extends DocumentEditOperation['op']> = Extract<DocumentEditOperation, { op: N }>
-export type XlsxEditOperation = OpOf<'set_cells' | 'append_rows' | 'add_sheet' | 'rename_sheet' | 'delete_sheet' | 'set_number_format' | 'set_column_width'>
-export type DocxEditOperation = OpOf<'replace_text' | 'append_markdown' | 'insert_markdown_after_heading'>
+export type XlsxEditOperation = OpOf<'set_cells' | 'append_rows' | 'add_sheet' | 'rename_sheet' | 'delete_sheet' | 'set_number_format' | 'set_column_width' | 'set_style' | 'copy_format'>
+export type DocxEditOperation = OpOf<'replace_text' | 'append_markdown' | 'insert_markdown_after_heading' | 'set_paragraph_style'>
+
+/**
+ * A file produced from a template (produce_output `template`): the new bytes and notes on what was kept, stripped or
+ * left out (OrgAI's sentences; names from the file go in quotes and are fenced by the caller). Template builders
+ * (docxTemplate.ts, xlsxTemplate.ts, pptxTemplate.ts) throw EditRefusal with a sentence; they get bytes that already
+ * passed templateCommon.ts checkTemplatePackage, and templateCommon.ts finalizeTemplateOutput rewrites document
+ * properties afterwards, so the builders leave docProps alone.
+ */
+export interface TemplateResult {
+  buffer: Buffer
+  notes: string[]
+}
 export type PptxEditOperation = OpOf<'replace_text' | 'append_slides' | 'delete_slide' | 'set_notes'>
 
 /** "operation 3 (set_cells)": how refusals name an operation (1-based, as the agent wrote them). */

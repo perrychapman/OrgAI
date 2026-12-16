@@ -41,7 +41,7 @@ export async function launch() {
   const page = await app.firstWindow()
   page.on('pageerror', (e) => console.log('pageerror', e.message.slice(0, 200)))
   page.on('console', (m) => { if (m.type() === 'error') console.log('console.error', m.text().slice(0, 200)) })
-  await page.waitForSelector('.sidebar', { timeout: 60000 })
+  await page.waitForSelector('#sidebar', { timeout: 60000 })
   return { app, page }
 }
 export async function size(app, page, w, h) {

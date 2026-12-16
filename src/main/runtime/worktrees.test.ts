@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { execSync } from 'node:child_process'
+import { type ChildProcess, execSync, spawn } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -23,6 +23,7 @@ import {
   prepareRepo,
   removeExcludeLine,
   removeWorktree,
+  REMOVE_FAILURE_SENTENCES,
   setIndexLockRetryDelays,
   sweepMergedAgentCopies,
   UnfinishedGitStateError,
@@ -244,6 +245,17 @@ describe('integrateWorktree', () => {
     expect(git(root, 'log -1 --format=%P').split(' ')).toHaveLength(2)
     expect(git(root, 'ls-files')).not.toContain('node_modules')
     expect(readFileSync(join(root, 'src/feature.js'), 'utf8')).toContain('f = true')
+  })
+
+  it('carries per-file added/removed counts beside changedFiles', async () => {
+    await prepareRepo(root)
+    const wt = addWorktree('stats1')
+    put(wt.path, 'src/feature.js', 'a\nb\nc\n')
+    const res = await integrateWorktree(root, { ...wt, status: 'merging' }, 'Implementer: stats')
+    expect(res.info.status).toBe('merged')
+    expect(res.info.changedFiles).toEqual(['src/feature.js'])
+    expect(res.info.changedFileStats).toEqual([{ path: 'src/feature.js', added: 3, removed: 0 }])
+    expect(res.info.changedFileStatsOmitted).toBeUndefined()
   })
 
   it('keeps the branch and aborts the merge on a conflict', async () => {
@@ -1122,6 +1134,128 @@ describe('removing a copy the SDK locked', () => {
     expect(out.ok).toBe(false)
     expect((out as { message: string }).message).toMatch(/finished copy could not be removed \(it is locked/)
     expect(branches()).toContain(wt.branch)
+  })
+})
+
+/** Folders in `.claude/worktrees` whose name marks a copy being removed (the aside name of removeWorktree). */
+const asideFolders = (): string[] => {
+  const dir = join(root, '.claude/worktrees')
+  return existsSync(dir) ? readdirSync(dir).filter((n) => n.includes('-removing-')) : []
+}
+
+/** A process that keeps `cwd` as its working folder until it is killed (on Windows that makes a rename of the folder or a parent fail). */
+async function holdCwd(cwd: string): Promise<ChildProcess> {
+  const child = spawn(process.execPath, ['-e', "console.log('up');setInterval(()=>{},1000)"], { cwd, stdio: ['ignore', 'pipe', 'ignore'] })
+  await new Promise<void>((done, reject) => {
+    child.once('error', reject)
+    child.stdout?.once('data', () => done())
+  })
+  return child
+}
+
+describe('removing a copy is all or nothing at the agent path', () => {
+  it('a normal removal leaves no aside folder, no record and no folder', async () => {
+    await prepareRepo(root)
+    const wt = addWorktree('aon1')
+    put(wt.path, 'node_modules/pkg/index.js', 'x\n')
+    expect(await removeWorktree(root, wt.path)).toEqual({ removed: true })
+    expect(existsSync(wt.path)).toBe(false)
+    expect(asideFolders()).toEqual([])
+    expect(listedPaths().some((p) => p.includes('agent-aon1'))).toBe(false)
+  })
+
+  it('a user-locked copy is refused before any move: the folder keeps its name and nothing is renamed', async () => {
+    const wt = addWorktree('aon2')
+    lockCopy(wt, 'mine')
+    const out = await removeWorktree(root, wt.path)
+    expect(out.failure).toBe('locked')
+    expect(existsSync(join(wt.path, '.git'))).toBe(true)
+    expect(asideFolders()).toEqual([])
+    expect(listedPaths().some((p) => p.endsWith('/agent-aon2'))).toBe(true)
+  })
+
+  it('a copy with a submodule cannot be moved by git: it is kept whole and registered, with its own sentence', async () => {
+    const sub = mkdtempSync(join(tmpdir(), 'orgai-sub-'))
+    try {
+      git(sub, 'init -q -b main')
+      git(sub, 'commit -q --allow-empty -m s')
+      git(root, `-c protocol.file.allow=always submodule add -q ${sub.replace(/\\/g, '/')} sm`)
+      git(root, 'commit -q -m submodule')
+      const wt = addWorktree('aon3')
+      git(wt.path, '-c protocol.file.allow=always submodule update --init -q')
+      const out = await removeWorktree(root, wt.path)
+      expect(out.removed).toBe(false)
+      expect(out.failure).toBe('submodules')
+      expect(out.error).toBe(REMOVE_FAILURE_SENTENCES.submodules)
+      expect(existsSync(join(wt.path, '.git'))).toBe(true)
+      expect(asideFolders()).toEqual([])
+      expect(listedPaths().some((p) => p.endsWith('/agent-aon3'))).toBe(true)
+    } finally {
+      rmSync(sub, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    }
+  })
+
+  it('a copy whose .git is already gone still takes the direct path (no move)', async () => {
+    await prepareRepo(root)
+    const wt = addWorktree('aon4')
+    put(wt.path, 'node_modules/pkg/index.js', 'x\n')
+    rmSync(join(wt.path, '.git'), { force: true })
+    expect(await removeWorktree(root, wt.path)).toEqual({ removed: true })
+    expect(existsSync(wt.path)).toBe(false)
+    expect(asideFolders()).toEqual([])
+  })
+
+  describe.runIf(process.platform === 'win32')('a program is using the copy (Windows: the rename fails)', () => {
+    /** Everything the agent's path must still be after a removal that could not happen. */
+    function expectWhole(wt: { path: string }): void {
+      expect(existsSync(join(wt.path, '.git'))).toBe(true)
+      // git from inside the copy resolves to the copy itself, never to the checkout it sits in.
+      expect(norm(git(join(wt.path, 'src'), 'rev-parse --show-toplevel'))).toBe(norm(wt.path))
+      expect(readFileSync(join(wt.path, 'src/app.js'), 'utf8')).toBe('export const a = 1\n')
+      expect(readFileSync(join(wt.path, 'package.json'), 'utf8')).toBe('{"name":"fixture"}\n')
+      expect(readFileSync(join(wt.path, 'src/new.js'), 'utf8')).toBe('export const n = 1\n')
+      expect(listedPaths().some((p) => p.endsWith('/agent-aon5') || p.endsWith('/agent-aon6'))).toBe(true)
+      expect(asideFolders()).toEqual([])
+    }
+
+    it('integrateWorktree merges, says the copy could not be removed and leaves it whole; once the program is gone the removal succeeds', async () => {
+      await prepareRepo(root)
+      const wt = addWorktree('aon5')
+      commitIn(wt)
+      const holder = await holdCwd(join(wt.path, 'src'))
+      try {
+        const res = await integrateWorktree(root, { ...wt, status: 'merging' }, 'Implementer: in use')
+        expect(res.info.status).toBe('merged')
+        expect(res.message).toContain(`could not be removed (${REMOVE_FAILURE_SENTENCES['in-use']})`)
+        expectWhole(wt)
+        expect(branches()).toContain(wt.branch)
+      } finally {
+        holder.kill()
+        await new Promise((r) => holder.once('exit', r))
+      }
+      expect(await removeWorktree(root, wt.path)).toEqual({ removed: true })
+      expect(existsSync(wt.path)).toBe(false)
+      expect(asideFolders()).toEqual([])
+      expect(listedPaths().some((p) => p.endsWith('/agent-aon5'))).toBe(false)
+    })
+
+    it('removeWorktree answers in-use and changes nothing; after the program exits it removes the copy', async () => {
+      await prepareRepo(root)
+      const wt = addWorktree('aon6')
+      commitIn(wt)
+      const holder = await holdCwd(join(wt.path, 'src'))
+      try {
+        const out = await removeWorktree(root, wt.path)
+        expect(out).toEqual({ removed: false, error: REMOVE_FAILURE_SENTENCES['in-use'], failure: 'in-use' })
+        expectWhole(wt)
+      } finally {
+        holder.kill()
+        await new Promise((r) => holder.once('exit', r))
+      }
+      expect(await removeWorktree(root, wt.path)).toEqual({ removed: true })
+      expect(existsSync(wt.path)).toBe(false)
+      expect(asideFolders()).toEqual([])
+    })
   })
 })
 

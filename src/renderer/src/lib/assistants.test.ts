@@ -98,12 +98,10 @@ describe('assistants', () => {
     expect(canPromote({ quick: quick({ scratch: true }) }).reason).toBe('A scratch chat cannot become a project')
   })
   it('summarises a chat', () => {
-    expect(chatSummaryLine({ scratch: true, allowEdits: false, model: 'Everyday tier', connection: 'Anthropic' })).toBe(
-      'Runs on Everyday tier via Anthropic. Counts toward your usage.'
-    )
-    const line = chatSummaryLine({ scratch: false, folderName: 'api', allowEdits: true, model: '', mock: true })
-    expect(line).toContain('Works in api. Runs on the configured model.')
-    expect(line).toContain('Mock run, no tokens.')
+    expect(chatSummaryLine({ scratch: true, team: 'single' })).toBe('Scratch area. One assistant. Counts toward your usage.')
+    const line = chatSummaryLine({ scratch: false, folderName: 'api', team: 'default', mock: true })
+    expect(line).toBe('Works in api. The app’s default team. Mock run, no tokens.')
+    expect(chatSummaryLine({ scratch: true, team: 'single', allowEdits: true })).toBe('Scratch area. One assistant. Can make changes, each asks first. Counts toward your usage.')
   })
   it('names the new-session button', () => {
     expect(newSessionLabel('quick')).toBe('New chat')
@@ -150,10 +148,9 @@ describe('assistants edge cases', () => {
   it('names a missing quick info Scratch', () => {
     expect(quickFolderLabel(undefined)).toBe('Scratch')
   })
-  it('a scratch chat never claims edits, and a folder chat without a name falls back to scratch wording', () => {
-    expect(chatSummaryLine({ scratch: true, allowEdits: true, model: 'M' })).toBe('Runs on M. Counts toward your usage.')
-    expect(chatSummaryLine({ scratch: false, allowEdits: false, model: 'M' })).not.toContain('Works in')
-    expect(chatSummaryLine({ scratch: false, folderName: 'api', allowEdits: false, model: '' })).toContain('Works in api. Runs on the configured model.')
+  it('a folder chat without a name falls back to scratch wording, and a folder name shows hidden characters', () => {
+    expect(chatSummaryLine({ scratch: false, team: 'single' })).not.toContain('Works in')
+    expect(chatSummaryLine({ scratch: false, folderName: 'a‮b', team: 'single' })).not.toContain('‮')
   })
   it('a quick run with a blank title proposes Chat, and no quick info cannot be promoted', () => {
     expect(promoteName({ quick: quick({ scratch: true }), title: '   ' })).toBe('Chat')

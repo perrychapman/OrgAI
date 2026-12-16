@@ -75,9 +75,8 @@ export default function McpAssistDialog({
       </p>
       <p className="muted" data-testid="mcp-assist-model-hint">
         {runsOn.text}.{' '}
-        <button
-          type="button"
-          className="link-btn"
+        <Button
+          variant="link"
           onClick={() => {
             requestAppSettingsSection(APP_SETTINGS_SECTIONS.assistantModels)
             onClose()
@@ -87,7 +86,7 @@ export default function McpAssistDialog({
           }}
         >
           Change in App settings
-        </button>
+        </Button>
       </p>
     </Dialog>
   )

@@ -7,6 +7,10 @@ description: "Rules for small data instruments in OrgAI's renderer: inline SVG s
 
 Small instruments show one fact the user checks at a glance, in the space of a row. No chart library (none is installed); inline SVG or CSS, tokens only, both themes.
 
+## App redesign
+
+Every rule here holds for the approved redesign (`docs/design/app-design-system/`), and its `pages/Charts.md` is built on them: no chart library, tokens only, unknown is not zero, a text alternative and a keyboard readout for every chart, never a pie. What changes is the parts: the components named below (`UsageBar`, `SpendBar`, `ActivityStrip`) are replaced by the shared chart parts stream F3 builds in `components/charts/` (`FOUNDATIONS.md` section 2.5). Once F3 has landed (`STATUS.md`), use those parts and do not fork them in a page. Only the five chart series colours change; they come from the tokens.
+
 ## Choose the instrument
 
 - **A share of a limit** (plan window, budget): a bar, `UsageBar` / `SpendBar` in components/UsageMeter.tsx. Do not draw a new one.

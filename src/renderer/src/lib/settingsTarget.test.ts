@@ -3,9 +3,7 @@ import {
   APP_SETTINGS_PANES,
   APP_SETTINGS_SECTIONS,
   PROJECT_SETTINGS_PANES,
-  PROJECT_ADVANCED_SECTIONS,
   PROJECT_SETTINGS_SECTIONS,
-  advancedPaneForSection,
   normalizeProjectPane,
   projectPaneForSection,
   requestProjectSettingsSection,
@@ -31,20 +29,12 @@ describe('appPaneForSection', () => {
     expect(appPaneForSection(APP_SETTINGS_SECTIONS.appearance)).toBe('general')
     expect(appPaneForSection(APP_SETTINGS_SECTIONS.notifications)).toBe('general')
     expect(appPaneForSection(APP_SETTINGS_SECTIONS.canvas)).toBe('general')
-    expect(advancedPaneForSection(APP_SETTINGS_SECTIONS.canvas)).toBeUndefined()
     expect(appPaneForSection(APP_SETTINGS_SECTIONS.about)).toBe('about')
   })
   it('returns undefined for the removed Defaults pane and its rows (the page opens on General)', () => {
     expect(appPaneForSection('appsettings-section-usage')).toBeUndefined()
     expect(appPaneForSection('appsettings-section-defaults')).toBeUndefined()
     expect(appPaneForSection('defaults')).toBeUndefined()
-  })
-  it('names the Advanced disclosure a deep link must open first', () => {
-    expect(advancedPaneForSection(APP_SETTINGS_SECTIONS.assistantModels)).toBe('app-general')
-    expect(advancedPaneForSection(APP_SETTINGS_SECTIONS.costs)).toBe('app-connections')
-    expect(advancedPaneForSection(APP_SETTINGS_SECTIONS.modelPrices)).toBe('app-connections')
-    expect(advancedPaneForSection(APP_SETTINGS_SECTIONS.connections)).toBeUndefined()
-    expect(advancedPaneForSection(APP_SETTINGS_SECTIONS.newProjects)).toBeUndefined()
   })
   it('maps a pane id to itself', () => {
     for (const p of Object.values(APP_SETTINGS_PANES)) expect(appPaneForSection(p)).toBe(p)
@@ -99,14 +89,12 @@ describe('project settings section requests', () => {
     })
   })
   afterEach(() => vi.unstubAllGlobals())
-  it('maps sections to the Permissions pane', () => {
+  it('maps sections to their panes', () => {
     expect(projectPaneForSection(PROJECT_SETTINGS_SECTIONS.permissions)).toBe('permissions')
     expect(projectPaneForSection(PROJECT_SETTINGS_SECTIONS.allowedFolders)).toBe('permissions')
     expect(projectPaneForSection(PROJECT_SETTINGS_SECTIONS.rules)).toBe('permissions')
-    expect(projectPaneForSection(PROJECT_SETTINGS_SECTIONS.connection)).toBe('general')
-    expect(projectPaneForSection(PROJECT_SETTINGS_SECTIONS.teamAssistant)).toBe('permissions')
-    expect(PROJECT_ADVANCED_SECTIONS[PROJECT_SETTINGS_SECTIONS.teamAssistant]).toBe('project-permissions')
-    expect(PROJECT_ADVANCED_SECTIONS[PROJECT_SETTINGS_SECTIONS.rules]).toBeUndefined()
+    expect(projectPaneForSection(PROJECT_SETTINGS_SECTIONS.connection)).toBe('models')
+    expect(projectPaneForSection(PROJECT_SETTINGS_SECTIONS.teamAssistant)).toBe('runs')
     expect(projectPaneForSection('nope')).toBeUndefined()
   })
   it('hands the section once to its own pane only', () => {
@@ -149,12 +137,12 @@ describe('requestConnector', () => {
 })
 
 describe('project settings panes', () => {
-  it('has four panes in nav order', () => {
-    expect(Object.values(PROJECT_SETTINGS_PANES)).toEqual(['general', 'permissions', 'limits', 'maintenance'])
+  it('has six panes in nav order', () => {
+    expect(Object.values(PROJECT_SETTINGS_PANES)).toEqual(['general', 'models', 'permissions', 'limits', 'runs', 'maintenance'])
   })
   it('maps stored legacy pane ids to their new pane', () => {
     expect(normalizeProjectPane('agents')).toBe('permissions')
-    expect(normalizeProjectPane('connection')).toBe('general')
+    expect(normalizeProjectPane('connection')).toBe('models')
     expect(normalizeProjectPane('tools')).toBe('general')
     expect(normalizeProjectPane('limits')).toBe('limits')
     expect(normalizeProjectPane('nope')).toBe('general')
@@ -172,9 +160,7 @@ describe('re-exports of the shared tables', () => {
     expect(target.ADVANCED_SECTIONS).toBe(atlas.ADVANCED_SECTIONS)
     expect(target.PROJECT_SETTINGS_PANES).toBe(atlas.PROJECT_SETTINGS_PANES)
     expect(target.PROJECT_SETTINGS_SECTIONS).toBe(atlas.PROJECT_SETTINGS_SECTIONS)
-    expect(target.PROJECT_ADVANCED_SECTIONS).toBe(atlas.PROJECT_ADVANCED_SECTIONS)
     expect(target.PROJECT_SECTION_EVENT).toBe(atlas.PROJECT_SECTION_EVENT)
-    expect(target.advancedPaneForSection).toBe(atlas.advancedPaneForSection)
     expect(target.appPaneForSection).toBe(atlas.appPaneForSection)
     expect(target.projectPaneForSection).toBe(atlas.projectPaneForSection)
     expect(target.normalizeProjectPane).toBe(atlas.normalizeProjectPane)

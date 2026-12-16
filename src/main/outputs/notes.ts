@@ -14,6 +14,7 @@ import {
   OUTPUT_NOTE_LABEL_MAX_CHARS,
   OUTPUT_NOTE_QUOTE_MAX_CHARS,
   OUTPUT_NOTE_TEXT_MAX,
+  OUTPUT_PREVIEW_PDF_PAGES_MAX,
   OUTPUT_REVISIONS_MAX,
   OUTPUT_REVISION_ID_RE
 } from '@shared/types'
@@ -67,6 +68,11 @@ function untrusted(x: unknown, max: number): string {
 const BAD_ANCHOR = 'That note position is not valid.'
 const TOL = 1e-6
 
+function cleanPdfPage(page: unknown, slide: unknown): number {
+  if (!posInt(page) || page > OUTPUT_PREVIEW_PDF_PAGES_MAX || slide !== undefined) throw new Error(BAD_ANCHOR)
+  return page
+}
+
 /** Rebuild an anchor field by field from untrusted input; throws a plain sentence when its numbers are wrong. */
 export function cleanAnchor(raw: unknown): OutputNoteAnchor {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(BAD_ANCHOR)
@@ -95,6 +101,12 @@ export function cleanAnchor(raw: unknown): OutputNoteAnchor {
       if (a.x < 0 || a.y < 0 || a.x > 1 || a.y > 1 || a.w <= 0 || a.h <= 0 || a.w > 1 || a.h > 1) throw new Error(BAD_ANCHOR)
       if (a.x + a.w > 1 + TOL || a.y + a.h > 1 + TOL) throw new Error(BAD_ANCHOR)
       const out: OutputNoteAnchor = { type: 'region', shape: a.shape, x: a.x, y: a.y, w: a.w, h: a.h }
+      if (a.page !== undefined) {
+        out.page = cleanPdfPage(a.page, a.slide)
+        out.w = Math.min(out.w, 1 - out.x)
+        out.h = Math.min(out.h, 1 - out.y)
+        if (out.w <= 0 || out.h <= 0) throw new Error(BAD_ANCHOR)
+      }
       if (a.slide !== undefined) {
         if (!posInt(a.slide)) throw new Error(BAD_ANCHOR)
         out.slide = a.slide
@@ -109,6 +121,7 @@ export function cleanAnchor(raw: unknown): OutputNoteAnchor {
     case 'ink': {
       if (a.tool !== 'pen' && a.tool !== 'highlighter') throw new Error(BAD_ANCHOR)
       const out: OutputNoteAnchor = { type: 'ink', tool: a.tool, strokes: cleanInkStrokes(a.strokes) }
+      if (a.page !== undefined) out.page = cleanPdfPage(a.page, a.slide)
       if (a.slide !== undefined) {
         if (!posInt(a.slide)) throw new Error(BAD_ANCHOR)
         out.slide = a.slide
@@ -164,10 +177,17 @@ export function cleanInkStrokes(raw: unknown): [number, number][][] {
 
 /** Whether an anchor may sit on an output of this kind (ink only on drawings). Throws a sentence when not. */
 export function checkAnchorKind(anchor: OutputNoteAnchor, kind: OutputKind): void {
+  const drawing = anchor.type === 'ink' || anchor.type === 'region'
+  if (kind === 'pdf') {
+    if (!drawing) throw new Error('PDF notes need a region or ink on a page.')
+    cleanPdfPage(anchor.page, anchor.slide)
+  } else if (drawing && anchor.page !== undefined) {
+    throw new Error(BAD_ANCHOR)
+  }
   if (anchor.type === 'ink' && !OUTPUT_INK_KINDS.includes(kind)) throw new Error(INK_KIND_REFUSAL)
 }
 
-export const INK_KIND_REFUSAL = 'Drawing on a note is only available for slides, images, SVG files and diagrams.'
+export const INK_KIND_REFUSAL = 'Drawing on a note is only available for slides, PDFs, images, SVG files and diagrams.'
 
 /**
  * Note text: 1..OUTPUT_NOTE_TEXT_MAX, no hidden characters (line breaks allowed). Throws a sentence. With an anchor

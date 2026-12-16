@@ -23,6 +23,14 @@ import type { ResolvedMcpServer, RunConnection } from './types'
  * CodexErrorInfo adds `apiKeySpendLimitExceeded`, `projectSpendLimitExceeded`, `organizationSpendLimitExceeded` and
  * `bioPolicy`: read as plain failures, never as a usage-limit hold (a spend limit does not reset on a schedule).
  * agentMessage `moderation.display` changed from a flat object to a `mode` union (show / hide / block); not read here.
+ * Re-generated for 0.174.0 and diffed against 0.172.0 (2026-12-11): ServerRequest, ServerNotification, InitializeParams,
+ * thread start / resume params, approval params, SandboxPolicy, rate-limit shapes, ThreadItem and CodexErrorInfo
+ * unchanged. Additive only: client methods `account/voiceSettings/read|write`, optional
+ * `DynamicToolCallParams.supportedResultFormat` (`structuredContent`; the `{ contentItems, success }` reply sent here is
+ * still one arm of the new `DynamicToolCallResult`), `durationMs` on MCP status updates, `promptWellbeingResults` in
+ * agentMessage `moderation`, hook `onFailure`, `ListMcpServerStatusParams.connectorId`, image `imageMetadata`. Removed:
+ * `Config.client_search_provider` and the realtime `voice` param (neither sent here). Changed: `thread/guardianReview`
+ * now takes a `toolCall` (never called here). No mapping change.
  * VERIFIED against that schema: names and field shapes below. UNVERIFIED (needs a model turn, see
  * scripts/smoke-codex.mjs): the order and exact content of notifications during a real turn.
  */

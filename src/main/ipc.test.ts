@@ -422,7 +422,12 @@ describe('connection id guards (connections:test / logout, models:list / refresh
   })
 
   it('connectionSecretArgs rebuilds the proxy key input and never echoes the value', () => {
-    expect(connectionSecretArgs({ id: 'litellm', apiKey: 'sk-abc', extra: 1 })).toEqual({ id: 'litellm', apiKey: 'sk-abc' })
+    const expectedRoute = { anthropicBaseUrl: 'https://gw.example.com', openaiBaseUrl: 'https://gw.example.com/v1', modelsUrl: '' }
+    expect(connectionSecretArgs({ id: 'litellm', apiKey: 'sk-abc', extra: 1, expectedRoute: { ...expectedRoute, extra: 1 } }))
+      .toEqual({ id: 'litellm', apiKey: 'sk-abc', expectedRoute })
+    for (const route of [undefined, [], {}, { anthropicBaseUrl: 'x', modelsUrl: null }, { anthropicBaseUrl: 'x'.repeat(2049) }]) {
+      expect(() => connectionSecretArgs({ id: 'litellm', apiKey: 'sk-abc', expectedRoute: route })).toThrow(/^Reload the proxy settings/)
+    }
     expect(connectionSecretArgs({ id: 'litellm', apiKey: null })).toEqual({ id: 'litellm', apiKey: null })
     expect(connectionSecretArgs({ id: 'litellm' })).toEqual({ id: 'litellm', apiKey: null })
     for (const bad of [null, 'litellm', [], { id: 'anthropic', apiKey: 'k' }, { id: '__proto__', apiKey: 'k' }]) {
@@ -442,7 +447,8 @@ describe('connection id guards (connections:test / logout, models:list / refresh
   })
 
   it('connectionSecretArgs accepts any proxy-shaped id', () => {
-    expect(connectionSecretArgs({ id: 'proxy-0a1b2c3d', apiKey: 'k' })).toEqual({ id: 'proxy-0a1b2c3d', apiKey: 'k' })
+    const expectedRoute = { anthropicBaseUrl: '' }
+    expect(connectionSecretArgs({ id: 'proxy-0a1b2c3d', apiKey: 'k', expectedRoute })).toEqual({ id: 'proxy-0a1b2c3d', apiKey: 'k', expectedRoute })
     expect(() => connectionSecretArgs({ id: 'proxy-zz', apiKey: 'k' })).toThrow('Only a proxy connection has a stored secret')
   })
 

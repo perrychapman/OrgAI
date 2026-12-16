@@ -189,12 +189,3 @@
 .knowledge-read-row .entry-plain {
   color: var(--text-secondary);
 }
-
-/* Usage panel > Knowledge */
-.usage-knowledge-head {
-  margin: var(--space-3) 0 0;
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-  font-weight: var(--weight-regular);
-  color: var(--text-tertiary);
-}

@@ -4,7 +4,7 @@ import { dirname, join, posix, sep, win32 } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { McpServerSpec, PluginSpec, Project, Role, SkillSpec } from '@shared/types'
 import { PROJECT_CLIENT_MAX_CHARS, PROJECT_ALLOWED_DIRECTORIES_MAX, PROJECT_ALLOWED_DIRECTORY_MAX_CHARS, PROJECT_REFERENCE_DIRECTORIES_MAX, PROJECT_REFERENCE_DIRECTORY_MAX_CHARS } from '@shared/types'
-import { projectKindOf } from '@shared/defaults'
+import { projectKindOf, showThinkingOn } from '@shared/defaults'
 import { project, role, runSummary } from '../runtime/testHelpers'
 import { qualityFindings } from '../skills/evaluate'
 import { ProjectStore, RENAME_CARRY_MS, newlyGrantedSkillIds, cleanClient, cleanAllowedDirectories, cleanReferenceDirectories,acceptableRoleModel, sanitizeRoleModels, checkProjectPath, cleanProjectPath, createPathError, reconcileNearLimitProject, suggestedProjectName, type PathFs } from './projects'
@@ -295,6 +295,30 @@ describe('Project.knowledgeAutoContext', () => {
     // And a reload keeps all of it.
     const again = new ProjectStore(dir)
     expect('knowledgeAutoContext' in again.get('p_junk')!).toBe(false)
+  })
+})
+
+describe('Project.showThinking', () => {
+  it('defaults to hidden, drops non-booleans on load and save, and round-trips true', () => {
+    const dir = dataDir()
+    writeFileSync(
+      join(dir, 'projects.json'),
+      JSON.stringify({ version: 2, projects: [project({ id: 'p_unset' }), { ...project({ id: 'p_on' }), showThinking: true }, { ...project({ id: 'p_junk' }), showThinking: 'yes' }, { ...project({ id: 'p_one' }), showThinking: 1 }] })
+    )
+    const store = new ProjectStore(dir)
+    expect(showThinkingOn(store.get('p_unset'))).toBe(false)
+    expect('showThinking' in store.get('p_unset')!).toBe(false)
+    expect(store.get('p_on')?.showThinking).toBe(true)
+    expect('showThinking' in store.get('p_junk')!).toBe(false)
+    expect(showThinkingOn(store.get('p_one'))).toBe(false)
+    // Saves never fill it in; a junk value is dropped.
+    expect('showThinking' in store.saveFromRenderer({ ...store.get('p_unset')!, name: 'Renamed' })).toBe(false)
+    expect(store.saveFromRenderer({ ...store.get('p_unset')!, showThinking: 1 as unknown as boolean }).showThinking).toBeUndefined()
+    // Round trip through save and a fresh load.
+    expect(store.saveFromRenderer({ ...store.get('p_unset')!, showThinking: true }).showThinking).toBe(true)
+    expect(new ProjectStore(dir).get('p_unset')?.showThinking).toBe(true)
+    expect(store.saveFromRenderer({ ...store.get('p_unset')!, showThinking: false }).showThinking).toBe(false)
+    expect(showThinkingOn(new ProjectStore(dir).get('p_unset'))).toBe(false)
   })
 })
 
@@ -593,6 +617,23 @@ describe('Role.model validation', () => {
   it('acceptableRoleModel takes inherit, empty, tier names and valid ids only', () => {
     for (const ok of [undefined, '', 'inherit', 'deep', 'opus', 'claude-sonnet-4-5', 'openai/gpt-5.1']) expect(acceptableRoleModel(ok), String(ok)).toBe(true)
     for (const no of ['--some-cli-flag', '-m', 'a b', 'x\ny', 'x'.repeat(201), 42, {}]) expect(acceptableRoleModel(no), JSON.stringify(no)).toBe(false)
+  })
+
+  it('cleans model choices for a run provider and drops entries for removed roles', () => {
+    const { project: cleaned } = sanitizeRoleModels(project({
+      roles: [role({ id: 'r', slug: 'root', model: 'opus' })],
+      runProviderModels: [
+        { id: 'old', roleId: 'r', connection: 'openai', model: '--invalid', effort: null },
+        { id: 'r:anthropic', roleId: 'r', connection: 'anthropic', model: 'sonnet', tier: 'everyday' },
+        { id: 'removed:openai', roleId: 'removed', connection: 'openai', model: 'gpt-5' },
+        { id: 'r:invalid', roleId: 'r', connection: 'invalid', model: 'gpt-5' }
+      ]
+    }))
+    expect(cleaned.runProviderModels).toEqual([
+      { id: 'r:openai', roleId: 'r', connection: 'openai', effort: null },
+      { id: 'r:anthropic', roleId: 'r', connection: 'anthropic', model: 'sonnet', tier: 'everyday' }
+    ])
+    expect(cleaned.roles[0]?.model).toBe('opus')
   })
 
   it('sanitizeRoleModels falls back to the tier through the connection, else inherit, and logs once per value', () => {

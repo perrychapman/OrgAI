@@ -10,12 +10,11 @@ import { tileRemoveLabel } from '../../lib/dashboard'
 import { folderName } from '../../lib/paths'
 import { PIN_LIMIT } from '../../lib/dashboardLayout'
 import { tokenMs } from '../../lib/useExitPresence'
-import { Badge } from '../ui/Badge'
 import { Cost } from '../ui/Cost'
 import { Icon } from '../ui/Icon'
 import { ContextMenu, MenuButton, useContextMenu, type MenuEntry } from '../ui/ContextMenu'
 import { projectHue } from '../../lib/projectIdentity'
-import { SPARK_BAR_PX, SPARK_TRACK_PX, type Spark } from '../../lib/projectSparkline'
+import { Status, type StatusState } from '../ui/Status'
 import { ProjectBadge } from './ProjectBadge'
 import { continueLabel, openLabel, type TileChip, type TileChipKind, type TileStatusKind, type TileTeam } from './dashboardProjects'
 
@@ -35,8 +34,8 @@ export interface TileModel {
   statusLine: string
   /** Which mark shape the status gets (`tileStatusKind`). */
   statusKind: TileStatusKind
-  /** The 7-day runs sparkline of this project (`projectSpark`). */
-  spark: Spark
+  /** Work runs started in the last 7 days (`costInWindow`). */
+  weekRuns: number
   /** The org chart as the team row draws it. */
   team: TileTeam
   /** The person pinned this project. */
@@ -88,7 +87,7 @@ export function ProjectTile({
   onChip: (kind: TileChipKind) => void
   onAnnounce?: (text: string) => void
 }): ReactElement {
-  const { project, decisions, working, statusLine, statusKind, spark, team, pinned, continuable, chips, weekCost } = model
+  const { project, decisions, working, statusLine, statusKind, weekRuns, team, pinned, continuable, chips, weekCost } = model
   const descId = useId()
   const rootRef = useRef<HTMLLIElement>(null)
   // One ring per pin, restarted on a second pin; the class goes away when it ends. Reduced motion never mounts it.
@@ -148,10 +147,12 @@ export function ProjectTile({
     { id: 'delete', label: tileRemoveLabel(projectKindOf(project)), icon: Trash2, destructive: true, testId: 'project-tile-delete', onSelect: onDelete }
   ]
 
+  const status: StatusState = statusKind === 'decisions' ? 'needs' : statusKind === 'working' ? 'working' : 'idle'
+  const kindWord = projectKindOf(project) === 'engagement' ? 'Engagement' : 'Code'
   return (
     <li
-      className={enter ? 'project-tile motion-enter' : 'project-tile'}
-      style={enter ? ({ '--i': index } as CSSProperties) : undefined}
+      className={['ui-tile hp-tile', enter ? 'motion-enter' : ''].filter(Boolean).join(' ')}
+      style={enter ? ({ '--i': Math.min(index, 5) } as CSSProperties) : undefined}
       data-testid="project-tile"
       data-name={project.name}
       data-id={project.id}
@@ -162,13 +163,14 @@ export function ProjectTile({
       ref={rootRef}
       onContextMenu={(e) => menu.onContextMenu(e, project.id, { invoker: mainRef.current ?? undefined })}
     >
-      <div className="project-tile-top">
-        <ProjectBadge projectId={project.id} name={project.name} size="md" className="project-tile-badge" />
-        <div className="project-tile-id">
-          <h3 className="project-tile-title">
+      <div className="ui-line hp-tile-id">
+        <ProjectBadge projectId={project.id} name={project.name} size="md" />
+        <span className="ui-row-main">
+          <span className="ui-row-title">
+            {/* The name is the tile's one open button; its ::after covers the tile, so the tile is one click target. */}
             <button
               type="button"
-              className="project-tile-main"
+              className="hp-tile-open"
               data-testid="project-tile-main"
               aria-label={openLabel({ name: project.name, statusLine, team, pinned, setupPending: pending })}
               aria-describedby={descId}
@@ -177,101 +179,48 @@ export function ProjectTile({
               onClick={onOpen}
               onKeyDown={(e) => void menu.onKeyDown(e, project.id)}
             >
-              <span className="project-tile-name">{project.name}</span>
+              {project.name}
             </button>
-          </h3>
-          {/* The kind line (Main board): "Code · 12 roles", "Engagement · Acme · 5 roles". */}
-          <p className="project-tile-kind" data-testid="tile-kind">
-            {client ? 'Engagement' : projectKindOf(project) === 'engagement' ? 'Engagement' : 'Code'}
+          </span>
+          {/* The kind line (board): "Code · 4 roles", "Engagement · Acme · 5 roles". */}
+          <span className="ui-row-meta" data-testid="tile-kind">
+            {kindWord}
             {client && (
               <>
                 {' · '}
-                <span className="project-tile-client" data-testid="tile-client" title={client}>
+                <span data-testid="tile-client" title={client}>
                   {client}
                 </span>
               </>
             )}
             {` · ${project.roles.length} ${project.roles.length === 1 ? 'role' : 'roles'}`}
-          </p>
-          {/* The status line: a mark whose shape follows the state (a working dot pulses) and its words. */}
-          <p className="project-tile-status" data-kind={statusKind}>
-            <span className={statusKind === 'working' ? 'tile-mark motion-pulse' : 'tile-mark'} data-kind={statusKind} aria-hidden="true" />
-            <span className="project-tile-status-text">{statusLine}</span>
-            {pending && <Badge>Setup pending</Badge>}
-          </p>
-        </div>
-      </div>
-      {/* The pin is its own button, right after the Open button in the tab order; it sits above the tile's cover. A pressed
-          toggle keeps one name and says its state with aria-pressed. */}
-      <button
-        type="button"
-        className="icon-btn size-sm project-tile-pin"
-        data-testid="project-tile-pin"
-        aria-pressed={pinned}
-        aria-label={`Pin ${project.name}`}
-        title={pinned ? `Unpin ${project.name}` : pinFull ? `You can pin up to ${PIN_LIMIT} projects.` : `Pin ${project.name} to the top`}
-        onClick={() => onTogglePin?.('button')}
-      >
-        <Icon icon={pinned ? PinOff : Pin} size="sm" />
-      </button>
-      <div className="project-tile-spark">
-        <svg
-          className="tile-spark"
-          data-testid="tile-spark"
-          data-total={spark.total}
-          role="img"
-          aria-label={spark.label}
-          width={spark.width}
-          height={spark.height}
-          viewBox={`0 0 ${spark.width} ${spark.height}`}
-          focusable="false"
-        >
-          <line className="tile-spark-base" x1={0} x2={spark.width} y1={SPARK_TRACK_PX + 0.5} y2={SPARK_TRACK_PX + 0.5} />
-          {spark.days.map((d) => (
-            <g key={d.key} data-day={d.key} data-runs={d.runs} data-today={d.today ? '' : undefined}>
-              {d.height > 0 && <rect className="tile-spark-bar" x={d.x} y={SPARK_TRACK_PX - d.height} width={SPARK_BAR_PX} height={d.height} rx={1} />}
-              {d.today && <rect className="tile-spark-today" x={d.x} y={SPARK_TRACK_PX + 3} width={SPARK_BAR_PX} height={2} rx={1} />}
-            </g>
-          ))}
-        </svg>
-        <span className="project-tile-runs" aria-hidden="true" data-empty={spark.total === 0 ? '' : undefined}>
-          <span className="project-tile-runs-n">{spark.total}</span> {spark.total === 1 ? 'run' : 'runs'}
+          </span>
         </span>
       </div>
-      {(team.marks.length > 0 || chips.length > 0) && (
-        <div className="project-tile-foot">
-          {team.marks.length > 0 && (
-            <div className="tile-team" data-testid="tile-team" aria-hidden="true" data-count={team.total}>
-              <span className="tile-team-marks" data-line={team.marks.length > 1 ? '' : undefined} style={{ '--tile-team-line': team.marks[0].color } as CSSProperties}>
-                {team.marks.map((m, i) => (
-                  <span key={m.id} className={i === 0 ? 'tile-team-root' : 'tile-team-mark'} style={{ '--role': m.color } as CSSProperties} />
-                ))}
-              </span>
-              {team.more > 0 && (
-                <span className="tile-team-more" data-testid="tile-team-more">
-                  +{team.more}
-                </span>
-              )}
-            </div>
-          )}
-          {chips.length > 0 && (
-            <div className="tile-chips" data-testid="tile-chips">
-              {chips.map((c) => (
-                <button key={c.kind} type="button" className="tile-chip" data-testid="tile-chip" data-kind={c.kind} aria-label={c.name} title={c.text} onClick={() => onChip(c.kind)}>
-                  <Icon icon={CHIP_ICON[c.kind]} size="sm" />
-                  {c.count !== null && <span className="tile-chip-n">{c.count}</span>}
-                </button>
-              ))}
-            </div>
-          )}
+      <div className="ui-line hp-tile-status" data-kind={statusKind} title={statusLine}>
+        <Status state={status} testId="tile-status" />
+        {pending && <span className="hp-tile-tag">Setup pending</span>}
+        <span className="hp-mono hp-tile-runs" aria-hidden="true" data-testid="tile-runs" data-runs={weekRuns}>
+          {weekRuns} {weekRuns === 1 ? 'run' : 'runs'}
+        </span>
+      </div>
+      {chips.length > 0 && (
+        <div className="ui-line hp-tile-chips" data-testid="tile-chips">
+          {chips.map((c) => (
+            <button key={c.kind} type="button" className="hp-tile-chip" data-testid="tile-chip" data-kind={c.kind} aria-label={c.name} title={c.text} onClick={() => onChip(c.kind)}>
+              <Icon icon={CHIP_ICON[c.kind]} size="xs" />
+              {c.count !== null && <span>{c.count}</span>}
+            </button>
+          ))}
         </div>
       )}
-      {/* The folder and the week's cost are not drawn: they are the Open button's description, read after its name. */}
+      {/* The folder, the team and the week's cost are not drawn: they are the Open button's description, read after its name. */}
       <span id={descId} className="sr-only">
         Folder{' '}
         <span data-testid="tile-folder" title={project.path}>
           {folder}
         </span>
+        . {weekRuns} {weekRuns === 1 ? 'run' : 'runs'} in the last 7 days
         {costShown && (
           <span data-testid="tile-cost">
             . Cost <Cost value={weekCost} compact labelled /> in the last 7 days
@@ -279,12 +228,24 @@ export function ProjectTile({
         )}
       </span>
       {error && (
-        <p className="project-tile-error" data-testid="project-tile-error">
+        <p className="hp-row-error" data-testid="project-tile-error">
           {error}
         </p>
       )}
-      {/* Last in the DOM so the tab order is Open, chips, More; placed top right by the CSS. */}
-      <div className="project-tile-more">
+      {/* Pin and More sit in the top-right corner, shown on hover and focus; last in the DOM so the tab order is Open,
+          chips, Pin, More. A pressed pin keeps one name and says its state with aria-pressed. */}
+      <div className="hp-tile-tools">
+        <button
+          type="button"
+          className="icon-btn size-sm"
+          data-testid="project-tile-pin"
+          aria-pressed={pinned}
+          aria-label={`Pin ${project.name}`}
+          title={pinned ? `Unpin ${project.name}` : pinFull ? `You can pin up to ${PIN_LIMIT} projects.` : `Pin ${project.name} to the top`}
+          onClick={() => onTogglePin?.('button')}
+        >
+          <Icon icon={pinned ? PinOff : Pin} size="sm" />
+        </button>
         <MenuButton control={menu} target={project.id} label={`More actions for ${project.name}`} testId="project-tile-more" />
       </div>
       <ContextMenu control={menu} label={`Actions for ${project.name}`} items={menuItems} testId="project-tile-menu" />

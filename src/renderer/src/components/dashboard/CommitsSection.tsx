@@ -1,36 +1,39 @@
-import type { CSSProperties, KeyboardEvent, ReactElement } from 'react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { GitCommitHorizontal } from 'lucide-react'
+import type { ReactElement } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { projectKindOf } from '@shared/defaults'
 import { isRunLive, useAppStore, type RunState } from '../../store/useAppStore'
-import { commitChart, type CommitActivityInput, type CommitColumn, type CommitLegendItem } from '../../lib/commitChart'
-import { useRovingFocus } from '../connectors/useRovingFocus'
-import { DashSection } from './DashboardContext'
-import { ProjectBadge } from './ProjectBadge'
+import { commitChart, commitsWord, weekDays, type CommitActivityInput, type CommitChart } from '../../lib/commitChart'
+import { Columns, type ColumnSlot } from '../charts'
+import type { CountUnit } from '../charts/Columns'
+import { DashSection, useDashboard } from './DashboardContext'
 import { useNow } from './useDashboardData'
 
 /**
- * Commits this week by project (section id `commits`, an optional section kept from the previous Dashboard; it renders
- * through the shared `DashSection` frame, so it is arrangeable and hideable like the others). One stacked bar per local
- * day (oldest left, today right), a segment per project in its identity hue with a 2 px surface gap, a linear scale from
- * zero, then a legend. The model is `lib/commitChart.ts`; this file only draws it and asks for the data.
+ * Commits this week (section id `commits`, app redesign pages/Main.md "Charts"): one bar per local day of the last 7
+ * (oldest left, today right) in the kit's Columns, one series in the accent colour with today in the accent text colour,
+ * the shared tooltip on hover and keyboard focus (one Tab stop; Left, Right, Home and End move, Escape closes). Project
+ * hues are for the project mark only (SPEC section 5), so the per-project split lives in the text alternative and the
+ * tooltip of the day, not in the bars. The model is `lib/commitChart.ts`.
  *
  * Data: `window.orgai.projects.commitActivity()` (read-only, desktop; main caches 60 s), read through a feature-detecting
- * accessor so the section stays undrawn wherever the call is missing. It is asked once after first paint and again
- * when a work run leaves the live set, never more than once per COMMIT_REFRESH_MIN_MS (a run end inside the window waits
- * for its end). A failure is silent: the earlier answer stays, or the section is not drawn. The section is also not
- * drawn while the first answer is on its way, without code projects, or without a commit this week.
- *
- * Keyboard: the day group is one Tab stop (roving, today at rest); arrows, Home and End move, Enter or Space pins the day
- * in the readout (aria-pressed), Esc unpins. The readout is a plain paragraph, not a live region. Nothing here animates.
+ * accessor so the card stays undrawn wherever the call is missing. It is asked once after first paint and again when a
+ * work run leaves the live set, never more than once per COMMIT_REFRESH_MIN_MS. A failure is silent: the earlier answer
+ * stays, or the card is not drawn. The card is also not drawn while the first answer is on its way, without code
+ * projects, or without a commit this week. Commit counts and project names are plain text.
  */
 
-/** The least time between two reads of the commit activity from this tile. */
+/** The least time between two reads of the commit activity from this card. */
 export const COMMIT_REFRESH_MIN_MS = 10 * 60_000
+
+/** The keyboard hint (no Table view on Home: the day sentence and the text alternative carry every figure). */
+export const COMMITS_HINT = 'Left and Right move between days, Home and End jump to the first and last, Escape hides the details.'
+
+/** The noun of the chart's counts (kit Columns `unit`). */
+export const COMMIT_UNIT: CountUnit = { one: 'commit', many: 'commits' }
 
 type CommitActivityReader = () => Promise<CommitActivityInput[]>
 
-/** The IPC call when this build has it (it landed on dev after this tile), else null. */
+/** The IPC call when this build has it, else null. */
 function commitActivityReader(): CommitActivityReader | null {
   const projects = (window as unknown as { orgai?: { projects?: { commitActivity?: CommitActivityReader } } }).orgai?.projects
   const fn = projects?.commitActivity
@@ -82,7 +85,7 @@ function useCommitActivity(enabled: boolean): Loaded {
           load()
         }, left)
     }
-    // After first paint: the frame, then a task, so the Dashboard is drawn before the read starts.
+    // After first paint: the frame, then a task, so Home is drawn before the read starts.
     const raf = window.requestAnimationFrame(() => {
       first = window.setTimeout(load, 0)
     })
@@ -107,137 +110,44 @@ function useCommitActivity(enabled: boolean): Loaded {
   return state
 }
 
-function Day({
-  column,
-  pinned,
-  onPin,
-  onHover,
-  onFocusDay
-}: {
-  column: CommitColumn
-  pinned: boolean
-  onPin: () => void
-  onHover: (on: boolean) => void
-  onFocusDay: (on: boolean) => void
-}): ReactElement {
-  return (
-    <button
-      type="button"
-      className="dash-commits-day"
-      data-testid="dash-commits-day"
-      data-date={column.date}
-      data-total={column.total}
-      data-today={column.today ? 'true' : undefined}
-      data-pinned={pinned ? 'true' : undefined}
-      aria-pressed={pinned}
-      aria-label={column.name}
-      onClick={onPin}
-      onPointerEnter={() => onHover(true)}
-      onPointerLeave={() => onHover(false)}
-      onFocus={() => onFocusDay(true)}
-      onBlur={() => onFocusDay(false)}
-    >
-      <span className="dash-commits-track" data-testid="dash-commits-track" aria-hidden="true">
-        {column.total > 0 && (
-          <span className="dash-commits-bar" style={{ height: `${column.pct}%`, '--commit-n': column.segments.length } as CSSProperties}>
-            {column.segments.map((s) => (
-              <span
-                key={s.id}
-                className="dash-commits-seg"
-                data-testid="dash-commits-seg"
-                data-project={s.id}
-                data-kind={s.kind}
-                data-hue={s.hue}
-                data-commits={s.commits}
-                style={{ flexGrow: s.commits }}
-              />
-            ))}
-          </span>
-        )}
-      </span>
-      <span className="dash-commits-labels" aria-hidden="true">
-        <span className="dash-commits-initial">{column.initial}</span>
-        <span className="dash-commits-end">{column.today ? 'Today' : ''}</span>
-      </span>
-    </button>
-  )
+/** The kit's slots for the seven days: one series, a day with no commits is an empty slot (drawn as nothing, never a bar). */
+export function commitSlots(chart: Pick<CommitChart, 'columns'>, now: number): ColumnSlot[] {
+  const days = weekDays(now)
+  return chart.columns.map((c, i) => ({
+    start: days[i]?.start ?? 0,
+    // The tooltip's date line: "Today, Tue 9 Dec" (the column's name up to its colon).
+    label: c.name.split(':')[0] ?? c.date,
+    state: c.total > 0 ? 'known' : 'empty',
+    segments: c.total > 0 ? [{ key: 'commits', value: c.total, state: 'known' }] : [],
+    runs: 0,
+    unpricedRuns: 0
+  }))
 }
 
-function LegendItem({ item }: { item: CommitLegendItem }): ReactElement {
-  return (
-    <li className="dash-commits-legend-item" data-testid="dash-commits-legend-item" data-project={item.id} data-kind={item.kind} title={item.title}>
-      {item.kind === 'project' ? <ProjectBadge projectId={item.id} name={item.name} size="xs" /> : <span className="dash-commits-other-dot" aria-hidden="true" />}
-      <span className="dash-commits-name">{item.name}</span>
-      <span className="dash-num dash-commits-figure">{item.total}</span>
-    </li>
-  )
+/** The x axis: short weekday names, the last "Today". */
+export function commitXLabels(now: number): string[] {
+  const days = weekDays(now)
+  return days.map((d, i) => (i === days.length - 1 ? 'Today' : new Date(d.start).toLocaleDateString('en-GB', { weekday: 'short' })))
 }
 
-function Chart({ columns, legend, text }: { columns: CommitColumn[]; legend: CommitLegendItem[]; text: string }): ReactElement {
-  const [pinned, setPinned] = useState<string | null>(null)
-  const [hover, setHover] = useState<string | null>(null)
-  const [focused, setFocused] = useState<string | null>(null)
-  const shownDate = hover ?? focused ?? (pinned && columns.some((c) => c.date === pinned) ? pinned : null)
-  const shown = columns.find((c) => c.date === shownDate)
-
-  const groupRef = useRef<HTMLDivElement>(null)
-  const roving = useRovingFocus(groupRef, '[data-testid=dash-commits-day]')
-  // Today is the tab stop at rest; the hook keeps whichever day has focus.
-  useLayoutEffect(() => {
-    const group = groupRef.current
-    if (!group || group.contains(document.activeElement)) return
-    for (const el of group.querySelectorAll<HTMLElement>('[data-testid=dash-commits-day]')) el.tabIndex = el.dataset.today === 'true' ? 0 : -1
-  })
-
-  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    // Esc unpins the readout and stops there, so it does not also leave customise mode.
-    if (e.key === 'Escape' && pinned) {
-      e.stopPropagation()
-      setPinned(null)
-      return
-    }
-    roving.onKeyDown(e)
-  }
-
-  return (
-    <div className="dash-commits-body" data-testid="dash-commits-chart">
-      <div className="dash-commits-inner">
-        <div ref={groupRef} className="dash-commits-days" role="group" aria-label="Commits per day, last 7 days" aria-describedby="dash-commits-text" onKeyDown={onKeyDown} onFocus={roving.onFocus}>
-          {columns.map((c) => (
-            <Day
-              key={c.date}
-              column={c}
-              pinned={pinned === c.date}
-              onPin={() => setPinned((p) => (p === c.date ? null : c.date))}
-              onHover={(on) => setHover((h) => (on ? c.date : h === c.date ? null : h))}
-              onFocusDay={(on) => setFocused((f) => (on ? c.date : f === c.date ? null : f))}
-            />
-          ))}
-        </div>
-        <ul className="dash-commits-legend" aria-hidden="true">
-          {legend.map((l) => (
-            <LegendItem key={l.id} item={l} />
-          ))}
-        </ul>
-        {/* Only the pointed-at day: the week's figures are the legend and the text alternative below. Empty draws nothing. */}
-        <p className="dash-commits-readout" data-testid="dash-commits-readout" aria-hidden={shown ? undefined : true}>
-          {shown ? shown.readout : ''}
-        </p>
-        <p className="sr-only" id="dash-commits-text" data-testid="dash-commits-text">
-          {text}
-        </p>
-      </div>
-    </div>
-  )
+/** The title row's mono figure: "17 across 3 projects" (more than five named projects fold into "and others"). */
+export function commitsSummary(chart: Pick<CommitChart, 'total' | 'legend'>): string {
+  const named = chart.legend.filter((l) => l.kind === 'project').length
+  const other = chart.legend.some((l) => l.kind === 'other')
+  if (named === 0) return commitsWord(chart.total)
+  return `${chart.total} across ${named} ${named === 1 ? 'project' : 'projects'}${other ? ' and others' : ''}`
 }
 
 export function CommitsSection(): ReactElement | null {
+  const { arriving, still } = useDashboard()
   const projects = useAppStore((s) => s.projects)
   const code = useMemo(() => projects.filter((p) => projectKindOf(p) === 'code').map((p) => ({ id: p.id, name: p.name })), [projects])
   const loaded = useCommitActivity(code.length > 0)
   // A minute tick, so the seven days roll over at midnight even when no new answer arrives.
   const now = useNow(60_000)
   const chart = useMemo(() => commitChart(loaded.data, code, now), [loaded.data, code, now])
+  const slots = useMemo(() => commitSlots(chart, now), [chart, now])
+  const xLabels = useMemo(() => commitXLabels(now), [now])
 
   // Not drawn without code projects, while the first answer is on its way, or without a commit this week.
   const empty = code.length === 0 || loaded.status === 'loading' || chart.empty
@@ -245,16 +155,33 @@ export function CommitsSection(): ReactElement | null {
     <DashSection
       id="commits"
       testId="dash-commits"
-      icon={GitCommitHorizontal}
       empty={empty}
-      className="dash-commits"
-      headExtra={
-        <span className="dash-count" data-testid="dash-commits-total">
-          {chart.total}
+      action={
+        <span className="hp-mono" data-testid="dash-commits-total">
+          {commitsSummary(chart)}
         </span>
       }
     >
-      <Chart columns={chart.columns} legend={chart.legend} text={chart.text} />
+      <div data-testid="dash-commits-chart">
+        <Columns
+          slots={slots}
+          metric="runs"
+          unit={COMMIT_UNIT}
+          series={[{ key: 'commits', name: 'Commits', index: 0 }]}
+          height={108}
+          xLabels={xLabels}
+          nowIndex={slots.length - 1}
+          ariaLabel={`Commits per day, last 7 days. ${commitsWord(chart.total)}.`}
+          hint={COMMITS_HINT}
+          draw={arriving && !still}
+          drawKey={0}
+          poolSize={7}
+          plotTestId="dash-commits-day"
+        />
+        <p className="sr-only" data-testid="dash-commits-text">
+          {chart.text}
+        </p>
+      </div>
     </DashSection>
   )
 }

@@ -1,10 +1,12 @@
 import type { ReactElement, ReactNode } from 'react'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
+import { formatDateTime } from '@shared/view/dates'
 import { initials } from '../lib/layout'
+import { Avatar, avatarInitials } from './ui/Avatar'
 import { focusIsFree, keys } from '../lib/keysHeld'
 import { resolveRunRole } from '../lib/runRoster'
-import { useFrameCompact } from './layout/CanvasFrame'
+import { useFrameCompact } from './layout/frameAnnounce'
 import { selectedProject, useAppStore } from '../store/useAppStore'
 import { Badge, type BadgeTone } from './ui/Badge'
 import { Banner } from './ui/Banner'
@@ -27,6 +29,27 @@ function WaitingTime({ since }: { since: number | undefined }): ReactElement | n
 }
 
 export type DecisionKind = 'permission' | 'rules' | 'question' | 'proposal' | 'install' | 'merge'
+
+/**
+ * Where a decision card is drawn (impl/P3.md "Card API"). Every card component (`PermissionCard`, `QuestionCard`, ...)
+ * keeps its own answer logic and body and hands them to this frame through the `title` / children / `helper` /
+ * `primary` / `secondary` / `deny` slots, so one source draws the card everywhere:
+ *  - no provider (the default): the card shape the run view's tray and Chat use;
+ *  - `message`: the Inbox's open message (header "<who> to you", project and run, subject, a body that is the one scroller,
+ *    and the reply bar fixed at the bottom with Deny set apart).
+ * The answer calls, the guards, the scope wording and the focus rules are the same in both.
+ */
+export interface DecisionSurface {
+  surface: 'message'
+  /** The project the message comes from (plain text). */
+  projectName: string
+}
+const DecisionSurfaceContext = createContext<DecisionSurface | null>(null)
+export const DecisionSurfaceProvider = DecisionSurfaceContext.Provider
+/** The surface the card is drawn on; null is the default card. */
+export function useDecisionSurface(): DecisionSurface | null {
+  return useContext(DecisionSurfaceContext)
+}
 
 /** Every decision waits on the person, so every kind chip is amber (UI overhaul Components board); the word says which. */
 const KIND: Record<DecisionKind, { label: string; tone: BadgeTone }> = {
@@ -175,6 +198,7 @@ export function typingElsewhere(card: HTMLElement | null): boolean {
 export default function DecisionCard({ kind, runId, who, agentId, title, summary, waitingSince, headerExtra, target, children, helper, primary, secondary, deny, focusDetails, inline, noAutoFocus, expandSignal, error, testId }: Props): ReactElement {
   const ref = useRef<HTMLElement>(null)
   const k = KIND[kind]
+  const surface = useDecisionSurface()
   const [expanded, setExpanded] = useState(false)
   const bodyId = useId()
   // Details only means something while the frame is compact; leaving compact mode must not leave it armed for a later shrink.
@@ -193,8 +217,10 @@ export default function DecisionCard({ kind, runId, who, agentId, title, summary
   const hasBody = (children !== undefined && children !== null) || !!helper
   const hasDetails = inline ? !!helper : hasBody
   const bodyRef = useRef<HTMLDivElement>(null)
-  // Only a proposal's body is a long list with stretches that hold no control; other kinds keep their Tab order.
-  const bodyScrolls = useOverflows(bodyRef, hasBody && kind === 'proposal')
+  // Proposals and plan questions can put many steps before the first control.
+  const planQuestion = kind === 'question' && !!focusDetails
+  const bodyScrolls = useOverflows(bodyRef, hasBody && (kind === 'proposal' || planQuestion))
+  const bodyTabIndex = bodyScrolls ? 0 : planQuestion ? -1 : undefined
   useEffect(() => {
     if (decisionFocus.suppress) {
       decisionFocus.suppress = false
@@ -210,6 +236,11 @@ export default function DecisionCard({ kind, runId, who, agentId, title, summary
       const details = focusDetails ? card.querySelector<HTMLElement>('.decision-details') : null
       if (details && details.offsetParent !== null && details.getAttribute('aria-expanded') !== 'true') {
         details.focus()
+        return
+      }
+      if (planQuestion && overflowsVertically(bodyRef.current)) {
+        // Start at the plan, not the first radio below it, even before the overflow observer runs.
+        bodyRef.current?.focus()
         return
       }
       const target =
@@ -228,7 +259,71 @@ export default function DecisionCard({ kind, runId, who, agentId, title, summary
       if (card.isConnected && focusIsFree(document.activeElement, document.body) && !typingElsewhere(card)) take()
     })
     // Mount only: later renders (a body change) must not pull focus back.
-  }, [noAutoFocus, focusDetails])
+  }, [noAutoFocus, focusDetails, planQuestion])
+  if (surface?.surface === 'message') {
+    const when = typeof waitingSince === 'number' && waitingSince > 0 ? formatDateTime(waitingSince) : ''
+    return (
+      <article
+        ref={ref}
+        className={`decision-card is-message msg-pane kind-${kind}`}
+        aria-label={`${k.label}: ${title}`}
+        data-kind={kind}
+        data-testid={testId}
+      >
+        <header className="msg-head decision-head">
+          <Avatar initials={avatarInitials(who ?? k.label)} hue={color} size={36} />
+          <div className="msg-from">
+            <span className="msg-who">
+              <span className="msg-who-name">{who ?? 'An agent'}</span> <span className="msg-to">to you</span>
+            </span>
+            <span className="msg-where">
+              <span className="msg-project">{surface.projectName}</span>
+              <span aria-hidden="true"> · </span>
+              <RunLabel runId={runId} />
+            </span>
+          </div>
+          {when && <span className="msg-when">{when}</span>}
+        </header>
+        <div
+          ref={bodyRef}
+          className="msg-body decision-body"
+          id={bodyId}
+          // A long proposal overflows: the body is then a named scroll region with one Tab stop, as on the card.
+          tabIndex={bodyTabIndex}
+          role={bodyScrolls ? 'group' : undefined}
+          aria-label={bodyScrolls ? `${k.label} details, scrollable` : undefined}
+          data-scrolls={bodyScrolls ? 'true' : undefined}
+        >
+          {error && (
+            <div className="decision-error">
+              <Banner tone="danger" title="The answer was not delivered">
+                {error}
+              </Banner>
+            </div>
+          )}
+          <div className="msg-tags decision-meta">
+            <Badge tone={k.tone}>{k.label}</Badge>
+            {target}
+            {headerExtra}
+            <WaitingTime since={waitingSince} />
+          </div>
+          <h2 className="msg-sub decision-title">{title}</h2>
+          {summary && (
+            <p className="decision-summary" data-testid="decision-summary" title={summary}>
+              {summary}
+            </p>
+          )}
+          {children}
+          {helper && <div className="decision-helper">{helper}</div>}
+        </div>
+        <footer className="msg-reply decision-footer" role="group" aria-label={`Answer: ${k.label}`}>
+          {primary}
+          {secondary && <div className="decision-secondary">{secondary}</div>}
+          {deny && <div className="decision-deny">{deny}</div>}
+        </footer>
+      </article>
+    )
+  }
   return (
     <article
       ref={ref}
@@ -281,7 +376,7 @@ export default function DecisionCard({ kind, runId, who, agentId, title, summary
           className="decision-body"
           id={bodyId}
           // While its content overflows the body is a scroll region: one Tab stop so the keyboard can scroll it.
-          tabIndex={bodyScrolls ? 0 : undefined}
+          tabIndex={bodyTabIndex}
           role={bodyScrolls ? 'group' : undefined}
           aria-label={bodyScrolls ? `${k.label} details, scrollable` : undefined}
           data-scrolls={bodyScrolls ? 'true' : undefined}

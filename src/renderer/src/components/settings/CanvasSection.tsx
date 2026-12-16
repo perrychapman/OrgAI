@@ -1,19 +1,17 @@
 import type { ReactElement } from 'react'
-import { useId, useRef, useState } from 'react'
-import { ChevronRight } from 'lucide-react'
+import { useRef, useState } from 'react'
 import type { CanvasEdgeStyle, CanvasLayout, CanvasNodeStyle, CanvasPattern } from '@shared/types'
 import { CANVAS_PATTERNS } from '@shared/types'
-import { AVAILABLE_NODE_STYLES, applyCanvasStyle, effectiveNodeStyle, isScenePresentation, shownStyle, styleLabel, type CanvasStyleId } from '../../lib/canvas'
+import { AVAILABLE_NODE_STYLES, applyCanvasStyle, effectiveNodeStyle, isScenePresentation, markMinimapChosen, minimapChosen, minimapWanted, shownStyle, styleLabel, type CanvasStyleId } from '../../lib/canvas'
 import { canvasAnnouncement, presentationLabel, SCENE_PALETTE_OPTIONS, type CanvasSettings } from '../../lib/canvasSettings'
 import { CanvasPresetGroup } from '../canvas/CanvasPresetGroup'
 import { CanvasPreview } from '../canvas/CanvasPreview'
 import { CanvasPresentationChoices } from '../canvas/CanvasPresentationChoices'
-import { Icon } from '../ui/Icon'
+import { Disclosure } from '../ui/Disclosure'
 import { SegmentedControl } from '../ui/SegmentedControl'
 import { SettingRow, settingDescId } from '../ui/SettingRow'
 import { Switch } from '../ui/Switch'
-import { SettingsCard } from './SettingsCard'
-import { SettingsSection } from './SettingsSection'
+import { SettingsRowsCard } from '../settingsFrame/SettingsBlocks'
 import '../../styles/canvas-settings.css'
 
 export const CANVAS_SECTION_ID = 'appsettings-section-canvas'
@@ -59,7 +57,6 @@ function readOpen(): boolean | null {
  * and `canvas-minimap` (the switches), `canvas-preview`, `canvas-announce`.
  */
 export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; onChange: (next: CanvasSettings) => void }): ReactElement {
-  const bodyId = useId()
   const [open, setOpen] = useState<boolean>(() => readOpen() ?? shownStyle(canvas) === undefined)
   const [said, setSaid] = useState('')
   const groupRef = useRef<HTMLDivElement>(null)
@@ -88,33 +85,18 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
   const styleOptions = AVAILABLE_NODE_STYLES.map((s) => ({ value: s, label: NODE_STYLE_LABEL[s] ?? s }))
 
   return (
-    <SettingsSection
-      id={CANVAS_SECTION_ID}
-      title="Canvas"
-      description="Applies across the app, including Live and Team."
-      testId="canvas-section"
-    >
+    <SettingsRowsCard id={CANVAS_SECTION_ID} title="Canvas" hint="Applies across the app, including Live and Team." testId="canvas-section">
       <div className="canvas-section">
-        <SettingsCard>
-          <CanvasPresentationChoices canvas={canvas} onPresentation={(presentation) => { change({ presentation }); setSaid(`Canvas presentation: ${presentationLabel(presentation)}.`) }} onPalette={(scenePalette) => { change({ scenePalette }); setSaid(`Office palette: ${SCENE_PALETTE_OPTIONS.find(option => option.value === scenePalette)?.label}.`) }} />
-        </SettingsCard>
+        <CanvasPresentationChoices canvas={canvas} onPresentation={(presentation) => { change({ presentation }); setSaid(`Canvas presentation: ${presentationLabel(presentation)}.`) }} onPalette={(scenePalette) => { change({ scenePalette }); setSaid(`Office palette: ${SCENE_PALETTE_OPTIONS.find(option => option.value === scenePalette)?.label}.`) }} />
         <div className="canvas-section-body" data-presentation={canvas.presentation}>
           <div className="canvas-section-preview">
             <CanvasPreview />
           </div>
           {!isScenePresentation(canvas.presentation) && <div className="canvas-section-main">
-            <h3>Graph styles</h3>
+            <h3 className="canvas-section-subtitle">Graph styles</h3>
             <CanvasPresetGroup canvas={canvas} onPick={pick} variant="gallery" groupRef={groupRef} label="Graph style" />
-            <div className="canvas-customise">
-              <button type="button" className="canvas-customise-toggle" data-testid="canvas-customise" aria-expanded={open} aria-controls={bodyId} onClick={toggle}>
-                <span className="canvas-customise-chevron">
-                  <Icon icon={ChevronRight} size="sm" />
-                </span>
-                Customise
-              </button>
-              <div id={bodyId} className="motion-collapse" data-collapsed={open ? 'false' : 'true'}>
-                <div>
-                  <SettingsCard>
+            <Disclosure label="Customise" open={open} onToggle={toggle} headTestId="canvas-customise">
+                  <div className="settings-rows">
                     <SettingRow
                       id="canvas-backdrop-row"
                       title="Background"
@@ -139,7 +121,6 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
                     />
                     <SettingRow
                       title="Layout"
-                      width="select"
                       control={
                         <div data-testid="canvas-layout">
                           <SegmentedControl label="Layout" value={canvas.layout} options={LAYOUT_OPTIONS} onChange={(layout) => change({ layout })} />
@@ -149,7 +130,6 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
                     <SettingRow
                       title="Lines"
                       description="In the radial layout, right angles draw straight."
-                      width="select"
                       control={
                         <div data-testid="canvas-edges">
                           <SegmentedControl label="Lines" value={canvas.edges} options={EDGE_OPTIONS} onChange={(edges) => change({ edges })} />
@@ -158,12 +138,11 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
                     />
                     {styleOptions.length > 1 && (
                       <SettingRow
-                        title="Agents as"
+                        title="Agent drawing"
                         description="Smaller styles fit more agents. Details move to the tooltip and side panel."
-                        width="select"
                         control={
                           <div data-testid="canvas-node-style">
-                            <SegmentedControl label="Agents as" value={effectiveNodeStyle(canvas.nodeStyle)} options={styleOptions} onChange={(nodeStyle) => change({ nodeStyle })} />
+                            <SegmentedControl label="Agent drawing" value={effectiveNodeStyle(canvas.nodeStyle)} options={styleOptions} onChange={(nodeStyle) => change({ nodeStyle })} />
                           </div>
                         }
                       />
@@ -177,18 +156,16 @@ export function CanvasSection({ canvas, onChange }: { canvas: CanvasSettings; on
                       id="canvas-minimap-row"
                       title="Minimap"
                       description="Hidden when the canvas is short."
-                      control={<Switch checked={canvas.minimap} label="Minimap" testId="canvas-minimap" describedBy={settingDescId('canvas-minimap-row')} onChange={(minimap) => change({ minimap })} />}
+                      control={<Switch checked={minimapWanted(canvas.minimap, minimapChosen())} label="Minimap" testId="canvas-minimap" describedBy={settingDescId('canvas-minimap-row')} onChange={(minimap) => { markMinimapChosen(); change({ minimap }) }} />}
                     />
-                  </SettingsCard>
-                </div>
-              </div>
-            </div>
+                  </div>
+            </Disclosure>
           </div>}
         </div>
         <p className="sr-only" role="status" aria-live="polite" data-testid="canvas-announce">
           {said}
         </p>
       </div>
-    </SettingsSection>
+    </SettingsRowsCard>
   )
 }

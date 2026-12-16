@@ -126,7 +126,7 @@ describe('connectors:list and connectors:add', () => {
 
   it('switches an unconnected token connector to another variant in place', () => {
     const svc = build()
-    const a = svc.connectorsAdd({ connectorId: 'github' })
+    const a = svc.connectorsAdd({ connectorId: 'github', variant: 'readonly' })
     expect(a.entry.headers).toEqual({ 'X-MCP-Readonly': 'true' })
     const b = svc.connectorsAdd({ connectorId: 'github', variant: 'full' })
     expect(b.entry.id).toBe(a.entry.id)
@@ -146,7 +146,7 @@ describe('connectors:list and connectors:add', () => {
 
   it('locks the variant while connected and unlocks it on Disconnect', () => {
     const svc = build()
-    svc.connectorsAdd({ connectorId: 'github' })
+    svc.connectorsAdd({ connectorId: 'github', variant: 'readonly' })
     svc.connectorsSetToken({ connectorId: 'github', token: 'ghp_1' })
     const locked = svc.connectorsAdd({ connectorId: 'github', variant: 'full' })
     expect(locked.entry.connectorVariant).toBe('readonly')
@@ -182,7 +182,7 @@ describe('connectors:list and connectors:add', () => {
 
   it('a switch re-snapshots projects that link the entry', () => {
     const svc = build()
-    const a = svc.connectorsAdd({ connectorId: 'github' })
+    const a = svc.connectorsAdd({ connectorId: 'github', variant: 'readonly' })
     svc.linkLibrary({ projectId: pid, libraryId: a.entry.id })
     expect(projects.get(pid)!.mcpServers![0].headers).toEqual({ 'X-MCP-Readonly': 'true' })
     svc.connectorsAdd({ connectorId: 'github', variant: 'full' })
@@ -214,7 +214,7 @@ describe('connectors:list and connectors:add', () => {
     expect(() => svc.connectorsAdd({ connectorId: 'nope' })).toThrow(/Unknown connector/)
     expect(() => svc.connectorsAdd(null as unknown as { connectorId: string })).toThrow(/Unknown connector/)
     library.save({ id: 'mcpl_custom', name: 'github', transport: 'http', url: 'https://gh.example/mcp', source: 'user', addedAt: '2026-01-01T00:00:00.000Z' })
-    expect(svc.connectorsAdd({ connectorId: 'github' }).entry.name).toBe('github-2')
+    expect(svc.connectorsAdd({ connectorId: 'github', variant: 'readonly' }).entry.name).toBe('github-2')
   })
 })
 
@@ -263,7 +263,7 @@ describe('connectors:setToken', () => {
   it('stores the token with its prefix, flips the state, clears with null', () => {
     const svc = build()
     expect(() => svc.connectorsSetToken({ connectorId: 'github', token: 'x' })).toThrow(/Add GitHub first/)
-    const { entry } = svc.connectorsAdd({ connectorId: 'github' })
+    const { entry } = svc.connectorsAdd({ connectorId: 'github', variant: 'readonly' })
     const info = svc.connectorsSetToken({ connectorId: 'github', token: ' ghp_123 ' })
     expect(info.missingSecrets).toEqual([])
     expect(secrets.get(mcpLibrarySecretKey(entry.id, 'header', 'Authorization'))).toBe('Bearer ghp_123')
@@ -280,7 +280,7 @@ describe('connectors:setToken', () => {
     const f = faultFs()
     secrets = new SecretStore(join(dir, 'data'), cipher, { fs: f.fs, log: () => undefined })
     const svc = build()
-    const { entry } = svc.connectorsAdd({ connectorId: 'github' })
+    const { entry } = svc.connectorsAdd({ connectorId: 'github', variant: 'readonly' })
     svc.connectorsSetToken({ connectorId: 'github', token: 'ghp_1' })
     f.arm(1, 'fail-from') // a full disk
     expect(() => svc.connectorsSetToken({ connectorId: 'github', token: null })).toThrow(/still saved/)
@@ -295,7 +295,7 @@ describe('connectors:setToken', () => {
     const svc = build()
     svc.connectorsAdd({ connectorId: 'notion' })
     expect(() => svc.connectorsSetToken({ connectorId: 'notion', token: 'x' })).toThrow(/OAuth/)
-    svc.connectorsAdd({ connectorId: 'github' })
+    svc.connectorsAdd({ connectorId: 'github', variant: 'readonly' })
     expect(() => svc.connectorsSetToken({ connectorId: 'github', token: 42 as unknown as string })).toThrow(/text/)
   })
 })
@@ -429,7 +429,7 @@ describe('authorize with a connector preset (real flow, faked)', () => {
 
   it('a token connector is never authorized with OAuth', async () => {
     const svc = build()
-    const { entry } = svc.connectorsAdd({ connectorId: 'github' })
+    const { entry } = svc.connectorsAdd({ connectorId: 'github', variant: 'readonly' })
     const s = await svc.authorize({ libraryId: entry.id })
     expect(s.state).toBe('error')
     expect(runAuthorization).not.toHaveBeenCalled()
@@ -569,6 +569,7 @@ describe('ORGAI_MOCK=1 covers every catalog entry', () => {
       const kind = def.variants.find((v) => v.id === def.defaultVariant)!.auth.kind
       if (kind === 'token') svc.connectorsSetToken({ connectorId: def.id, token: 'tok' })
       else if (kind === 'oauth') expect((await svc.authorize({ libraryId: entry.id })).state, def.id).toBe('authorized')
+      else if (kind === 'oauthDevice') expect((await svc.authorize({ libraryId: entry.id }, { onDeviceCode: () => {} })).state, def.id).toBe('authorized')
       else if (kind === 'oauthClient') expect((await svc.authorize({ libraryId: entry.id, clientId: 'c', clientSecret: 's' })).state, def.id).toBe('authorized')
       const t = await svc.libraryTest({ libraryId: entry.id })
       expect(t.ok, def.id).toBe(true)
@@ -583,7 +584,7 @@ describe('ORGAI_MOCK=1 covers every catalog entry', () => {
 describe('connectedAt', () => {
   it('is set by a token and cleared with it', () => {
     const svc = build()
-    const { entry } = svc.connectorsAdd({ connectorId: 'github' })
+    const { entry } = svc.connectorsAdd({ connectorId: 'github', variant: 'readonly' })
     expect(entry.connectedAt).toBeUndefined()
     expect(svc.connectorsList().find((c) => c.connector.id === 'github')!.connectedAt).toBeUndefined()
     const info = svc.connectorsSetToken({ connectorId: 'github', token: 'ghp_1' })

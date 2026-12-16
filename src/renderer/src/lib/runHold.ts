@@ -82,6 +82,16 @@ function usageFacts(summary: SummaryFields, now: number): HoldFact[] {
   return facts
 }
 
+/**
+ * True when the run ended at a spending limit: a budget or spend-limit hold on a run that is not paused (a paused run waits
+ * for its window to reset and resumes by itself, that is "Paused"). Main ends the session at a limit, so the run status
+ * reads Stopped (runStatus: endedBy budget), its composer says the session ended and its agent finished in 'error' with the
+ * provider's raw words. Every place that names this state uses the one word "Stopped" (walk M4).
+ */
+export function stoppedAtLimit(summary: { status: RunSummary['status']; hold?: Pick<MainRunHold, 'kind'> } | undefined | null): boolean {
+  return !!summary && summary.status !== 'paused' && (summary.hold?.kind === 'budget' || summary.hold?.kind === 'spend-limit')
+}
+
 function fromHold(h: MainRunHold, summary: SummaryFields, now: number): RunHoldView {
   const since: HoldFact = { label: 'Since', value: day(h.since) }
   switch (h.kind) {
@@ -89,22 +99,24 @@ function fromHold(h: MainRunHold, summary: SummaryFields, now: number): RunHoldV
     case 'spend-limit': {
       const b = h.budget
       const facts: HoldFact[] = []
-      let title = h.kind === 'budget' ? 'Paused at the spending limit' : 'Paused at the project spending limit'
-      let word = 'Paused'
+      const stopped = stoppedAtLimit(summary)
+      const verb = stopped ? 'Stopped' : 'Paused'
+      let title = h.kind === 'budget' ? `${verb} at the spending limit` : `${verb} at the project spending limit`
+      let word = verb
       if (b?.unpriced) {
         // Stopped because the cost cannot be counted, not because the limit was used up: never say "Paused at the $X limit".
         title = 'Stopped: part of this run has no known price'
         word = 'Stopped'
         facts.push({ label: 'Known cost', value: knownMoney(b.spentUsd) }, { label: 'Limit', value: money(b.limitUsd) })
       } else if (b) {
-        title = `Paused at the ${money(b.limitUsd)} limit ${SCOPE_WORDS[b.scope]}`
+        title = `${verb} at the ${money(b.limitUsd)} limit ${SCOPE_WORDS[b.scope]}`
         facts.push({ label: 'Spent', value: money(b.spentUsd) }, { label: 'Limit', value: money(b.limitUsd) })
         if (b.resetsAt) facts.push({ label: 'Resets', value: day(b.resetsAt) })
       }
       facts.push(since)
       // Defensive: an unpriced stop never offers "Add to the limit" (main refuses it too), even from a stale action list.
       const actions = b?.unpriced ? h.actions.filter((a) => a !== 'addBudget') : h.actions
-      return { kind: h.kind, word, tone: 'waiting', title, text: h.reason, facts, safe: SAFE, actions, limitUsd: b?.limitUsd }
+      return { kind: h.kind, word, tone: 'waiting', title, text: h.reason, facts, safe: stopped ? 'Your work so far is kept' : SAFE, actions, limitUsd: b?.limitUsd }
     }
     case 'usage-limit':
       return {

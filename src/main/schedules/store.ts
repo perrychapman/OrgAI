@@ -13,8 +13,8 @@
  * - Entries that fail validation are dropped on read (and on write), so junk never reaches the service or the disk.
  */
 import { join } from 'node:path'
-import { cleanScheduleInput } from '../../shared/schedule'
-import { SCHEDULES_MAX, SCHEDULE_HISTORY_MAX } from '../../shared/types'
+import { cleanScheduleInput, sanitizeScheduleUses } from '../../shared/schedule'
+import { SCHEDULES_MAX, SCHEDULE_HISTORY_MAX, SCHEDULE_USES_MAX } from '../../shared/types'
 import type { Schedule, ScheduleHistoryEntry, ScheduleSkipReason } from '../../shared/types'
 import { nodeVaultFs, writeFileDurable } from '../store/durableFs'
 import type { VaultFs } from '../store/durableFs'
@@ -90,6 +90,14 @@ function cleanEntry(raw: unknown): ScheduleHistoryEntry | null {
   if (typeof raw.projectId === 'string' && REF_ID_RE.test(raw.projectId)) entry.projectId = raw.projectId
   if (raw.costUsd === null) entry.costUsd = null
   else if (typeof raw.costUsd === 'number' && Number.isFinite(raw.costUsd) && raw.costUsd >= 0) entry.costUsd = raw.costUsd
+  if (Array.isArray(raw.notes)) {
+    const notes: string[] = []
+    for (const n of raw.notes) {
+      const t = cleanText(n)
+      if (t !== undefined && notes.length < SCHEDULE_USES_MAX) notes.push(t)
+    }
+    if (notes.length > 0) entry.notes = notes
+  }
   return entry
 }
 
@@ -146,6 +154,9 @@ function cleanSchedule(raw: unknown): Schedule | null {
   if (c.permissionMode) out.permissionMode = c.permissionMode
   if (typeof c.budgetUsd === 'number') out.budgetUsd = c.budgetUsd
   if (typeof c.expiresAt === 'number') out.expiresAt = c.expiresAt
+  // Uses are read leniently: a bad item is dropped, never the whole schedule.
+  const uses = sanitizeScheduleUses(raw.uses)
+  if (uses.length > 0) out.uses = uses
   const reason = cleanText(raw.stateReason)
   if (reason !== undefined) out.stateReason = reason
   if (isTime(raw.nextRunAt)) out.nextRunAt = raw.nextRunAt

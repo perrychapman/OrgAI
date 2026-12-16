@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { SlideDeckInput } from '@shared/types'
 import { OUTPUT_PPTX_ELEMENTS_PER_SLIDE, OUTPUT_PPTX_IMAGE_MAX_BYTES, OUTPUT_PPTX_MAX_SLIDES, OUTPUT_PPTX_TEXT_MAX_CHARS } from '@shared/types'
-import { rels, renderDeck, TABLE_MAX_COLUMNS, type DeckImageReader } from './pptxWrite'
+import { LAYOUT_NAME_MAX, rels, renderDeck, TABLE_MAX_COLUMNS, validateSlideList, type DeckImageReader } from './pptxWrite'
 import { parseXml } from './xmlLite'
 import { previewFile } from './preview'
 import { zipProblem, zipVerifyEntries } from './zipGuard'
@@ -84,6 +84,16 @@ describe('renderDeck validation', () => {
   it('refuses left or right outside two-content', async () => {
     expect(await refused(one({ left: [{ type: 'body', text: 'x' }] }))).toMatch(/two-content/)
     expect(await refused({ slides: [{ layout: 'two-content', left: [{ type: 'carousel' }] }] })).toMatch(/unknown type/)
+  })
+  it('validates layoutName, and refuses it for a deck made without a template', async () => {
+    expect(await refused(one({ layoutName: 7 }))).toBe('Slide 1 layoutName must be text.')
+    expect(await refused(one({ layoutName: '  ' }))).toBe('Slide 1 layoutName is empty; give a layout name or leave it out.')
+    expect(await refused(one({ layoutName: 'x'.repeat(LAYOUT_NAME_MAX + 1) }))).toMatch(/Slide 1 layoutName is longer than 200 characters/)
+    expect(await refused(one({ layoutName: 'a‮b' }))).toMatch(/hidden character/)
+    expect(await refused(one({ layoutName: 'a\nb' }))).toMatch(/hidden character/)
+    expect(await refused(one({ layoutName: 'Title and Content' }))).toBe("Slide 1 names a layout, but a deck made without a template has only OrgAI's own layouts. Leave layoutName out, or make the deck from a template.")
+    // the list validator itself keeps the trimmed name for the callers that do have layouts
+    expect(validateSlideList([{ layout: 'content', layoutName: '  Title and Content ' }], noImages)[0].layoutName).toBe('Title and Content')
   })
   it('refuses URL-like, missing and non-image paths, wrong magic, oversize', async () => {
     const img = (path: string): unknown => ({ slides: [{ layout: 'image', image: { path, alt: 'a' } }] })

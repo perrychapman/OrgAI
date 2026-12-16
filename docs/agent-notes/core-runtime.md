@@ -998,6 +998,212 @@ summaries) and `scripts/smoke-compaction.mjs` here.
   mode change is checked with fake SDK / app-server events (`claude.test.ts`, `codex.test.ts`) and is typings-only for
   the real Claude SDK (`sdk-facts.md`, "Live permission mode change"): live behaviour is unverified.
 
+## App redesign F5 A1 and A2: start choices for Chat and the helpers, live effort (2026-12-11, issue #83)
+
+Record for the renderer streams: `docs/design/app-design-system/impl/F5-A1-A2.md`. Everything below was checked by unit
+tests with fake adapters or the mock adapter (named per fact); no live provider ran. Live Claude, Codex and proxy behaviour
+is unverified.
+
+- **A1 contract.** `QuickRunInput.modelSelection / effort / permissionMode`; `McpAssistInput` and `SkillAssistInput`
+  `.modelSelection / effort` (shared/types.ts). The helpers take no permission mode: they are setup-like and
+  `runPermissionModeChoices` is empty for them, so `startChoiceArgs(i, false)` (host/args.ts) refuses any value, even a
+  narrowing one ("The MCP and Skill assistants keep their own permission mode."). `host/dispatcherStartChoice.test.ts`.
+- **A1 surfaces.** `checkStartChoiceSurface` (dispatcher.ts) is the one rule for runs:start, runs:startQuick,
+  mcp:startAssist and skills:startAssist: the desktop passes; the in-process CLI / TUI passes only with 'configure'
+  (scope_denied otherwise); a socket client is refused `bad_request` whatever its scopes, never ignored. This is the rule
+  runs:start already had (the bullet above that says inproc gets bad_request is older than the 'configure' exception in the
+  code). The Reviewer judged the in-process exception acceptable: it is the user's own process; agents are stopped by the
+  self-control gate. `dispatcherStartChoice.test.ts` (desktop, socket with every scope, inproc with and without configure,
+  a build session refused before its scratch dir is made).
+- **A1 checks (RunManager).** The values travel as `StartInput.userChoice` (QuickRunService.start builds it from the input;
+  a schedule's own choices replace the input's, `quickRuns.test.ts`), so `checkStartChoice` / `checkStartEffort` apply
+  before a run exists: exact catalog model on exactly that connection (never replaced by another), effort in
+  `effortOptionsFor(adapter)`, a Chat run's mode only 'default' | 'dontAsk' | 'plan', an unpriced chosen model under a
+  per-run budget refused. Review H1 (fixed): `capUnpricedModel` judged a setup-like run by its builtin assistant model only,
+  so a chosen unpriced model could run a project-scope MCP / Skill assistant under a daily or monthly cap; it now judges the
+  selected root model (`selectedRootModel`). Recorded as `RunSummary.modelSelection / rootEffort / permissionMode`
+  (`permissionModeChosen`) and carried by continuations (the existing CARRIED_CHOICES path). `runtime/runManager.effortChoice.test.ts`
+  "F5 A1" (including the H1 regression with a priced control).
+- **A1 adapters.** No adapter change: Claude `sessionEffort(root)` and Codex `turnEffort(root.effort)` honour a root effort
+  for every run kind, Chat and the helpers included (read by the Adapter Engineer, no test of its own).
+- **A2 contract.** Desktop-only `OVERHAUL_IPC.runsSetEffort` 'runs:setEffort' (overhaulIpc.ts, `requireWindow`,
+  `setEffortArgs`; `DESKTOP_CHANNEL_MUTATES` true; never on the dispatcher, socket, CLI or agents), preload
+  `window.orgai.runs.setEffort({ runId, expectedRunId?, effort })` -> `SetRunEffortResult { run, applied, reason? }`,
+  RunEvent `run.effort` (RunManager only; an adapter's is dropped), `RuntimeSession.setEffort?(effort)`.
+  `overhaulIpc.test.ts`, `ipcAdapter.test.ts`.
+- **A2 rules (`RunManager.setEffort`).** The newest run of the chain is the target; `expectedRunId` answers "The
+  conversation has continued; choose the effort again." on a mismatch. Refused (throws): bad input, unknown run, exec run, an
+  effort the adapter does not take (the live adapter, or the adapter the saved model selection routes the continuation to).
+  Ended or paused: saved as `rootEffort` for the continuation, `applied: false`, "The effort will be used when the run
+  continues.". Live: only when status is 'idle', no card is open, no report is live, the conversation budget is not spent,
+  the session has `setEffort` and no other effort change waits on it; otherwise `applied: false` with a fixed sentence and
+  nothing changed. The adapter re-checks the same boundary; its refusal becomes a fixed sentence (its text goes to the log).
+  Never sends, never starts a turn, never touches the budget or the permission mode. Review L2 (fixed): the wait is bounded
+  by `EFFORT_CHANGE_TIMEOUT_MS` (30 s); on timeout the answer is "not changed" and the run is released; a late success is
+  still recorded so the summary never says an effort the session is not using. `runManager.effortChoice.test.ts` "F5 A2".
+- **A2 adapters.** mock.ts and codex.ts keep a root effort override for the next root turn (Codex: every later root
+  `turn/start` carries `effort`; report threads keep their staffed effort). `mockEffort.test.ts`, `codex.test.ts`.
+  Claude (`ClaudeSession.setEffort`, review M1): a live change rebuilds the query at the idle boundary through the restart
+  path config and MCP changes use: `buildOptions` with the session id (resume), the restart budget (`restartBudget`, what
+  is left) and the new effort, then `nextQuery`, `swapInput` and `armRestartClose`; the run loop starts the rebuilt query
+  once the old one has ended. Nothing is sent and no turn starts. `Query.applyFlagSettings` is not used. `Options.effort`
+  is the root's effort, and once a session has one every report definition carries an explicit effort (`definitionEffort`):
+  an automatic role its staffing default (`autoDefaultEffort`), a fixed role its own or the SDK default 'medium'
+  (`CLAUDE_SDK_DEFAULT_EFFORT`), so neither a new nor a resumed report takes the root's effort. Kept across the rebuild:
+  session rules, allow-once answers, RunManager's allowed folders and a card's accept-edits grant; folders a card granted
+  through `addDirectories` (`cardDirs`, at most `CARD_DIRS_MAX` 50, newest kept) are added again through `carriedCardDirs`,
+  except on a trust-restricted run (Chat, build session: `isTrustRestrictedRun`), which gets none (review L-1, L-4). The
+  same boundary is checked before and after the build; a refusal or failed build changes nothing. Review M-1: from the
+  commit until the rebuilt query's init (`effortRebuildWaiting`, cleared at the next init, which comes with the next
+  message), a second effort change, a model switch and a permission mode change that would ask less are refused with the
+  fixed sentence `EFFORT_WAITS_FOR_NEXT_MESSAGE` ("The new effort takes effect with the next message. Try this change again
+  after that message."); the effort refusal is typed (`EffortChangeRefusal`, permissionModeRefusal.ts) and
+  `RunManager.setEffort` shows it after the same control-character strip and 300-character bound a
+  `PermissionModeRefusal` gets (an empty result falls back to the fixed sentence). A permission mode change that asks no less
+  than every mode the waiting query may run under is taken: written into the committed query's `Options.permissionMode`
+  before it starts, or sent with `Query.setPermissionMode` to the started query before its init (that the CLI applies a
+  control request before the first message is unverified live). A build under way still answers "starting or
+  restarting": the effort rebuild's own build (`restarting`) and, since the A2 follow-up review M1, the recovery build
+  after a rebuilt query died before its init (`this.q` is then in `deadQueries` until the recovered query starts; the
+  guard is checked before the call and again after its answer, so a change in flight when the query dies is not reported
+  as applied). The recovered query builds `permissionMode` from `ctx.project` (narrowed by RunManager before the session
+  is asked) and its effort from `liveEffort`. switchModel and setEffort never reach the dead query: `queryInitSeen` is
+  false in that gap. Tests (fake query): `claude.test.ts` "setEffort (F5 A2, review M1) ...", "setEffort refuses ...", "a failing
+  rebuild ...", "a change that lands while the rebuild is being prepared ...", "a card's session folder grant reaches the
+  rebuilt query again ...", "... (review L-1)", "... (review L-4)", the "after a live effort change, until the next message
+  (review M-1)" block (with the four A2 follow-up tests: the dead query is never asked, a change in flight is not
+  applied, a card's accept-edits grant, the retry's mode and effort) and the "F5 A2: a live root effort change never
+  reaches a report ..." test; `runManager.effortChoice.test.ts` "a typed refusal ..." (both). Live Claude is unverified.
+- **Open.** Review L3 (pre-existing pattern shared with switchModel): an effort saved on an ended run while its
+  continuation is being created can miss that continuation. CLAUDE.md "UI overhaul runtime" said 22 channels; C3 corrected it to 29. A root role's `staffing.maxEffort` is not enforced on the root's own effort, at start or live
+  (pre-existing for runs:start).
+
+## App redesign F5 A3 and A5: draft spend and the caps (2026-12-11, issue #83)
+
+- `RunManager.completeCapped` is the one-shot model call behind `drafts:schedule` and `drafts:todos` (desktop only). Unlike
+  `completeForProject` (titles, setup drafts, the Team assistant: still not counted anywhere) it refuses under a reached
+  daily or monthly cap, refuses an unpriced model under any limit, and records a priced cost in `HelperSpendLedger`
+  (`<data>/draft-spend.json`, current month), which `spendNow` and `projects:spend` add through `projectSpend`'s `extras`
+  (spend only, not the run count; not shown on the Usage page, which reads runs). Each call is in `titleAborts`, so quit,
+  stopAll and project removal abort it and `titleTaskCount` counts it during the drain. Checked by
+  `runManager.completeCapped.test.ts` (cap reached by drafts, a restart, a failure after usage, Chat and unknown cost not
+  recorded, caller stop and quit abort), `helperSpendLedger.test.ts`, `projectSpend.test.ts`.
+- Not counted (review M1, L1; adapter work): a draft stopped or timed out before the provider reported usage (Claude reports
+  usage only with its result, Codex only on success), and there is no output-token limit on a draft. Bound: user-started from
+  the desktop window, one per kind in flight, 120 s each, refused once a cap is reached. Details:
+  `docs/agent-notes/schedules.md` "App redesign F5 A3 and A4".
+
+## App redesign F5 A9 to A12: run view data (2026-12-12, issue #83)
+
+- A9 activity kind: RunManager writes `AgentInstance.activityKind` on every agent.upsert from `activityKindFor` in
+  `activity.ts` (the adapter's value is replaced). Adapters keep passing strings only: the kind is the one activity.ts recorded
+  when it wrote that exact string (bounded memo). An adapter's own sentence ("Needs approval: ...", a settled "Finished") is
+  'other'; Codex's "Editing 3 files" now comes from `describeFileChanges`. The transcript reads the same table
+  (`src/shared/view/activityKind.ts`); `delegate_agent` and `todo_list` rows now show the agent and plan icons instead of
+  the neutral one. Checked by `activityKind.test.ts`, `codexEvents.test.ts`, `runManager.f5RunData.test.ts`.
+- A10 usage series: `RunRecord.usageSeries`, sampled every 30 s while the run's usage changes (no point while nothing
+  moves), one last point on finished / error / paused and teardown, none after project removal (no record is written back).
+  Interval unref'd, re-armed by the next usage change after a resume. Unknown cost stays null at run, agent and `other`
+  level. A full series (120 x 8 agents with 64-character ids) is about 146 KB of JSON at worst (`usageSeries.test.ts`).
+  Checked by `usageSeries.test.ts` and `runManager.f5RunData.test.ts` (fake timers; no interval left after the end).
+- A11 step times: `stampPlanStepTimes` in `storePlan` (every plan tool, the approval and the continuation driver). Rule: a
+  step is the same step when id and title match; startedAt = when main first saw it go in_progress, kept through a reopen;
+  endedAt = when it last went done / skipped, removed on reopen; a step stored before times existed or first seen already
+  done gets no invented time. The carried plan of a continuation keeps its times. Checked by `planTimes.test.ts` and
+  `runManager.f5RunData.test.ts`.
+- A12 line counts: `integrateWorktree` reads `git diff --no-ext-diff --no-textconv --numstat -z` once (it replaced
+  `--name-only`; changedFiles are now unquoted git paths, which `mergeAttributeRefusal` and `attributeDirsOf` also get).
+  If counting fails it falls back to `--name-only -z` (no stats); with neither the branch is kept as a conflict instead of
+  merging with an empty list. The review card's list (`diffWorktree`) is read with `-z` too. Paths written into the merge
+  message and the attribute refusal go through `displayPath` (control, bidi and zero-width characters escaped). Stored
+  agents' `activityKind`, `changedFileStats` and step times are checked on read (`normalizeRunRecord`). Checked by
+  `numstat.test.ts`, `worktrees.test.ts` (a real temporary repository), `mockChangedFileStats.test.ts`; renames and binary
+  files through real git, and a numstat failure, are not exercised.
+
+## Leads that end a turn with work still running (2026-12-12)
+
+What was wrong (seen four times in one live run, Claude adapter, Windows; security-relevant, not filed publicly):
+- A lead (an isolated report that delegates, its reports started in the background) ended its turn while its own reports or
+  a background shell command still ran. The CLI calls that stop interim (its notification text, read from the bundled
+  `claude.exe` of SDK 0.3.339: "This agent stopped with background work of its own still running. It may resume on its
+  own when that work completes or reports, and the same task-id notifies again if it does; the result below may be
+  interim."). `claude.ts` took SubagentStop / that notification as final and called `onSubagentFinished`. The integrator
+  waited only for tracked isolated children, so a lead waiting on a reader, a shell command or a hand-back was merged into
+  the main checkout at once, and a lead waiting on isolated children was merged right after the last child merged into it,
+  while the CLI was resuming it with that child's hand-back.
+- The removal then half-failed: `git worktree remove --force` deletes entries in name order, the copy's `.git` link near
+  the start, and stopped at `node_modules` (a file in use); `removeWorktree`'s `git worktree prune` dropped the record (no
+  `.git` any more) and `deleteTree` failed ("the folder could not be deleted"). The lead was resumed into that folder; with
+  no `.git` there, git walked up to the main checkout (`<main>/.claude/worktrees/agent-x` is inside it): one lead ran
+  `git apply --3way` against main that way, and main received half-finished work during the orchestrator's gate.
+- Codex had the same hole (`codex.ts`: a lead's completed turn was finished; a child's report, delivered with `deliverTo`,
+  started a new turn in a copy being merged). Shown by `codexLeadFinish.test.ts` failing on the old code.
+- Separately: a nested report whose branch was kept on a conflict was reported only to the orchestrator, never to its lead.
+- Also seen, not changed here: a lead's `node_modules` emptied when a child ran `npm ci`. The project's checked-in
+  `.claude/settings.json` sets `worktree.symlinkDirectories: ["node_modules"]`, so Claude Code makes each copy's
+  `node_modules` a junction to the checkout it was cut from, and `npm ci` empties a junction's target. Removal does not
+  follow it (links are unlinked before git runs; `worktrees.test.ts` "a normal removal of a copy holding a junction leaves
+  the target alone"). Open item: brief agents to run `npm ci` only where `node_modules` is a real folder, or drop the setting.
+
+The rule now:
+- A report is finished only when it has really ended. `IntegratorHost.busyWith(agentId)` is the adapter's account of what
+  it still has going; while it answers, `onSubagentFinished` puts the copy in `waiting-children`, nothing is merged or
+  removed, and the orchestrator is told once why no merge note comes yet. Claude: live reports it spawned (isolated or not,
+  or stopped with work of their own), background tasks it launched (`task_started` `parent_task_id`, and the level signal
+  `background_tasks_changed`; ambient tasks never count), and a wait of at most `BACKGROUND_HANDBACK_WAIT_MS` (30 s) for the
+  CLI to resume it after its work ended or a SendMessage was sent to it. Codex: live reports, a turn of its own, a delivery
+  queued or in flight to it, reports held for it. Every reason ends on its own or at session end (Claude
+  `endWorkTracking`, Codex `close`), and the adapter calls `recheck` when one ends.
+- `agentResumed` at the first sign of a new activation (Claude: a hook carrying its `agent_id`, SubagentStart, the resume
+  `task_started`; Codex: a delivery or turn start): `waiting-children` goes back to `active`, and a merge set up but not yet
+  at git is called off (checked again inside the per-directory section right before `integrateWorktree`). It merges at its
+  next finish. What a waiting lead committed so far stays committed.
+- `toolRefusal(agentId, cwd)`: a report whose copy is `merging` / `review` / `merged` / `empty` / `removed`, or whose working
+  folder is a `.claude/worktrees/agent-*` folder that is gone or has no `.git` entry (`worktreeGuard.ts`, nearest copy
+  decides, lstat only), gets every tool call refused (Claude: PreToolUse, everything but `SubagentHandback`, the Agent spawn
+  included, denied as well if the check throws; Codex: tool calls, command, file-change and permission approvals, and
+  `deliverTo` will not wake it). The orchestrator, and for a nested report its parent, is told once. The resume itself is
+  not re-created into a fresh copy: it is refused, so its work is re-delegated. The root is never refused.
+- Removal is all or nothing at the agent's path (`removeWorktree`): a copy that still has its `.git` entry is first moved
+  aside with `git worktree move` to a fresh sibling `agent-<rest>-removing-<8 hex>` and git removes it there. On Windows the
+  rename fails while a process has its working folder or an open handle in it: failure `in-use`, nothing changed, the record
+  and the `.git` link stay. A move git refuses otherwise is `move-refused`, a copy holding a submodule is `submodules` (kept;
+  `remove --force` used to take it). A move that did not land exactly on the aside folder (git moves into an existing folder)
+  is undone and refused. If the removal at the aside path fails with the record still there, the copy is moved back.
+- The parent hears directly (`IntegratorHost.tellAgent`; Claude: additional context on its next tool call; Codex: a harness
+  message) when its child's branch was kept on a conflict, held, refused by the merge checks or discarded, in fixed sentences
+  with harness-made branch names only (git's output and the child's file names still go only to the orchestrator).
+- Unchanged: a report that ends with nothing of its own going commits and merges exactly as before; the orchestrator's own
+  integrate tool and the maintenance paths are untouched (they gain only the move-aside removal).
+
+How each fact was checked:
+- The interim-stop text: read from the bundled `claude.exe` (SDK 0.3.339); when the CLI resumes a lead, whether SubagentStop
+  fires for an interim stop, whether a resumed lead gets `task_started`, and the `background_tasks_changed` frames are typings
+  or observation only (sdk-facts.md "Interim stops of a report with work of its own", 2026-12-12).
+- The rule: `integration.leadFinish.test.ts` (fake host; the reproduction fails on the old rule with two merges, the lead's
+  right after its child's), `integration.leadFinishGit.test.ts` (real git: lead and nested child, one merge into main after
+  the lead really finished, both copies and branches gone, no aside folder left; fails on the old rule because the lead's copy
+  is removed when its child merges), `worktreeGuard.test.ts`.
+- Adapters: `claudeLeadFinish.test.ts` (fake SDK query: nested child, reader child, owned Bash, level set, interrupt,
+  SendMessage, refusal, a cwd without `.git`, parent note, a throwing check; each failed on the old `claude.ts`) and
+  `codexLeadFinish.test.ts` (fake app-server; each failed on the old `codex.ts`).
+- Removal: `worktrees.test.ts`, real git: on Windows a child process holding its cwd in the copy keeps the copy whole and
+  registered (`in-use`, `.git` there, `rev-parse --show-toplevel` is the copy) and the removal succeeds once it exits; the
+  old code returned `delete-failed` with `.git` gone. A submodule copy is kept; a copy already without `.git` takes the old
+  path.
+- Security review (Reviewer, 2026-12-12): no Critical or High. Fixed after it: M1 (git output in parent notes), M2 (the
+  deferral note), L1 (verify the move landed), L2 (`move-refused`), L3 (no folder name in refusal notes), L4 (`agent-` folded),
+  L5 (a throwing check denies), L7 (ambient covers skip_transcript, per the typings). Left: the orchestrator's conflict message
+  still carries up to 300 characters of git's stderr (older behaviour); Codex commands that run in its sandbox without an
+  approval never reach the refusal gate (containment there rests on no merge while a turn or delivery is live, and on
+  `deliverTo` never waking a gone copy); a hook arriving after SubagentStop without a real resume leaves the branch `active`
+  until the next run reports it.
+
+Unverified live: every provider behaviour above (no smoke script or live provider was run); a rename blocked by a deep open
+file rather than a working folder; macOS and Linux (there a rename with a process inside succeeds, the process is left in a
+deleted folder and git fails there rather than walking up); the move-back after a failed remove at the aside path (no test can
+force it); the L1 and L2 branches of `moveCopyAside` (no test plants a folder at the random aside name).
+
 ## Factory Floor mock (`[mock:factory-floor]`)
 
 Token-free fixture for `e2e/factory-floor.mjs` (docs/design/factory-floor.md slice 3). Work runs of a stored project, default
@@ -1050,7 +1256,7 @@ packaged login item, the power blocker, the POSIX shell and process-group kill o
 - **Rule of the section:** every figure comes from recorded data; no basis is `null` / basis 'none', never 0. A run's cost
   is known only when `usage.costSource` is `provider` or `computed` (`estimate.ts knownRunCostUsd`). Tests: `estimate.test.ts`,
   `projectSpend.test.ts`, `schedules/scheduleCost.test.ts`.
-- **Desktop-only channels** (`overhaulIpc.ts`): 22 `OVERHAUL_IPC` channels, app-window check on every handler, classified in
+- **Desktop-only channels** (`overhaulIpc.ts`): 29 `OVERHAUL_IPC` channels (22 here, the app redesign's `runs:setEffort` 2026-12-11 and the six of F5 A3 to A7: `drafts:schedule`, `drafts:todos`, `drafts:cancel`, `todos:suggestions`, `todos:acceptSuggestion`, `todos:dismissSuggestion`; counted in `src/shared/types.ts` `OVERHAUL_IPC`), app-window check on every handler, classified in
   `DESKTOP_CHANNEL_MUTATES` (`ipc.ts`). A channel missing from the map, or registered through the wrong helper, fails
   `overhaulIpc.test.ts`. None is on the dispatcher, so socket / CLI / agents cannot reach them.
 - **Holds** (`runHold.ts`, `runHold.test.ts`): six kinds; `actions` recomputed on each read; the `provider` hold's reason
@@ -1377,3 +1583,7 @@ Stated plainly; the same list is in `docs/design/ui-overhaul/impl-runtime.md`.
 - `projects/gitInfo.ts`: independent git reads start together (origin/HEAD and the filter-driver question beside the
   branch listing, both `git config` reads at once); `status` still waits for the filter-driver answer. Measured
   gitInfo.summary 115 to 76 ms; Reviewer approved.
+
+## Project.showThinking (2026-12-13)
+
+- `Project.showThinking?: boolean` (types.ts), default hidden: only an explicit `true` shows the agents' thinking in that project's conversations; read it with `showThinkingOn(project)` (defaults.ts). `ProjectStore` drops a non-boolean on load and save (`withCleanAllowedDirectories`) and never fills it in; it is clearable by a JSON client (`jsonCodec` PROJECT_CLEARABLE). Display preference only: it changes nothing a run does, no provider input and no permission, so `projectSaveGuard.ts` does not list it and any surface may set it through `projects:save`. Atlas doc `showThinking` (pane project-settings-runs) and `SETTINGS_COPY.showThinking`. The old renderer value was component state (`LiveRunView` `stageThinking`, a checkbox in `RunDetailTabs`), never stored, so nothing migrates. Chat and helper projects are virtual and cannot be stored (`isVirtualProjectId`), so they have no value. Checked by `projects.test.ts` (default, junk, round trip) and the atlas tests; no live check.

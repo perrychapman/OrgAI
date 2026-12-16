@@ -1,6 +1,7 @@
 // Compare for drawings: two viewports (older, newer) with linked pan and zoom, and for diagrams and SVG a "Source changes"
 // view (the text changes). docs/design/outputs-2.md 12.2. Read only: the viewport here is this file's own small one, because the
 // shared PanZoomSurface keeps its transform inside usePanZoom and cannot be driven from two places.
+import { useViewMotion } from '../../lib/useViewMotion'
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactElement, ReactNode, Ref } from 'react'
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { Maximize2, ZoomIn, ZoomOut } from 'lucide-react'
@@ -220,6 +221,7 @@ export default function CompareTwoUp({ output, a, b, diff, announce }: CompareTw
   const [linked, setLinked] = useState(true)
   const [free, setFree] = useState<{ a: View | null; b: View | null }>({ a: null, b: null })
   const [which, setWhich] = useState<View2>('drawings')
+  const viewMotion = useViewMotion(which)
   const theme = useAppTheme()
   const aPrev = useVersionPreview(output, a)
   const bPrev = useVersionPreview(output, b)
@@ -243,7 +245,7 @@ export default function CompareTwoUp({ output, a, b, diff, announce }: CompareTw
   const k = free.a?.k
   const hasSource = output.kind === 'mermaid' || output.kind === 'svg'
   return (
-    <div className="compare-pane" data-testid="output-compare-twoup" data-view={which}>
+    <div data-view-motion={viewMotion} className="compare-pane" data-testid="output-compare-twoup" data-view={which}>
       <div className="compare-bar">
         {hasSource && (
           <div data-testid="output-compare-view">

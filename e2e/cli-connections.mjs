@@ -54,6 +54,25 @@ try {
   const rj = json(resolve.out)
   check(resolve.code === 0 && rj?.tiers?.length === 4 && Array.isArray(rj?.roles), 'models resolve json: four tiers and the roles', show(resolve))
 
+  const proxyUrl = 'https://mock-proxy.example.com/openai/custom'
+  const addedProxy = await cli(['connections', 'proxy', 'add', '--name', 'OpenAI gateway', '--openai-url', proxyUrl + '/', '--output-format', 'json'], { cwd: repo })
+  const proxy = json(addedProxy.out)
+  check(addedProxy.code === 0 && proxy?.connection?.anthropicBaseUrl === proxyUrl && proxy?.connection?.openaiBaseUrl === proxyUrl,
+    'proxy add saves the OpenAI-only URL in both base fields', show(addedProxy))
+  const newBase = 'https://mock-proxy.example.com/anthropic'
+  const editedProxy = await cli(['connections', 'proxy', 'edit', proxy.id, '--base-url', newBase, '--output-format', 'json'], { cwd: repo })
+  const updatedProxy = json(editedProxy.out)?.connection
+  check(editedProxy.code === 0 && updatedProxy?.anthropicBaseUrl === newBase && updatedProxy?.openaiBaseUrl === proxyUrl,
+    'proxy edit base alias preserves the separate OpenAI endpoint', show(editedProxy))
+  const mockKey = 'sk-mock-route-test'
+  const setKey = await cli(['connections', 'set-secret', proxy.id, '--stdin', '--output-format', 'json'], { cwd: repo, input: mockKey + '\n' })
+  check(setKey.code === 0 && json(setKey.out)?.hasApiKey === true && !(setKey.out + setKey.err).includes(mockKey),
+    'set-secret binds the key to the current proxy addresses without echoing it', `exit ${setKey.code}`)
+  const clearKey = await cli(['connections', 'set-secret', proxy.id, '--clear', '--output-format', 'json'], { cwd: repo })
+  check(clearKey.code === 0 && json(clearKey.out)?.hasApiKey === false, 'set-secret --clear needs no route', show(clearKey))
+  const namedModels = await cli(['models', 'list', '--connection', proxy.id, '--output-format', 'json'], { cwd: repo })
+  check(namedModels.code === 0 && Array.isArray(json(namedModels.out)?.models), 'models list accepts a named proxy ID', show(namedModels))
+
   // 4. usage after one mock exec run
   const exec = await cli([...d, 'exec', '--output-format', 'json', '[mock:exec-plan] write the summary'], { cwd: repo, timeoutMs: 120_000 })
   check(exec.code === 0, 'mock exec run completes', show(exec))

@@ -2,20 +2,28 @@
 @import './tokens.css';
 /* Shared motion recipes (docs/design/motion.md 2.1): keyframes, .motion-* classes, disclosure and collapse. */
 @import './motion.css';
-@import './instruments.css';
+/* The primitives kit (docs/design/app-design-system/FOUNDATIONS.md 2, CSS-MIGRATION 2.2): above every feature partial,
+   so a page or the shell can build on it. legacy.css holds the old .chip and .card-block until their last pages move. */
+@import './kit/base.css';
+@import './kit/legacy.css';
+@import './kit/controls.css';
+@import './kit/overlays.css';
+@import './kit/tabs.css';
+@import './kit/surfaces.css';
+@import './kit/status.css';
+@import './kit/composer.css';
+@import './kit/frame.css';
+/* The app shell (F6): frame, brand lockup, app banners, sidebar, top bar. */
 @import './shell.css';
-@import './controls.css';
-@import './ui.css';
 @import './settings.css';
 @import './connections.css';
-@import './project-connection.css';
 @import './mcp.css';
 @import './mcp-library.css';
 @import './connectors.css';
 @import './mcp-install.css';
-@import './dashboard.css';
-/* After dashboard.css: the Needs you rows override the shared .dash-row rules. */
-@import './dashboard-needs.css';
+/* Home and the project homes (app redesign P1), then what the New project form and first launch still use until P11. */
+@import './home.css';
+@import './dashboard-projects.css';
 @import './editor.css';
 @import './flow.css';
 @import './run.css';
@@ -25,15 +33,11 @@
 @import './usage.css';
 @import './layout.css';
 @import './import.css';
-@import './usage-tab.css';
 @import './history-trends.css';
 @import './model-prices.css';
 @import './skill-library.css';
 @import './team.css';
-@import './teamFiles.css';
-@import './teamHeader.css';
-@import './teamStartFrom.css';
-@import './roleEditor.css';
+@import './teamShared.css';
 @import './permissions.css';
 
 /* Space Grotesk (OFL 1.1, assets/fonts/PROVENANCE.md), bundled: never fetched. Headings only, via --font-display. */
@@ -249,12 +253,6 @@ samp {
   border: 1px solid var(--border);
   color: var(--text-dim);
   word-break: break-all;
-}
-
-/* Unattended (auto permission mode) marker in the live toolbar. */
-.pill.unattended {
-  color: var(--ok);
-  border-color: var(--success-border);
 }
 
 /* Agent-to-agent messages: a dashed, animated edge distinct from the reporting lines. */

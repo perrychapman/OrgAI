@@ -50,7 +50,7 @@ import {
 } from './deniedCalls'
 import type { AgentInstance, Effort, ImageAttachment, McpServerSpec, ModelTier, PluginSpec, Project, RunSummary, Role, RunEvent, StaffingAssignment, TranscriptBlock, UsageStatus, WorktreeInfo } from '@shared/types'
 import type { PermissionDecision, PermissionMode, PermissionRuleDecision, PermissionSuggestion, ProviderAuth } from '@shared/types'
-import { BRIDGE_HARNESS_TOOLS, DEFAULT_MAX_AUTO_CONTINUES, EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, PERMISSION_HARNESS_TOOLS, READ_DOCUMENT_TOOL, SPAWN_TOOL, isBuiltinConnectionId, isEffort, isModelTier } from '@shared/types'
+import { BRIDGE_HARNESS_TOOLS, DEFAULT_MAX_AUTO_CONTINUES, EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, OUTPUT_TOOLS, PERMISSION_HARNESS_TOOLS, READ_DOCUMENT_TOOL, SPAWN_TOOL, isBuiltinConnectionId, isEffort, isModelTier, isPermissionMode } from '@shared/types'
 import { ANTHROPIC_BUILTIN_MODELS, compareEffort, connectionName, effectiveRoleStaffing, effortOptionsFor, projectConnection, roleConnection, effectiveSubagentLimits, isolateWritersOn, mcpServersForRole, newId, planGuardEngaged, planGuardOf, projectKindOf, settingTier, staffingGoalOf, staffingModeOf, tierForModel } from '@shared/defaults'
 import { CLAUDE_TIER_ALIAS, STRONGER_MODEL_ASK_TIMEOUT_MS, decideWithStrongerGate, recordStaffing, roleModelTier } from './staffing'
 
@@ -62,9 +62,11 @@ import { CLAUDE_TIER_ALIAS, STRONGER_MODEL_ASK_TIMEOUT_MS, decideWithStrongerGat
 const STRONGER_MODEL_HOOK_TIMEOUT_S = 600
 if (STRONGER_MODEL_ASK_TIMEOUT_MS >= STRONGER_MODEL_HOOK_TIMEOUT_S * 1000) throw new Error('STRONGER_MODEL_ASK_TIMEOUT_MS must stay below the spawn hook timeout')
 import { StaffingBook } from './staffingBook'
-import { PermissionModeRefusal } from './permissionModeRefusal'
+import { EFFORT_WAITS_FOR_NEXT_MESSAGE, EffortChangeRefusal, PermissionModeRefusal } from './permissionModeRefusal'
 import { ROOT_AGENT_ID, isSetupLikeRun, type AdapterModelInfo,type BridgedRole, type BridgeSpawnResult, type RunSkill, type CompletionInput, type RunConnection, type ResolvedMcpServer, type RuntimeAdapter, type PeerMessage, type RuntimeContext, type RuntimeSession, type RootTurnEnd, type SessionSettlement, type ExecActivityReason } from './types'
-import { isTrustRestrictedRun, isWorkspaceConfigPath } from '../quick/scratch'
+import { isTrustRestrictedRun, isWorkspaceConfigPath, pathKey } from '../quick/scratch'
+import { LIVE_FOLDER_EDIT_TOOLS, LIVE_FOLDER_READ_TOOLS, liveFolderCovers, revocableTarget, unrevokedDirs } from './claudeLiveFolders'
+import { isGrantableDirectory, revokedFolderOf } from './allowedDirectories'
 import { quickEditCard, quickEditFree } from './quickEditCard'
 import { hiddenCharIn } from '../capabilities/sanitize'
 import { allowRuleStrings, applyAllowScope, chooseSuggestions, listRules, suggestionLabels, type AllowScopePersist, type SuggestOptions } from './permissionRules'
@@ -295,6 +297,11 @@ const ORGAI_TOOL_PREFIX = `mcp__${ORGAI_MCP}__`
  * ends on the call, so SubagentStop then carries no last_assistant_message (sdk-facts, SubagentHandback).
  */
 const HANDBACK_TOOL = 'SubagentHandback'
+/** Denial text when the harness could not check whether a report's copy is still its own (the check threw). */
+export const TOOL_REFUSAL_CHECK_FAILED =
+  'Refused by the harness: it could not check that this copy is still yours. End your turn now and say in your report what is left to do.'
+/** The harness row after a reply the CLI kept although it was cut short (SDKAssistantMessage.aborted). */
+export const ABORTED_REPLY_NOTE = 'This reply was cut off before it finished.'
 /** PreToolUse sightings kept for matching a later permission_denied message (deniedSightings). */
 const DENIED_CALL_SIGHTINGS = 200
 
@@ -411,6 +418,14 @@ export const REPORT_HANDBACK_GRACE_MS = 1500
  * itself (sdk-facts check 12). Until that turn's init arrives, at most this long, the session is not quiescent.
  */
 export const BACKGROUND_HANDBACK_WAIT_MS = 30_000
+/** Background tasks tracked per launching report (ownedTasks) and in the CLI's level set (levelTasks); the oldest goes first. */
+const OWNED_TASKS_MAX = 1000
+/** Harness notes held for one report until its next tool call (IntegratorHost.tellAgent), how long each may be, and for how many reports. */
+const AGENT_NOTES_PER_AGENT = 5
+const AGENT_NOTE_MAX_CHARS = 4000
+const AGENT_NOTES_AGENTS_MAX = 200
+/** How deep busyWith follows reports under reports, and how far a recheck walks up the parents. */
+const REPORT_TREE_DEPTH_MAX = 32
 /**
  * SubagentStart carries the agent id but not the Agent call's tool_use_id; task_started carries both and is sent just
  * before it, but stream messages and hook calls reach the session unordered. The hook waits this long for the link.
@@ -426,6 +441,16 @@ const REPORT_END_IDS_PER_AGENT = 20
 const MCP_STATUS_WAIT_MS = 5000
 /** If the old query has not ended this long after its input closed for a restart, it is closed. */
 const MCP_RESTART_CLOSE_MS = 15_000
+/**
+ * Most folders a session keeps from permission cards' addDirectories updates (ClaudeSession.cardDirs, review L-4): the
+ * newest are kept; an older one dropped from the list is asked for again after a query rebuild.
+ */
+export const CARD_DIRS_MAX = 50
+
+/** setEffort's refusal: the "waits for the next message" sentence is typed so RunManager shows it; others stay plain. */
+function effortRefusalError(reason: string): Error {
+  return reason === EFFORT_WAITS_FOR_NEXT_MESSAGE ? new EffortChangeRefusal(reason) : new Error(reason)
+}
 /** A run whose restarted query cannot start at all is paused this long, then RunManager resumes it. */
 export const MCP_RESTART_PAUSE_MS = 5 * 60 * 1000
 /** Smallest budget a restarted query is given; below that nothing is left and the restart is skipped. */
@@ -707,11 +732,12 @@ export function toClaudeMcpServers(resolved: ResolvedMcpServer[]): Record<string
 }
 
 /**
- * toClaudeMcpServers for the query's start options (cli-standalone R3). SDK options.mcpServers travel in the claude
- * child's argv (`--mcp-config {...}`), so a secret env value, a secret header and the OAuth bearer become
- * `${ORGAI_MCP_<hex>_<n>_<k>}` placeholders (Claude Code expands `${VAR}` in env, args, url and headers from its own
- * environment; read from docs, not checked live) and the real values go to `env`, which the caller merges into
- * options.env. Plain values stay inline. `<hex>` is 16 random lowercase hex characters drawn once per call (one per
+ * toClaudeMcpServers for the query's start options (cli-standalone R3). SDK options.mcpServers travelled in the claude
+ * child's argv (`--mcp-config {...}`) until SDK 0.3.339; the session now sets `mcpServersDelivery: 'initialize'` (stdin),
+ * and the placeholders stay as defence in depth: a secret env value, a secret header and the OAuth bearer become
+ * `${ORGAI_MCP_<hex>_<n>_<k>}` placeholders (Claude Code expands `${VAR}` in env and args from its own environment under
+ * both deliveries: token-free probe on the bundled Claude Code 2.1.339, 2026-12-11; url and headers from docs only) and
+ * the real values go to `env`, which the caller merges into options.env. Plain values stay inline. `<hex>` is 16 random lowercase hex characters drawn once per call (one per
  * query build), so an agent's Bash or another MCP server inheriting that environment cannot target a name it can
  * predict; the self-control gate also refuses words that reference `ORGAI_MCP_`. This does not hide the values from
  * a process that dumps its whole environment. `random` is injectable for tests and must return 8 bytes.
@@ -860,9 +886,38 @@ export function authFailureFrom(msg: SDKMessage): string | null {
     return isAuthFailure({ errorCode: msg.error, text, isError: !!msg.error && AUTH_ERROR_CODES.has(msg.error) }) ? text : null
   }
   if (msg.type === 'result' && msg.subtype === 'success') {
+    // An unchecked auto mode denial's result carries the model's own final text with is_error (uncheckedAutoModeResult):
+    // never read as an auth failure, whatever words that text holds.
+    if (uncheckedAutoModeResult(msg)) return null
     return isAuthFailure({ text: msg.result, isError: msg.is_error }) ? msg.result : null
   }
   return null
+}
+
+/**
+ * SDK 0.3.337+: a turn in which auto mode refused a call because its safety check could not run (behind a gateway that
+ * drops the check, or an outage) ends with a 'success' result whose `is_error` is true, whose `result` is the final
+ * assistant text (not an error text) and whose `permission_denials` list the call with `auto_mode_unchecked`
+ * ('no_check_in_session' | 'no_verdict'; sdk.d.ts SDKResultSuccess / SDKPermissionDenial, typings only, unverified live).
+ * That is neither a provider error (a new try would hit the same refusal and spend again) nor an auth failure: the turn
+ * ended normally with a refused call, as before 0.3.337, and the permission_denied message still raises the card.
+ */
+export function uncheckedAutoModeResult(msg: SDKMessage): boolean {
+  if (msg.type !== 'result' || msg.subtype !== 'success' || msg.is_error !== true) return false
+  const denials = (msg as { permission_denials?: unknown }).permission_denials
+  return Array.isArray(denials) && denials.some((d) => !!d && typeof d === 'object' && typeof (d as { auto_mode_unchecked?: unknown }).auto_mode_unchecked === 'string')
+}
+
+/**
+ * An unchecked auto mode result (uncheckedAutoModeResult) that nothing else ties to the provider: no `api_error_status`
+ * and no root assistant error this turn. `permission_denials` covers the whole turn, so a turn with an unchecked denial
+ * that then ended on a 529, a 5xx or a dropped connection with an assistant error is still a provider error (review M1).
+ * Only this narrower form exempts a result from provider recovery.
+ */
+export function uncheckedAutoModeOnly(msg: SDKMessage, lastAssistantError: string | null | undefined): boolean {
+  if (!uncheckedAutoModeResult(msg)) return false
+  const status = (msg as { api_error_status?: number | null }).api_error_status
+  return status == null && !lastAssistantError
 }
 
 /** Assistant error codes a new try can fix (provider recovery). 'rate_limit' counts only when it is not a usage limit. */
@@ -878,7 +933,7 @@ function transientStatus(status: number, limited: boolean): boolean {
 /**
  * Provider recovery: whether a result ends the root turn on a provider or API error after the CLI's own retries gave
  * up, and whether a new try can fix it. Null when it is no API error: an ok result, an auth failure (failAuth handles
- * it), an interrupted turn, or a harness-side limit (error_max_turns, error_max_budget_usd,
+ * it), an unchecked auto mode denial with no provider signal (uncheckedAutoModeOnly), an interrupted turn, or a harness-side limit (error_max_turns, error_max_budget_usd,
  * error_max_structured_output_retries). An API error is a 'success' result with `is_error` true, or
  * 'error_during_execution' when not interrupted and the turn shows a provider side: an `api_error_status`, a root
  * assistant error, or an `api_retry` this turn (`providerRetried`). 'error_during_execution' with none of them is a
@@ -895,7 +950,7 @@ export function apiErrorFrom(
 ): { transient: boolean } | null {
   if (msg.type !== 'result') return null
   if (msg.subtype === 'success') {
-    if (msg.is_error !== true) return null
+    if (msg.is_error !== true || uncheckedAutoModeOnly(msg, lastAssistantError)) return null
   } else if (msg.subtype !== 'error_during_execution' || opts.interrupted) return null
   if (authFailureFrom(msg) !== null) return null
   const limited = !!opts.limited
@@ -1023,8 +1078,10 @@ export function buildAgents(
   /**
    * cliReads: the session's orgai read allowance (cliReadsAllowedForRun, read once per query start by the session),
    * so the prompts say what the self-control gate will let through. Missing: no allowance.
+   * session: the root effort the session passes as Options.effort (ClaudeSession.buildOptions, a live setEffort
+   * included), so the definitions and Options.effort always agree. Missing: the root role's own (sessionEffort).
    */
-  extra: { cliReads?: boolean } = {}
+  extra: { cliReads?: boolean; session?: { effort: Effort | undefined } } = {}
 ): Record<string, AgentDefinition> {
   const isSetup = isSetupLikeRun(ctx.run.kind)
   const engagementDocument = ctx.engagementDocument?.()
@@ -1035,7 +1092,7 @@ export function buildAgents(
   const bridgedIds = new Set(bridgedRoles.map((b) => b.roleId))
   const agents: Record<string, AgentDefinition> = {}
   // The root's effort goes on Options.effort (buildOptions, same root as ClaudeSession's constructor picks).
-  const session = sessionEffort(ctx.roles.find((r) => r.reportsTo === null) ?? ctx.roles[0])
+  const session = extra.session ? extra.session.effort : sessionEffort(ctx.roles.find((r) => r.reportsTo === null) ?? ctx.roles[0])
   for (const role of ctx.roles) {
     const isRoot = role.reportsTo === null
     if (!isRoot && bridgedIds.has(role.id)) continue
@@ -1122,6 +1179,33 @@ export function claudeAllowsBypass(ctx: RuntimeContext, mode: PermissionMode = c
 /** True when a report that started under `spawned` (every mode that may have been in force then) is no wider than `mode`. */
 export function reportWithin(spawned: readonly PermissionMode[] | undefined, mode: PermissionMode): boolean {
   return !!spawned && spawned.length > 0 && spawned.every((m) => canNarrowPermissionMode(mode, m))
+}
+
+/** Plain names for a permission mode in a refusal the user reads. */
+const PERMISSION_MODE_NAMES: Record<PermissionMode, string> = {
+  default: 'Ask mode',
+  acceptEdits: 'Accept edits mode',
+  plan: 'Plan mode',
+  dontAsk: "Don't ask mode",
+  auto: 'Auto mode',
+  bypassPermissions: 'Bypass permissions mode'
+}
+
+/**
+ * Reads the CLI's answer to Query.setPermissionMode (SDK 0.3.339 typings: it may name the mode now in effect; older CLIs
+ * and other hosts answer with nothing). 'same': the requested mode. 'narrower': a known mode no wider than the requested
+ * one (canNarrowPermissionMode). 'wider': a known mode wider than, or not comparable to, the requested one. 'unknown' /
+ * 'missing': an unrecognised value or no mode at all; `inEffect` then stays the requested mode. Typings only, unverified live.
+ */
+export function permissionModeAnswer(
+  answer: unknown,
+  requested: PermissionMode
+): { inEffect: PermissionMode; outcome: 'same' | 'narrower' | 'wider' | 'unknown' | 'missing'; raw?: string } {
+  const raw = answer && typeof answer === 'object' ? (answer as { mode?: unknown }).mode : undefined
+  if (raw === undefined || raw === null) return { inEffect: requested, outcome: 'missing' }
+  if (!isPermissionMode(raw)) return { inEffect: requested, outcome: 'unknown', raw: String(raw).replace(/[^\w-]/g, '').slice(0, 40) }
+  if (raw === requested) return { inEffect: raw, outcome: 'same' }
+  return { inEffect: raw, outcome: canNarrowPermissionMode(requested, raw) ? 'narrower' : 'wider' }
 }
 
 /**
@@ -1470,7 +1554,9 @@ export function buildHarnessServer(
         const meta = (extra as { _meta?: unknown } | undefined)?._meta
         // knowledge_recall dedupes per agent, so a guessed caller must read as unknown (no agentId), never as the root.
         // read_document and edit_document gate on the caller's role, so they too must never see a guessed caller as the root.
-        const doc = t.name === READ_DOCUMENT_TOOL || t.name === EDIT_DOCUMENT_TOOL
+        // produce_output with a template reads an existing file the way read_document does, so it is resolved the same way;
+        // without a template it is resolved as before.
+        const doc = t.name === READ_DOCUMENT_TOOL || t.name === EDIT_DOCUMENT_TOOL || (t.name === OUTPUT_TOOLS.produce && hasTemplateArg(args))
         const known = t.name === KNOWLEDGE_RECALL_TOOL || doc
         const agentId = known ? callers.resolveKnown(ORGAI_TOOL_PREFIX + t.name, meta, reportsLive()) : callers.resolve(ORGAI_TOOL_PREFIX + t.name, meta)
         // delegate_agent, read_document and edit_document: the calling report's role too (missing = the root role, which is right for the root).
@@ -1487,6 +1573,15 @@ export function buildHarnessServer(
     )
   })
 }
+
+/** True when a tool's arguments carry a non-empty string `template` (read as unknown input). */
+function hasTemplateArg(args: unknown): boolean {
+  const t = (args as { template?: unknown } | null | undefined)?.template
+  return typeof t === 'string' && t.length > 0
+}
+
+/** The deny text for produce_output with a template from a role whose tools do not include Read. */
+export const PRODUCE_TEMPLATE_NO_READ_DENIAL = 'Your role has no Read tool, so produce_output cannot read a template for you. Call it without template.'
 
 /** The deny text for read_document from a role whose tools do not include Read. */
 export const READ_DOCUMENT_NO_READ_DENIAL = 'Your role has no Read tool, so read_document is not available to you.'
@@ -1546,6 +1641,33 @@ export class ClaudeSession implements RuntimeSession {
   /** A live model switch (switchModel): the root's model and tier now; the chart's other fields stay live. */
   private switchedRoot?: { model: string; tier?: ModelTier }
   /**
+   * A live effort change (setEffort, F5 A2): the root's effort now, set once the rebuilt query is committed. The `root`
+   * getter carries it, so that query and every later buildOptions (restart, resume, a failed start's retry) pass it as
+   * Options.effort and build the agent definitions against it.
+   */
+  private liveEffort?: Effort
+  /**
+   * The root effort the running query was built with (its Options.effort, and the `session` its agent definitions were
+   * built against; buildOptions -> rosterQueryStarted). Undefined = no query built yet (staffSpawn then reads the root).
+   * Between setEffort's commit and the rebuilt query's start the old query still runs with its own definitions.
+   */
+  private queryBuilt?: { effort: Effort | undefined }
+  /**
+   * Folders a Claude permission card's session or project allow sent to the CLI as an addDirectories update
+   * (allowWithScope). The CLI holds them only in the running query's session state, which a resumed query is not known
+   * to keep (unverified), so every later build adds them to Options.additionalDirectories again (carriedCardDirs: still
+   * grantable, never a revoked one, never on a trust-restricted run). Session state only: a continuation starts without
+   * them. Oldest first, at most CARD_DIRS_MAX (a folder granted again moves to the end).
+   */
+  private cardDirs: string[] = []
+  /**
+   * A live effort change (setEffort) committed its rebuilt query and that query has not had its init yet: it starts its
+   * first turn with the next message. Set at the commit, cleared at the next init. While set and no init is seen,
+   * setPermissionMode takes a narrowing into the waiting query and refuses everything else, like switchModel and a second
+   * setEffort, with EFFORT_WAITS_FOR_NEXT_MESSAGE (review M-1).
+   */
+  private effortRebuildWaiting = false
+  /**
    * Required-delegation obligations as the run started (role id -> required report ids). An org change never moves them
    * (RunManager defers what would break one; a new or changed role's requiredReports count from the next run).
    */
@@ -1561,9 +1683,17 @@ export class ClaudeSession implements RuntimeSession {
   private rosterStale = new Map<string, { gen: number; added: boolean }>()
   /**
    * Built options -> the configGen read before the build began (an org change at or below it is in its definitions)
-   * and the root slug it was built for.
+   * and the root slug it was built for, and its root effort (Options.effort and the definitions' `session`).
    */
-  private optionRoster = new WeakMap<Options, { gen: number; rootSlug: string }>()
+  private optionRoster = new WeakMap<Options, { gen: number; rootSlug: string; effort: Effort | undefined }>()
+  /**
+   * The running query's Options.additionalDirectories (pathKey spellings), set when it starts: the CLI already treats
+   * these as working folders, so liveFolderAllow frees only allowed folders added after (a restart takes them in).
+   * It only ever narrows liveFolderAllow; it never frees anything. A folder the user removes mid-run stays a CLI
+   * working folder until the query restarts: the PreToolUse hook asks for file tools under it (revokedFolderAsk), but
+   * shell commands there are the CLI's own decision.
+   */
+  private queryDirs = new Set<string>()
   /** The running query's root slug as built (its whitelist is queryGrants under it): the root's lost tools are refused until a restart. */
   private queryRootSlug?: string
   /** The root's whitelist under the live roster, as of the latest org change that changed the root (rootLostToolDenial). */
@@ -1876,7 +2006,30 @@ export class ClaudeSession implements RuntimeSession {
    */
   private stoppedBeforeStart = new Map<string, string>()
   /**
-   * Context pack on Claude: each agent's complete text Reads (contextPack.ts ReadTextStore, bounded per agent), the
+   * Leads that end a turn with work still running (core-runtime.md, 2026-12-12). Reports whose activation ended (their
+   * SubagentStop, or the notification that finished them) and that have shown no sign of a new one since (task_started's
+   * resume, a hook carrying their agent_id). A stream message is no such sign: stream messages reach the session after
+   * hooks, so an assistant message of the activation that just ended can arrive after its SubagentStop.
+   */
+  private stoppedReports = new Set<string>()
+  /** Background tasks (shell, monitor, MCP, workflow) a report launched: task id -> that report (task_started parent_task_id), until the task ends. */
+  private ownedTasks = new Map<string, string>()
+  /**
+   * The CLI's level set of live background tasks that a report launched (system background_tasks_changed, REPLACE
+   * semantics, sdk.d.ts; not seen live): task id -> the launching report, and whether the task is a subagent. Reset when
+   * the CLI process restarts. A task's end edge (task_updated, task_notification) takes it out as well.
+   */
+  private levelTasks = new Map<string, { owner: string; agent: boolean }>()
+  /**
+   * Stopped reports the CLI may be about to resume (work of theirs ended, or a SendMessage was sent to them): busy until
+   * they resume or BACKGROUND_HANDBACK_WAIT_MS passes, then rechecked. Timers are unref'd and cleared on resume, interrupt
+   * and session end.
+   */
+  private resumeWaits = new Map<string, { why: 'handback' | 'message'; timer: ReturnType<typeof setTimeout> }>()
+  /** Harness notes for one report (IntegratorHost.tellAgent): ride on its next tool call as additional context. */
+  private agentNotes = new Map<string, string[]>()
+  /**
+   * Context pack on Claude:each agent's complete text Reads (contextPack.ts ReadTextStore, bounded per agent), the
    * only source of a pack; dropped when the agent ends.
    */
   private readTexts = new ReadTextStore()
@@ -1930,7 +2083,9 @@ export class ClaudeSession implements RuntimeSession {
         a.worktree = info
         this.upsert(a)
       },
-      notify: (text) => this.notifyOrchestrator(text)
+      notify: (text) => this.notifyOrchestrator(text),
+      busyWith: (id) => this.busyWith(id),
+      tellAgent: (id, text) => this.tellAgent(id, text)
     })
     // Background bridged reports (delegate_agent background: true) are not subagents of this session but still count.
     const live = (): number => this.liveReportCount()
@@ -2046,6 +2201,8 @@ export class ClaudeSession implements RuntimeSession {
     // interrupt kills them (sdk.d.ts, not checked live), and stopTask makes sure. They are settled here, not integrated.
     this.stopBackgroundReports('Interrupted', true)
     this.stopHarnessBackgroundedShells()
+    // No hand-back resumes a stopped report after an interrupt: the waits end now and their reports are rechecked.
+    this.dropResumeWaits()
   }
 
   /**
@@ -2125,6 +2282,7 @@ export class ClaudeSession implements RuntimeSession {
     if (input.connection && (input.connection.adapter !== this.ctx.connection?.adapter || input.connection.connection !== this.ctx.connection?.connection)) {
       throw new Error('Switching connections requires transporting the conversation and is not supported by this session.')
     }
+    if (this.inEffortRebuildWindow()) throw new Error(EFFORT_WAITS_FOR_NEXT_MESSAGE)
     if (this.ending || this.abort.signal.aborted || !this.queryInitSeen) throw new Error('This session is not live; continue the run before switching models.')
     const state = this.settlement()
     if (!state.rootIdle || !state.quiescent || this.ctx.pendingInteractions() > 0 || [...this.agents.values()].some((a) => a.id !== ROOT_ID && a.state !== 'done' && a.state !== 'error')) {
@@ -2141,6 +2299,123 @@ export class ClaudeSession implements RuntimeSession {
       root.model = input.model
       this.upsert(root)
     }
+  }
+
+  /**
+   * Live root effort change (RuntimeSession.setEffort, F5 A2; RunManager.setEffort is the only caller). Same safe boundary
+   * as switchModel, checked before anything changes and again after the options are built. Applied by REBUILDING the
+   * query at the idle boundary (review M1): the same session is resumed with Options.effort = `effort`, through the
+   * restart path config and MCP changes use (nextQuery, swapInput, run() starts it once the old query has ended). No
+   * flag settings layer is involved (Query.applyFlagSettings is never called): whether a flag-layer effortLevel reaches a
+   * report resumed through SendMessage, or overrides an AgentDefinition.effort, is undocumented. buildAgents writes an
+   * explicit effort into every report definition whenever the session has one (reportEffort / definitionEffort), so a
+   * report spawned or resumed in the rebuilt query runs at its own definition's effort, never the root's.
+   * Nothing is sent and no turn starts (the rebuilt query reads only what is queued: nothing, at a quiescent boundary);
+   * the conversation is the resumed session; the budget is what is left (restartBudget, as every restart). What a
+   * restart keeps: the hook-side session rules (sessionRules), allow-once answers (onceAllowances), folders granted for
+   * the session through RunManager (ctx.allowedDirectories) and through a card's addDirectories (cardDirs; never on a
+   * trust-restricted run, carriedCardDirs), and a card's accept-edits grant (ctx.project follows it). Refusals and a
+   * failed build throw with nothing changed; a rebuilt query that then fails to start is retried and, failing again,
+   * pauses the run like any restart (recoverRestart, endPausedAfterRestart, worded as the user's change in OrgAI so it
+   * never auto-resumes into a turn nobody asked for). From the commit until the rebuilt query's init (the next message,
+   * effortRebuildWaiting, review M-1): a second setEffort (typed EffortChangeRefusal), switchModel and a setPermissionMode
+   * that would ask less are refused with EFFORT_WAITS_FOR_NEXT_MESSAGE; a narrowing setPermissionMode is taken.
+   */
+  async setEffort(effort: Effort): Promise<void> {
+    if (this.ctx.bridgedChild) throw new Error('Only the run root can change its effort.')
+    if (!effortOptionsFor('claude').includes(effort)) throw new Error('This provider does not take that effort.')
+    const refusal = this.effortRefusal()
+    if (refusal) throw effortRefusalError(refusal)
+    const budget = this.restartBudget()
+    if (budget === null) throw new Error('This run has used its budget, so the session cannot be resumed with a new effort.')
+    const q = this.q
+    const sessionId = this.sessionId!
+    // buildOptions re-reads these for the query it builds; an abandoned build must leave the running query's values.
+    const reads = { cliReads: this.cliReads, cliSettingsLoaded: this.cliSettingsLoaded }
+    const abandon = (): void => {
+      this.restarting = false
+      this.cliReads = reads.cliReads
+      this.cliSettingsLoaded = reads.cliSettingsLoaded
+      // An MCP or config change that arrived while this build ran stood down for it (restarting): let it check again.
+      if (this.restartDue() && !this.ending && !this.abort.signal.aborted && !this.rootBusy()) this.scheduleMcpRestart()
+    }
+    // A restart is under way from here: MCP restarts, permission mode changes and a second change stand down.
+    this.restarting = true
+    let built: Options
+    try {
+      built = await this.buildOptions(sessionId, { maxBudgetUsd: budget, effort })
+    } catch (e) {
+      abandon()
+      throw new Error(`The session could not be prepared with the new effort: ${redactSecrets((e as Error)?.message ?? String(e), this.secrets)}`)
+    }
+    this.restarting = false
+    // Something may have started meanwhile (a user message, a nudge, a report, a card, another restart).
+    const late = this.q !== q ? 'The session restarted while the effort was changing; try again.' : this.effortRefusal()
+    if (late) {
+      abandon()
+      throw effortRefusalError(late)
+    }
+    this.liveEffort = effort
+    // Until the rebuilt query's init (the next message) other live changes get their own answer (review M-1).
+    this.effortRebuildWaiting = true
+    // A start that fails is the user's own change in OrgAI: the pause waits for them (endPausedAfterRestart).
+    this.restartForConfig = true
+    this.restartHostOnly = true
+    this.nextQuery = { options: built, servers: [], tools: new Map() }
+    this.log('info', `Resuming the session to apply the ${effort} effort to the orchestrator; nothing is sent to the model.`)
+    this.noteActivity('restart')
+    this.swapInput()
+    this.armRestartClose()
+  }
+
+  /**
+   * Why a live effort change cannot happen now (setEffort, before and after its build), else undefined: the session is
+   * ending, stopped, signed out, at a usage limit or its query has not started (init); the root is mid-turn; anything is
+   * open or pending (settlement().quiescent: a restart under way or due, background tasks, a hand-back, queued input); a
+   * decision card is open; a report is still working; or a permission mode change is in flight.
+   */
+  private effortRefusal(): string | undefined {
+    if (this.ending || this.abort.signal.aborted || this.authFailed || this.limited || !this.sessionId || !this.q) {
+      return 'This session is not live; continue the run before changing the effort.'
+    }
+    // An earlier change's rebuilt query waits for the next message (review M-1).
+    if (this.inEffortRebuildWindow()) return EFFORT_WAITS_FOR_NEXT_MESSAGE
+    if (!this.queryInitSeen) return 'This session is not live; continue the run before changing the effort.'
+    const state = this.settlement()
+    if (
+      !state.rootIdle ||
+      !state.quiescent ||
+      this.pendingMode !== undefined ||
+      this.ctx.pendingInteractions() > 0 ||
+      [...this.agents.values()].some((a) => a.id !== ROOT_ID && a.state !== 'done' && a.state !== 'error')
+    ) {
+      return 'Change the effort when the agents are idle and all decision cards are answered.'
+    }
+    return undefined
+  }
+
+  /**
+   * A live effort change's rebuilt query is committed (nextQuery) or started, and has not had its init (review M-1): it
+   * starts with the next message. Not while the session ends.
+   */
+  private inEffortRebuildWindow(): boolean {
+    return this.effortRebuildWaiting && !this.ending && !this.abort.signal.aborted && (!this.queryInitSeen || !!this.nextQuery)
+  }
+
+  /**
+   * How a live permission mode change reports the reports it cannot change (setPermissionMode's answer): every report,
+   * finished ones included (SendMessage resumes one), and every approved spawn not started yet whose modes may be wider.
+   */
+  private modeChangeAnswer(mode: PermissionMode): true | { applied: true; reportsUnchanged: number } {
+    let reportsUnchanged = 0
+    for (const a of this.agents.values()) {
+      if (a.id === ROOT_ID) continue
+      // Finished reports count too (review M1c): SendMessage resumes a finished report, which may keep its old mode.
+      if (!reportWithin(this.reportModes.get(a.id), mode)) reportsUnchanged += 1
+    }
+    // Spawns the hook approved whose report has not started yet (review M1a).
+    for (const { modes } of this.spawnModes.values()) if (!reportWithin(modes, mode)) reportsUnchanged += 1
+    return reportsUnchanged ? { applied: true, reportsUnchanged } : true
   }
 
   /**
@@ -2163,7 +2438,14 @@ export class ClaudeSession implements RuntimeSession {
     if (this.ctx.bridgedChild) throw new PermissionModeRefusal('Only the run root can change the permission mode.')
     if (isSetupLikeRun(this.ctx.run.kind)) throw new PermissionModeRefusal('This run keeps its own permission mode.')
     if (this.ending || this.abort.signal.aborted || !this.q) throw new PermissionModeRefusal('This session is not live. The mode will apply when the run continues.')
-    if (!this.queryInitSeen || this.restarting || this.nextQuery) throw new PermissionModeRefusal('The session is starting or restarting. Try again in a moment.')
+    // A restarted query that died before its init (run() marks it in deadQueries before it awaits recoverRestart, and
+    // this.q points at it until the recovered query starts): the recovery build is a restart under way, never a query to
+    // send the change to (A2 review M1). The recovered query builds from ctx.project, which RunManager narrows first.
+    if (this.deadQueries.has(this.q)) throw new PermissionModeRefusal('The session is starting or restarting. Try again in a moment.')
+    // A live effort change's rebuilt query waits for the next message (review M-1): a narrowing is taken below; a build
+    // under way (this.restarting, or a recovery above) is a real restart.
+    const effortWindow = !this.restarting && this.inEffortRebuildWindow()
+    if (!effortWindow && (!this.queryInitSeen || this.restarting || this.nextQuery)) throw new PermissionModeRefusal('The session is starting or restarting. Try again in a moment.')
     if (this.pendingMode) throw new PermissionModeRefusal('A permission mode change is already in progress. Try again in a moment.')
     const mapped = claudePermissionMode(this.ctx, mode)
     if (mapped !== mode) throw new PermissionModeRefusal('This run asks before each change, so it cannot use that permission mode.')
@@ -2171,14 +2453,38 @@ export class ClaudeSession implements RuntimeSession {
       if (!claudeAllowsBypass(this.ctx, mode)) throw new PermissionModeRefusal('This run cannot use Bypass permissions.')
       if (!this.queryBypass) throw new PermissionModeRefusal('This session started without Bypass permissions, so it applies from the next session. End the session, then choose it before you continue.')
     }
+    if (effortWindow) {
+      // Only a change that asks no less than every mode the waiting query (or the one it replaces) may run under is
+      // taken; anything wider waits for the next message. ctx.project is left out: RunManager narrows it before this call.
+      const from = [this.nextQuery?.options.permissionMode, this.queryMode, this.liveMode, this.acceptEditsGranted ? 'acceptEdits' : undefined]
+        .filter((m): m is PermissionMode => typeof m === 'string')
+      if (!from.every((m) => canNarrowPermissionMode(m, mode))) throw new PermissionModeRefusal(EFFORT_WAITS_FOR_NEXT_MESSAGE)
+      const next = this.nextQuery
+      if (next) {
+        // Not started yet: it starts in the narrower mode (startRestartedQuery reads Options.permissionMode into
+        // queryMode). The old query's input is closed and nothing runs on it (setEffort's boundary). A retry after a
+        // failed start builds from ctx.project, which RunManager has narrowed.
+        next.options.permissionMode = mapped
+        this.liveMode = mode
+        this.onceAllowances.clear()
+        this.acceptEditsGranted = false
+        this.log('info', `The resumed session starts in the ${mode} permission mode.`)
+        return this.modeChangeAnswer(mode)
+      }
+      // Started, waiting for its first message: the change goes to that query below, like any live change.
+    }
     const q = this.q
     const grantsBefore = this.acceptEditsGrants
     // Reports registered while the CLI applies the change may start under either mode (review M1a); an MCP restart
     // waits (maybeRestartForMcp) so the query cannot be rebuilt in between (review L2).
     this.pendingMode = mode
     try {
+      let answer: unknown
       try {
-        await q.setPermissionMode(mapped)
+        // SDK 0.3.339 typings: the answer may name the mode now in effect, which can differ from the one asked for
+        // (`claude -p` names it; other hosts may answer with nothing). trackModeAnswer tracks the mode in effect and
+        // refuses a wider one (review M2; typings only, unverified live; see the 0.3.339 move in docs/agent-notes/sdk-facts.md).
+        answer = await q.setPermissionMode(mapped)
       } catch (e) {
         // The raw text stays in the run log (redacted); the user sees a plain reason.
         this.log('warn', `The CLI refused the permission mode change: ${redactSecrets(String((e as Error)?.message ?? e), this.secrets)}`)
@@ -2186,20 +2492,28 @@ export class ClaudeSession implements RuntimeSession {
       }
       // The query changed under the await (a restart): the change reached a query that is gone (review L2).
       if (this.ending || this.abort.signal.aborted) throw new PermissionModeRefusal('This session is not live. The mode will apply when the run continues.')
-      if (this.q !== q || this.restarting || this.nextQuery) throw new PermissionModeRefusal('The session is starting or restarting. Try again in a moment.')
-      this.liveMode = mode
+      // Also when the query died before its init while the change was in flight (A2 review M1): the recovery builds a new
+      // one from ctx.project; the answer came from a query that is gone.
+      if (this.q !== q || this.restarting || this.nextQuery || this.deadQueries.has(q)) throw new PermissionModeRefusal('The session is starting or restarting. Try again in a moment.')
+      const refused = this.trackModeAnswer(answer, mode)
       // An allow-once answer was given under the old mode: it does not carry over.
       this.onceAllowances.clear()
+      // A wider mode in effect: liveMode already tracks it; RunManager must not show the requested mode as applied.
+      if (refused) throw new PermissionModeRefusal(refused)
       if (this.acceptEditsGrants !== grantsBefore) {
         // A card's accept-edits grant reached the CLI while the change was in flight and may have landed after it
         // (review M2): apply the chosen mode once more. If that fails or another grant lands, the flag stays set.
         const again = this.acceptEditsGrants
+        let refusedAgain: string | undefined
         try {
-          await q.setPermissionMode(mapped)
-          if (this.acceptEditsGrants === again && this.q === q) this.acceptEditsGranted = false
+          const answerAgain = await q.setPermissionMode(mapped)
+          // The re-issue's answer is checked the same way (review M2): a wider mode in effect is tracked and refused.
+          if (this.q === q) refusedAgain = this.trackModeAnswer(answerAgain, mode)
+          if (!refusedAgain && this.acceptEditsGrants === again && this.q === q) this.acceptEditsGranted = false
         } catch (e) {
           this.log('warn', `Accept-edits from a permission card may still be in force: the CLI refused the permission mode change again (${redactSecrets(String((e as Error)?.message ?? e), this.secrets)}).`)
         }
+        if (refusedAgain) throw new PermissionModeRefusal(refusedAgain)
       } else {
         // The CLI's session mode is the new one now; a card's earlier accept-edits grant went with the old mode.
         this.acceptEditsGranted = false
@@ -2211,15 +2525,29 @@ export class ClaudeSession implements RuntimeSession {
         if (!this.ending && !this.abort.signal.aborted) this.scheduleMcpRestart()
       }
     }
-    let reportsUnchanged = 0
-    for (const a of this.agents.values()) {
-      if (a.id === ROOT_ID) continue
-      // Finished reports count too (review M1c): SendMessage resumes a finished report, which may keep its old mode.
-      if (!reportWithin(this.reportModes.get(a.id), mode)) reportsUnchanged += 1
+    return this.modeChangeAnswer(mode)
+  }
+
+  /**
+   * Tracks the CLI's answer to a live mode change (permissionModeAnswer; review M2). liveMode becomes the mode in effect,
+   * so agentModes, modesInForce and the card grant check follow what the CLI runs, not what OrgAI asked for. A narrower
+   * mode is tracked and logged; an unknown or missing answer keeps the requested mode with a warning; a wider or
+   * not comparable mode is tracked and its refusal text returned, for the caller to throw as a PermissionModeRefusal.
+   */
+  private trackModeAnswer(answer: unknown, requested: PermissionMode): string | undefined {
+    const a = permissionModeAnswer(answer, requested)
+    this.liveMode = a.inEffect
+    if (a.outcome === 'same') return undefined
+    if (a.outcome === 'missing') {
+      this.log('warn', `The CLI did not say which permission mode is in effect; OrgAI assumes ${requested}, the mode it asked for.`)
+      return undefined
     }
-    // Spawns the hook approved whose report has not started yet (review M1a).
-    for (const { modes } of this.spawnModes.values()) if (!reportWithin(modes, mode)) reportsUnchanged += 1
-    return reportsUnchanged ? { applied: true, reportsUnchanged } : true
+    if (a.outcome === 'unknown') {
+      this.log('warn', `The CLI reports an unknown permission mode (${a.raw ?? ''}) after OrgAI asked for ${requested}; OrgAI assumes ${requested}.`)
+      return undefined
+    }
+    this.log('warn', `The CLI reports permission mode ${a.inEffect} in effect after OrgAI asked for ${requested}; OrgAI now tracks ${a.inEffect}.`)
+    return a.outcome === 'wider' ? `The session kept ${PERMISSION_MODE_NAMES[a.inEffect]}, which allows more than the mode you chose. Try again, or end the session and choose the mode before you continue.` : undefined
   }
 
   /** Headless exec settlement view (cli-spec 6.2(2)). */
@@ -2243,6 +2571,8 @@ export class ClaudeSession implements RuntimeSession {
       this.heldNotices.length === 0 &&
       this.input.peek().length === 0 &&
       !this.integrator.hasPendingWork() &&
+      // A stopped report the CLI may be about to resume (bounded): its branch merges after that, so the run is not over yet.
+      this.resumeWaits.size === 0 &&
       !this.handBackPending()
     return {
       rootTurnGen: this.rootTurnGen,
@@ -2259,6 +2589,9 @@ export class ClaudeSession implements RuntimeSession {
     this.continuation.dispose()
     this.clearRestartTimers()
     this.stopUsagePolling()
+    // The session's end (run()'s finally) rechecks every report; no wait outlives the session.
+    for (const w of this.resumeWaits.values()) clearTimeout(w.timer)
+    this.resumeWaits.clear()
     this.input.end()
     this.abort.abort()
     this.cleanupPlugins()
@@ -2436,6 +2769,8 @@ export class ClaudeSession implements RuntimeSession {
     }
     if (a.state === 'done' || a.state === 'error') return
     this.stoppedBackground.add(agentId)
+    this.stoppedReports.delete(agentId)
+    this.clearResumeWait(agentId)
     this.ctx.delegation?.ended(agentId)
     this.staffingBook.ended(agentId, { failed: false })
     this.handbacks.delete(agentId)
@@ -2445,6 +2780,8 @@ export class ClaudeSession implements RuntimeSession {
     a.endedAt = Date.now()
     this.upsert(a)
     this.noteActivity('report')
+    // A report of its lead's that is no longer running: the lead may be waiting on it.
+    this.workEnded(a.parentId)
   }
 
   /**
@@ -2468,6 +2805,215 @@ export class ClaudeSession implements RuntimeSession {
       if (stop && typeof q?.stopTask === 'function') void q.stopTask.call(this.q, id).catch(() => {})
     }
     this.log('info', `${activity}: ${ids.length} background report${ids.length === 1 ? '' : 's'} stopped before reporting.`)
+  }
+
+  // ---------- reports that end a turn with work still running (core-runtime.md, 2026-12-12) ----------
+
+  /**
+   * IntegratorHost.busyWith: what `agentId` still has going, or null. A report whose turn ends with any of these is not
+   * finished (its branch is not merged, its copy not removed), and each one ends on its own: (a) reports it spawned that
+   * are running, or stopped with work of their own going (isolated or not); (b) background tasks it launched (task_started
+   * parent_task_id, and the CLI's level set background_tasks_changed; ambient tasks never count); (c, d) a bounded wait for
+   * the CLI to resume it with a hand-back or a SendMessage (resumeWaits). A report the harness stopped is never busy.
+   */
+  private busyWith(agentId: string, depth = 0): string | null {
+    if (agentId === ROOT_ID || depth > REPORT_TREE_DEPTH_MAX || this.stoppedBackground.has(agentId)) return null
+    const reports = new Set<string>()
+    for (const c of this.agents.values()) {
+      if (c.parentId !== agentId || c.id === agentId || c.id === ROOT_ID || this.stoppedBackground.has(c.id)) continue
+      if (this.reportRunning(c) || this.busyWith(c.id, depth + 1)) reports.add(c.id)
+    }
+    let commands = 0
+    for (const [taskId, t] of this.levelTasks) {
+      if (t.owner !== agentId || taskId === agentId) continue
+      if (t.agent) {
+        if (!this.stoppedBackground.has(taskId)) reports.add(taskId)
+      } else if (!this.ownedTasks.has(taskId)) commands += 1
+    }
+    for (const owner of this.ownedTasks.values()) if (owner === agentId) commands += 1
+    const parts: string[] = []
+    if (reports.size) parts.push(`${reports.size} report${reports.size === 1 ? '' : 's'} still running`)
+    if (commands) parts.push(commands === 1 ? 'a background command still running' : `${commands} background commands still running`)
+    const wait = this.resumeWaits.get(agentId)
+    if (wait) parts.push(wait.why === 'message' ? 'a message it is about to be resumed with' : 'a hand-back it is about to be resumed with')
+    return parts.length ? parts.join(', ') : null
+  }
+
+  /** A report's activation is running: not ended (stoppedReports) and its row neither done nor failed. */
+  private reportRunning(a: AgentInstance): boolean {
+    return !this.stoppedReports.has(a.id) && a.state !== 'done' && a.state !== 'error'
+  }
+
+  /**
+   * Something `agentId` had going ended (a report it spawned, a background task, a wait). A report that has stopped may be
+   * resumed with it by the CLI, so it is busy for a bounded wait (resumeWaits); it and the reports above it are rechecked
+   * (the integrator ignores any that are not waiting).
+   */
+  private workEnded(agentId: string | null | undefined): void {
+    if (!agentId || agentId === ROOT_ID) return
+    if (this.stoppedReports.has(agentId) && !this.stoppedBackground.has(agentId)) this.startResumeWait(agentId, 'handback')
+    this.recheckUp(agentId)
+  }
+
+  /** integrator.recheck for `agentId` and every report above it (a parent may be waiting on what changed below it). */
+  private recheckUp(agentId: string | null | undefined): void {
+    const seen = new Set<string>()
+    let id = agentId
+    while (id && id !== ROOT_ID && !seen.has(id) && seen.size < REPORT_TREE_DEPTH_MAX) {
+      seen.add(id)
+      void this.integrator.recheck(id)
+      id = this.agents.get(id)?.parentId
+    }
+  }
+
+  /** The CLI may be about to resume the stopped report `agentId`: busy until it does, or BACKGROUND_HANDBACK_WAIT_MS passes. */
+  private startResumeWait(agentId: string, why: 'handback' | 'message'): void {
+    if (this.ending || this.abort.signal.aborted) return
+    const prior = this.resumeWaits.get(agentId)
+    if (prior) clearTimeout(prior.timer)
+    else if (this.resumeWaits.size >= OWNED_TASKS_MAX) {
+      // Bounded: the oldest wait ends now (rechecked) rather than the map growing.
+      const [oldest, w] = this.resumeWaits.entries().next().value!
+      clearTimeout(w.timer)
+      this.resumeWaits.delete(oldest)
+      this.recheckUp(oldest)
+    }
+    const timer = setTimeout(() => {
+      if (this.resumeWaits.get(agentId)?.timer !== timer) return
+      this.resumeWaits.delete(agentId)
+      this.recheckUp(agentId)
+    }, BACKGROUND_HANDBACK_WAIT_MS)
+    // Never keeps the process alive by itself.
+    ;(timer as { unref?: () => void }).unref?.()
+    this.resumeWaits.delete(agentId)
+    this.resumeWaits.set(agentId, { why, timer })
+  }
+
+  private clearResumeWait(agentId: string): void {
+    const w = this.resumeWaits.get(agentId)
+    if (!w) return
+    clearTimeout(w.timer)
+    this.resumeWaits.delete(agentId)
+  }
+
+  /** Interrupt: every wait ends now and its report is rechecked (no hand-back resumes a report after it). */
+  private dropResumeWaits(): void {
+    const ids = [...this.resumeWaits.keys()]
+    for (const w of this.resumeWaits.values()) clearTimeout(w.timer)
+    this.resumeWaits.clear()
+    for (const id of ids) this.recheckUp(id)
+  }
+
+  /**
+   * The session ended: the CLI process is gone, so nothing runs in the background and nothing resumes. Every tracked task
+   * and wait is dropped and every report rechecked, so a report waiting only on those is integrated now and none waits
+   * for ever (one whose isolated reports are still unsettled keeps waiting for them, as before).
+   */
+  private endWorkTracking(): void {
+    for (const w of this.resumeWaits.values()) clearTimeout(w.timer)
+    this.resumeWaits.clear()
+    this.ownedTasks.clear()
+    this.levelTasks.clear()
+    this.agentNotes.clear()
+    for (const a of this.agents.values()) if (a.id !== ROOT_ID) void this.integrator.recheck(a.id)
+  }
+
+  /** A background task a report launched started (task_started with parent_task_id; ambient tasks are left out). */
+  private noteOwnedTask(taskId: string, owner: string | undefined): void {
+    if (!owner || owner === ROOT_ID || owner === taskId) return
+    this.ownedTasks.delete(taskId)
+    if (this.ownedTasks.size >= OWNED_TASKS_MAX) {
+      const [oldest, was] = this.ownedTasks.entries().next().value!
+      this.ownedTasks.delete(oldest)
+      this.recheckUp(was)
+    }
+    this.ownedTasks.set(taskId, owner)
+  }
+
+  /** A task ended (task_updated end, task_notification): the report that launched it may be waiting on it. */
+  private ownedTaskEnded(taskId: string): void {
+    const owners = new Set<string>()
+    const owned = this.ownedTasks.get(taskId)
+    if (owned !== undefined) {
+      this.ownedTasks.delete(taskId)
+      owners.add(owned)
+    }
+    const level = this.levelTasks.get(taskId)
+    if (level) {
+      this.levelTasks.delete(taskId)
+      owners.add(level.owner)
+    }
+    for (const o of owners) this.workEnded(o)
+  }
+
+  /**
+   * system background_tasks_changed (sdk.d.ts SDKBackgroundTasksChangedMessage, not seen live): the full set of live
+   * background tasks, REPLACE semantics. Only tasks a report launched are kept (parent_task_id), never ambient ones; a
+   * report whose task left the set may be waiting on it.
+   */
+  private backgroundLevel(tasks: unknown): void {
+    const next = new Map<string, { owner: string; agent: boolean }>()
+    for (const raw of Array.isArray(tasks) ? tasks : []) {
+      if (next.size >= OWNED_TASKS_MAX) break
+      if (!raw || typeof raw !== 'object') continue
+      const t = raw as { task_id?: unknown; task_type?: unknown; parent_task_id?: unknown; ambient?: unknown }
+      // background_tasks_changed entries carry no skip_transcript field; the typings define ambient as "every skip_transcript
+      // task plus every live-update watcher", so this is the same notion of activity as task_started's (ambient || skip_transcript).
+      if (typeof t.task_id !== 'string' || !t.task_id || t.ambient === true) continue
+      if (typeof t.parent_task_id !== 'string' || !t.parent_task_id || t.parent_task_id === ROOT_ID || t.parent_task_id === t.task_id) continue
+      next.set(t.task_id, { owner: t.parent_task_id, agent: t.task_type === 'local_agent' })
+    }
+    const left = new Set<string>()
+    for (const [id, t] of this.levelTasks) if (!next.has(id)) left.add(t.owner)
+    this.levelTasks = next
+    for (const owner of left) this.workEnded(owner)
+  }
+
+  /** The CLI process restarted (a rebuilt query): its level set starts empty (sdk.d.ts); reports that waited on it are rechecked. */
+  private resetBackgroundLevel(): void {
+    const owners = new Set([...this.levelTasks.values()].map((t) => t.owner))
+    this.levelTasks = new Map()
+    for (const o of owners) this.recheckUp(o)
+  }
+
+  /**
+   * The first sign of a new activation of a report that had stopped (a hook carrying its agent_id, task_started's resume):
+   * it is not waiting for a resume any more, its branch is active again (WorktreeIntegrator.agentResumed: a report waiting
+   * for its work, or set to merge before git started, merges at its next finish; a delegation-held branch is unheld), the
+   * delegation ledger counts it as working again (as at task_started's resume) and its row shows it working.
+   */
+  private noteResumed(agentId: string): void {
+    if (agentId === ROOT_ID || this.stoppedBackground.has(agentId) || !this.stoppedReports.has(agentId)) return
+    this.resumedNow(agentId)
+    this.setState(agentId, 'thinking', 'Thinking…')
+  }
+
+  /** What every resume does (noteResumed, task_started's resume branch). */
+  private resumedNow(agentId: string): void {
+    this.stoppedReports.delete(agentId)
+    this.clearResumeWait(agentId)
+    this.integrator.agentResumed(agentId)
+    this.handbacks.delete(agentId)
+    this.ctx.delegation?.resumed(agentId)
+  }
+
+  /**
+   * IntegratorHost.tellAgent: a harness note for one report (its child's branch kept on a conflict, held, refused or
+   * discarded; a resumed report of its refused). Rides on its next tool call as additional context (bounded per report and
+   * in all) and is shown on its transcript; if it never calls a tool again, the orchestrator was told anyway.
+   */
+  private tellAgent(agentId: string, text: string): void {
+    if (!agentId || agentId === ROOT_ID || this.ending || typeof text !== 'string' || !text) return
+    let notes = this.agentNotes.get(agentId)
+    if (!notes) {
+      if (this.agentNotes.size >= AGENT_NOTES_AGENTS_MAX) this.agentNotes.delete(this.agentNotes.keys().next().value!)
+      notes = []
+      this.agentNotes.set(agentId, notes)
+    }
+    if (notes.length >= AGENT_NOTES_PER_AGENT) notes.shift()
+    const note = text.slice(0, AGENT_NOTE_MAX_CHARS)
+    notes.push(note)
+    if (this.agents.has(agentId)) this.transcript(agentId, { kind: 'system', text: note }, { source: 'harness' })
   }
 
   /** Remember `toolUseId` as one a task_notification may end `agentId` under (bounded per agent and in all). */
@@ -2993,6 +3539,8 @@ export class ClaudeSession implements RuntimeSession {
     if (!m) return
     // A SendMessage to a finished report resumes it; its activation's notification may come under this call.
     if (toolUseId && m.to && m.to !== ROOT_ID && this.agents.has(m.to)) this.noteReportEndId(m.to, toolUseId)
+    // The CLI resumes a stopped report with a message sent to it: it is not finished until it runs or the wait passes.
+    if (m.to && m.to !== ROOT_ID && m.to !== fromId && this.stoppedReports.has(m.to) && !this.stoppedBackground.has(m.to)) this.startResumeWait(m.to, 'message')
     this.emit({ type: 'agent.message', runId: this.ctx.run.id, ...m })
     this.transcript(fromId, { kind: 'system', text: messageTranscriptText(m) })
   }
@@ -3168,7 +3716,8 @@ export class ClaudeSession implements RuntimeSession {
    * - `effort`: an automatic role always runs at an explicit effort, never one the CLI chose (its per-model default or a
    *   project `effortLevel`): the resolved effort, else CLAUDE_SDK_DEFAULT_EFFORT (resolveStaffing already returns the
    *   cap when the role's effort ceiling is below it), written unless the definition carries it (reportEffort). A fixed
-   *   role writes none: the definition's effort applies.
+   *   role writes none: the definition's effort applies (a live setEffort rebuilds the query, whose definitions then
+   *   carry an explicit effort, so the root's new level is never inherited).
    * A fixed role, and every role of a project whose staffing is fixed, runs exactly as configured: an alias and an
    * effort on the call are dropped (the caller is told in one sentence), only the plan guard may write `sonnet`.
    * What was sent is kept under `key` for the row (staffingStarted): a written alias as aliasTarget, else the
@@ -3240,7 +3789,11 @@ export class ClaudeSession implements RuntimeSession {
       }
     }
 
-    const defEffort = definitionEffort(target, this.ctx.project, sessionEffort(this.root))
+    // The effort the running query's definition of `target` carries: built against the root effort that query started
+    // with (queryBuilt), not the root's effort now. A live setEffort rebuilds the query (F5 A2), so the running query's
+    // Options.effort and its definitions always agree; a definition with no effort exists only in a query with no root
+    // effort, where it runs at the CLI default as it always did.
+    const defEffort = definitionEffort(target, this.ctx.project, this.queryBuilt ? this.queryBuilt.effort : sessionEffort(this.root))
     let effort: Effort | undefined
     let runEffort = defEffort
     if (auto) {
@@ -3368,6 +3921,32 @@ export class ClaudeSession implements RuntimeSession {
    * the hook then asks for a shell call and gives other tools no rule allow, and canUseTool's card has no suggestions
    * (shell: an allow grants this call only). Never a rejected promise.
    */
+  /**
+   * cardDirs a new query may be given again as Options.additionalDirectories: each still passes isGrantableDirectory
+   * with the run's folder lists now (its own real spelling, offerable, no protected folder) and none is under a folder
+   * the user removed (unrevokedDirs). Fails closed: a list that cannot be read carries none (they ask again).
+   */
+  private carriedCardDirs(): string[] {
+    // A trust-restricted run (Chat, build session) gets no extra folders (review L-1).
+    if (!this.cardDirs.length || isTrustRestrictedRun(this.ctx.run)) return []
+    let opts: MatchOptions
+    try {
+      opts = matchOptionsFor(this.ctx)
+    } catch (e) {
+      this.log('warn', `Could not read the run's folders, so folders allowed on permission cards earlier in this session will ask again: ${(e as Error).message}`)
+      return []
+    }
+    return unrevokedDirs(this.cardDirs, this.ctx).filter((d) => isGrantableDirectory(d, opts))
+  }
+
+  /** Record a card's addDirectories folder (newest last; one entry per folder; at most CARD_DIRS_MAX, review L-4). */
+  private noteCardDir(dir: string): void {
+    const at = this.cardDirs.findIndex((x) => pathKey(x) === pathKey(dir))
+    if (at >= 0) this.cardDirs.splice(at, 1)
+    this.cardDirs.push(dir)
+    if (this.cardDirs.length > CARD_DIRS_MAX) this.cardDirs.splice(0, this.cardDirs.length - CARD_DIRS_MAX)
+  }
+
   private safeMatchOptions(toolName: string): MatchOptions | null {
     try {
       return matchOptionsFor(this.ctx)
@@ -3375,6 +3954,92 @@ export class ClaudeSession implements RuntimeSession {
       this.log('warn', `Could not read the run's folders for ${toolName}, so it needs your approval: ${(e as Error).message}`)
       return null
     }
+  }
+
+  /**
+   * Live allowed folders (claudeLiveFolders.ts): the allow reason for a Read / Glob / Grep / edit call whose every
+   * target is under a folder that joined ctx.allowedDirectories() after the running query started (the CLI reads
+   * Options.additionalDirectories only at query start, so it would still ask), else null. Called only after every deny
+   * gate (self-control, build config, reference folders, MCP). Treated like the project folder:
+   * - reads need no card;
+   * - edits need no card only when every mode this agent may run under is accept-edits (or a bypass the run allows), or
+   *   'default' with a card's accept-edits grant in force; plan, dontAsk and auto leave them to the CLI (it asks, or
+   *   auto mode's classifier decides);
+   * - never on a trust-restricted run, never for an edit on a setup-like run, never when a folder list cannot be read
+   *   (`opts` null: nothing is freed), never under a reference or protected folder, a symlink or junction below the
+   *   folder, or a protected segment (.git, .claude, .codex, .agents, ...).
+   */
+  private liveFolderAllow(agentId: string, toolName: string, input: Record<string, unknown>, cwd: string, opts: MatchOptions | null): string | null {
+    if (!opts || isTrustRestrictedRun(this.ctx.run)) return null
+    if (!LIVE_FOLDER_READ_TOOLS.has(toolName) && !LIVE_FOLDER_EDIT_TOOLS.has(toolName)) return null
+    const project = pathKey(this.ctx.project.path)
+    const folders = (opts.freeDirs ?? []).filter((d) => typeof d === 'string' && d.length > 0 && pathKey(d) !== project && !this.queryDirs.has(pathKey(d)))
+    if (!folders.length) return null
+    // Never under a folder the user removed (review M2), whatever folder lists or queryDirs say.
+    if (this.revokedFolderAsk(agentId, toolName, input, cwd)) return null
+    let hit: ReturnType<typeof liveFolderCovers>
+    try {
+      hit = liveFolderCovers(toolName, input, cwd, { folders, readOnly: opts.readOnlyDirs ?? [], denied: opts.deniedDirs ?? [] })
+    } catch (e) {
+      this.log('warn', `Could not check the allowed folders for ${toolName}: ${(e as Error).message}`)
+      return null
+    }
+    if (!hit) return null
+    if (hit.access === 'edit' && !this.editsAccepted(agentId)) return null
+    return `OrgAI: ${hit.access === 'edit' ? 'edits' : 'reads'} in the allowed folder ${hit.folder} (allowed during this run)`
+  }
+
+  /** Every permission mode this agent may run under now (the root's project, live and pending modes; a report's recorded ones). */
+  private agentModes(agentId: string): PermissionMode[] {
+    return agentId === ROOT_ID
+      ? [this.ctx.project.permissionMode, this.liveMode ?? this.ctx.project.permissionMode, ...(this.pendingMode ? [this.pendingMode] : [])]
+      : [...(this.reportModes.get(agentId) ?? [])]
+  }
+
+  /**
+   * Removed allowed folders (review M2): the 'ask' reason for a Read / Glob / Grep / Edit / Write / MultiEdit /
+   * NotebookEdit whose folder (claudeLiveFolders.ts revocableTarget, relative paths against `cwd`) lies under a folder
+   * the user removed from the allowed folders while this run runs (ctx.revokedDirectories, read now), else null. The
+   * running query may still hold that folder as a CLI working folder (start-time Options.additionalDirectories, or a
+   * card's addDirectories session update), where the CLI would read it, and edit it in accept-edits, on its own; so the
+   * hook asks before every allow path. keep = the project plus allowedDirectories() now (plus referenceDirectories() for
+   * the read tools): a path also inside one of those is not affected. Not when every mode this agent may run under is
+   * an allowed bypassPermissions (the CLI allows every call everywhere there). Fails closed: a list that cannot be read
+   * asks for any target outside the project.
+   */
+  private revokedFolderAsk(agentId: string, toolName: string, input: Record<string, unknown>, cwd: string): string | null {
+    if (!this.ctx.revokedDirectories) return null
+    if (!LIVE_FOLDER_READ_TOOLS.has(toolName) && !LIVE_FOLDER_EDIT_TOOLS.has(toolName)) return null
+    const modes = this.agentModes(agentId)
+    if (modes.length && modes.every((m) => claudePermissionMode(this.ctx, m) === 'bypassPermissions' && claudeAllowsBypass(this.ctx, m))) return null
+    const target = revocableTarget(toolName, input, cwd)
+    let revoked: string[]
+    let keep: string[]
+    try {
+      revoked = this.ctx.revokedDirectories()
+      if (!revoked.length) return null
+      keep = [this.ctx.project.path, ...(this.ctx.allowedDirectories?.() ?? []), ...(LIVE_FOLDER_READ_TOOLS.has(toolName) ? (this.ctx.referenceDirectories?.() ?? []) : [])]
+    } catch (e) {
+      this.log('warn', `Could not read the run's removed folders for ${toolName}: ${(e as Error).message}`)
+      if (target && revokedFolderOf(target.dir, [target.dir], [this.ctx.project.path]) === null) return null
+      return 'OrgAI could not check the removed allowed folders, so this needs your approval.'
+    }
+    // No judgeable target (a UNC or drive-relative path): only the CLI's own check stands, so ask.
+    const folder = target ? revokedFolderOf(target.dir, revoked, keep) : revoked[0]
+    return folder ? `OrgAI: ${folder} was removed from the allowed folders, so this needs your approval.` : null
+  }
+
+  /** Whether the CLI would accept an edit in its working folders without asking for this agent now (liveFolderAllow). */
+  private editsAccepted(agentId: string): boolean {
+    if (isSetupLikeRun(this.ctx.run.kind)) return false
+    const modes = this.agentModes(agentId)
+    if (!modes.length) return false
+    return modes.every((m) => {
+      const mapped = claudePermissionMode(this.ctx, m)
+      if (mapped === 'acceptEdits') return true
+      if (mapped === 'bypassPermissions') return claudeAllowsBypass(this.ctx, m)
+      return mapped === 'default' && agentId === ROOT_ID && this.acceptEditsGranted
+    })
   }
 
   /**
@@ -3727,11 +4392,34 @@ export class ClaudeSession implements RuntimeSession {
     const preToolUse: HookCallback = async (raw) => {
       const input = raw as PreToolUseHookInput
       const agentId = input.agent_id ?? ROOT_ID
+      // A hook from a report that had stopped is the first sign of its new activation (hooks reach the session in the
+      // CLI's order, so it follows that report's SubagentStop): its branch is active again before this call is judged.
+      // Bookkeeping only, no allow path.
+      if (input.agent_id) this.noteResumed(input.agent_id)
       // Self-control gate first (cli-spec 3.4(1)): the orgai command and OrgAI's control files are denied before every
       // other check, rule, hook-allow path and permission mode (bypassPermissions included).
       const selfCwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : this.agentCwd(agentId)
       const selfDenial = this.selfControlDenial(agentId, input.tool_name, input.tool_input, selfCwd)
       if (selfDenial) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: selfDenial } }
+      // A report whose copy is being merged or is gone, or whose working folder is an agent copy that is no longer a git
+      // worktree, may not act: from such a folder git walks up to another checkout (WorktreeIntegrator.toolRefusal, which
+      // tells the orchestrator and the parent once). Every tool, the Agent spawn included; only its hand-back is let
+      // through, so it can end and report what is left. A report the harness stopped is denied further down. Never the root.
+      if (input.agent_id && input.tool_name !== HANDBACK_TOOL && !this.stoppedBackground.has(input.agent_id)) {
+        // The folder test reads only the hook's own cwd (where the CLI runs this agent), never a guessed worktree path.
+        // SDK hook errors are non-blocking, so a throwing check must deny, never fall through to an allow path.
+        let refusal: string | null | undefined
+        try {
+          refusal = this.integrator.toolRefusal(input.agent_id, typeof input.cwd === 'string' && input.cwd ? input.cwd : undefined)
+        } catch {
+          this.log('warn', `Refused a tool call of ${this.agents.get(agentId)?.name ?? agentId} (${input.tool_name}): the copy check failed.`)
+          return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: TOOL_REFUSAL_CHECK_FAILED } }
+        }
+        if (refusal) {
+          this.log('warn', `Refused a tool call of ${this.agents.get(agentId)?.name ?? agentId} (${input.tool_name}): its copy is no longer its own.`)
+          return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: refusal } }
+        }
+      }
       if (typeof input.tool_use_id === 'string' && input.tool_use_id) {
         if (this.hookCwds.size >= DENIED_CALL_SIGHTINGS) this.hookCwds.delete(this.hookCwds.keys().next().value!)
         this.hookCwds.set(input.tool_use_id, selfCwd)
@@ -3743,6 +4431,15 @@ export class ClaudeSession implements RuntimeSession {
         if (!role || !role.tools.includes('Read')) {
           this.log('warn', `Blocked ${input.tool_name} by ${this.agents.get(agentId)?.name ?? agentId}: no Read tool in its role`)
           return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: READ_DOCUMENT_NO_READ_DENIAL } }
+        }
+      }
+      // produce_output with a template reads that file like read_document, so the same Read gate applies; without a
+      // template it is untouched.
+      if (input.tool_name === `${ORGAI_TOOL_PREFIX}${OUTPUT_TOOLS.produce}` && hasTemplateArg(input.tool_input)) {
+        const role = this.callerRole(input)
+        if (!role || !role.tools.includes('Read')) {
+          this.log('warn', `Blocked ${input.tool_name} with a template by ${this.agents.get(agentId)?.name ?? agentId}: no Read tool in its role`)
+          return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: PRODUCE_TEMPLATE_NO_READ_DENIAL } }
         }
       }
       // edit_document changes files like Edit / Write do, so a role with neither (and an unresolved report) is refused
@@ -4005,6 +4702,14 @@ export class ClaudeSession implements RuntimeSession {
         ...(input.agent_type ? { agentType: input.agent_type } : {}),
         cwd: hookCwd
       })
+      // Removed allowed folders (review M2): a file call under a folder the user removed while the run runs is asked
+      // before every allow path below (quick edits, rules, allow-once, live folders), since the CLI may still hold the
+      // folder as a working folder and would allow it on its own. canUseTool's card follows, as for any outside folder.
+      const revokedAsk = this.revokedFolderAsk(agentId, input.tool_name, toolInput, hookCwd)
+      if (revokedAsk) {
+        this.log('info', `Asking about ${input.tool_name} by ${this.agents.get(agentId)?.name ?? agentId}: ${revokedAsk}`)
+        return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: revokedAsk } }
+      }
       // Chat (quick) session edit grant: after every deny gate above (self-control, build config, reference folders, MCP
       // grants), an edit whose every file is inside the chat's folder (quick/sessionEdits.ts; never .git, .claude, other
       // protected folders or config files, judged lexically and by real path) needs no card once the user answered
@@ -4053,6 +4758,11 @@ export class ClaudeSession implements RuntimeSession {
         this.log('info', `Allowed once by the user after auto mode blocked it: ${describe(input.tool_name, toolInput)} by ${this.agents.get(agentId)?.name ?? agentId}`)
         return hookAllow('OrgAI: allowed once by the user after auto mode blocked this exact call')
       }
+      // A folder that joined the allowed folders after this query started (a folder offer card, the Allowed folders
+      // panel): reads under it, and edits when the mode accepts edits, as for the project (liveFolderAllow). After every
+      // deny gate above; uses the folder lists read for this call (baseOpts).
+      const liveFolder = this.liveFolderAllow(agentId, input.tool_name, toolInput, hookCwd, baseOpts)
+      if (liveFolder) return hookAllow(liveFolder)
       // Reviewer-4 H-A and its follow-up review (H1, M1-M3): the only shell allow rules the CLI still holds are those of
       // <project>/.claude/settings.json, and its matcher approves shapes ruleMatch refuses (`timeout 5 npm test
       // --script-shell=calc` under `Bash(npm test:*)`). When that file has a rule for this tool (or cannot be read), a
@@ -4145,6 +4855,8 @@ export class ClaudeSession implements RuntimeSession {
       const input = raw as SubagentStartHookInput
       // A report the harness stopped before it started stays settled: no live row, no pack.
       if (this.stoppedBackground.has(input.agent_id)) return {}
+      // Should the CLI start a resumed report with this hook too (not seen live), that is a sign of its new activation.
+      this.noteResumed(input.agent_id)
       const role = this.roleOfSlug(input.agent_type)
       const existing = this.agents.get(input.agent_id)
       if (!existing) this.noteActivity('subagent')
@@ -4172,6 +4884,13 @@ export class ClaudeSession implements RuntimeSession {
       const a = this.ensureAgent(input.agent_id, { roleSlug: input.agent_type })
       // A repeated stop of an activation that already finished (the CLI asking it again to hand back): nothing new to record.
       if (a.state === 'done' && input.stop_hook_active) return {}
+      // A stop of a report still counted as stopped: an activation ran that showed no sign of starting (no task_started, no
+      // tool call). It ran all the same, so it is not waiting for a resume, and its branch is judged afresh below.
+      if (this.stoppedReports.has(a.id)) {
+        this.stoppedReports.delete(a.id)
+        this.clearResumeWait(a.id)
+        this.integrator.agentResumed(a.id)
+      }
       // The report is what SubagentHandback delivered in this activation, else the closing text. A handed-back report has
       // already reached the caller and a block would be ignored, so the verdict is final (PreToolUse made the provisional one).
       const handback = this.handbacks.get(a.id)
@@ -4194,7 +4913,11 @@ export class ClaudeSession implements RuntimeSession {
       this.staffingBook.ended(a.id, { failed })
       this.partial.clear(a.id, true)
       this.upsert(a)
+      this.stoppedReports.add(a.id)
       this.reportFinished(a.id)
+      // Its lead may be waiting on it: the lead's wait for a hand-back starts before this report's own merge settles it.
+      this.workEnded(a.parentId)
+      // Integrated only when nothing of its own is still going (IntegratorHost.busyWith); otherwise it waits, not finished.
       if (failed) void this.integrator.holdFailed(a.id, decision.missing ?? 'required reports missing')
       else void this.integrator.onSubagentFinished(a.id)
       return {}
@@ -4218,13 +4941,16 @@ export class ClaudeSession implements RuntimeSession {
     }
 
     // A report's answered auto mode cards ride on its next tool call as additional context (whatever the decision; a
-    // deny stays a deny). The root gets its answers as harness messages instead (deniedCallAnswered).
+    // deny stays a deny). The root gets its answers as harness messages instead (deniedCallAnswered). So do harness notes
+    // for that report (tellAgent: what happened to its own report's branch).
     const preToolUseWithAnswers: HookCallback = async (raw, toolUseId, options) => {
       const out = await preToolUse(raw, toolUseId, options)
       const agentId = (raw as PreToolUseHookInput).agent_id
-      const notes = agentId ? this.deniedAnswers.get(agentId) : undefined
-      if (!agentId || !notes?.length) return out
+      if (!agentId) return out
+      const notes = [...(this.deniedAnswers.get(agentId) ?? []), ...(this.agentNotes.get(agentId) ?? [])]
+      if (!notes.length) return out
       this.deniedAnswers.delete(agentId)
+      this.agentNotes.delete(agentId)
       const prior = 'hookSpecificOutput' in out && out.hookSpecificOutput?.hookEventName === 'PreToolUse' ? out.hookSpecificOutput : { hookEventName: 'PreToolUse' as const }
       return { ...out, hookSpecificOutput: { ...prior, additionalContext: notes.join('\n\n') } }
     }
@@ -4324,9 +5050,11 @@ export class ClaudeSession implements RuntimeSession {
    */
   private get root(): Role {
     const live = this.ctx.roles.find((r) => r.id === this.rootId) ?? this.rootAtStart
-    if (!this.switchedRoot) return live
+    if (!this.switchedRoot && !this.liveEffort) return live
+    const effort = this.liveEffort ? { effort: this.liveEffort } : {}
+    if (!this.switchedRoot) return { ...live, ...effort }
     const { tier: _chartTier, ...rest } = live
-    return { ...rest, model: this.switchedRoot.model, ...(this.switchedRoot.tier ? { tier: this.switchedRoot.tier } : {}) }
+    return { ...rest, model: this.switchedRoot.model, ...(this.switchedRoot.tier ? { tier: this.switchedRoot.tier } : {}), ...effort }
   }
 
   /** A role of the live roster by slug: the only lookup a spawn may be allowed from. */
@@ -4919,6 +5647,8 @@ export class ClaudeSession implements RuntimeSession {
 
   /** A non-subagent task ended; the last one to end lets a waiting MCP restart go ahead. */
   private backgroundTaskEnded(taskId: string): void {
+    // A report that launched it may be waiting on it (busyWith).
+    this.ownedTaskEnded(taskId)
     for (const [toolUseId, id] of this.rootShellTasks) {
       if (id !== taskId) continue
       this.rootShellTasks.delete(toolUseId)
@@ -5093,6 +5823,12 @@ export class ClaudeSession implements RuntimeSession {
     this.noteActivity('restart')
     // Close the old query's input: it ends once the CLI exits; anything pushed but unread moves to the next query.
     this.swapInput()
+    this.armRestartClose()
+    return true
+  }
+
+  /** After swapInput for a restart: close the old query if it has not ended on its own within MCP_RESTART_CLOSE_MS. */
+  private armRestartClose(): void {
     const oldQ = this.q
     this.restartCloseTimer = setTimeout(() => {
       this.restartCloseTimer = null
@@ -5104,7 +5840,6 @@ export class ClaudeSession implements RuntimeSession {
         /* already closed */
       }
     }, MCP_RESTART_CLOSE_MS)
-    return true
   }
 
   /**
@@ -5298,6 +6033,8 @@ export class ClaudeSession implements RuntimeSession {
     this.spawnModes.clear()
     this.spawnsCutByInterrupt.clear()
     this.restarts += 1
+    // A new CLI process: its level set of background tasks starts empty (sdk.d.ts background_tasks_changed).
+    this.resetBackgroundLevel()
     this.queryInitSeen = false
     // No turn of the old query is running any more (review M2): the new query's init marks the next one.
     this.turnInFlight = false
@@ -5480,6 +6217,7 @@ export class ClaudeSession implements RuntimeSession {
     }
     // The harness tools for this kind of run (setup / mcp-assist / work); the audience decides who sees which.
     this.harnessTools = harnessToolsFor(this.ctx, {
+      watchCi: (runId, poll) => this.continuation.watchCi(runId, poll),
       integratePending: (wt) => this.integrator.integratePending(wt),
       onPlanUpdated: (plan) => {
         const root = this.agents.get(ROOT_ID)
@@ -5511,8 +6249,9 @@ export class ClaudeSession implements RuntimeSession {
    * `opts.maxBudgetUsd` replaces the project's budget (a restart passes what is left of it, restartBudget()).
    * `opts.plugin` is the skill plugin the query loads (a config restart's rebuilt one; null = none; undefined = the
    * session's current one). Its skills carry the live grants; a skill removed since it was copied is left out.
+   * `opts.effort` is the root effort to build with instead of the root's own (setEffort's rebuild, before it commits).
    */
-  private async buildOptions(resume?: string, opts: { maxBudgetUsd?: number; plugin?: SkillPlugin | null } = {}): Promise<Options> {
+  private async buildOptions(resume?: string, opts: { maxBudgetUsd?: number; plugin?: SkillPlugin | null; effort?: Effort } = {}): Promise<Options> {
     const { project } = this.ctx
     // Read before any await: an org change approved while this build runs counts as not in it (rosterQueryStarted).
     const rosterGen = this.configGen
@@ -5550,9 +6289,11 @@ export class ClaudeSession implements RuntimeSession {
     // project became untrusted (or an engagement) loses it, and the gate and the agents' prompts change together.
     // Never on a setup-like run (setup, org change, assistants): they keep the plain refusal.
     this.cliReads = !isSetupLikeRun(this.ctx.run.kind) && cliReadsAllowedForRun(this.ctx.run, this.ctx.project)
+    // The root's effort (a live setEffort included): Options.effort below and the definitions' `session` are this one value.
+    const rootEffort = opts.effort ?? sessionEffort(this.root)
     const options: Options = {
       cwd: project.path,
-      agents: buildAgents(this.ctx, tools, this.isolation, { mcpServers: liveServers }, skillMap, { cliReads: this.cliReads }),
+      agents: buildAgents(this.ctx, tools, this.isolation, { mcpServers: liveServers }, skillMap, { cliReads: this.cliReads, session: { effort: rootEffort } }),
       agent: this.root.slug,
       // Setup never edits files, so a plan-only project setting must not block the Architect's read tools.
       // An unattended ('auto') project keeps the classifier for the Architect's shell work too.
@@ -5591,8 +6332,15 @@ export class ClaudeSession implements RuntimeSession {
           else this.referenceRefusalRow(agentId, edit.entry)
           return { behavior: 'deny', message: edit.reason }
         }
+        // Removed allowed folders (review M2): a call under one is never auto-allowed here either; it gets the card.
+        const revoked = this.revokedFolderAsk(agentId, toolName, input, (toolUseId && this.hookCwds.get(toolUseId)) || cwd) !== null
         // Backstop for the hook's quick session edit pre-approval (a covered edit after "Allow for session").
-        if (quickEditFree(this.ctx, toolName, input, cwd)) return { behavior: 'allow', updatedInput: input }
+        if (!revoked && quickEditFree(this.ctx, toolName, input, cwd)) return { behavior: 'allow', updatedInput: input }
+        // Backstop for the hook's live allowed folder allow (a read, or an accepted edit, under a folder granted after
+        // this query started), should the CLI ask without the hook's allow; relative paths resolve against the hook's cwd.
+        if (!revoked && this.liveFolderAllow(agentId, toolName, input, (toolUseId && this.hookCwds.get(toolUseId)) || cwd, this.safeMatchOptions(toolName))) {
+          return { behavior: 'allow', updatedInput: input }
+        }
         // A shell, Read, Glob or Grep call touching a reference folder: the card names the folder, offers no rule
         // (RunManager narrows any allow to 'once'), and an allow grants this call only.
         // The hook's finding for this exact call: keyed by tool_use id (permOptions.toolUseID, 0.3.312 typings), else
@@ -5631,19 +6379,26 @@ export class ClaudeSession implements RuntimeSession {
         const a = this.agents.get(agentId)
         if (a && a.state === 'waiting') this.setState(agentId, 'tool', describe(toolName, input))
         if (decision.behavior === 'allow' && ref) return { behavior: 'allow', updatedInput: input }
-        if (decision.behavior === 'allow') return this.allowWithScope(decision, suggestions, input, toolName)
+        if (decision.behavior === 'allow') return this.allowWithScope(decision, suggestions, input, toolName, suggestOpts)
         return { behavior: 'deny', message: decision.message }
       }
     }
     // Allowed and reference directories (live: folders granted during the run join the next build, a config restart
     // included). Reference folders are readable here and kept read-only by the PreToolUse reference gate.
     const dirs = claudeAdditionalDirectories(this.ctx)
+    // Folders a card's session or project allow gave the CLI in an earlier query of this session (a restart must not
+    // drop them): still grantable now, never a revoked one.
+    for (const d of this.carriedCardDirs()) if (!dirs.some((x) => pathKey(x) === pathKey(d))) dirs.push(d)
     if (dirs.length) options.additionalDirectories = dirs
     options.pathToClaudeCodeExecutable = executable
     const mcpSecretEnv: Record<string, string> = {}
     options.mcpServers = this.mcpRecord(resolved, harnessServer, { env: mcpSecretEnv })
     if (Object.keys(mcpSecretEnv).length) options.env = { ...env, ...mcpSecretEnv }
     options.strictMcpConfig = true
+    // Servers go over stdin in the initialize request, off the claude child's command line (the SDK default since
+    // 0.3.339, set here so a later default cannot move them back to argv). Needs Claude Code 2.1.326+: an older one named
+    // by ORGAI_CLAUDE_PATH fails at startup. The ${VAR} placeholders still apply (token-free probe on the bundled 2.1.339).
+    options.mcpServersDelivery = 'initialize'
     const plugins = toClaudePlugins(this.ctx.plugins?.())
     if (plugin && skillNames.length) {
       plugins.push({ type: 'local', path: plugin.path, skipMcpDiscovery: true })
@@ -5666,9 +6421,8 @@ export class ClaudeSession implements RuntimeSession {
       else this.log('warn', 'The root role has an invalid model id; using the CLI default.')
     }
     // The root's chart effort: an AgentDefinition.effort does not reach the Options.agent root (smoke check 5).
-    // Built here, so every restart and resume (they all come through buildOptions) keeps it.
-    const effort = sessionEffort(this.root)
-    if (effort) options.effort = effort
+    // Built here, so every restart and resume (they all come through buildOptions) keeps it, a live setEffort included.
+    if (rootEffort) options.effort = rootEffort
     if (opts.maxBudgetUsd !== undefined) options.maxBudgetUsd = opts.maxBudgetUsd
     else if (!this.isSetup) {
       // ctx.budgetUsd (exec runs, the chain's prior cost already taken off) wins; 0 is a real budget (cli-spec 6.2(3)).
@@ -5679,16 +6433,20 @@ export class ClaudeSession implements RuntimeSession {
     const resumeId = resume ?? this.ctx.resumeSessionId
     if (resumeId) options.resume = resumeId
     if (options.agents) this.optionGrants.set(options, grantSnapshot(options.agents))
-    this.optionRoster.set(options, { gen: rosterGen, rootSlug: options.agent ?? this.root.slug })
+    this.optionRoster.set(options, { gen: rosterGen, rootSlug: options.agent ?? this.root.slug, effort: rootEffort })
     return options
   }
 
   /**
    * A query built from `options` is starting: its agent definitions hold every org change up to the generation read
-   * before its build, so those roles may be spawned from now on; later ones stay refused until the next restart.
+   * before its build, so those roles may be spawned from now on; later ones stay refused until the next restart. Its
+   * additionalDirectories become queryDirs (liveFolderAllow).
    */
   private rosterQueryStarted(options: Options): void {
+    this.queryDirs = new Set((options.additionalDirectories ?? []).filter((d) => typeof d === 'string' && d.length > 0).map((d) => pathKey(d)))
     const built = this.optionRoster.get(options)
+    // The new query carries its root effort in its own build (Options.effort and the definitions built against it).
+    this.queryBuilt = built ? { effort: built.effort } : undefined
     if (!built) return
     this.queryRootSlug = built.rootSlug
     for (const [id, mark] of this.rosterStale) if (mark.gen <= built.gen) this.rosterStale.delete(id)
@@ -5699,15 +6457,20 @@ export class ClaudeSession implements RuntimeSession {
     decision: Extract<PermissionDecision, { behavior: 'allow' }>,
     suggestions: PermissionSuggestion[],
     input: Record<string, unknown>,
-    toolName: string
+    toolName: string,
+    cardOpts: SuggestOptions | null
   ): PermissionResult {
     // Folder lists unreadable now (review L1): this call only, no rule kept.
     const opts = suggestions.length ? this.safeMatchOptions(toolName) : null
     if (!opts) return { behavior: 'allow', updatedInput: input }
+    // Folder offer review N1: a folder the session or the project gets must be grantable by the card's own options
+    // (real spelling, real path offerable, no PowerShell profile folder inside); missing options grant no folder.
+    const { kept, left } = grantableSuggestions(suggestions, cardOpts)
+    if (left) this.log('info', `Left ${left} folder${left === 1 ? '' : 's'} out of the permission grant: not its real spelling, or a protected folder.`)
     const granted = applyAllowScope(
       this.ctx.project.path,
       quickSafeDecision(this.ctx, decision),
-      suggestions,
+      kept,
       (level, message) => this.log(level, message),
       allowScopePersist(this.ctx),
       { toolName, input, opts }
@@ -5716,6 +6479,11 @@ export class ClaudeSession implements RuntimeSession {
     for (const r of allowRuleStrings(granted)) this.sessionRules.add(r)
     // Shell rules stay in sessionRules (the hook's allow path, kept across a restarted query) and never reach the CLI (H1).
     let updates = toSdkSessionUpdates(granted)
+    // Folders the CLI is given for this session: a restarted query gets them again (cardDirs, carriedCardDirs).
+    for (const u of updates) {
+      if (u.type !== 'addDirectories') continue
+      for (const d of u.directories) if (typeof d === 'string' && d.length > 0) this.noteCardDir(d)
+    }
     // A card raised under a wider mode and answered after (or while) the run narrowed to plan or dontAsk must not move
     // the CLI out of it (review M2): the setMode part is dropped, the rules stay. A 'default' run keeps the grant
     // (RunManager raises such a run to acceptEdits when the grant is allowed).
@@ -5834,6 +6602,8 @@ export class ClaudeSession implements RuntimeSession {
           this.upsert(a)
         }
       }
+      // Nothing runs or resumes after the session: no report waits for its background work for ever.
+      this.endWorkTracking()
     }
   }
 
@@ -5975,6 +6745,8 @@ export class ClaudeSession implements RuntimeSession {
           this.handBackSince = undefined
           this.backgroundHandBackSince = undefined
           this.queryInitSeen = true
+          // A live effort change's rebuilt query has started its turn: live changes are judged as usual again.
+          this.effortRebuildWaiting = false
           this.preInit = []
           // The restarted query started: the notices its restart left waiting are its own now.
           this.restartNotes.clear()
@@ -5996,7 +6768,12 @@ export class ClaudeSession implements RuntimeSession {
           // counted until they end, because an MCP restart would kill them (review M5). Ambient tasks (watchers,
           // housekeeping) are left out: the SDK says they are not activity, and some never end.
           if (msg.task_type && msg.task_type !== 'local_agent') {
-            if (!msg.ambient && !msg.skip_transcript) this.backgroundTasks.add(msg.task_id)
+            if (!msg.ambient && !msg.skip_transcript) {
+              this.backgroundTasks.add(msg.task_id)
+              // Launched by a report (sdk-facts check 12: owned_by_subagent, parent_task_id): that report is not finished
+              // while it runs, even if its turn ends (busyWith).
+              this.noteOwnedTask(msg.task_id, msg.parent_task_id)
+            }
             // A root shell call's task: kept for an interrupt, and asked again when a message is waiting on it.
             if (msg.tool_use_id && this.rootShellCalls.has(msg.tool_use_id)) {
               this.rootShellTasks.set(msg.tool_use_id, msg.task_id)
@@ -6082,12 +6859,13 @@ export class ClaudeSession implements RuntimeSession {
               }
             }
           } else {
-            // A resume (SendMessage to a finished subagent): a delegation-held branch is active again; the gate is asked at its next stop.
-            // A background report the harness stopped is a live agent again too.
-            this.stoppedBackground.delete(msg.task_id)
-            this.integrator.unhold(msg.task_id)
-            this.handbacks.delete(msg.task_id)
-            this.ctx.delegation?.resumed(msg.task_id)
+            // A resume (SendMessage to a finished subagent, or the CLI resuming a report with its own work's hand-back): its
+            // branch is active again (agentResumed: a report waiting for its work, or set to merge before git started, merges
+            // at its next finish; a delegation-held branch is unheld); the gate is asked at its next stop. A background report
+            // the harness stopped is a live agent again too. A hook of the same activation may have seen the resume first
+            // (stream messages lag hooks; noteResumed): then it is not done twice.
+            const wasStopped = this.stoppedBackground.delete(msg.task_id)
+            if (wasStopped || this.stoppedReports.has(msg.task_id)) this.resumedNow(msg.task_id)
             this.setState(msg.task_id, 'thinking', 'Thinking…')
           }
         } else if (msg.subtype === 'permission_denied') {
@@ -6117,6 +6895,8 @@ export class ClaudeSession implements RuntimeSession {
         } else if (msg.subtype === 'task_updated') {
           const st = msg.patch?.status
           if (st === 'completed' || st === 'failed' || st === 'killed') this.backgroundTaskEnded(msg.task_id)
+        } else if (msg.subtype === 'background_tasks_changed') {
+          this.backgroundLevel(msg.tasks)
         } else if (msg.subtype === 'task_notification') {
           this.backgroundTaskEnded(msg.task_id)
           // A notification is a report's end only under its own Agent call: a report's own background Bash notifies too,
@@ -6158,8 +6938,11 @@ export class ClaudeSession implements RuntimeSession {
             this.readTexts.forget(a.id)
             this.staffingBook.ended(a.id, { failed: msg.status === 'failed' })
             this.upsert(a)
+            this.stoppedReports.add(a.id)
             if (firstFinish) this.reportFinished(a.id)
             else this.noteActivity('report')
+            // As at SubagentStop: its lead's wait first, then its own branch, merged only when nothing of its own is going.
+            this.workEnded(a.parentId)
             void this.integrator.onSubagentFinished(a.id)
             if (background) this.backgroundReported(a.id, msg.status)
           }
@@ -6220,8 +7003,10 @@ export class ClaudeSession implements RuntimeSession {
           } else if (this.costRates) a.costUsd = costOf(perAgent.values(), this.costRates)
         }
         if (msg.message.model) a.model = msg.message.model
-        // A background report can wake an idle orchestrator into a new turn.
-        if ((a.state === 'idle' || a.state === 'done') && !this.stoppedBackground.has(agentId)) {
+        // A background report can wake an idle orchestrator into a new turn. A report that stopped stays shown as stopped:
+        // its new activation starts at task_started or a hook (noteResumed), and a message reaching the session after its
+        // SubagentStop is one of the activation that just ended (stream messages lag hooks).
+        if ((a.state === 'idle' || a.state === 'done') && !this.stoppedBackground.has(agentId) && !this.stoppedReports.has(agentId)) {
           a.state = 'thinking'
           a.activity = 'Thinking…'
           if (agentId === ROOT_ID) this.emit({ type: 'run.status', runId: this.ctx.run.id, status: 'running' })
@@ -6237,7 +7022,7 @@ export class ClaudeSession implements RuntimeSession {
             a.lastText = (copy ?? block.text.trim()).slice(0, 200)
             if (copy) this.transcript(agentId, { kind: 'system', text: copy }, { source: 'harness' })
             else this.transcript(agentId, { kind: 'text', text: block.text })
-          } else if ((block as { type: string }).type === 'image') {
+          } else if (['image', 'audio', 'video'].includes(block.type)) {
             this.seenBlocks.add(blockKey)
             this.transcript(agentId, { kind: 'media', media: normalizeTranscriptMedia(block) })
           } else if (block.type === 'thinking' && block.thinking?.trim()) {
@@ -6256,6 +7041,16 @@ export class ClaudeSession implements RuntimeSession {
               this.rootShellCalls.set(block.id, undefined)
             }
             this.transcript(agentId, { kind: 'tool_use', id: block.id, name: block.name, input: block.input })
+          }
+        }
+        // A reply cut short (SDKAssistantMessage.aborted: an interrupt, or since SDK 0.3.339 a broken stream; typings only,
+        // unverified live) is kept with what was streamed. Its text is shown as written, once, then one harness row says
+        // it was cut off, so a retry's full answer (a new message id) that follows reads as a new reply, not a duplicate.
+        if ((msg as { aborted?: unknown }).aborted === true && msg.message.content.some((b) => b.type === 'text' && b.text.trim())) {
+          const cutKey = `${messageId}:aborted`
+          if (!this.seenBlocks.has(cutKey)) {
+            this.seenBlocks.add(cutKey)
+            this.transcript(agentId, { kind: 'system', text: ABORTED_REPLY_NOTE }, { source: 'harness' })
           }
         }
         if (msg.error) this.log('warn', `Assistant message error: ${JSON.stringify(msg.error)}`)
@@ -6331,7 +7126,7 @@ export class ClaudeSession implements RuntimeSession {
           // A 'success' result with is_error is the CLI giving up on the provider, not an answer.
           const attempt = this.providerRetryAttempt
           this.providerRetryAttempt = 0
-          if (msg.subtype === 'success' && msg.is_error !== true) this.emit({ type: 'provider.retry', runId, attempt, ok: true })
+          if (msg.subtype === 'success' && (msg.is_error !== true || uncheckedAutoModeOnly(msg, lastAssistantError))) this.emit({ type: 'provider.retry', runId, attempt, ok: true })
         }
         const authRaw = authFailureFrom(msg)
         if (authRaw !== null) {
@@ -6361,6 +7156,7 @@ export class ClaudeSession implements RuntimeSession {
           root.activity = retrying ? PROVIDER_RECOVERY_ACTIVITY : apiError.transient ? PROVIDER_FAILED_ACTIVITY : PROVIDER_ERROR_ACTIVITY
           this.log('warn', `Turn ended on a provider error (${msg.subtype === 'success' ? 'api_error' : msg.subtype}${apiError.transient ? ', transient' : ''})${retrying ? '; retrying' : ''}.`)
         } else if (msg.subtype === 'success') {
+          if (uncheckedAutoModeOnly(msg, lastAssistantError)) this.log('warn', "Auto mode's safety check could not run this turn, so it refused a call; the turn ended normally and is not retried.")
           root.result = msg.result
           root.state = 'idle'
           const reportsRunning = [...this.agents.values()].some(
@@ -6638,6 +7434,29 @@ export function toSdkSessionUpdates(suggestions: PermissionSuggestion[]): Permis
     }
   }
   return out
+}
+
+/**
+ * Folder offer review N1: the suggestions with every addDirectories folder that is not grantable
+ * (allowedDirectories.ts isGrantableDirectory with the card's SuggestOptions) taken out, and an addDirectories
+ * suggestion left with none dropped. `opts` null (the card's options could not be built): every addDirectories is
+ * dropped (fails closed). `left` counts the folders taken out. Shared by the Claude, Codex and mock adapters; reads
+ * the file system.
+ */
+export function grantableSuggestions(suggestions: readonly PermissionSuggestion[], opts: SuggestOptions | null | undefined): { kept: PermissionSuggestion[]; left: number } {
+  const kept: PermissionSuggestion[] = []
+  let left = 0
+  for (const s of suggestions) {
+    if (s.type !== 'addDirectories') {
+      kept.push(s)
+      continue
+    }
+    const all = Array.isArray(s.directories) ? s.directories : []
+    const directories = opts ? all.filter((d) => typeof d === 'string' && d.length > 0 && isGrantableDirectory(d, opts)) : []
+    left += all.length - directories.length
+    if (directories.length) kept.push({ ...s, directories })
+  }
+  return { kept, left }
 }
 
 function ruleText(r: { toolName: string; ruleContent?: string }): string {

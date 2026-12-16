@@ -7,7 +7,7 @@
  */
 import type { TokenUsage, UsageOverviewTrendPoint, UsageProjectRollup, UsageTrendProjectSlice } from '@shared/types'
 import { costView, formatTokens, type CostInput } from './cost'
-import { bucketEnd, bucketPickOf, type UsageBucket } from './usageOverview'
+import { bucketEnd, bucketPickOf, type ChartBucket } from './usageOverview'
 
 /** Series assignment for one period: project id -> 0..4 (s1..s5); the rest fold into "Other". */
 export interface SeriesState {
@@ -55,7 +55,8 @@ const STEPS = [1, 2, 2.5, 5, 10]
  * Nice ticks from 0 covering `maxValue`: 3 to 5 labels (0 and 2 to 4 steps). Nothing to draw gives 0 and 1 (0, 1 and 2
  * when `integer`). With `integer` (a count, like runs) every tick is a whole number: half a run is never a label.
  */
-export function niceTicks(maxValue: number, integer = false): Ticks {
+export function niceTicks(maxValue: number, integer = false, opts?: { intervals?: 4 }): Ticks {
+  if (opts?.intervals === 4) return fourTicks(maxValue, integer)
   if (!(maxValue > 0) || !Number.isFinite(maxValue)) return integer ? { max: 2, ticks: [0, 1, 2] } : { max: 1, ticks: [0, 0.5, 1] }
   const exp = Math.floor(Math.log10(maxValue / 4))
   for (let e = exp; e <= exp + 2; e++) {
@@ -73,8 +74,35 @@ export function niceTicks(maxValue: number, integer = false): Ticks {
   return { max: maxValue, ticks: [0, maxValue / 2, maxValue] }
 }
 
+/**
+ * The chart kit's axis (Charts.md section 6): exactly four intervals and five labels, matching the four-band grid. The
+ * step is the smallest nice step (1, 2, 2.5, 5, 10 times a power of ten) with `max <= 4 * step`; with `integer` the step
+ * is a whole number, so the smallest count axis is 0 to 4. Nothing to draw gives 0 to 4 (integer) or 0 to 1.
+ */
+function fourTicks(maxValue: number, integer: boolean): Ticks {
+  const make = (step: number): Ticks => {
+    const ticks = Array.from({ length: 5 }, (_, i) => round(step * i))
+    return { max: ticks[4]!, ticks }
+  }
+  if (!(maxValue > 0) || !Number.isFinite(maxValue)) return make(integer ? 1 : 0.25)
+  const exp = Math.floor(Math.log10(maxValue / 4))
+  for (let e = exp - 1; e <= exp + 2; e++) {
+    for (const m of STEPS) {
+      const step = round(m * 10 ** e)
+      if (integer && !(step >= 1 && Number.isInteger(step))) continue
+      if (maxValue <= 4 * step + 1e-9) return make(step)
+    }
+  }
+  return make(maxValue / 4)
+}
+
 function round(n: number): number {
   return Math.round(n * 1e9) / 1e9
+}
+
+/** The colour of series `i` (0..4 = `--chart-s1`..`-s5`); -1, or anything past the fifth, is Other (Charts.md section 3). */
+export function seriesVar(i: number): string {
+  return Number.isInteger(i) && i >= 0 && i <= 4 ? `var(--chart-s${i + 1})` : 'var(--chart-other)'
 }
 
 /** Axis label for a tick: "$5", "$12k", "$0.50"; tokens through formatTokens. Never a page-precision figure. */
@@ -122,7 +150,7 @@ export interface BucketSlot {
 const MAX_SLOTS = 400
 
 /** One slot per bucket from the span's first bucket to its last, empty ones included (the time axis never skips). */
-export function fillBuckets(trend: readonly UsageOverviewTrendPoint[], since: number, until: number, size: UsageBucket): BucketSlot[] {
+export function fillBuckets(trend: readonly UsageOverviewTrendPoint[], since: number, until: number, size: ChartBucket): BucketSlot[] {
   const byStart = new Map<number, UsageOverviewTrendPoint>()
   for (const p of trend) byStart.set(bucketPickOf(p, size).start, p)
   const out: BucketSlot[] = []
@@ -139,13 +167,17 @@ export function fillBuckets(trend: readonly UsageOverviewTrendPoint[], since: nu
 
 const loc = (ms: number, o: Intl.DateTimeFormatOptions): string => new Date(ms).toLocaleDateString('en-GB', o)
 
-/** Short axis label: "3 Nov", "2 Nov" (week start), "Oct". */
-export function axisLabel(start: number, size: UsageBucket): string {
+const hourText = (ms: number): string => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false })
+
+/** Short axis label: "3 Nov", "2 Nov" (week start), "Oct", "14:00". */
+export function axisLabel(start: number, size: ChartBucket): string {
+  if (size === 'hour') return hourText(start)
   return size === 'month' ? loc(start, { month: 'short' }) : loc(start, { day: 'numeric', month: 'short' })
 }
 
-/** Readout label: "Tue 3 Nov", "Week of 2 Nov", "Oct 2026". */
-export function bucketLabel(start: number, size: UsageBucket): string {
+/** Readout label: "Tue 3 Nov", "Week of 2 Nov", "Oct 2026", "14:00 to 15:00". */
+export function bucketLabel(start: number, size: ChartBucket): string {
+  if (size === 'hour') return `${hourText(start)} to ${hourText(bucketEnd(start, 'hour'))}`
   if (size === 'day') return loc(start, { weekday: 'short', day: 'numeric', month: 'short' })
   if (size === 'week') return `Week of ${loc(start, { day: 'numeric', month: 'short' })}`
   return loc(start, { month: 'long', year: 'numeric' })

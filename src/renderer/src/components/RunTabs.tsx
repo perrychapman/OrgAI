@@ -130,6 +130,14 @@ export function useRunTabShortcuts(): void {
  * the session's lifetime are independent). Tabs that do not fit collapse
  * into a "+n" menu (never a scrollbar); the viewed tab always stays visible and "+" stays at the end.
  */
+/** The summary after the tabs: "3 sessions · 1 running · 1 needs you"; parts at 0 are left out; '' with no session. */
+export function runTabsSummary(tabs: readonly { tone: RunTone | 'none'; waiting: boolean }[]): string {
+  if (tabs.length === 0) return ''
+  const running = tabs.filter((t) => t.tone === 'is-running').length
+  const needs = tabs.filter((t) => t.waiting).length
+  return [`${tabs.length} session${tabs.length === 1 ? '' : 's'}`, running > 0 ? `${running} running` : '', needs > 0 ? `${needs} needs you` : ''].filter(Boolean).join(' · ')
+}
+
 /** The hide control's tooltip: says whether the session ends (idle, nothing pending) or stays open (still live). */
 function hideTitle(run: RunState | undefined): string {
   if (!run || !isRunLive(run)) return 'Hide this tab (Ctrl+W)'
@@ -235,7 +243,9 @@ export default function RunTabs({ project }: { project: Project }): ReactElement
     const tabW = first.getBoundingClientRect().width + gap
     const plusW = plus.getBoundingClientRect().width + gap
     const noticeW = noticeRef.current?.textContent ? noticeRef.current.getBoundingClientRect().width + gap : 0
-    const room = bar.clientWidth - plusW - noticeW
+    const sum = bar.querySelector<HTMLElement>('.run-tabs-summary')
+    const sumW = sum ? sum.getBoundingClientRect().width + gap : 0
+    const room = bar.clientWidth - plusW - noticeW - sumW
     const all = Math.floor((room + gap) / tabW)
     setCap(count <= all ? count : Math.max(1, Math.floor((room - plusW + gap) / tabW)))
   }, [count])
@@ -323,6 +333,11 @@ export default function RunTabs({ project }: { project: Project }): ReactElement
       if (el) tabMenu.onKeyDown(e as ReactKeyboardEvent<HTMLElement>, rovingId, tabMenuOpts(rovingId, el))
       return
     } else if (e.key === 'Delete') {
+      // A held Delete hides one tab, not tab after tab (hiding an idle run ends it).
+      if (e.repeat) {
+        e.preventDefault()
+        return
+      }
       const item = visible[at]
       if (view(item).closable) {
         e.preventDefault()
@@ -550,6 +565,12 @@ export default function RunTabs({ project }: { project: Project }): ReactElement
       <button type="button" ref={newRef} className="run-tab-new" aria-label={newLabel} title={`${newLabel} (Ctrl+T)`} onClick={openDraft}>
         <Icon icon={Plus} size="sm" />
       </button>
+      {/* "3 sessions · 1 running · 1 needs you" (Live.md 3.1, N12): open tabs by status, parts at 0 left out. Text only. */}
+      {runTabsSummary(items.flatMap((t) => (t.run ? [view(t)] : []))) && (
+        <span className="run-tabs-summary" data-testid="run-tabs-summary">
+          {runTabsSummary(items.flatMap((t) => (t.run ? [view(t)] : [])))}
+        </span>
+      )}
       {/* Always mounted, so a screen reader is already watching the region when a notice arrives. */}
       <span className="run-tabs-notice" role="status" ref={noticeRef}>
         {notice ? (

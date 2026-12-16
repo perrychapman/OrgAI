@@ -13,26 +13,43 @@
 export const AGENT_HANDFUL = 5
 
 /**
- * The canvas drawer (docs/design/ui-overhaul/impl-run-header.md "Canvas drawer") floats at the stage's top-left: its
- * collapse button and the run status chip are always drawn (status never folds), so they come off the room first.
- * The status chip is capped by CSS at 3 x --space-16 (192 px), and the plan counts it at that cap so the drawer's body
- * (which never shrinks) always fits; a usual word ("Running", "Needs you") leaves the rest as slack.
+ * The canvas drawer (docs/design/app-design-system/pages/Live.md 3.4) floats at the stage's top-left: its collapse
+ * button, the Run details button (owner, 2026-12-13: the status is not drawn here) and the Files toggle (the output pane,
+ * counted at its widest) are always drawn, so they come off the room first.
  */
-export const DRAWER_FIXED = 28 + 4 + 192
-/** The drawer's own padding and its margin from the frame's left and right edges. */
-export const DRAWER_INSET = 2 * 12 + 2 * 4
-/** The All / Working / Waiting group and Zoom out / Zoom in are drawn in the row only in a frame this wide (the 1100 px the earlier container query used); below it they sit in the View menu. */
+export const DRAWER_FIXED = 28 + 4 + 28 + 4 + 72
+/**
+ * The drawer's 12 px from the frame's left edge, its own padding and border (2 x 7), and the 124 px it leaves clear at
+ * the right for the minimap (live.css `.live-drawer` max-width).
+ */
+export const DRAWER_INSET = 12 + 2 * 7 + 124
+/**
+ * Under this canvas width the minimap is not drawn (live.css container query), so the drawer may run to 12 px from the
+ * right edge.
+ */
+export const NARROW_FRAME = 480
+export const DRAWER_INSET_NARROW = 12 + 2 * 7 + 12
+/** The inset that applies to a frame this wide. */
+export function drawerInset(frameWidth: number): number {
+  return frameWidth < NARROW_FRAME ? DRAWER_INSET_NARROW : DRAWER_INSET
+}
+/** Zoom out / Zoom in are drawn in the row only in a frame this wide (the 1100 px the earlier container query used); below it they sit in the View menu. */
 export const FILTER_MIN_FRAME = 1100
-const GAP = 6
+/** The drawer's gap between controls (live.css `.live-drawer`, `.live-drawer-body`). */
+const GAP = 4
 
-/** Estimated widths in px of each form of a control (measured in the built app, 28 px icon buttons). */
+/**
+ * Estimated widths in px of each form of a control (P12 drawer, read off the built app at 1024 and 1600 wide, 28 px icon
+ * buttons): the scene chip with its name or its swatch only, Find as a word, the zoom group as "- 100% + Fit" or
+ * "100% Fit".
+ */
 export const WIDTHS = {
-  sceneFull: 152,
-  sceneCompact: 68,
-  find: 28,
+  sceneFull: 132,
+  sceneCompact: 66,
+  find: 44,
   filter: 205,
-  zoomSteps: 86,
-  fit: 28,
+  zoomSteps: 140,
+  fit: 86,
   viewLabel: 72,
   viewIcon: 28,
   dockLabel: 111,
@@ -97,14 +114,17 @@ function build(i: ToolbarInput, level: number, roomyFrame: boolean): ToolbarPlan
   const canvasChrome = !i.conversation && !i.agentView
   return {
     scene: canvasChrome ? (level >= LAST_LEVEL ? 'none' : level >= 4 ? 'compact' : 'full') : 'none',
-    find: many ? (level >= 6 ? 'view' : 'inline') : 'none',
-    filter: many ? (level >= 1 || !roomyFrame ? 'view' : 'inline') : 'none',
+    // Live.md 3.4: Find is in the row on every chart (it opens the Agents tab's search), the Show filter in the View menu.
+    find: chart ? (level >= 6 ? 'view' : 'inline') : 'none',
+    filter: many ? 'view' : 'none',
     // Zoom out / in are in the row only where there is room to spare; the wheel, a pinch and the View menu zoom everywhere.
     zoom: chart ? (level >= 5 || !roomyFrame ? 'fit' : 'steps') : 'none',
     view: canvasChrome ? (level >= 3 ? 'icon' : 'label') : 'none',
     hideFinished: chart && i.canFold,
     legend: chart,
-    layoutToggle: i.dockClosed && canvasChrome ? 'view' : 'inline',
+    // The Run details button joined the fixed controls (owner, 2026-12-13): once the View button is an icon the layout toggle
+    // moves into the View menu, so the scene switch keeps the form it had before the button came.
+    layoutToggle: canvasChrome && (i.dockClosed || level >= 3) ? 'view' : 'inline',
     dockShow: i.dockClosed ? (level >= 2 ? 'icon' : 'label') : 'none',
     loadEarlier: canvasChrome && i.scene && i.earlierToLoad > 0,
     details: i.detailsOffScreen ?? i.dockClosed,
@@ -133,7 +153,7 @@ export function planWidth(p: ToolbarPlan): number {
 
 /** The room the drawer's optional controls have in a frame this wide (after its inset, collapse button and status). */
 export function drawerRoom(frameWidth: number): number {
-  return frameWidth - DRAWER_INSET - DRAWER_FIXED
+  return frameWidth - drawerInset(frameWidth) - DRAWER_FIXED
 }
 
 /** The plan for a run state: the richest form whose controls fit in the drawer beside its status. */

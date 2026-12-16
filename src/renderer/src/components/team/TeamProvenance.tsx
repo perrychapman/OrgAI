@@ -1,4 +1,5 @@
 import type { ReactElement } from 'react'
+import { buttonClass } from '../ui/Button'
 import { useId } from 'react'
 import type { Project, RunSummary } from '@shared/types'
 import { useAppStore } from '../../store/useAppStore'
@@ -44,12 +45,12 @@ export default function TeamProvenance({ project }: { project: Project }): React
       <span className="team-provenance-text" title={date ? `Your first Architect interview was on ${date}.` : undefined}>
         {date ? `Your first Architect interview was on ${date}.` : 'Describe a change and the Architect proposes it.'}
       </span>
-      <button type="button" className="link-btn" data-testid="team-provenance-plan" onClick={() => openProjectSettings(project.id, PROJECT_SETTINGS_SECTIONS.engagementPlan)}>
+      <button type="button" className={buttonClass('link', 'sm')} data-testid="team-provenance-plan" onClick={() => openProjectSettings(project.id, PROJECT_SETTINGS_SECTIONS.engagementPlan)}>
         Read the engagement plan
       </button>
       <button
         type="button"
-        className="link-btn"
+        className={buttonClass('link', 'sm')}
         data-testid="team-provenance-review"
         aria-describedby={costId}
         disabled={form.busy}

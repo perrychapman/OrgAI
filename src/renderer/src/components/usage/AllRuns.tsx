@@ -21,13 +21,21 @@ import {
   type RunSortKey
 } from '../../lib/usageRuns'
 import { useAppStore } from '../../store/useAppStore'
-import { CostText } from './RankedBars'
-import type { UsagePanelProps } from './panelProps'
+import { Button } from '../ui/Button'
+import { Card } from '../ui/Card'
+import type { UsageData } from '../../lib/usageOverview'
+import { CostValue as CostText } from './CostValue'
 import { RunDetailRow, RunStatusMark, RunToggle, SortTh, useOverflowX } from './usageTableParts'
-import '../../styles/usage-tables.css'
-import '../../styles/usage-runs.css'
 
-export interface AllRunsProps extends UsagePanelProps {
+/** The card's heading (Card's h2), focusable for a fallback; never body. */
+function runsHeading(): HTMLElement | null {
+  const h = document.querySelector<HTMLElement>('[data-testid="usage-runs"] h2')
+  if (h) h.tabIndex = -1
+  return h
+}
+
+export interface AllRunsProps {
+  data: UsageData
   /** The disclosure is open (a project drilldown or a deep link opens it, 4.8). */
   open: boolean
   onToggle: (open: boolean) => void
@@ -94,13 +102,13 @@ function RunsTable({ rows }: { rows: ReturnType<typeof sortRunRows> }): ReactEle
     }
     // A removed project's row has no button: the section heading is the stable fallback.
     if (wrap.querySelector(`[data-run="${CSS.escape(want.id)}"]`)) {
-      document.getElementById('usage-runs-h')?.focus()
+      runsHeading()?.focus()
       return
     }
     // Windowed: bring the row into the rendered window, then focus it once it exists.
     wrap.scrollTop = Math.max(0, want.index * RUN_ROW_PX - wrap.clientHeight / 2)
     setScroll({ top: wrap.scrollTop, height: wrap.clientHeight })
-    window.requestAnimationFrame(() => window.requestAnimationFrame(() => (find() ?? document.getElementById('usage-runs-h'))?.focus()))
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => (find() ?? runsHeading())?.focus()))
   }, [shown])
 
   const win = windowed ? runsWindow(visible.length, scroll.top, scroll.height) : { start: 0, end: visible.length, before: 0, after: 0 }
@@ -111,12 +119,12 @@ function RunsTable({ rows }: { rows: ReturnType<typeof sortRunRows> }): ReactEle
     <>
       <div
         ref={wrapRef}
-        className="usage-table-wrap usage-tbl-wrap usage-runs-scroll"
+        className="usage-scroll usage-runs-scroll"
         data-windowed={windowed ? 'true' : undefined}
         onScroll={onScroll}
         {...(over || windowed ? { tabIndex: 0, role: 'region', 'aria-label': 'All runs table' } : {})}
       >
-        <table className="usage-tbl usage-runs-table" data-testid="usage-runs-table" {...(windowed ? { 'aria-rowcount': visible.length + 1 } : {})}>
+        <table className="ui-table usage-runs-table" data-testid="usage-runs-table" {...(windowed ? { 'aria-rowcount': visible.length + 1 } : {})}>
           <caption className="sr-only">All runs, sorted by {sort.key} {sort.dir === 'asc' ? 'ascending' : 'descending'}</caption>
           <thead>
             <tr {...(windowed ? { 'aria-rowindex': 1 } : {})}>
@@ -128,10 +136,10 @@ function RunsTable({ rows }: { rows: ReturnType<typeof sortRunRows> }): ReactEle
               <th scope="col">Models</th>
               <SortTh label="Tokens" col="tokens" active={sort.key} dir={sort.dir} onSort={onSort} num />
               <SortTh label="Cost" col="cost" active={sort.key} dir={sort.dir} onSort={onSort} num />
-              <th scope="col" className="num">
+              <th scope="col" className="is-num">
                 Cache hit
               </th>
-              <th scope="col" className="num">
+              <th scope="col" className="is-num">
                 Time
               </th>
             </tr>
@@ -159,7 +167,7 @@ function RunsTable({ rows }: { rows: ReturnType<typeof sortRunRows> }): ReactEle
                   style={{ height: RUN_ROW_PX }}
                   {...(windowed ? { 'aria-rowindex': win.start + i + 2 } : {})}
                 >
-                  <th scope="row" className="sticky usage-run-cell">
+                  <th scope="row" className="is-sticky usage-run-cell">
                     {!windowed && <RunToggle open={isOpen} detailId={detailId} mounted={touched.has(r.runId)} onToggle={() => toggle(r.runId)} name={rowName(r)} />}
                     {r.projectRemoved ? (
                       <span className="usage-run-name" title={name}>
@@ -173,27 +181,27 @@ function RunsTable({ rows }: { rows: ReturnType<typeof sortRunRows> }): ReactEle
                   </th>
                   <td title={r.projectRemoved ? `${r.projectName}. Project removed` : r.projectName}>
                     <span className="usage-clip">{r.projectName}</span>
-                    {r.projectRemoved && <span className="usage-cell-sub">Project removed</span>}
+                    {r.projectRemoved && <span className="usage-line2">Project removed</span>}
                   </td>
-                  <td className="nowrap">
+                  <td className="usage-nowrap">
                     <RunStatusMark status={status} />
                   </td>
-                  <td className="nowrap">{formatDateTime(r.startedAt)}</td>
-                  <td className="nowrap">{rowKindWord(r)}</td>
+                  <td className="usage-nowrap">{formatDateTime(r.startedAt)}</td>
+                  <td className="usage-nowrap">{rowKindWord(r)}</td>
                   <td title={models.title}>
-                    <span className="usage-clip mono">{models.text}</span>
+                    <span className="usage-clip usage-mono">{models.text}</span>
                   </td>
-                  <td className="num" title={`${totalTokens(r.usage.tokens).toLocaleString()} tokens`}>
+                  <td className="is-num" title={`${totalTokens(r.usage.tokens).toLocaleString()} tokens`}>
                     {r.legacy || r.usage.legacy ? '~' : ''}
                     {formatTokens(totalTokens(r.usage.tokens))}
                   </td>
-                  <td className="num">
+                  <td className="is-num">
                     <CostText value={rowCostInput(r)} />
                   </td>
-                  <td className="num" title={cache.title}>
+                  <td className="is-num" title={cache.title}>
                     {cache.text}
                   </td>
-                  <td className="num">{rowTime(r)}</td>
+                  <td className="is-num">{rowTime(r)}</td>
                 </tr>
                 {!windowed && touched.has(r.runId) && <RunDetailRow id={detailId} colSpan={COLUMNS} open={isOpen} row={r} />}
                 </Fragment>
@@ -208,30 +216,40 @@ function RunsTable({ rows }: { rows: ReturnType<typeof sortRunRows> }): ReactEle
         </table>
       </div>
       {remaining > 0 && (
-        <button type="button" className="btn ghost sm usage-more-btn" data-testid="usage-runs-more" onClick={() => {
+        <Button variant="ghost" size="sm" className="usage-more-btn" testId="usage-runs-more" onClick={() => {
             const next = sorted[shown]
             if (next) focusAfterMore.current = { id: next.runId, index: shown }
             setShown(sorted.length)
           }}>
           Show {remaining.toLocaleString()} more
-        </button>
+        </Button>
       )}
     </>
   )
 }
 
+/**
+ * All runs (Usage.md section 3): the last card, with the count and a Show / Hide button that opens the full table in
+ * place (the History page cannot take Usage's narrowings). A project drilldown, the no-price link or a deep link opens it.
+ */
 export default function AllRuns({ data, open, onToggle }: AllRunsProps): ReactElement {
   const count = data.rows.length
+  const bodyId = useId()
   return (
-    <section className="usage-panel" id="usage-runs" aria-labelledby="usage-runs-h" data-testid="usage-runs">
-      <details className="usage-runs-details" open={open} onToggle={(e) => onToggle((e.currentTarget as HTMLDetailsElement).open)}>
-        <summary data-testid="usage-runs-summary">
-          <h2 id="usage-runs-h" tabIndex={-1}>
-            All runs, {count.toLocaleString()}
-          </h2>
-        </summary>
-        {open && (count === 0 ? <p className="usage-note">No runs in this view.</p> : <RunsTable rows={data.rows} />)}
-      </details>
-    </section>
+    <Card
+      title="All runs"
+      count={count.toLocaleString('en-GB')}
+      testId="usage-runs"
+      className="usage-runs"
+      action={
+        <button type="button" className="btn sm" data-testid="usage-runs-summary" aria-expanded={open} aria-controls={bodyId} onClick={() => onToggle(!open)}>
+          {open ? 'Hide' : 'Show'}
+        </button>
+      }
+    >
+      <div id={bodyId} hidden={!open}>
+        {open && (count === 0 ? <p className="usage-muted">No runs in this view.</p> : <RunsTable rows={data.rows} />)}
+      </div>
+    </Card>
   )
 }

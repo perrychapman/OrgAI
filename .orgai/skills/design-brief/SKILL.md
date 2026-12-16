@@ -5,6 +5,10 @@ description: "Create a design brief through an interactive interview, codebase e
 
 This skill creates a design brief through structured conversation. You may skip steps if they are not necessary.
 
+## In OrgAI: not for the app redesign
+
+Do not use this skill for the approved app redesign (`docs/design/app-design-system/`). That folder is the brief and the owner approved it on 2026-12-11, so there is no interview and no new brief under `.design/`. Answer a gap or a contradiction in a spec by correcting the spec in that folder (`OPEN-QUESTIONS.md` gives the default that is built until the owner decides), and never by editing source.
+
 ## Example prompts
 
 - "Write a brief for the onboarding flow"

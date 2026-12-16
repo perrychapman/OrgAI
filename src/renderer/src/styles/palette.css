@@ -1,5 +1,6 @@
 /*
- * Command palette (components/layout/CommandPalette.tsx). It rides the shared .dialog entry and exit (ui.css: the
+ * Command palette (components/layout/CommandPalette.tsx). It keeps its combobox and listbox markup (F6: a Dialog + Row
+ * rebuild would lose the active-descendant pattern) and rides the shared .dialog entry and exit (kit/overlays.css: the
  * dialog element fades and rises through @starting-style, so reduced motion needs no rule of its own); this file only
  * sets its place (high on the screen), its glass and the rows. Colours and radii are tokens, both themes.
  */
@@ -51,14 +52,15 @@
 }
 .palette-kbd,
 .palette-foot kbd {
-  padding: 1px var(--space-1h);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
+  /* The kit's key cap (.og-kbd): mono 11/16, 4 px corners, a quiet border. */
+  padding: 0 5px;
+  border: 1px solid var(--border-default);
+  border-radius: 4px;
   background: transparent;
   color: var(--text-tertiary);
-  font-family: var(--font-sans);
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
 }
 .palette-list {
   flex: 1;

@@ -31,9 +31,9 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-function setup() {
+function setup(projectRunProvider?: 'openai') {
   const stored = [makeProject({ id: 'proj_a' })]
-  const settings = { get: () => DEFAULT_APP_SETTINGS, dataDir: dir, set: vi.fn() }
+  const settings = { get: () => ({ ...DEFAULT_APP_SETTINGS, projectRunProvider }), dataDir: dir, set: vi.fn() }
   const summary: RunSummary = { id: 'run_1', projectId: 'proj_a', kind: 'work', prompt: 'p', status: 'finished', startedAt: 1, totalCostUsd: 0 }
   const runs = {
     summary: vi.fn((id: string) => (id === 'run_1' ? summary : undefined)),
@@ -48,7 +48,7 @@ function setup() {
     setup: {} as never,
     maintenance: {} as never,
     settings: settings as never,
-    connections: { effectiveSettings: () => settings.get(), effectiveDefault: () => 'anthropic' } as never,
+    connections: { effectiveSettings: () => settings.get(), effectiveDefault: () => 'anthropic', isUsable: () => true } as never,
     mcp: {} as never,
     adapterIds: ['mock'],
     harnessProject: () => makeProject({ id: 'harness', roles: [] }),
@@ -75,6 +75,27 @@ async function failure(p: Promise<unknown>): Promise<InstanceType<typeof HostRpc
 const CHOICE = { modelSelection: { model: 'claude-opus', connection: 'anthropic' }, effort: 'high', permissionMode: 'plan' }
 
 describe('runs:start per-run root choices', () => {
+  it('refuses stale or missing previews before forwarding desktop prompts to an override', async () => {
+    const { d, runs } = setup('openai')
+    const input = { projectId: 'proj_a', prompt: 'private' }
+    for (const expectedRunProvider of [null, undefined, 'anthropic']) {
+      await expect(d.invoke(IPC.runsStart, [{ ...input, expectedRunProvider }], DESKTOP)).rejects.toThrow('provider changed')
+    }
+    expect(runs.start).not.toHaveBeenCalled()
+    await d.invoke(IPC.runsStart, [{ ...input, expectedRunProvider: 'openai' }], DESKTOP)
+    expect(runs.start).toHaveBeenCalledWith(expect.objectContaining({ projectRunProvider: 'openai' }))
+  })
+
+  it('refuses a cleared override or changed project connection and ignores routing hints outside desktop', async () => {
+    const { d, runs } = setup()
+    const input = { projectId: 'proj_a', prompt: 'private', expectedRunProvider: 'openai' }
+    await expect(d.invoke(IPC.runsStart, [input], DESKTOP)).rejects.toThrow('provider changed')
+    await expect(d.invoke(IPC.runsStart, [{ ...input, expectedRunProvider: null, expectedProjectConnection: 'openai' }], DESKTOP)).rejects.toThrow('provider changed')
+    expect(runs.start).not.toHaveBeenCalled()
+    await d.invokeRpc(IPC.runsStart, [input], rpc(ALL, 'socket'))
+    expect(runs.start.mock.calls[0][0]).not.toHaveProperty('projectRunProvider')
+  })
+
   it('the desktop passes userChoice with all three fields', async () => {
     const { d, runs } = setup()
     await d.invoke(IPC.runsStart, [{ projectId: 'proj_a', prompt: 'go', ...CHOICE }], DESKTOP)

@@ -440,7 +440,8 @@ export async function launch({ shotPrefix = 'shot', clearPrefs = true, welcome =
     if (m.type() === 'error') log('console.error:', m.text().slice(0, 200))
   })
   page.on('pageerror', (e) => log('pageerror:', e.message.slice(0, 200)))
-  await page.waitForSelector('.sidebar', { timeout: t(60_000) })
+  // The sidebar (F6: aside#sidebar.ui-side) is the shell's first paint.
+  await page.waitForSelector('#sidebar', { timeout: t(60_000) })
   await ensureDefaultViewport(app, page)
   // E2E_CPU_THROTTLE=4 slows the renderer four times (CDP Emulation.setCPUThrottlingRate), to reproduce on a fast machine the
   // races a slow CI runner shows. Opt-in; nothing changes without it.
@@ -461,7 +462,7 @@ export async function launch({ shotPrefix = 'shot', clearPrefs = true, welcome =
   if (cleared.length) {
     log('cleared stale UI preferences from a shared data dir:', cleared.join(', '))
     await page.reload()
-    await page.waitForSelector('.sidebar', { timeout: t(60_000) })
+    await page.waitForSelector('#sidebar', { timeout: t(60_000) })
   }
   // First launch opens on the three setup steps (FirstLaunch, ui-overhaul Welcome). Scripts start past them, on the
   // start choice and its New project form, unless they ask for the steps with `welcome: true`.
@@ -472,11 +473,11 @@ export async function launch({ shotPrefix = 'shot', clearPrefs = true, welcome =
     })
     if (onSetup) {
       await page.reload()
-      await page.waitForSelector('.sidebar', { timeout: t(60_000) })
+      await page.waitForSelector('#sidebar', { timeout: t(60_000) })
     }
   }
   // A relaunch on existing data may open on the dashboard or a run.
-  if (clearPrefs) await page.waitForSelector('[data-testid=dashboard], .editor', { timeout: t(60_000) })
+  if (clearPrefs) await page.waitForSelector('[data-testid=dashboard], .team-page', { timeout: t(60_000) })
   let n = 0
   const shot = (name) => screenshot(page, `${shotPrefix}-${String(++n).padStart(2, '0')}-${name}`)
   return { app, page, shot }
@@ -504,8 +505,8 @@ export async function gotoProjects(page) {
   // The Home row (data-testid nav-home, also in the rail) first; older trees fall back to the Dashboard / Projects row.
   await page
     .locator('[data-testid=nav-home]')
-    .or(page.locator('.sidebar .nav-item', { hasText: /^\s*(Home|Dashboard|Projects)\s*$/ }))
-    .or(page.locator('.sidebar [aria-label="Dashboard"], .sidebar [aria-label="All projects"]'))
+    .or(page.locator('#sidebar .ui-nav-item', { hasText: /^\s*(Home|Dashboard|Projects)\s*$/ }))
+    .or(page.locator('#sidebar [aria-label="Dashboard"], #sidebar [aria-label="All projects"]'))
     .first()
     .click()
   await page.waitForSelector('[data-testid=dashboard]', { timeout: t(10_000) })
@@ -529,7 +530,7 @@ export async function openProjectForm(page) {
   // First launch: "Start a project" is checked by default.
   const choice = page.locator('[data-testid=dash-start-choice]').getByRole('radio', { name: 'Start a project' })
   if (!(await choice.isChecked())) await choice.check({ force: true })
-  const form = page.locator('[data-testid=dashboard] form.project-form')
+  const form = page.locator('[data-testid=dashboard] [data-testid=new-project-form]')
   await form.waitFor({ state: 'visible', timeout: t(10_000) })
   return form
 }
@@ -683,8 +684,8 @@ export async function showFinishedAgents(page, show = true) {
       if (!there) {
         const shown = await page
           .evaluate(() => {
-            const p = document.querySelector('.run-body [data-testid=canvas-style-popover]')
-            const body = document.querySelector('.run-body')
+            const p = document.querySelector('.live-split [data-testid=canvas-style-popover]')
+            const body = document.querySelector(".live-split")
             return {
               panel: (p?.textContent ?? '').replace(/\s+/g, ' ').slice(0, 160),
               open: p?.matches(':popover-open') ?? null,
@@ -707,14 +708,14 @@ export async function showFinishedAgents(page, show = true) {
     }
   }, 15_000, 400)
   await page.keyboard.press('Escape')
-  await until(async () => (await page.locator('.run-body [data-testid=canvas-style-button]').getAttribute('aria-expanded')) !== 'true', 3000)
+  await until(async () => (await page.locator('.live-split [data-testid=canvas-style-button]').getAttribute('aria-expanded')) !== 'true', 3000)
   if (!done) {
     // What the page showed, so a failure on a runner is a diagnosis and not a bare timeout.
     const seen = await page
       .evaluate(() => ({
         stored: localStorage.getItem('orgai.collapseFinished'),
-        trigger: document.querySelector('.run-body [data-testid=canvas-style-button]')?.getAttribute('aria-expanded') ?? null,
-        switches: [...document.querySelectorAll('.run-body [role=switch]')].map((s) => `${s.getAttribute('aria-label')}=${s.getAttribute('aria-checked')}`),
+        trigger: document.querySelector('.live-split [data-testid=canvas-style-button]')?.getAttribute('aria-expanded') ?? null,
+        switches: [...document.querySelectorAll('.live-split [role=switch]')].map((s) => `${s.getAttribute('aria-label')}=${s.getAttribute('aria-checked')}`),
         agents: document.querySelectorAll('.react-flow__node .agent-node').length,
         groups: document.querySelectorAll('[data-testid=done-group]').length
       }))
@@ -738,14 +739,28 @@ export async function resetFinishedAgentsChoice(page) {
  * legend. Its trigger keeps the test id `canvas-style-button`, its panel `canvas-style-popover`. Idempotent; returns the panel.
  */
 export async function openViewMenu(page) {
-  const trigger = page.locator('.run-body [data-testid=canvas-style-button]')
+  const trigger = page.locator('.live-split [data-testid=canvas-style-button]')
   await trigger.waitFor({ state: 'visible', timeout: t(5000) })
   if ((await trigger.getAttribute('aria-expanded')) !== 'true') await trigger.click()
-  const panel = page.locator('.run-body [data-testid=canvas-style-popover]')
+  const panel = page.locator('.live-split [data-testid=canvas-style-popover]')
   await panel.waitFor({ state: 'visible', timeout: t(5000) })
   // Visible is the platform popover; the rows are React's, mounted a task later (Popover: the toggle event sets `open`).
   await panel.locator(':scope > *').first().waitFor({ state: 'attached', timeout: t(5000) })
   return panel
+}
+
+/**
+ * Press the run view's chat / canvas toggle. In a narrow canvas (1024 wide, panel open) it sits in the View menu instead of
+ * the drawer row (lib/canvasToolbar.ts, owner 2026-12-13: the Run details button took its room); both carry the same test id.
+ */
+export async function clickLayoutToggle(page) {
+  const direct = page.locator('[data-testid=canvas-drawer] [data-testid=run-layout-toggle]')
+  if ((await direct.count()) > 0) {
+    await direct.first().click()
+    return
+  }
+  const panel = await openViewMenu(page)
+  await panel.locator('[data-testid=run-layout-toggle]').click()
 }
 
 /** The project as the main process stores it, looked up by name. */
@@ -756,7 +771,7 @@ export async function findProject(page, name) {
 
 /** Open a project from the sidebar and land on its Live tab. The name row itself opens the project's Home. */
 export async function openProject(page, name) {
-  await page.locator(`.sidebar [data-testid=nav-project][data-name="${name.replace(/"/g, '\\"')}"]`).first().click()
+  await page.locator(`#sidebar [data-testid=nav-project][data-name="${name.replace(/"/g, '\\"')}"]`).first().click()
   await page.waitForSelector('[data-testid=dashboard]', { state: 'detached', timeout: t(10_000) })
   await page.locator('[data-testid=tab-live]').click()
 }
@@ -878,7 +893,7 @@ export function projectTab(page, name) {
 /** Open the project's Team tab (`tab-team`). */
 export async function openTeam(page) {
   await page.locator('[data-testid=tab-team]').click()
-  await page.locator('.editor [data-testid=team-panel-tabs]').waitFor({ state: 'visible', timeout: t(10_000) })
+  await page.locator('.team-page [data-testid=team-panel-tabs]').waitFor({ state: 'visible', timeout: t(10_000) })
 }
 
 /** The Role | Catalog tab of the Team side panel. */

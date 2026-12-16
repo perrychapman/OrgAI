@@ -1,0 +1,75 @@
+/* ---------- Run settings selectors (F7): only what the kit (styles/kit/controls.css, overlays.css) does not give ---------- */
+/* The selectors, their menus, the bar and the option tones are the shared Selector and SettingsBar. This file holds the notes
+   line under the live bar, the note tones, the static chip of a setting that cannot change, and RunMeta's permission tone. */
+
+/* One selector's wrapper (the attribute hook and the NoteSlot anchor): it must not widen the item the bar lays out. */
+.run-setting {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* The live dock beside the canvas is about 290 px wide at 1024 px: four selectors on one nowrap line shrank each value to a
+   bare icon (the permission cue and the effort level unreadable). The live bar wraps instead; items keep their natural width,
+   so a wide dock is still one line, and only an item longer than the dock itself shrinks (ellipsis, the full text in its title). */
+.ui-setbar.dock[data-surface='live'] {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+}
+
+/* The permission chip says the mode's whole title now (walk M2: Auto and Go ahead within the rules were one mode with two names).
+   Three titles are long ("Go ahead within the rules"); in the narrow live dock the chip ends in an ellipsis at 150 px so the row
+   keeps the same number of lines whatever the model's name; the tooltip and the accessible name carry the whole title. */
+.ui-setbar.dock[data-surface='live'] .run-setting--permission {
+  max-width: 150px;
+}
+
+/* A note under or beside the selectors: the effort fallback, a refusal, a failed change. */
+.run-settings-note {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  overflow-wrap: anywhere;
+}
+/* On the start bar a refusal or fallback wraps onto its own line after the selectors. */
+.run-settings-note--warn {
+  flex-basis: 100%;
+  order: 10;
+  color: var(--warning-text);
+}
+
+/* The live bar's notes line: a sibling after the bar (RunSettingsRow), never a flex item of it. Refusals sit here, the
+   status regions and dialogs are out of flow. A success leaves nothing behind, so the bar is the same as after a remount. */
+.run-settings-notes {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.run-settings-notes > .run-settings-note {
+  flex: none;
+  order: 0;
+  margin-top: var(--space-1h);
+}
+/* A live refusal: its own line below the bar, the action beside the sentence. */
+.run-permission-note,
+.run-effort-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1h) var(--space-2);
+}
+
+/* A setting that shows its value but cannot change in this run (a headless run's effort, a live run's goal): the selector's
+   look without a menu, so it does not answer the pointer. */
+.ui-sel.run-sel-static {
+  cursor: default;
+  background: transparent;
+}
+.ui-sel.run-sel-static:hover:not(:disabled) {
+  border-color: var(--border-subtle);
+}
+
+/* RunMeta's permission item: a permissive mode is warning-toned with a ShieldAlert icon and its name. */
+.run-meta-permission[data-tone='warning'] { color: var(--warning-text); }
+.run-meta-permission[data-tone='danger'] { color: var(--danger-text); }

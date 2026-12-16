@@ -3,7 +3,7 @@ import { buildAgents } from './claude'
 import { todosText } from './prompts'
 import { fakeCtx } from './testHelpers'
 
-const todos = { scope: 'chat' as const, list: () => [], add: vi.fn(), setStatus: vi.fn(), update: vi.fn() }
+const todos = { scope: 'chat' as const, list: () => [], add: vi.fn(), propose: vi.fn(), setStatus: vi.fn(), update: vi.fn() }
 
 describe('to-dos prompt paragraph (buildAgents)', () => {
   it('the root definition carries todosText() with ctx.todos; reports never do', () => {

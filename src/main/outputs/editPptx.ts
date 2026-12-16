@@ -24,25 +24,41 @@
  * `mc:Choice` but not counted.
  *
  * append_slides: slides are validated by produce_output's own rules (pptxWrite.ts `validateSlideList`: caps, text and
- * image rules, images only through the reader) and drawn as positioned shapes sized to the deck's `p:sldSz`, using the
- * deck's own theme fonts and accent1. They use the first master's blank-type layout, else its first layout; only titles
- * are placeholders. Fresh part names, relationship ids, `p:sldId` ids (above every existing id, at least 256), media
- * names and content-type entries; the slides are also added to the last section when the deck has sections. Speaker
- * notes need a notes master: a deck without one refuses notes for new slides (no notes master is invented, because
- * that could not be checked in PowerPoint).
+ * image rules, images only through the reader) and drawn through the deck's OWN layouts (pptxLayouts.ts chooses,
+ * pptxLayoutSlide.ts writes): `layoutName` (an exact, case-insensitive match of a layout's `p:cSld@name`; a name the deck
+ * lacks refuses, listing the deck's names as data) else the layout that suits the slide kind (title, section header,
+ * title and content, two content, picture, blank; first by the layout's `type`, then by its placeholder set) on the
+ * deck's main master (the one most existing slides use). Text goes into real placeholders (type / idx copied from the
+ * layout, no position of their own), so fonts, colours, bullets and positions come from the layout and master; tables
+ * and images are positioned at the body placeholder's box, an image goes into a picture placeholder when the layout has
+ * one. A slide no layout of the deck can take falls back to positioned shapes on the master's blank layout (else its
+ * first layout) sized to `p:sldSz`, with the deck's theme fonts and accent1 (a note says which slides). Notes name the
+ * layouts used (names are file text). Fresh part names, relationship ids, `p:sldId` ids (above every existing id, at
+ * least 256), media names and content-type entries; the slides are also added to the last section when the deck has
+ * sections. Speaker notes need a notes master: a deck without one refuses notes for new slides (no notes master is
+ * invented, because that could not be checked in PowerPoint).
  *
  * delete_slide: the slide leaves `p:sldIdLst`, the presentation relationships and the section lists; every part that was
  * reachable through relationships only by way of that slide (its notes page, media, charts and the like) is removed with
  * its relationships and content-type entry, and a part another slide still uses stays. Refused when a custom show lists
  * the slide, when another part links to it (a "jump to slide" hyperlink) or when it is the last slide.
  *
- * set_notes: replaces the paragraphs of the notes page's body placeholder (rich formatting of the old notes is not
- * kept), creating the notes page when the deck has a notes master; an empty string clears the text.
+ * set_notes: replaces the paragraphs of the notes page's body placeholder, copying the first old paragraph's `a:pPr`
+ * and the first old run's `a:rPr` (links dropped) onto the new paragraphs and runs, and keeps the rest of the notes
+ * part; creates the notes page when the deck has a notes master; an empty string clears the text (one empty paragraph).
  *
- * Limits: PowerPoint opening the result is UNVERIFIED (our own reader and structural checks only). docProps/app.xml
- * (slide count, titles of parts) is not updated; PowerPoint rebuilds it on save. Strict-namespace decks are read, but
- * new slides or notes pages are only written into transitional decks. A deck with a slide part listed twice, a slide
- * entry pointing nowhere or XML xmlLite refuses is not edited at all.
+ * `editPptxFromTemplate` (produce_output `template`, called by pptxTemplate.ts): the template's masters, layouts, theme,
+ * notes master and slide size with ALL its slides removed (as delete_slide does it, for every slide at once; plus custom
+ * shows, section lists, comment authors, the thumbnail and change-tracking info, which show or name the old slides) and
+ * the new slides added through its layouts as above. The master used by most template slides is the preferred one.
+ *
+ * docProps/app.xml: after append_slides, delete_slide or set_notes its `Slides` and `Notes` counts are corrected when
+ * they exist (titles of parts are left; PowerPoint rebuilds them on save). Template output also drops the old slide
+ * titles from `HeadingPairs` / `TitlesOfParts` (rebuilt exactly, else both removed) and zeroes `HiddenSlides`.
+ *
+ * Limits: PowerPoint opening the result is UNVERIFIED (our own reader and structural checks only). Strict-namespace
+ * decks are read, but new slides or notes pages are only written into transitional decks. A deck with a slide part
+ * listed twice, a slide entry pointing nowhere or XML xmlLite refuses is not edited at all.
  */
 import { createHash } from 'node:crypto'
 import JSZip from 'jszip'
@@ -56,8 +72,11 @@ import {
 } from '@shared/types'
 import { hiddenCharProblem } from '../capabilities/sanitize'
 import { EditRefusal, opLabel, type EditResult, type PptxEditOperation } from './editCommon'
+import { renderLayoutSlideXml } from './pptxLayoutSlide'
+import type { ImageType } from './imageInfo'
+import { assign, findLayoutByName, layoutNames, pickLayout as pickDeckLayout, readLayout, readMaster, type LayoutInfo, type SlidePlan } from './pptxLayouts'
 import { notesSlideXml, renderSlideXml, rels as relsXml, validateSlideList, type DeckImageReader, type NSlide } from './pptxWrite'
-import { decodeXmlText, parseXml, XmlLiteError, type XmlBudget } from './xmlLite'
+import { child as xChild, childrenNamed as xChildren, decodeXmlText, parseXml, XmlLiteError, type XmlBudget } from './xmlLite'
 import { zipEntrySize, zipInfo, zipVerifyEntries } from './zipGuard'
 
 // ---------- constants ----------
@@ -75,6 +94,9 @@ const CT_PART = '[Content_Types].xml'
 const ELEMENTS_BUDGET = 1_500_000
 const GROW_MAX_BYTES = 16 * 1024 * 1024
 const LAYOUTS_READ_MAX = 60
+const MASTERS_READ_MAX = 16
+const CATALOG_LAYOUTS_MAX = 160
+const NS_EP = 'http://schemas.openxmlformats.org/officeDocument/2006/extended-properties'
 
 const DIGITAL_SIGNATURE_ORIGIN = 'http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/origin'
 
@@ -351,6 +373,7 @@ class Deck {
   private readonly budget: XmlBudget = { left: ELEMENTS_BUDGET }
   mainPart = ''
   private layoutPart: { part: string; blank: boolean } | null = null
+  private cat: { layouts: LayoutInfo[]; masters: string[] } | null = null
 
   private constructor(
     private readonly buf: Buffer,
@@ -675,6 +698,52 @@ class Deck {
     return (this.layoutPart = { part: ordered[0], blank: false })
   }
 
+  /**
+   * Every readable layout of the deck's masters (capped) and the masters in preference order: the one most existing slides
+   * use first, else the order of the master list. Read once; later operations of one call see the layouts as they were.
+   */
+  async catalog(): Promise<{ layouts: LayoutInfo[]; masters: string[] }> {
+    if (this.cat) return this.cat
+    const { root } = await this.need(this.mainPart)
+    const rels = await this.relsOf(this.mainPart)
+    const masterRels = rels.filter((r) => r.type === 'slideMaster' && r.target && this.names.has(r.target))
+    const masters: string[] = []
+    for (const m of kids(kid(root, NS_P, 'sldMasterIdLst'), NS_P, 'sldMasterId')) {
+      const t = masterRels.find((r) => r.id === attrR(m, 'id'))?.target
+      if (t && !masters.includes(t)) masters.push(t)
+    }
+    for (const r of masterRels) if (r.target && !masters.includes(r.target)) masters.push(r.target)
+    masters.length = Math.min(masters.length, MASTERS_READ_MAX)
+    const layouts: LayoutInfo[] = []
+    for (const mp of masters) {
+      const { text, root: mroot } = await this.need(mp)
+      const info = readMaster(text)
+      const mrels = (await this.relsOf(mp)).filter((r) => r.type === 'slideLayout' && r.target && this.names.has(r.target))
+      const ordered: string[] = []
+      for (const l of kids(kid(mroot, NS_P, 'sldLayoutIdLst'), NS_P, 'sldLayoutId')) {
+        const t = mrels.find((r) => r.id === attrR(l, 'id'))?.target
+        if (t && !ordered.includes(t)) ordered.push(t)
+      }
+      for (const r of mrels) if (r.target && !ordered.includes(r.target)) ordered.push(r.target)
+      for (const [i, part] of ordered.slice(0, LAYOUTS_READ_MAX).entries()) {
+        if (layouts.length >= CATALOG_LAYOUTS_MAX) break
+        const lt = await this.xml(part)
+        const l = lt === null ? null : readLayout(part, mp, lt, info, i)
+        if (l) layouts.push(l)
+      }
+    }
+    const masterOf = new Map(layouts.map((l) => [l.part, l.master]))
+    const use = new Map<string, number>()
+    for (const ref of await this.slideList()) {
+      for (const r of await this.relsOf(ref.part)) {
+        const m = r.type === 'slideLayout' && r.target ? masterOf.get(r.target) : undefined
+        if (m) use.set(m, (use.get(m) ?? 0) + 1)
+      }
+    }
+    const ranked = masters.map((m, i) => ({ m, i })).sort((a, b) => (use.get(b.m) ?? 0) - (use.get(a.m) ?? 0) || a.i - b.i)
+    return (this.cat = { layouts, masters: ranked.map((x) => x.m) })
+  }
+
   // ---- reachability through relationships ----
 
   /** Parts reachable from the package root. `skip` ignores one relationship (the one being removed). */
@@ -971,24 +1040,64 @@ async function opAppend(deck: Deck, op: Extract<PptxEditOperation, { op: 'append
   } catch (e) {
     return refuse(`${label}: ${e instanceof Error ? e.message : 'the slides are not valid.'}`)
   }
+  const added = await addSlides(deck, slides, label)
+  const range = slides.length === 1 ? `slide ${added.firstNo}` : `slides ${added.firstNo} to ${added.total}`
+  return { line: `Appended ${plural(slides.length, 'slide')} (now ${range}; the deck has ${plural(added.total, 'slide')}).`, notes: added.notes }
+}
+
+/** `label: text`, or the text with a capital letter when there is no label. */
+const say = (label: string, text: string): string => (label ? `${label}: ${text}` : text.charAt(0).toUpperCase() + text.slice(1))
+
+/** A layout name (file text) as one short line for a note. */
+const nameForNote = (n: string): string => n.replace(/[\u0000-\u001f\u007f-\u009f"]/g, ' ').trim().slice(0, 80)
+
+/**
+ * Add validated slides to the end of the deck: each through its own layout (named, else the one that suits the slide),
+ * else as positioned shapes on the blank layout. Returns where they landed and the notes (layouts used, fallbacks).
+ */
+async function addSlides(deck: Deck, slides: NSlide[], label: string): Promise<{ firstNo: number; total: number; notes: string[]; layouts: string[] }> {
+  const existing = await deck.slideList()
   const notesMaster = await deck.notesMaster()
   if (!notesMaster && slides.some((s) => s.notes?.some((l) => l.trim()))) {
-    return refuse(`${label}: this deck has no notes master, so speaker notes cannot be added to new slides. Leave the notes out (the user can add them in PowerPoint) or make a new deck with produce_output.`)
+    return refuse(say(label, 'this deck has no notes master, so speaker notes cannot be added to new slides. Leave the notes out (the user can add them in PowerPoint) or make a new deck with produce_output.'))
   }
   const { W, H } = await deck.slideSize()
-  const layout = await deck.pickLayout()
+  const catalog = await deck.catalog()
+  // choose every layout before anything is written
+  const plans: (SlidePlan | null)[] = slides.map((s, i) => {
+    if (s.layoutName !== undefined) {
+      const hit = findLayoutByName(s.layoutName, catalog.layouts, catalog.masters)
+      if (!hit) {
+        return refuse(
+          say(label, `slide ${i + 1} names a layout this deck does not have. The deck's layout names are listed below; use one of them exactly, or leave layoutName out and OrgAI picks a layout for the slide.`),
+          layoutNames(catalog.layouts, catalog.masters).slice(0, 60)
+        )
+      }
+      return assign(s.layout, hit, true)
+    }
+    return pickDeckLayout(s, catalog.layouts, catalog.masters)
+  })
+  const fallback = plans.some((p) => !p) ? await deck.pickLayout() : null
   const mainDir = dirOf(deck.mainPart)
   const mediaByHash = new Map<string, string>()
   const firstNo = existing.length + 1
-  for (const s of slides) {
+  const used = new Map<string, number[]>()
+  const fell: number[] = []
+  for (const [si, s] of slides.entries()) {
+    const plan = plans[si]
+    const layoutPart = plan ? plan.layout.part : (fallback as { part: string }).part
+    if (plan) {
+      const key = nameForNote(plan.layout.name) || '(unnamed layout)'
+      used.set(key, [...(used.get(key) ?? []), firstNo + si])
+    } else fell.push(firstNo + si)
     const slidePart = deck.fresh('ppt/slides/slide', '.xml')
-    const relList: { id: string; type: string; target: string }[] = [{ id: 'rId1', type: 'slideLayout', target: relPath(dirOf(slidePart), layout.part) }]
+    const relList: { id: string; type: string; target: string }[] = [{ id: 'rId1', type: 'slideLayout', target: relPath(dirOf(slidePart), layoutPart) }]
     const ridOf = new Map<string, string>()
     const newMedia: { name: string; ext: string; type: string }[] = []
-    const xml = renderSlideXml(s, {
+    const draw = {
       W,
       H,
-      addImage: (data, type) => {
+      addImage: (data: Buffer, type: ImageType): string => {
         const key = createHash('sha256').update(data).digest('hex')
         let name = mediaByHash.get(key)
         if (!name) {
@@ -1006,7 +1115,8 @@ async function opAppend(deck: Deck, op: Extract<PptxEditOperation, { op: 'append
         }
         return rid
       }
-    })
+    }
+    const xml = plan ? renderLayoutSlideXml(s, plan, draw) : renderSlideXml(s, draw)
     if (s.notes?.some((l) => l.trim()) && notesMaster) {
       const notesPart = deck.fresh('ppt/notesSlides/notesSlide', '.xml')
       relList.push({ id: `rId${relList.length + 1}`, type: 'notesSlide', target: relPath(dirOf(slidePart), notesPart) })
@@ -1028,15 +1138,20 @@ async function opAppend(deck: Deck, op: Extract<PptxEditOperation, { op: 'append
     await addSldId(deck, rid)
   }
   const total = existing.length + slides.length
-  const range = slides.length === 1 ? `slide ${firstNo}` : `slides ${firstNo} to ${total}`
-  return {
-    line: `Appended ${plural(slides.length, 'slide')} (now ${range}; the deck has ${plural(total, 'slide')}).`,
-    notes: [
-      layout.blank
-        ? "New slides use the deck's blank layout, with text boxes and tables placed by OrgAI and fonts and accent colour taken from the deck's theme."
-        : "The deck has no blank layout, so new slides use the first layout of its first master, with text boxes and tables placed by OrgAI and fonts and accent colour taken from the deck's theme."
-    ]
+  const notes: string[] = []
+  if (used.size) {
+    const list = [...used.entries()].map(([n, nos]) => `"${n}" for ${nos.length === 1 ? 'slide' : 'slides'} ${nos.join(', ')}`)
+    notes.push(`New slides use the deck's own layouts: ${list.join('; ')}. Their text sits in the layouts' placeholders, so position, fonts, colours and bullets come from the deck's master.`)
   }
+  if (fell.length) {
+    const which = `${fell.length === 1 ? 'Slide' : 'Slides'} ${fell.join(', ')}`
+    notes.push(
+      (fallback as { blank: boolean }).blank
+        ? `${which} fit${fell.length === 1 ? 's' : ''} none of the deck's layouts, so ${fell.length === 1 ? 'it uses' : 'they use'} the deck's blank layout, with text boxes and tables placed by OrgAI and fonts and accent colour taken from the deck's theme.`
+        : `${which} fit${fell.length === 1 ? 's' : ''} none of the deck's layouts and the deck has no blank layout, so ${fell.length === 1 ? 'it uses' : 'they use'} the first layout of its first master, with text boxes and tables placed by OrgAI and fonts and accent colour taken from the deck's theme.`
+    )
+  }
+  return { firstNo, total, notes, layouts: [...used.keys()] }
 }
 
 /** Add one `p:sldId` to the end of the slide list (and to the last section, when the deck has sections). */
@@ -1133,10 +1248,24 @@ async function opDelete(deck: Deck, op: Extract<PptxEditOperation, { op: 'delete
   }
 }
 
-function notesParagraphs(lines: string[], px: string, declare: string): string {
-  return lines
-    .map((l) => (l ? `<${px}p${declare}><${px}r><${px}rPr lang="en-US" dirty="0"/><${px}t>${escText(l)}</${px}t></${px}r></${px}p>` : `<${px}p${declare}><${px}endParaRPr lang="en-US" dirty="0"/></${px}p>`))
-    .join('')
+/** What new notes paragraphs copy from the old ones: the first paragraph's `a:pPr` and the first run's `a:rPr` (raw XML, links removed). */
+interface NotesKeep {
+  pPr: string
+  rPr: string
+  endPr: string
+}
+
+function notesParagraphs(lines: string[], px: string, declare: string, keep: NotesKeep): string {
+  const rPr = keep.rPr || `<${px}rPr lang="en-US" dirty="0"/>`
+  const endPr = keep.endPr || `<${px}endParaRPr lang="en-US" dirty="0"/>`
+  return lines.map((l) => (l ? `<${px}p${declare}>${keep.pPr}<${px}r>${rPr}<${px}t>${escText(l)}</${px}t></${px}r></${px}p>` : `<${px}p${declare}>${keep.pPr}${endPr}</${px}p>`)).join('')
+}
+
+/** The text of `n` without its child elements that `drop` picks. */
+function rawWithout(text: string, n: SNode, drop: (c: SNode) => boolean): string {
+  let s = text.slice(n.start, n.end)
+  for (const c of n.children.filter(drop).sort((a, b) => b.start - a.start)) s = s.slice(0, c.start - n.start) + s.slice(c.end - n.start)
+  return s
 }
 
 async function opNotes(deck: Deck, op: Extract<PptxEditOperation, { op: 'set_notes' }>, label: string): Promise<string> {
@@ -1178,13 +1307,205 @@ async function opNotes(deck: Deck, op: Extract<PptxEditOperation, { op: 'set_not
   const sample = body.children.find((c) => NS_A.has(uriOf(c)))
   const px = sample ? (sample.prefix ? `${sample.prefix}:` : '') : 'a:'
   const declare = sample ? '' : ` xmlns:a="${[...NS_A][0]}"`
-  const xml = notesParagraphs(clear ? [''] : lines, px, declare)
+  const keep: NotesKeep = { pPr: '', rPr: '', endPr: '' }
+  const oldPPr = ps.length ? kid(ps[0], NS_A, 'pPr') : undefined
+  if (oldPPr) keep.pPr = text.slice(oldPPr.start, oldPPr.end)
+  const oldRun = ps.flatMap((p) => kids(p, NS_A, 'r'))[0]
+  const oldRPr = oldRun ? kid(oldRun, NS_A, 'rPr') : undefined
+  if (oldRPr) {
+    const raw = rawWithout(text, oldRPr, (c) => c.local === 'hlinkClick' || c.local === 'hlinkMouseOver')
+    keep.rPr = raw
+    const ex = oldRPr.full.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const endName = `${oldRPr.prefix ? `${oldRPr.prefix}:` : ''}endParaRPr`
+    keep.endPr = raw.replace(new RegExp(`^<${ex}`), `<${endName}`).replace(new RegExp(`</${ex}>$`), `</${endName}>`)
+  }
+  const xml = notesParagraphs(clear ? [''] : lines, px, declare, keep)
   let next: string
   if (ps.length) next = splice(text, [{ start: ps[0].start, end: ps[ps.length - 1].end, text: xml }])
   else if (body.selfClosing) next = splice(text, [{ start: body.start, end: body.end, text: `${openTagOf(text, body)}${xml}</${body.full}>` }])
   else next = splice(text, [{ start: body.closeStart, end: body.closeStart, text: xml }])
   deck.set(rel.target, next)
   return clear ? `Cleared the notes of slide ${n}.` : `Set the notes of slide ${n} (${plural(lines.length, 'line')}).`
+}
+
+// ---------- docProps/app.xml ----------
+
+/**
+ * Correct `Slides` and `Notes` in docProps/app.xml (only when the elements exist and hold no markup). With `template`
+ * (new slide titles, in order): also `HiddenSlides` to 0 and the slide titles of `HeadingPairs` / `TitlesOfParts` rebuilt
+ * exactly (the "Slide Titles" entry of the pairs and its items), or both elements removed when they are not in the shape
+ * Office writes, so no old slide title survives.
+ */
+async function syncAppProps(deck: Deck, template?: { titles: string[] }): Promise<void> {
+  const rel = (await deck.relsOf('')).find((r) => r.type === 'extended-properties' && r.target && deck.has(r.target))
+  if (!rel?.target) return
+  const { text, root } = await deck.need(rel.target)
+  if (root.local !== 'Properties' || uriOf(root) !== NS_EP) return
+  const slides = await deck.slideList()
+  let withNotes = 0
+  for (const ref of slides) if ((await deck.relsOf(ref.part)).some((r) => r.type === 'notesSlide' && r.target && deck.has(r.target))) withNotes++
+  const edits: Splice[] = []
+  const setNumber = (local: string, value: number): void => {
+    const n = root.children.find((c) => c.local === local && uriOf(c) === NS_EP)
+    if (!n || n.selfClosing || n.children.length) return
+    if (text.slice(n.openEnd, n.closeStart).trim() !== String(value)) edits.push({ start: n.openEnd, end: n.closeStart, text: String(value) })
+  }
+  setNumber('Slides', slides.length)
+  setNumber('Notes', withNotes)
+  if (template) {
+    setNumber('HiddenSlides', 0)
+    const hp = root.children.find((c) => c.local === 'HeadingPairs' && uriOf(c) === NS_EP)
+    const tp = root.children.find((c) => c.local === 'TitlesOfParts' && uriOf(c) === NS_EP)
+    const drop = (): void => {
+      for (const n of [hp, tp]) if (n) edits.push({ start: n.start, end: n.end, text: '' })
+    }
+    if (hp && tp) {
+      const rebuilt = rebuildTitles(text, hp, tp, template.titles)
+      if (rebuilt) edits.push(...rebuilt)
+      else drop()
+    } else drop()
+  }
+  if (edits.length) deck.set(rel.target, splice(text, edits))
+}
+
+/** `HeadingPairs` + `TitlesOfParts` with the "Slide Titles" entry replaced by `titles`; null when they are not shaped as Office writes them. */
+function rebuildTitles(text: string, hp: SNode, tp: SNode, titles: string[]): Splice[] | null {
+  try {
+    const hv = xChild(parseXml(text.slice(hp.start, hp.end)), 'vector')
+    const tv = xChild(parseXml(text.slice(tp.start, tp.end)), 'vector')
+    const hvNode = hp.children[0]
+    const tvNode = tp.children[0]
+    if (!hv || !tv || !hvNode || !tvNode || hp.children.length !== 1 || tp.children.length !== 1) return null
+    const variants = xChildren(hv, 'variant')
+    if (variants.length % 2 !== 0 || variants.length !== hv.children.length) return null
+    const pairs: { name: string; count: number }[] = []
+    for (let i = 0; i < variants.length; i += 2) {
+      const name = xChild(variants[i], 'lpstr')
+      const count = xChild(variants[i + 1], 'i4')
+      if (!name || !count || !/^\d{1,6}$/.test(count.text.trim())) return null
+      pairs.push({ name: name.text, count: Number(count.text.trim()) })
+    }
+    const items = tv.children.map((c) => (c.name === 'lpstr' ? c.text : null))
+    if (items.some((i) => i === null) || items.length !== pairs.reduce((n, p) => n + p.count, 0)) return null
+    const at = pairs.findIndex((p) => p.name === 'Slide Titles')
+    if (at < 0) return null
+    const start = pairs.slice(0, at).reduce((n, p) => n + p.count, 0)
+    const all = items as string[]
+    const nextItems = [...all.slice(0, start), ...titles, ...all.slice(start + pairs[at].count)]
+    const nextPairs = pairs.map((p, i) => (i === at ? { ...p, count: titles.length } : p))
+    const vp = hvNode.prefix ? `${hvNode.prefix}:` : ''
+    const tvp = tvNode.prefix ? `${tvNode.prefix}:` : ''
+    const variantPx = hvNode.children[0]?.prefix ? `${hvNode.children[0].prefix}:` : vp
+    const itemPx = tvNode.children[0]?.prefix ? `${tvNode.children[0].prefix}:` : tvp
+    const hpXml = `<${hp.full}><${vp}vector size="${nextPairs.length * 2}" baseType="variant">${nextPairs.map((p) => `<${variantPx}variant><${variantPx}lpstr>${escText(p.name)}</${variantPx}lpstr></${variantPx}variant><${variantPx}variant><${variantPx}i4>${p.count}</${variantPx}i4></${variantPx}variant>`).join('')}</${vp}vector></${hp.full}>`
+    const tpXml = `<${tp.full}><${tvp}vector size="${nextItems.length}" baseType="lpstr">${nextItems.map((t) => `<${itemPx}lpstr>${escText(t)}</${itemPx}lpstr>`).join('')}</${tvp}vector></${tp.full}>`
+    return [
+      { start: hp.start, end: hp.end, text: hpXml },
+      { start: tp.start, end: tp.end, text: tpXml }
+    ]
+  } catch {
+    return null
+  }
+}
+
+// ---------- produce_output with a template ----------
+
+const COMMENT_AUTHOR_RELS = new Set(['commentAuthors', 'authors', 'changesInfo'])
+
+/**
+ * Remove every slide of the deck at once, as delete_slide removes one: the slide list entries and relationships, custom
+ * shows, section lists, the parts only the slides reached (notes pages, comments, media, charts ...), comment authors,
+ * change-tracking info and the package thumbnail (all of which show or name the old slides). Refuses when a master, a layout
+ * or another part still links to a slide.
+ */
+async function removeAllSlides(deck: Deck): Promise<{ slides: number; notesPages: number; comments: number; media: number; other: number; extras: string[] }> {
+  const slides = await deck.slideList()
+  const { text, root } = await deck.need(deck.mainPart)
+  const before = await deck.reach()
+  const rids = new Set(slides.map((s) => s.rid))
+  const edits: Splice[] = slides.map((s) => ({ start: s.node.start, end: s.node.end, text: '' }))
+  for (const l of kids(root, NS_P, 'custShowLst')) edits.push({ start: l.start, end: l.end, text: '' })
+  for (const sl of descendants(root, (n) => n.local === 'sectionLst' && uriOf(n) === NS_P14)) {
+    const holder = sl.parent && sl.parent.local === 'ext' && sl.parent.children.length === 1 ? sl.parent : sl
+    edits.push({ start: holder.start, end: holder.end, text: '' })
+  }
+  deck.set(deck.mainPart, splice(text, edits))
+  const { root: after } = await deck.need(deck.mainPart)
+  for (const x of descendants(after, () => true)) {
+    if (attrsR(x).some((v) => rids.has(v))) return refuse(`The template's presentation refers to one of its own slides somewhere besides the slide list (an element named ${x.local}), so the slides could not be removed cleanly. Ask the user to remove that reference in PowerPoint first.`)
+  }
+  const extras: string[] = []
+  for (const r of await deck.relsOf(deck.mainPart)) {
+    if (rids.has(r.id) || r.type === 'slide') await deck.removeRel(deck.mainPart, r.id)
+    else if (COMMENT_AUTHOR_RELS.has(r.type)) {
+      await deck.removeRel(deck.mainPart, r.id)
+      if (!extras.includes(r.type)) extras.push(r.type)
+    }
+  }
+  for (const r of await deck.relsOf('')) {
+    if (r.type === 'thumbnail') {
+      await deck.removeRel('', r.id)
+      extras.push('thumbnail')
+    }
+  }
+  // a show that played the old custom shows or a slide range would point at nothing
+  for (const r of await deck.relsOf(deck.mainPart)) {
+    if (r.type !== 'presProps' || !r.target || !deck.has(r.target)) continue
+    const { text: pt, root: pr } = await deck.need(r.target)
+    const cuts = descendants(pr, (n) => (n.local === 'custShow' || n.local === 'sldRg') && n.parent?.local === 'showPr').map((n) => ({ start: n.start, end: n.end, text: '' }))
+    if (cuts.length) deck.set(r.target, splice(pt, cuts))
+  }
+  const afterReach = await deck.reach()
+  const still = slides.filter((s) => afterReach.set.has(s.part)).map((s) => s.part)
+  if (still.length) return refuse("The template's master, a layout or another part of it links to one of its own slides, so the slides could not be removed cleanly. The parts that still link are listed below. Ask the user to remove those links in PowerPoint first.", still)
+  const orphans = [...before.set].filter((p) => !afterReach.set.has(p))
+  const gone: string[] = []
+  for (const part of orphans) {
+    gone.push(part)
+    deck.remove(part)
+    deck.remove(relsName(part))
+  }
+  await deck.removeOverrides(gone)
+  const count = (re: RegExp): number => gone.filter((p) => re.test(p)).length
+  const notesPages = count(/^ppt\/notesSlides\//i)
+  const comments = count(/^ppt\/(comments|commentAuthors|authors)/i)
+  const media = count(/^ppt\/media\//i)
+  return { slides: slides.length, notesPages, comments, media, other: Math.max(0, gone.length - slides.length - notesPages - comments - media), extras }
+}
+
+/**
+ * produce_output pptx with a template: the template's own masters, layouts, theme, notes master and slide size, its slides
+ * removed and `rawSlides` (SlideInput list, validated here by produce_output's own rules) added through its layouts.
+ * Throws EditRefusal; `buf` is only read.
+ */
+export async function editPptxFromTemplate(buf: Buffer, rawSlides: unknown[], images: DeckImageReader): Promise<EditResult> {
+  if (!Array.isArray(rawSlides) || !rawSlides.length) return refuse('A deck needs at least one slide.')
+  if (rawSlides.length > OUTPUT_PPTX_MAX_SLIDES) return refuse(`A deck can have at most ${OUTPUT_PPTX_MAX_SLIDES} slides.`)
+  const deck = await Deck.open(buf)
+  if (!(await deck.transitional())) return refuse('This template uses the strict Office namespaces, so OrgAI does not build slides in it. Ask the user to save it as a regular PowerPoint presentation (.pptx) first.')
+  let slides: NSlide[]
+  try {
+    slides = validateSlideList(rawSlides, images)
+  } catch (e) {
+    return refuse(e instanceof Error ? e.message : 'The slides are not valid.')
+  }
+  const notesMaster = await deck.notesMaster()
+  if (!notesMaster && slides.some((s) => s.notes?.some((l) => l.trim()))) {
+    return refuse('This template has no notes master, so speaker notes cannot be added. Leave the notes out (the user can add them in PowerPoint) or choose another template.')
+  }
+  const { layouts, masters } = await deck.catalog()
+  if (!layouts.length) return refuse('This template has no slide layouts, so slides cannot be built from it.')
+  const size = await deck.slideSize()
+  const removed = await removeAllSlides(deck)
+  const added = await addSlides(deck, slides, '')
+  await syncAppProps(deck, { titles: slides.map((s) => s.title ?? 'PowerPoint Presentation') })
+  const gone = [removed.notesPages ? plural(removed.notesPages, 'notes page') : '', removed.comments ? plural(removed.comments, 'comment part') : '', removed.media ? plural(removed.media, 'media file') : '', removed.other ? plural(removed.other, 'other part') : ''].filter(Boolean)
+  const notes = [
+    `Built from the template: its ${plural(masters.length, 'slide master')}, ${plural(layouts.length, 'layout')}, theme (fonts and colours), notes master and slide size (${Math.round(size.W / 12700)} x ${Math.round(size.H / 12700)} points) were kept; its ${plural(removed.slides, 'own slide')} ${removed.slides === 1 ? 'was' : 'were'} removed${gone.length ? ` (with ${gone.join(', ')})` : ''}.`,
+    ...added.notes
+  ]
+  if (removed.extras.length) notes.push(`Also removed from the template because they describe its old slides: ${removed.extras.map((e) => (e === 'commentAuthors' || e === 'authors' ? 'comment authors' : e === 'changesInfo' ? 'change-tracking info' : e === 'thumbnail' ? 'the preview thumbnail' : e)).filter((v, i, a) => a.indexOf(v) === i).join(', ')}.`)
+  return { buffer: await deck.finish(), summary: [`Built ${plural(slides.length, 'slide')} from the template.`], notes }
 }
 
 // ---------- entry ----------
@@ -1200,6 +1521,7 @@ export async function editPptx(buf: Buffer, ops: PptxEditOperation[], images: De
   const summary: string[] = []
   const notes: string[] = []
   let searched = false
+  let structural = false
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i] as PptxEditOperation | null
     const name = typeof op?.op === 'string' ? op.op : 'unknown'
@@ -1215,21 +1537,25 @@ export async function editPptx(buf: Buffer, ops: PptxEditOperation[], images: De
         const r = await opAppend(deck, op, label, images)
         summary.push(r.line)
         for (const n of r.notes) if (!notes.includes(n)) notes.push(n)
+        structural = true
         break
       }
       case 'delete_slide': {
         const r = await opDelete(deck, op, label)
         summary.push(r.line)
         notes.push(...r.notes)
+        structural = true
         break
       }
       case 'set_notes':
         summary.push(await opNotes(deck, op, label))
+        structural = true
         break
       default:
         return refuse(`${label} is not an operation for a deck (use replace_text, append_slides, delete_slide or set_notes).`)
     }
   }
+  if (structural) await syncAppProps(deck)
   if (searched) notes.push('replace_text searches the text of slide shapes, tables and groups only; speaker notes, layouts, masters, charts and SmartArt are not searched.')
   return { buffer: await deck.finish(), summary, notes }
 }

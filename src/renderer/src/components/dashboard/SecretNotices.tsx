@@ -11,7 +11,7 @@ import { useConfirm } from '../ui/ConfirmDialog'
 
 /** Moves focus to the topbar heading when no notice is left to hold it. */
 function focusHeading(): void {
-  const h = document.querySelector<HTMLElement>('main .topbar h1')
+  const h = document.querySelector<HTMLElement>('main h1')
   if (!h) return
   h.tabIndex = -1
   h.focus({ preventScroll: true })
@@ -178,7 +178,7 @@ export function SecretNotices(): ReactElement | null {
 
   if (!notices.length) return dialog
   return (
-    <div className="dash-secret-notices" ref={root} data-testid="secret-notices">
+    <div className="hp-secret-notices" ref={root} data-testid="secret-notices">
       {notices.map((n) => (
         <Banner
           key={n.kind}

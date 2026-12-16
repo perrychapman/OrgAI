@@ -1,105 +1,56 @@
-import type { ReactElement } from 'react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Bot, Network, Sparkles } from 'lucide-react'
-import type { AnthropicConnection, ConnectionInfo, ModelTier, OpenAIConnection, ProxyConnection, UsageStatus } from '@shared/types'
+import type { CSSProperties, ReactElement } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { ConnectionId, ConnectionInfo, ProxyConnection } from '@shared/types'
 import { PROXIES_MAX, isProxyConnection, isVirtualProjectId } from '@shared/types'
-import { projectConnection, roleConnection } from '@shared/defaults'
+import { projectConnection } from '@shared/defaults'
 import { useAppStore } from '../../store/useAppStore'
+import { Avatar, avatarInitials } from '../ui/Avatar'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
-import { Icon } from '../ui/Icon'
+import { Select } from '../ui/Select'
+import { SettingRow, settingDescId } from '../ui/SettingRow'
+import { Status } from '../ui/Status'
+import { Tile } from '../ui/Tile'
 import RemapNotices from '../RemapNotices'
+import { SettingsRowsCard, SettingsTiles } from '../settingsFrame/SettingsBlocks'
 import { APP_SETTINGS_SECTIONS } from '../../lib/settingsTarget'
-import { effectiveTiers } from '../../lib/tierMapping'
-import { SettingsSection } from '../settings/SettingsSection'
-import { SettingsGallery, type GalleryItem, type GalleryTone } from '../settings/SettingsGallery'
-import { BrandMark } from '../brand/BrandMark'
-import { brandMark } from '../brand/brandMarks'
-import ConnectionCard from './ConnectionCard'
-import ProxyCard from './ProxyCard'
+import { cleanIpcError } from '../../lib/ipcError'
+import { checkLines } from '../../lib/proxyChecks'
+import { hostOf } from '../../lib/proxyForm'
 import AddProxyDialog from './AddProxyDialog'
 import type { ProxyAdded } from './AddProxyDialog'
+import ProviderDialog, { type OpenIntent } from './ProviderDialog'
 import { ConnectionsAnnounceContext } from './announce'
+import { howOf, markOf, planLimit, providerName, statusOf, statusWord, tileLine } from './providerModel'
+import { ProvidersPaneContext, type OpenAISignIn, type ProvidersPane } from './providersPane'
 
 const nameOf = (c: ConnectionInfo): string => (isProxyConnection(c.connection) ? c.connection.name : '')
-const BUILTIN_NAME: Record<string, string> = { anthropic: 'Anthropic', openai: 'OpenAI' }
-const ADD_TILE = 'add-proxy'
 
 /**
- * Plain tier names (ui-overhaul owner decision 8, "Fast / Standard / Most capable"). The app has four tiers, so Deep
- * gets its own plain name. The tier word is no longer shown beside it.
+ * App settings > AI providers (Providers.md): one "Your providers" card of tiles (mark, name, status, one line, Connect
+ * and Settings), and a pop-up per provider that holds every setting the old cards held. The pane keeps one polite live
+ * region, the proxy tests in flight and the ChatGPT sign-in, so closing a pop-up loses neither.
  */
-export const TIER_PLAIN: Record<ModelTier, { name: string; bars: number; for: string }> = {
-  top: { name: 'Most capable', bars: 4, for: 'Planning, hard problems and final checks.' },
-  deep: { name: 'Deep thinking', bars: 3, for: 'Orchestration, architecture and long reasoning.' },
-  everyday: { name: 'Standard', bars: 2, for: 'Most of the work: writing code, analysis, reviews.' },
-  fast: { name: 'Fast', bars: 1, for: 'Quick, simple steps: lookups, searching, summaries.' }
+type ConnectionsPanelProps = { welcome: true } | {
+  welcome?: false
+  runProvider: ConnectionId | undefined
+  onRunProviderChange: (provider: ConnectionId | undefined) => Promise<void>
 }
 
-function statusOf(c: ConnectionInfo): { text: string; tone: GalleryTone } {
-  if (isProxyConnection(c.connection) && c.connection.enabled === false) return { text: 'Turned off', tone: 'off' }
-  switch (c.status.state) {
-    case 'connected':
-      return { text: 'Connected', tone: 'ok' }
-    case 'connecting':
-      return { text: 'Signing in', tone: 'working' }
-    case 'error':
-      return { text: 'Needs attention', tone: 'warn' }
-    default:
-      return { text: 'Not connected', tone: 'off' }
-  }
-}
-
-/** "3 h 40 min" / "25 min" / "2 days" until a moment; null when past or unknown. */
-export function untilText(at: number | null | undefined, now: number): string | null {
-  if (!at || at <= now) return null
-  const min = Math.round((at - now) / 60_000)
-  if (min < 60) return `${Math.max(1, min)} min`
-  const h = Math.floor(min / 60)
-  if (h < 48) return min % 60 ? `${h} h ${min % 60} min` : `${h} h`
-  return `${Math.round(h / 24)} days`
-}
-
-/**
- * The plan window closest to its limit, from the provider's last usage report for this connection (plan sign-ins
- * only; API keys report none). Null when nothing was reported.
- */
-export function planLimit(u: UsageStatus | undefined, now: number): { pct: number; resets: string | null; label: string } | null {
-  if (!u || !u.available || u.authMode !== 'subscription') return null
-  const wins = [
-    ['five-hour', u.windows.fiveHour],
-    ['weekly', u.windows.sevenDay]
-  ] as const
-  let best: { pct: number; resets: string | null; label: string } | null = null
-  for (const [label, w] of wins) {
-    if (!w || w.utilization === null) continue
-    if (!best || w.utilization > best.pct) best = { pct: Math.round(w.utilization), resets: untilText(w.resetsAt, now), label }
-  }
-  return best
-}
-
-function howOf(c: ConnectionInfo): string {
-  const conn = c.connection
-  if (isProxyConnection(conn)) {
-    const p = conn as ProxyConnection
-    return (p.litellmFeatures ?? p.kind === 'litellm') ? 'A proxy you run · LiteLLM reporting' : 'A proxy you run'
-  }
-  const key = (conn as AnthropicConnection | OpenAIConnection).auth?.kind === 'apiKey'
-  if (conn.id === 'anthropic') return key ? 'With an API key' : 'Signed in with Claude Code'
-  return key ? 'With an API key' : 'Signed in with your ChatGPT plan'
-}
-
-/** App settings > AI providers (Providers board): a card grid of connections, the selected one's controls in the aside, then its tiers. */
-export default function ConnectionsPanel(): ReactElement {
+export default function ConnectionsPanel(props: ConnectionsPanelProps): ReactElement {
+  const runProvider = props.welcome ? undefined : props.runProvider
   const connections = useAppStore((s) => s.connections)
   const error = useAppStore((s) => s.connectionsError)
   const load = useAppStore((s) => s.loadConnections)
   const loadModels = useAppStore((s) => s.loadModels)
+  const setInfo = useAppStore((s) => s.setConnectionInfo)
   const projects = useAppStore((s) => s.projects)
   const allModels = useAppStore((s) => s.models)
   const usageByConnection = useAppStore((s) => s.usageByConnection)
+  const login = useAppStore((s) => s.login)
   const [busy, setBusy] = useState(false)
-  /** The pane's one polite live region; cards announce through ConnectionsAnnounceContext. */
+  const savingRunProvider = useRef(false)
+  /** The pane's one polite live region; pop-ups announce through ConnectionsAnnounceContext. */
   const [live, setLive] = useState('')
   const announce = useCallback((message: string) => {
     // Clear first so a repeated message is read again.
@@ -107,13 +58,107 @@ export default function ConnectionsPanel(): ReactElement {
     setTimeout(() => setLive(message), 50)
   }, [])
   const [adding, setAdding] = useState(false)
-  const [selected, setSelected] = useState<string | null>(null)
-  const [focusProxy, setFocusProxy] = useState<string | null>(null)
-  const clearFocus = useCallback(() => setFocusProxy(null), [])
+  const [open, setOpen] = useState<{ id: string; intent: OpenIntent } | null>(null)
+  const [testing, setTesting] = useState<Record<string, number>>({})
+  const [testError, setTestError] = useState<Record<string, string>>({})
+  const [openai, setOpenAIState] = useState<OpenAISignIn>({ method: 'browser', start: null, signing: false, error: null })
+  const [ringed, setRinged] = useState<string | null>(null)
+  const cardRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     void load()
   }, [load])
+
+  // Closing just the dialog preserves the device code. Leaving setup loses the Cancel button,
+  // so release this step's attempt, including a login whose start resolves after unmount.
+  const pending = useRef<{ left: boolean; id?: string }>({ left: false })
+  useEffect(() => {
+    const attempt = pending.current
+    attempt.left = false
+    return () => {
+      if (!props.welcome) return
+      attempt.left = true
+      if (attempt.id) void window.orgai.connections.cancelLogin(attempt.id).catch(() => undefined)
+    }
+  }, [props.welcome])
+  const setOpenAI = useCallback((patch: Partial<OpenAISignIn>) => {
+    if (pending.current.left) {
+      if (patch.start) void window.orgai.connections.cancelLogin(patch.start.loginId).catch(() => undefined)
+      return
+    }
+    if ('start' in patch) pending.current.id = patch.start?.loginId
+    setOpenAIState((s) => ({ ...s, ...patch }))
+  }, [])
+  // The ChatGPT sign-in finishes in the store's `login` slice, also while its pop-up is closed.
+  const mine = login && openai.start && login.loginId === openai.start.loginId ? login : null
+  useEffect(() => {
+    if (!mine) return
+    if (mine.state === 'success') {
+      setOpenAI({ start: null, signing: false })
+      void load().then(() => loadModels('openai', true))
+    } else if (mine.state === 'error' || mine.state === 'cancelled') {
+      setOpenAI({ start: null, signing: false, error: mine.state === 'cancelled' ? 'Sign-in was cancelled' : (mine.detail ?? 'Sign-in failed') })
+    }
+  }, [mine, load, loadModels, setOpenAI])
+
+  // Status changes after the first render are read out once, through the pane's live region; a provider that becomes
+  // connected gets one accent ring on its tile (motion-ring; none under reduced motion).
+  const lastStates = useRef<Map<string, string> | null>(null)
+  useEffect(() => {
+    if (!connections) return
+    const prev = lastStates.current
+    const next = new Map(connections.map((c) => [c.connection.id, c.status.state]))
+    lastStates.current = next
+    if (!prev) return
+    for (const c of connections) {
+      const was = prev.get(c.connection.id)
+      if (was === undefined || was === c.status.state) continue
+      announce(`${providerName(c)}: ${statusWord(c.status.state)}`)
+      if (c.status.state === 'connected') setRinged(c.connection.id)
+    }
+  }, [connections, announce])
+  // The ring plays once (motion-ring is about 1.1 s); drop the class after it so a later connect can ring again.
+  useEffect(() => {
+    if (!ringed) return undefined
+    const t = setTimeout(() => setRinged(null), 1600)
+    return () => clearTimeout(t)
+  }, [ringed])
+
+  const testProxy = useCallback(
+    async (id: string): Promise<ConnectionInfo | null> => {
+      const info = useAppStore.getState().connections?.find((c) => c.connection.id === id)
+      const name = info ? providerName(info) : id
+      setTesting((t) => ({ ...t, [id]: Date.now() }))
+      setTestError((e) => {
+        const { [id]: _drop, ...rest } = e
+        return rest
+      })
+      try {
+        const next = await window.orgai.connections.connect(id)
+        setInfo(next)
+        const lines = checkLines(next.status.checks, hostOf((next.connection as ProxyConnection).anthropicBaseUrl)).map((l) => l.text)
+        // Only what the call reported: the check lines when it connected, else main's detail. After the short status
+        // announcement the store change triggers, so this fuller sentence is the one that stays.
+        const sentence = [`${name}: ${statusWord(next.status.state)}`, next.status.state === 'connected' ? lines.join('. ') : next.status.detail].filter(Boolean).join('. ')
+        setTimeout(() => announce(sentence), 120)
+        if (next.status.state === 'connected') void loadModels(id, true)
+        return next
+      } catch (e) {
+        const msg = cleanIpcError(e)
+        setTestError((t) => ({ ...t, [id]: msg }))
+        announce(`${name}: ${msg}`)
+        return null
+      } finally {
+        setTesting((t) => {
+          const { [id]: _drop, ...rest } = t
+          return rest
+        })
+      }
+    },
+    [announce, loadModels, setInfo]
+  )
+  const clearTestError = useCallback((id: string) => setTestError(({ [id]: _drop, ...rest }) => rest), [])
+  const pane = useMemo<ProvidersPane>(() => ({ testing, testProxy, testError, clearTestError, openai, setOpenAI }), [testing, testProxy, testError, clearTestError, openai, setOpenAI])
 
   const refreshAll = async (): Promise<void> => {
     setBusy(true)
@@ -124,98 +169,76 @@ export default function ConnectionsPanel(): ReactElement {
     setBusy(false)
   }
 
+  const openProvider = (id: string, intent: OpenIntent): void => {
+    // Opening a proxy re-reads the list so "used by" is current (projects change connection elsewhere).
+    if (connections?.find((c) => c.connection.id === id && isProxyConnection(c.connection))) void load()
+    setOpen({ id, intent })
+  }
+  const closeProvider = (): void => {
+    const id = open?.id
+    setOpen(null)
+    // The Dialog gives focus back to its opener; when that was not a control here (a pop-up opened after Add proxy),
+    // land on the provider's Settings button instead of the page.
+    setTimeout(() => {
+      const a = document.activeElement
+      if (id && (!a || a === document.body)) document.querySelector<HTMLElement>(`[data-testid=provider-tile][data-provider="${CSS.escape(id)}"] .pp-tile-settings`)?.focus()
+    }, 60)
+  }
+  const focusCardHeading = (): void => {
+    const h = cardRef.current?.querySelector<HTMLElement>('.ui-card-h > h2')
+    if (!h) return
+    h.tabIndex = -1
+    h.focus()
+  }
+
   const onAdded = (a: ProxyAdded): void => {
     setAdding(false)
-    setSelected(a.id)
-    setFocusProxy(a.id)
-    // After the card's own "connected" status announcement, so this fuller sentence is the one that stays.
+    // The new proxy's pop-up opens (Providers.md 3.5), after the Add dialog has started to close.
+    setTimeout(() => setOpen({ id: a.id, intent: 'settings' }), 0)
+    // After the status announcement, so this fuller sentence is the one that stays.
     setTimeout(() => announce(`${a.name} added. ${a.connected ? 'Connected.' : (a.detail ?? 'Not connected yet.')}`), 250)
   }
   const onRemoved = (name: string): void => {
-    setSelected(null)
+    setOpen(null)
     announce(`${name} removed`)
-    setTimeout(() => document.getElementById('proxies-heading')?.focus(), 60)
-  }
-  const select = (id: string): void => {
-    // Selecting a proxy re-reads the list so "used by" is current (projects change connection elsewhere).
-    if (id !== selected && id !== ADD_TILE && connections?.find((c) => c.connection.id === id && isProxyConnection(c.connection))) void load()
-    setSelected(id)
+    setTimeout(focusCardHeading, 60)
   }
 
   const proxies = (connections ?? []).filter((c) => isProxyConnection(c.connection))
+  const selected = connections?.find((c) => c.connection.id === runProvider)
+  const saveRunProvider = async (value: string): Promise<void> => {
+    const next = connections?.find((c) => c.connection.id === value)
+    if (value && next?.status.state !== 'connected') return
+    if (props.welcome || savingRunProvider.current) return
+    savingRunProvider.current = true
+    try {
+      await props.onRunProviderChange(next?.connection.id)
+      announce(next ? `New project and engagement runs use ${providerName(next)}.` : 'New runs use each project’s provider settings.')
+    } catch (e) {
+      announce(cleanIpcError(e))
+    } finally {
+      savingRunProvider.current = false
+    }
+  }
   const atMax = proxies.length >= PROXIES_MAX
   const none = connections && connections.every((c) => c.status.state !== 'connected')
 
-  // Projects (and roles per tier) on each connection, from the projects already in the store.
-  const usage = useMemo(() => {
-    const byConn = new Map<string, { projects: number; tiers: Partial<Record<ModelTier, number>> }>()
-    const at = (id: string): { projects: number; tiers: Partial<Record<ModelTier, number>> } => {
-      let u = byConn.get(id)
-      if (!u) byConn.set(id, (u = { projects: 0, tiers: {} }))
-      return u
-    }
+  // Projects on each built-in connection, from the projects already in the store (a proxy reports its own usedBy).
+  const projectsOn = useMemo(() => {
+    const byConn = new Map<string, number>()
     for (const p of projects) {
       if (isVirtualProjectId(p.id) || p.provider.id === 'mock') continue
-      at(projectConnection(p)).projects++
-      for (const r of p.roles) {
-        const tier = r.model as ModelTier
-        if (!(tier in TIER_PLAIN)) continue
-        const u = at(roleConnection(r, p))
-        u.tiers[tier] = (u.tiers[tier] ?? 0) + 1
-      }
+      const c = projectConnection(p)
+      byConn.set(c, (byConn.get(c) ?? 0) + 1)
     }
     return byConn
   }, [projects])
 
-  const items: GalleryItem[] = (connections ?? []).map((c) => {
-    const id = c.connection.id
-    const proxy = isProxyConnection(c.connection)
-    const name = isProxyConnection(c.connection) ? c.connection.name : (BUILTIN_NAME[id] ?? id)
-    const used = proxy ? (c.usedBy?.length ?? 0) : (usage.get(id)?.projects ?? 0)
-    const count = allModels[id]?.length ?? (c.status.state === 'connected' ? c.modelCount : 0)
-    const plan = planLimit(usageByConnection[id], Date.now())
-    const planText = plan ? `Plan ${plan.pct}% used${plan.resets ? `, resets in ${plan.resets}` : ''}` : ''
-    return {
-      id,
-      name,
-      section: proxy ? 'proxy' : 'builtin',
-      tag: howOf(c),
-      summary: [c.isDefault ? 'Default for new projects' : '', used === 0 ? 'Not used by a project' : `Used by ${used} ${used === 1 ? 'project' : 'projects'}`, c.status.state === 'connected' && count ? `${count} models` : '', planText]
-        .filter(Boolean)
-        .join(' · '),
-      status: statusOf(c),
-      mark: brandMark(id) ? <BrandMark id={id} /> : <Icon icon={proxy ? Network : id === 'openai' ? Bot : Sparkles} size="md" />,
-      searchText: `${howOf(c)} ${proxy ? 'proxy gateway' : ''}`,
-      testId: 'provider-tile',
-      data: { provider: id, kind: proxy ? 'proxy' : 'builtin', name, default: c.isDefault ? 'true' : 'false' }
-    }
-  })
-  items.push({
-    id: ADD_TILE,
-    name: 'Add a proxy',
-    section: 'proxy',
-    tag: 'A gateway your company runs',
-    summary: '',
-    dashed: true,
-    mark: '+',
-    testId: 'provider-tile-add'
-  })
-
-  const selectedInfo = (connections ?? []).find((c) => c.connection.id === selected)
+  const openInfo = open ? (connections ?? []).find((c) => c.connection.id === open.id) : undefined
 
   return (
-    <SettingsSection
-      id={APP_SETTINGS_SECTIONS.connections}
-      titleId="connections-title"
-      title="Your providers"
-      description="One default for new projects and Chat. Projects and roles can use another."
-      actions={
-        <Button loading={busy} title="Reload status and model lists" onClick={() => void refreshAll()}>
-          Refresh all
-        </Button>
-      }
-    >
-      <p className="sr-only" role="status" aria-live="polite" data-testid="connections-live">
+    <div id={props.welcome ? undefined : APP_SETTINGS_SECTIONS.connections} className="pp-pane">
+      <p className="sr-only" role="status" aria-live="polite" aria-hidden={!!openInfo || undefined} data-testid="connections-live">
         {live}
       </p>
       <RemapNotices />
@@ -224,133 +247,163 @@ export default function ConnectionsPanel(): ReactElement {
           {error}
         </Banner>
       ) : !connections ? (
-        <div className="conn-stack" aria-busy="true" aria-label="Loading connections">
+        <div className="ui-auto" aria-busy="true" aria-label="Loading connections" style={{ '--min': '220px' } as CSSProperties}>
           {['anthropic', 'openai'].map((id) => (
-            <div key={id} className="card-block">
-              <div className="card-sec">
-                <div className="skeleton w-40" />
-                <div className="skeleton w-70" />
-              </div>
+            <div key={id} className="ui-tile">
+              <div className="skeleton" />
+              <div className="skeleton" />
             </div>
           ))}
         </div>
       ) : (
         <ConnectionsAnnounceContext.Provider value={announce}>
-          {none && <Banner tone="neutral">No connection yet. Connect one to run projects.</Banner>}
-          <SettingsGallery
-            label="AI providers"
-            testId="providers-gallery"
-            items={items}
-            selected={selected}
-            onSelect={select}
-            sections={[
-              { id: 'builtin', label: 'Built in' },
-              {
-                id: 'proxy',
-                label: `Proxies (${proxies.length})`,
-                headingId: 'proxies-heading',
-                headingTestId: 'proxies-heading',
-                actions: (
-                  <Button variant="primary" size="sm" testId="proxy-add" inert={atMax} ariaDescribedBy={atMax ? 'proxy-add-reason' : undefined} onClick={() => setAdding(true)}>
-                    Add proxy
-                  </Button>
-                ),
-                footnote: atMax ? (
-                  <p className="field-msg warn" id="proxy-add-reason" data-testid="proxy-add-reason">
-                    {PROXIES_MAX} proxies is the most OrgAI keeps. Remove one to add another.
-                  </p>
-                ) : undefined
-              }
-            ]}
-            renderDetail={(item) => {
-              if (item.id === ADD_TILE) {
-                return (
-                  <div className="providers-add-detail" data-testid="provider-add-detail">
-                    <h3 className="settings-detail-name">Add a proxy</h3>
-                    <p className="muted">
-                      A gateway you run (LiteLLM or any OpenAI-compatible endpoint). The key is stored in secure storage and never shown again.
-                    </p>
-                    <div className="settings-detail-actions">
-                      <Button variant="primary" inert={atMax} ariaDescribedBy={atMax ? 'proxy-add-reason' : undefined} onClick={() => setAdding(true)}>
-                        Add proxy
-                      </Button>
-                    </div>
-                  </div>
-                )
-              }
-              const info = (connections ?? []).find((c) => c.connection.id === item.id)
-              if (!info) return null
-              return isProxyConnection(info.connection) ? (
-                <ProxyCard
-                  key={info.connection.id}
-                  info={info}
-                  embedded
-                  open
-                  onToggle={() => undefined}
-                  focusToken={focusProxy}
-                  onFocused={clearFocus}
-                  onRemoved={onRemoved}
-                  existingNames={['Anthropic', 'OpenAI', ...proxies.filter((p) => p.connection.id !== info.connection.id).map(nameOf)]}
+          <ProvidersPaneContext.Provider value={pane}>
+            {!props.welcome && none && <Banner tone="neutral">No connection yet. Connect one to run projects.</Banner>}
+            {!props.welcome && (
+              <SettingsRowsCard id="appsettings-project-run-provider" title="Projects and engagements">
+                <SettingRow
+                  id="project-run-provider"
+                  title="Provider for new runs"
+                  description="Applies to Team and Ask runs you start from a project or engagement."
+                  width="select"
+                  hint={selected && selected.status.state !== 'connected' ? `Connect ${providerName(selected)} below or choose another provider.` : undefined}
+                  control={
+                    <Select
+                      label="Provider for new runs"
+                      describedBy={settingDescId('project-run-provider')}
+                      testId="project-run-provider"
+                      value={runProvider ?? ''}
+                      options={[
+                        { value: '', label: 'Use project settings' },
+                        ...connections.map((c) => ({
+                          value: c.connection.id,
+                          label: `${providerName(c)}${c.status.state === 'connected' ? '' : ' (disconnected)'}`,
+                          disabled: c.status.state !== 'connected' && c.connection.id !== runProvider
+                        }))
+                      ]}
+                      onChange={(value) => void saveRunProvider(value)}
+                    />
+                  }
                 />
+              </SettingsRowsCard>
+            )}
+            <div ref={cardRef}>
+              <SettingsTiles
+                id="appsettings-providers-card"
+                title="Your providers"
+                testId="providers-card"
+                hint="One default for new projects and Chat. Projects and roles can use another."
+                action={
+                  <Button size="sm" testId="proxy-add" inert={atMax} ariaDescribedBy={atMax ? 'proxy-add-reason' : undefined} onClick={() => setAdding(true)}>
+                    Add a proxy
+                  </Button>
+                }
+              >
+                {connections.map((c) => (
+                  <ProviderTile
+                    key={c.connection.id}
+                    info={c}
+                    testing={testing[c.connection.id] !== undefined}
+                    ring={ringed === c.connection.id}
+                    line={tileLine(c, {
+                      used: isProxyConnection(c.connection) ? (c.usedBy?.length ?? 0) : (projectsOn.get(c.connection.id) ?? 0),
+                      models: allModels[c.connection.id]?.length ?? (c.status.state === 'connected' ? c.modelCount : 0),
+                      plan: planLimit(usageByConnection[c.connection.id], Date.now())
+                    })}
+                    onSettings={() => openProvider(c.connection.id, 'settings')}
+                    onConnect={() => (isProxyConnection(c.connection) ? void testProxy(c.connection.id) : openProvider(c.connection.id, 'connect'))}
+                  />
+                ))}
+              </SettingsTiles>
+            </div>
+            <div className="ui-line pp-pane-foot">
+              {atMax ? (
+                <p className="field-msg warn" id="proxy-add-reason" data-testid="proxy-add-reason">
+                  {PROXIES_MAX} proxies is the most OrgAI keeps. Remove one to add another.
+                </p>
               ) : (
-                <ConnectionCard key={info.connection.id} info={info} embedded />
-              )
-            }}
-          />
-          {selectedInfo && <TierTable info={selectedInfo} roleCounts={usage.get(selectedInfo.connection.id)?.tiers ?? {}} />}
-          <AddProxyDialog open={adding} onClose={() => setAdding(false)} existingNames={proxies.map(nameOf)} onAdded={onAdded} />
+                !props.welcome && <span className="ui-hint">{`${proxies.length} of ${PROXIES_MAX} proxies`}</span>
+              )}
+              <span className="pp-spacer" />
+              <Button size="sm" variant="ghost" loading={busy} title="Reload status and model lists" onClick={() => void refreshAll()}>
+                Refresh all
+              </Button>
+            </div>
+            <ProviderDialog
+              announcement={live}
+              info={openInfo}
+              intent={open?.intent ?? 'settings'}
+              onClose={closeProvider}
+              onRemoved={onRemoved}
+              existingNames={['Anthropic', 'OpenAI', ...proxies.filter((p) => p.connection.id !== open?.id).map(nameOf)]}
+            />
+            <AddProxyDialog open={adding} onClose={() => setAdding(false)} existingNames={proxies.map(nameOf)} onAdded={onAdded} />
+          </ProvidersPaneContext.Provider>
         </ConnectionsAnnounceContext.Provider>
       )}
-    </SettingsSection>
+    </div>
   )
 }
 
-/**
- * The selected connection's four tiers in plain words (Providers board): what each is for, how strong, the exact model
- * it resolves to on this connection (explicit mapping or the catalog's automatic pick, as a role resolves it) and how
- * many roles in your projects use it there. Editing stays in the card's "Model tiers" editor.
- */
-function TierTable({ info, roleCounts }: { info: ConnectionInfo; roleCounts: Partial<Record<ModelTier, number>> }): ReactElement {
-  const catalog = useAppStore((s) => s.models[info.connection.id])
-  const tiers = effectiveTiers(info.connection.id, info.connection.tierModels, catalog ?? [])
-  const name = isProxyConnection(info.connection) ? info.connection.name : (BUILTIN_NAME[info.connection.id] ?? info.connection.id)
+/** One provider tile (Providers.md 3.1): mark, name, status, one line (ellipsis, full text in its title), Connect and Settings. */
+function ProviderTile({
+  info,
+  testing,
+  line,
+  ring,
+  onSettings,
+  onConnect
+}: {
+  info: ConnectionInfo
+  testing: boolean
+  line: string
+  ring: boolean
+  onSettings: () => void
+  onConnect: () => void
+}): ReactElement {
+  const id = info.connection.id
+  const proxy = isProxyConnection(info.connection)
+  const name = providerName(info)
+  const status = statusOf(info, testing)
+  const mark = markOf(info)
+  const connected = info.status.state === 'connected'
+  const proxyUrl = proxy ? (info.connection as ProxyConnection).anthropicBaseUrl : ''
   return (
-    <div className="providers-tiers" data-testid="provider-tiers" data-provider={info.connection.id}>
-      <h3 className="settings-gallery-section-title">Model tiers on {name}</h3>
-      <ul className="providers-tier-grid" role="list">
-        {tiers.map((t) => {
-          const plain = TIER_PLAIN[t.tier]
-          const roles = roleCounts[t.tier] ?? 0
-          return (
-            <li key={t.tier} className="providers-tier glass" data-testid="provider-tier" data-tier={t.tier}>
-              <div className="providers-tier-head">
-                <span className="providers-tier-bars" aria-hidden="true">
-                  {[1, 2, 3, 4].map((i) => (
-                    <span key={i} className={i <= plain.bars ? 'is-lit' : undefined} />
-                  ))}
-                </span>
-                <span className="providers-tier-name">{plain.name}</span>
-              </div>
-              <p className="providers-tier-for">{plain.for}</p>
-              <dl className="providers-tier-facts">
-                <div>
-                  <dt>Model</dt>
-                  <dd className="mono" data-testid="provider-tier-model">
-                    {t.model ?? 'No model'}
-                    {t.automatic ? <span className="providers-tier-auto"> (automatic)</span> : null}
-                  </dd>
-                </div>
-                {roles > 0 && (
-                  <div>
-                    <dt>Roles</dt>
-                    <dd>{`${roles} ${roles === 1 ? 'role' : 'roles'}`}</dd>
-                  </div>
-                )}
-              </dl>
-            </li>
-          )
-        })}
-      </ul>
-    </div>
+    <Tile className={ring ? 'pp-tile motion-ring' : 'pp-tile'}>
+      <div
+        className="pp-tile-in"
+        data-testid="provider-tile"
+        data-provider={id}
+        data-kind={proxy ? 'proxy' : 'builtin'}
+        data-name={name}
+        data-default={info.isDefault ? 'true' : 'false'}
+      >
+        <div className="pp-tile-h">
+          <Avatar initials={mark.initials || avatarInitials(name)} hue={mark.hue} />
+          <span className="pp-tile-name" title={name}>
+            {name}
+          </span>
+          <Status state={status.state}>{status.text}</Status>
+        </div>
+        <p className="ui-hint pp-tile-line" title={`${howOf(info)}. ${line}`}>
+          {line || howOf(info)}
+        </p>
+        <div className="ui-line">
+          {!connected &&
+            (proxy ? (
+              <Button size="sm" loading={testing} disabled={testing || !proxyUrl} ariaLabel={`Test and connect ${name}`} onClick={onConnect} testId="proxy-test-header">
+                Connect
+              </Button>
+            ) : (
+              <Button size="sm" ariaLabel={`Connect ${name}`} onClick={onConnect}>
+                Connect
+              </Button>
+            ))}
+          <Button size="sm" className="pp-tile-settings" ariaLabel={`${name} settings`} onClick={onSettings}>
+            Settings
+          </Button>
+        </div>
+      </div>
+    </Tile>
   )
 }

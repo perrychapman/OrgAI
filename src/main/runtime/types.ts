@@ -63,7 +63,7 @@ import type {
 import type { OutputEditFileInput, OutputEditFileResult, OutputReadResult, OutputWriteResult } from '../outputs/api'
 import type { StaffingProfile } from '../store/staffingProfile'
 import type { ConfigChange, ConfigChangeResult } from './harnessTools'
-import type { AppNavigateEvent, AppNavigateOutcome, AppReferenceQuery, AppReferenceResult, AppSettings, AppSettingsProposalPayload, AtlasSurfaceId, PermissionMode, Schedule, SchedulesProposalPayload, TodoItem, TodoScope } from '@shared/types'
+import type { AppNavigateEvent, AppNavigateOutcome, AppReferenceQuery, AppReferenceResult, AppSettings, AppSettingsProposalPayload, AtlasSurfaceId, PermissionMode, Schedule, SchedulesProposalPayload, TodoItem, TodoScope, TodoSuggestion } from '@shared/types'
 
 /**
  * RuntimeContext.schedules: what list_schedules / propose_schedule may read. Every Schedule is a copy. The checks run
@@ -96,11 +96,26 @@ export interface RuntimeTodoAccess {
   add(text: { title: string; detail?: string }, caller: { agentId?: string }): { item: TodoItem; changed: boolean }
   setStatus(id: string, status: 'open' | 'done', caller: { agentId?: string }): { item: TodoItem; changed: boolean }
   update(id: string, text: { title?: string; detail?: string | null }, caller: { agentId?: string }): { item: TodoItem; changed: boolean }
+  /**
+   * App redesign F5 A7: record a suggestion the user accepts or dismisses; nothing is written to the list. `changed` false =
+   * nothing written: `already` says whether an open item ('item') or a waiting suggestion ('suggestion') has that title.
+   */
+  propose(text: { title: string; detail?: string }, caller: { agentId?: string }): TodoProposeResult
+}
+
+/** RuntimeTodoAccess.propose / RunManagerTodoHooks.propose result. */
+export interface TodoProposeResult {
+  suggestion?: TodoSuggestion
+  /** Set when changed is false because of a duplicate: the open item it matches. */
+  item?: TodoItem
+  changed: boolean
+  already?: 'item' | 'suggestion'
 }
 
 /** RunManagerOptions.todos (bootstrap.ts wires TodoService, desktop host only). */
 export interface RunManagerTodoHooks {
   list(scope: TodoScope): TodoItem[]
+  propose(scope: TodoScope, text: { title: unknown; detail?: unknown }, caller: { runId: string; agentId?: string; roleName?: string }): TodoProposeResult
   add(scope: TodoScope, text: { title: unknown; detail?: unknown }, caller: { runId: string; agentId?: string; roleName?: string }): { item: TodoItem; changed: boolean }
   setStatus(scope: TodoScope, id: unknown, status: 'open' | 'done', caller: { runId: string; agentId?: string; roleName?: string }): { item: TodoItem; changed: boolean }
   update(scope: TodoScope, id: unknown, text: { title?: unknown; detail?: unknown }, caller: { runId: string; agentId?: string; roleName?: string }): { item: TodoItem; changed: boolean }
@@ -312,6 +327,9 @@ export interface PeerMessage {
  * The adapter turns vendor-specific output into normalized RunEvents.
  */
 export interface RuntimeContext {
+  /** GitHub origin pinned by main before the root adapter starts. */
+  ciOrigin?: Promise<string | undefined>
+  publishCi?(watch: import('@shared/types').CiWatchStatus): void
   run: RunSummary
   project: Project
   /**
@@ -514,6 +532,18 @@ export interface RuntimeContext {
    * isTrustRestrictedRun) = none.
    */
   allowedDirectories?(): string[]
+  /**
+   * Folders the user REMOVED from this run's allowed folders while it runs (a projects:save from the desktop, or
+   * `orgai permissions folders remove`), typed and canonical spellings. Read it at call time. A folder leaves the list
+   * when it is added back (a save, or a session / project allow of an addDirectories card naming it or a folder
+   * containing it). Missing or empty = nothing revoked.
+   * An adapter MUST NOT treat a path as free because of a folder it holds itself (Codex / mock `sessionDirs` from an
+   * earlier card, a Claude query's start-time `additionalDirectories` or a card-added CLI directory) when
+   * allowedDirectories.ts `revokedFolderOf(path, revokedDirectories(), keep)` names a folder, with keep = the project
+   * path plus allowedDirectories() (plus referenceDirectories() for reads). Claude's PreToolUse returns 'ask' for a
+   * Read / Glob / Grep / Edit / Write / MultiEdit / NotebookEdit under such a folder.
+   */
+  revokedDirectories?(): string[]
   /**
    * Read-only extra folders: Project.referenceDirectories resolved by RunManager at run start like allowedDirectories
    * (existing directories only, canonical, the same refusals, one run warning per missing or dropped folder; a folder
@@ -937,6 +967,16 @@ export interface RuntimeSession {
   /** Change only the root model at a safe boundary; refuse without changing state when unsafe. */
   switchModel?(input: { model: string; connection?: RunConnection }): Promise<void>
   /**
+   * App redesign F5 A2 (RunManager.setEffort, desktop runs:setEffort only): the root's reasoning effort from its next turn.
+   * `effort` is already one of effortOptionsFor(this adapter) and the run is not an exec run (RunManager checked). Same
+   * safe boundary as switchModel: the root idle and quiescent, no pending interaction (ctx.pendingInteractions() === 0),
+   * no report or bridged child still working; otherwise throw a plain-words Error WITHOUT changing any state. The root
+   * only: a report's tier and effort stay runtime/staffing.ts's (a report spawned later must not pick up the root's new
+   * effort by inheritance; give it the effort staffing or its definition decides, as before the change). Never starts a
+   * turn, sends nothing, keeps the conversation, grants and budget. Absent = not supported (RunManager answers applied false).
+   */
+  setEffort?(effort: Effort): Promise<void>
+  /**
    * UI overhaul (runs:stopAgent, desktop only): stop one running report (never the root) and its own reports. Resolve
    * true when the adapter stopped it (its agent.upsert follows with a final state), false when it cannot (already ended,
    * or the provider has no per-agent stop). Never throws for an unknown id (false). Absent = not supported.
@@ -1078,8 +1118,11 @@ export interface CompletionInput {
    * with JSON `{ "suggestions": [{ name, description, body, rationale, findingIds }] }`. 'recommend': the Team
    * assistant (src/main/capabilities/recommend.ts), answered with JSON `{ "recommendations": [{ candidateId, roleIds,
    * reason, access }], "gaps": [{ roleId, need }] }`; the prompt lists `candidate <id> | ...` and `role <id> | ...` lines.
+   * 'schedule-draft' (App redesign F5 A3, src/main/schedules/draft.ts): answered with JSON `{ "name", "prompt", "summary",
+   * "timing", "uses" }`. 'todo-breakdown' (F5 A5, src/main/todos/breakDown.ts): answered with JSON `{ "items": [{ "title",
+   * "why" }] }`. The answer is data: main parses and validates it, never acts on it.
    */
-  kind?: 'draft' | 'title' | 'skills' | 'recommend'
+  kind?: 'draft' | 'title' | 'skills' | 'recommend' | 'schedule-draft' | 'todo-breakdown'
   /**
    * How to reach the models, as RunManager resolved it for a run (env, API key, base URL, Codex home). Claude merges
    * `connection.env` over the process environment (and drops ANTHROPIC_API_KEY on a non-anthropic connection, like

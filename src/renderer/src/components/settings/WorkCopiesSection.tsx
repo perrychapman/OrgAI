@@ -5,16 +5,15 @@ import { isolateWritersOn, projectKindOf } from '@shared/defaults'
 import { SettingRow, settingDescId } from '../ui/SettingRow'
 import { Switch } from '../ui/Switch'
 import { SETTINGS_COPY, ISOLATE_WRITERS_STATE } from '../../lib/settingsCopy'
-import { SettingsCard } from './SettingsCard'
-import { SettingsSection } from './SettingsSection'
+import { SettingsRowsCard } from '../settingsFrame/SettingsBlocks'
 
 /**
  * Branches board "Where work happens" / "Before anything reaches main": worktree isolation and merge review, moved
  * here from Permissions > Advanced > Runs. Same stored fields (isolateWriters, reviewMerges), same rules: the switch
- * shows the stored value and explains a missing git repository; review needs isolation. Engagements show the rows only
- * once the user opted in (or on this visit after turning it on), as before.
+ * shows the stored value and explains a missing git repository; review needs isolation. Engagements always show the
+ * opt-in switch (SPEC 6f change 3; before the redesign the card appeared only once turned on).
  */
-export function WorkCopiesSection({ project, patch }: { project: Project; patch: (p: Partial<Project>) => void }): ReactElement | null {
+export function WorkCopiesSection({ project, patch }: { project: Project; patch: (p: Partial<Project>) => void }): ReactElement {
   const id = useId()
   const row = (name: string): string => `${id}-${name}`
   const copy = SETTINGS_COPY
@@ -48,25 +47,15 @@ export function WorkCopiesSection({ project, patch }: { project: Project; patch:
       : isoStored
         ? ISOLATE_WRITERS_STATE.auto
         : ISOLATE_WRITERS_STATE.off
-  const [isoSeenOn, setIsoSeenOn] = useState(false)
-  useEffect(() => {
-    if (project.isolateWriters === true) setIsoSeenOn(true)
-  }, [project.isolateWriters])
   const isoLabel = engagement ? 'Give each writer its own copy (git worktrees)' : copy.isolateWriters.label
 
-  // Engagements show the rows only once the user opted in (isolateWriters === true); once seen on they stay for this
-  // visit, so turning it off does not make the row vanish under the keyboard.
-  const show = !engagement || isoSeenOn || project.isolateWriters === true
-  if (!show) return null
-
   return (
-    <SettingsSection
+    <SettingsRowsCard
       id="settings-section-work-copies"
       title={engagement ? 'Separate copies' : 'Where work happens'}
-      description={engagement ? 'For engagement folders that are git repositories.' : undefined}
+      hint={engagement ? 'For engagement folders that are git repositories.' : undefined}
       testId="work-copies-section"
     >
-      <SettingsCard>
         <SettingRow
           id={row('iso-row')}
           title={isoLabel}
@@ -98,7 +87,6 @@ export function WorkCopiesSection({ project, patch }: { project: Project; patch:
             />
           }
         />
-      </SettingsCard>
-    </SettingsSection>
+    </SettingsRowsCard>
   )
 }

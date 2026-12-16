@@ -14,6 +14,7 @@ import {
   addRules,
   addRulesReport,
   isOfferableDirectory,
+  isSafeSavedDirectory,
   isTooBroadPrefix,
   allowRuleRefusal,
   tooBroadRuleRefusal,
@@ -697,8 +698,9 @@ describe('reviewer-3: derive lists', () => {
     for (const d of ['/Users/u/.SSH', '/Users/u/.Ssh/keys', '/USERS/u/.aws', '/Users/u/library/keychains', '/Users/U']) expect(isOfferableDirectory(d, o), d).toBe(false)
     expect(isOfferableDirectory('/Users/u/Notes', o)).toBe(true)
     expect(isOfferableDirectory('/Users/u/PROJ', { ...o, deniedDirs: ['/Users/u/proj'] })).toBe(false)
-    // linux stays case-sensitive.
-    expect(isOfferableDirectory('/home/u/.SSH', { home: '/home/u', platform: 'linux' })).toBe(true)
+    // linux stays case-sensitive for the saved-folder rule; a card never offers it (a dot-folder under home, review N3).
+    expect(isSafeSavedDirectory('/home/u/.SSH', { home: '/home/u', platform: 'linux' })).toBe(true)
+    expect(isOfferableDirectory('/home/u/.SSH', { home: '/home/u', platform: 'linux' })).toBe(false)
     expect(isWithinDir('/Users/u/.ssh', '/Users/u/.SSH/x', 'darwin')).toBe(true)
     expect(isWithinDir('/home/u/.ssh', '/home/u/.SSH/x', 'linux')).toBe(false)
   })

@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { ariaSort, nextSort, sortAnnouncement, sortRows, type SortState, type SortValue } from '../../lib/usageDashboard'
-import '../../styles/usage-charts.css'
-import '../../styles/usage-breakdown.css'
 
 export interface ChartColumn {
   key: string
@@ -77,24 +75,24 @@ export function ChartTable({
   const body = (
       <div
         ref={wrap}
-        className="usage-table-wrap"
+        className="usage-scroll"
         tabIndex={scrolls ? 0 : undefined}
         role={scrolls ? 'region' : undefined}
         aria-label={scrolls ? caption : undefined}
       >
         {rows.length === 0 ? (
-          <p className="uc-table-empty">{empty}</p>
+          <p className="usage-muted">{empty}</p>
         ) : (
-          <table className="uc-table" data-testid={testId}>
+          <table className="ui-table usage-chart-table" data-testid={testId}>
             <caption className="sr-only">{caption}</caption>
             <thead>
               <tr>
                 {columns.map((c) => (
                   <th key={c.key} scope="col" className={cellClass(c)} aria-sort={sortable ? ariaSort(sort, c.key) : undefined}>
                     {sortable ? (
-                      <button type="button" className="uc-sort" data-testid="usage-table-sort" data-col={c.key} onClick={() => press(c)}>
+                      <button type="button" className="usage-sort" data-testid="usage-table-sort" data-col={c.key} onClick={() => press(c)}>
                         <span>{c.label}</span>
-                        <span className="uc-sort-glyph" aria-hidden="true">
+                        <span className="usage-sort-mark" aria-hidden="true">
                           {sort?.key === c.key && (
                             <svg viewBox="0 0 10 10" width="10" height="10" focusable="false">
                               <path d={sort.dir === 'asc' ? 'M5 2 L9 8 H1 Z' : 'M5 8 L9 2 H1 Z'} fill="currentColor" />
@@ -133,13 +131,13 @@ export function ChartTable({
   // Controlled (increment 3): the caller's header button (aria-expanded, aria-controls = id) shows it; no details.
   if (open !== undefined) {
     return (
-      <div id={id} className="usage-table-controlled" hidden={!open}>
+      <div id={id} hidden={!open}>
         {open ? body : null}
       </div>
     )
   }
   return (
-    <details className="usage-table-details">
+    <details className="usage-details">
       <summary>Show as table</summary>
       {body}
     </details>
@@ -147,7 +145,7 @@ export function ChartTable({
 }
 
 function cellClass(c: ChartColumn): string | undefined {
-  const cls = [c.numeric ? 'num' : '', c.optional ? 'opt' : ''].filter(Boolean).join(' ')
+  const cls = [c.numeric ? 'is-num' : '', c.optional ? 'is-opt' : ''].filter(Boolean).join(' ')
   return cls || undefined
 }
 

@@ -1,4 +1,5 @@
-/* ---------- Permissions: card glance block and Project settings > Agents (docs/design/permissions.md) ---------- */
+/* ---------- Permissions: the decision card's glance block (P3), the New project form's folder rows and the folder
+   trust review dialog. The project Permissions pane's own rules live in settings.css (P15). ---------- */
 
 /* Glance: where the agent works, what Always allow stops asking for, and the rules it saves. */
 .perm-glance {
@@ -42,15 +43,32 @@
   color: var(--warning-text);
   font-weight: var(--weight-semibold);
 }
+/* One scope sentence, then the rule it covers on its own labelled line (Daily review M7). */
 .perm-effect {
   display: flex;
+  flex-direction: column;
+  gap: var(--space-1h);
+  min-width: 0;
+}
+/* The words before the colon are the name of the button the sentence belongs to. */
+.perm-scope-name {
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.perm-rules-row {
+  display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: var(--space-1) var(--space-2);
   min-width: 0;
 }
+.perm-rules-label {
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-tertiary);
+}
 .perm-effect-text {
-  flex: 1 1 260px;
+  flex: 0 1 auto;
   margin: 0;
   min-width: 0;
   font-size: var(--text-small);
@@ -58,7 +76,8 @@
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
-.perm-rule-chips {
+/* The rules Always allow would save: one quiet code tag each (test id `perm-rule-chip` kept for e2e). */
+.perm-rules {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1);
@@ -67,19 +86,18 @@
   list-style: none;
   min-width: 0;
 }
-.perm-rule-chip {
+.perm-rule {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
   max-width: 100%;
-  /* 1px vertical, as the existing .decision-rule-chips code chips in cards.css. */
   padding: 1px var(--space-2);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
   font-size: var(--text-small);
 }
-.perm-rule-chip > code {
+.perm-rule > code {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -105,7 +123,7 @@
   font-weight: var(--weight-semibold);
   color: var(--warning-text);
 }
-.perm-rule-chip[data-broad='true'] {
+.perm-rule[data-broad='true'] {
   border-color: var(--warning);
   background: var(--warning-soft);
   color: var(--warning-text);
@@ -138,34 +156,6 @@
 .topbar-trust {
   flex: 0 0 auto;
 }
-
-/* Compact (frame under 480 px tall, or the tray flags it): the glance stays visible with the body collapsed; the
-   command and the scope list stay behind Details. Two lines at most for the effect sentence. */
-.frame-tray[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .decision-body:has(> .perm-glance) {
-  display: block;
-  max-height: none;
-  overflow: visible;
-  padding-bottom: var(--space-1h);
-}
-.frame-tray[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .perm-detail,
-.frame-tray[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .decision-helper {
-  display: none;
-}
-.frame-tray[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .perm-glance {
-  margin-bottom: 0;
-}
-.frame-tray[data-compact='true'] .decision-card.kind-permission[data-expanded='false'] .perm-auto-denied-reason {
-  display: -webkit-box;
-  -webkit-line-clamp: 1;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.frame-tray[data-compact='true'] .decision-card.kind-permission .perm-effect-text {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
 @container frame (max-height: 479px) {
   .decision-card.kind-permission[data-expanded='false'] .decision-body:has(> .perm-glance) {
     display: block;
@@ -193,176 +183,16 @@
     overflow: hidden;
   }
 }
-
-/* ---------- Settings: permission mode, allowed folders, saved rules ---------- */
-
-.perm-mode-tradeoff {
+/* A folder offer is longer than the one-line glance: in the compact collapsed card its body stays the scroller (never
+   visible overflow cut by the card under the footer) and its sentence is shown whole, not clamped. */
+.decision-card.kind-permission[data-expanded='false'] .decision-body:has(.perm-folder-offer) {
+  overflow: auto;
+  max-height: min(30cqh, 200px);
+}
+.decision-card.kind-permission .perm-folder-offer .perm-effect-text {
   display: block;
-  color: var(--text-primary);
+  overflow: visible;
 }
-.perm-mode-note {
-  margin: 0;
-  padding: var(--space-2) var(--space-3);
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  color: var(--text-secondary);
-  border-top: 1px solid var(--border-subtle);
-}
-.allowed-folders-hint {
-  margin: 0 0 var(--space-2);
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  color: var(--text-secondary);
-}
-.allowed-folder-path {
-  /* Wrap, never cut: the end of a path is what tells two folders apart. */
-  flex: 1 1 12ch;
-  min-width: 0;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  font-family: var(--font-mono);
-  font-size: var(--text-mono);
-}
-/* New project form rows wrap like the settings rows: the end of the path is never cut. */
-.ref-folders .ref-folder-path {
-  flex: 1 1 12ch;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-/* Lock + "Read only" or pencil + "Can change": the difference between the two folder lists without colour. */
-.folder-access {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-.allowed-folder-add {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-.allowed-folder-add > .grow {
-  flex: 1 1 240px;
-  min-width: 0;
-}
-.allowed-folder-notices {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  margin: var(--space-2) 0 0;
-  padding: 0;
-  list-style: none;
-}
-.allowed-folder-notices:empty {
-  display: none;
-}
-.allowed-folder-notice {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  color: var(--text-secondary);
-  overflow-wrap: anywhere;
-}
-.allowed-folder-notice > span {
-  flex: 1 1 0;
-  min-width: 0;
-}
-.rule-kind {
-  flex: none;
-}
-.rule-kind[data-kind='wholeTool'] {
-  border-color: var(--warning);
-  color: var(--warning-text);
-}
-.rule-explain {
-  display: block;
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-  color: var(--text-secondary);
-}
-.rule-main {
-  flex: 1 1 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0h);
-}
-.rule-main-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.rule-main-line > code {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.rule-draft-warning {
-  display: block;
-  margin-top: var(--space-0h);
-  color: var(--warning-text);
-  font-weight: var(--weight-semibold);
-}
-.rule-draft-kind {
-  display: block;
-  margin-top: var(--space-1);
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  color: var(--text-secondary);
-}
-
-/* ---------- Project settings panes (config-review spec 4) ---------- */
-
-.project-path-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.project-path {
-  flex: 1 1 0;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  color: var(--text-secondary);
-}
-.perm-summary-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  min-width: 0;
-  margin-bottom: var(--space-4);
-}
-.perm-summary-body > p {
-  margin: 0;
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  color: var(--text-secondary);
-  max-width: 90ch;
-}
-.perm-summary-body[hidden] {
-  display: none;
-}
-.perm-plan-line {
-  margin: 0;
-  font-size: var(--text-body);
-  line-height: var(--text-body-lh);
-  color: var(--text-secondary);
-  max-width: 90ch;
-}
-
 /* Folder config trust: the review dialog. All content is plain text from the folder. */
 .trust-dialog {
   display: flex;
@@ -457,4 +287,43 @@
 .trust-text.clamped {
   max-height: calc(var(--text-small-lh) * 8 + var(--space-4));
   overflow: hidden;
+}
+
+/* Folder offer: the run keeps asking about one folder outside the project (PermissionRequest.folderOffer). */
+.perm-folder-offer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+}
+/* The 260px basis of .perm-effect-text is for the row; in this column it would become a height. */
+.perm-folder-offer .perm-effect-text {
+  flex: none;
+}
+.perm-folder-offer-head {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.perm-folder-offer-path {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  min-width: 0;
+}
+.perm-folder-offer-path code {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-mono);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
 }

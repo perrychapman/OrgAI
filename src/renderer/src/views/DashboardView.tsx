@@ -1,24 +1,27 @@
+import { useViewMotion } from '../lib/useViewMotion'
 import type { KeyboardEvent, ReactElement } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { SlidersHorizontal } from 'lucide-react'
-import { useAppStore } from '../store/useAppStore'
-import { Button } from '../components/ui/Button'
+import { MessageSquare, Plus } from 'lucide-react'
+import { openNewChat, useAppStore } from '../store/useAppStore'
+import { Button, buttonClass } from '../components/ui/Button'
 import { Banner } from '../components/ui/Banner'
-import { Icon } from '../components/ui/Icon'
+import { TopBar } from '../components/ui/TopBar'
+import { Grid } from '../components/ui/Page'
 import { forgetNoticeText } from '../lib/dashboard'
 import { registerProjectHues } from '../lib/projectIdentity'
 import { tokenMs } from '../lib/useExitPresence'
 import { useReducedMotion } from '../lib/canvas'
 import { usePageArrival } from '../lib/usePageArrival'
+import { useNavButtons } from '../lib/useNavHistory'
 import {
   FOCUS_TITLES,
   SECTION_TITLES,
   atEndText,
   moveSection,
   movedText,
-  placeSections,
   pruneLayoutPins,
   resetLayout,
+  sectionSpans,
   setFocus,
   setHidden,
   setMotionPaused,
@@ -28,14 +31,15 @@ import {
   type FocusFigure
 } from '../lib/dashboardLayout'
 import { hasParkedDraft } from '../components/dashboard/NewProjectForm'
-import { DashboardContext, type DashboardAnnouncement, type DashboardCtx } from '../components/dashboard/DashboardContext'
+import { DashboardContext, sectionHeadingId, type DashboardAnnouncement, type DashboardCtx } from '../components/dashboard/DashboardContext'
+import { DashboardLive } from '../components/dashboard/DashboardLive'
 import { useDashboardLayout } from '../components/dashboard/useDashboardLayout'
-import { Briefing } from '../components/dashboard/Briefing'
+import { HomeContext } from '../components/dashboard/HomeContext'
 import { HomeHero } from '../components/dashboard/HomeHero'
 import { CustomiseBar } from '../components/dashboard/CustomiseBar'
-import { NeedsYouRegion } from '../components/dashboard/AttentionColumn'
+import { NeedsYouCard } from '../components/dashboard/AttentionColumn'
 import { useLastSeen } from '../components/dashboard/useLastSeen'
-import { useArrivalSignature } from '../components/dashboard/useDashboardData'
+import { useArrivalSignature, useWaitingRuns } from '../components/dashboard/useDashboardData'
 import { ProjectsGrid } from '../components/dashboard/ProjectsGrid'
 import { RightNowBand } from '../components/dashboard/RightNowBand'
 import { PickUpSection } from '../components/dashboard/PickUpSection'
@@ -43,11 +47,11 @@ import { UpNextSection } from '../components/dashboard/UpNextSection'
 import { TodosSection } from '../components/dashboard/TodosSection'
 import { WeekSection } from '../components/dashboard/WeekSection'
 import { CommitsSection } from '../components/dashboard/CommitsSection'
-import { EngagementsSection } from '../components/dashboard/EngagementsSection'
 import { useDashCaps } from '../components/dashboard/dashCaps'
 import { NewProjectDialog } from '../components/dashboard/NewProjectDialog'
 import { FirstLaunch } from '../components/dashboard/FirstLaunch'
 import { SecretNotices } from '../components/dashboard/SecretNotices'
+import { useTeamAttentionItems } from '../lib/menuActions'
 import AppNavigateBanner from '../components/AppNavigateBanner'
 import { focusLaterUnlessMoved, mayRestoreFocus } from '../lib/laterFocus'
 
@@ -56,12 +60,12 @@ let consumedNewProjectRequest = 0
 
 const CONTROL = (id: DashSectionId, testId: string): string => `[data-testid=dash-section-controls][data-section="${id}"] [data-testid="${testId}"]`
 
-/** Focus an element found after React has rendered (a moved section's DOM node may have been re-inserted), unless the person has moved on. */
+/** Focus an element found after React has rendered (a moved card's DOM node may have been re-inserted), unless the person has moved on. */
 function focusLater(selector: string): void {
   focusLaterUnlessMoved(() => document.querySelector<HTMLElement>(selector))
 }
 
-/** One `.motion-ring` on a section's slot after a move (restarts on a second move); none under reduced motion. */
+/** One `.motion-ring` on a card's slot after a move (restarts on a second move); none under reduced motion. */
 function ringSection(id: DashSectionId): void {
   if (tokenMs('--dur-slow') < 1) return
   requestAnimationFrame(() => {
@@ -75,11 +79,15 @@ function ringSection(id: DashSectionId): void {
 }
 
 /**
- * The home page (docs/design/ui-overhaul/project/Main.dc.html): the task box (HomeHero), the Briefing card (greeting, status,
- * quick actions, Team pulse), then the work area (Working now and Waiting on you side by side, then the arrangeable sections
- * in the person's order), one page scroll. The two columns are fixed regions that show an EmptyState when idle. From an
- * 880 px container they are two equal columns, from 1280 px Pick up and Up next share a row, under 880 px it is one column
- * in reading order. First launch keeps the start choice under the greeting and shows no task box.
+ * Home (app redesign docs/design/app-design-system/pages/Main.md): the top bar, then one page frame (`.ui-page`) with the
+ * context row (the status sentence, New chat, New project, Customise) and one 12-column grid in the fixed zone order:
+ * the ask box; Needs you and Working now; the arrangeable cards in the person's order (Your week's four stat tiles and
+ * activity grid, Commits this week, Pick up, To-dos, Up next, Projects). A card with nothing to show is not drawn and
+ * the grid closes up. First launch (no projects) keeps the start choice under the sentence and shows no ask box.
+ *
+ * Kept from the old Dashboard: the layout store and Customise (move, hide, the focus figure, Reset, Pause motion), the
+ * page's one live region, page arrival, focus return to Customise and Escape leaving it, the New project request, the
+ * secret and forget notices.
  */
 export default function DashboardView(): ReactElement {
   const projects = useAppStore((s) => s.projects)
@@ -89,6 +97,7 @@ export default function DashboardView(): ReactElement {
   const newProjectRequest = useAppStore((s) => s.newProjectRequest)
   const forgetNotice = useAppStore((s) => s.forgetNotice)
   const setForgetNotice = useAppStore((s) => s.setForgetNotice)
+  const nav = useNavButtons()
   const { lastSeen, firstVisit } = useLastSeen()
   // A form parked by its connection link comes back open.
   const [formOpen, setFormOpen] = useState(() => hasParkedDraft())
@@ -110,7 +119,7 @@ export default function DashboardView(): ReactElement {
 
   const mockAvailable = !!appInfo?.mockAdapter
   const empty = projects.length === 0
-  // Project identity hues for this list, before any section renders (idempotent for the same ids; projectIdentity.ts).
+  // Project identity hues for this list, before any card renders (idempotent for the same ids; projectIdentity.ts).
   registerProjectHues(projects.map((p) => p.id))
 
   // ---- Layout and customise ----
@@ -118,25 +127,19 @@ export default function DashboardView(): ReactElement {
   const layoutRef = useRef(layout)
   layoutRef.current = layout
   const [customising, setCustomising] = useState(false)
-  const [pageEl, setPageEl] = useState<HTMLDivElement | null>(null)
-  const caps = useDashCaps(pageEl)
+  const caps = useDashCaps()
   const [emptyOf, setEmptyOf] = useState<Partial<Record<DashSectionId, boolean>>>({})
   const reportEmpty = useCallback((id: DashSectionId, isEmpty: boolean) => setEmptyOf((m) => (m[id] === isEmpty ? m : { ...m, [id]: isEmpty })), [])
   const customiseRef = useRef<HTMLButtonElement>(null)
 
   // Page arrival (lib/usePageArrival): staged once when the person arrives or the app opens here, and again only when what
-  // the page shows has changed since they last saw it (a decision, a run opening or ending, a project added).
-  // The signature is selected piece by piece (useArrivalSignature), so a run event that changes none of them does not render the page.
+  // the page shows has changed since they last saw it. Pause motion (saved) also stops the arrival, not only the loops.
   const signature = useArrivalSignature()
-  // Pause motion (saved) also stops the page's arrival, not only the loops.
   const staged = usePageArrival('dashboard', signature)
   const arriving = staged && !layout.motionPaused
-  // Pause motion (saved) or reduced motion (the OS switch or Appearance): the live loops show their static cue.
   const reduced = useReducedMotion()
   const still = layout.motionPaused || reduced
-  // Right now's breathing marks (reported by the band) come off the page's budget of 12 before Team pulse breathes.
-  const [bandBreathing, setBandBreathing] = useState(0)
-  const reportBreathing = useCallback((n: number) => setBandBreathing((v) => (v === n ? v : n)), [])
+  const viewMotion = useViewMotion(still ? null : String(customising))
 
   // A deleted project's pin goes with it. Only once projects are known, so a load in progress never drops pins.
   useEffect(() => {
@@ -144,10 +147,13 @@ export default function DashboardView(): ReactElement {
   }, [projects, updateLayout])
 
   const visible = layout.order.filter((id) => !layout.hidden.includes(id) && emptyOf[id] === false)
-  const placed = placeSections(visible, caps.pair && !customising)
-  // Working now and Waiting on you share the first row of the work area; every arrangeable section starts below them.
-  const lead: DashSectionId | null = null
-  const spanKey = placed.map((p) => `${p.id}:${p.span}`).join(',')
+  const spans = sectionSpans(visible)
+  const spanKey = visible.map((id) => `${id}:${spans[id]}`).join(',')
+
+  // Needs you is drawn only while a decision is open; then Working now shares its row, else takes it.
+  const waitingRuns = useWaitingRuns()
+  const teamItems = useTeamAttentionItems()
+  const needsShown = waitingRuns.length > 0 || teamItems.length > 0
 
   const move = useCallback(
     (id: DashSectionId, dir: 'up' | 'down') => {
@@ -233,94 +239,87 @@ export default function DashboardView(): ReactElement {
       move,
       setSectionHidden,
       reportEmpty,
-      spanOf: (id) => placed.find((p) => p.id === id)?.span ?? 'full',
-      lead,
+      spanOf: (id) => spans[id] ?? 12,
       arriving,
-      still,
-      bandBreathing,
-      reportBreathing
+      still
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [layout, customising, caps, say, togglePin, move, setSectionHidden, reportEmpty, spanKey, lead, arriving, still, bandBreathing, reportBreathing]
+    [layout, customising, caps, say, togglePin, move, setSectionHidden, reportEmpty, spanKey, arriving, still]
   )
 
   const sections: Record<DashSectionId, ReactElement> = {
     week: <WeekSection key="week" />,
-    pickup: <PickUpSection key="pickup" lastSeen={lastSeen} />,
-    upnext: <UpNextSection key="upnext" />,
-    projects: <ProjectsGrid key="projects" onAnnounce={say} onNewProject={() => setFormOpen(true)} />,
-    engagements: <EngagementsSection key="engagements" />,
     commits: <CommitsSection key="commits" />,
-    todos: <TodosSection key="todos" />
+    pickup: <PickUpSection key="pickup" lastSeen={lastSeen} />,
+    todos: <TodosSection key="todos" />,
+    upnext: <UpNextSection key="upnext" />,
+    projects: <ProjectsGrid key="projects" onAnnounce={say} onNewProject={() => setFormOpen(true)} />
   }
 
-  // The quick actions' last, quiet button.
-  const customiseButton = empty ? undefined : (
-    <button
-      ref={customiseRef}
-      type="button"
-      className="btn ghost dash-customise"
-      data-testid="dash-customise"
-      aria-expanded={customising}
-      aria-controls={customising ? 'dash-customise-bar' : undefined}
-      onClick={() => (customising ? leaveCustomise() : setCustomising(true))}
-    >
-      <Icon icon={SlidersHorizontal} size="sm" />
-      <span className="dash-customise-label">{customising ? 'Done' : 'Customise'}</span>
-    </button>
+  const actions = empty ? undefined : (
+    <>
+      <Button variant="secondary" icon={MessageSquare} onClick={() => void openNewChat()} testId="projects-new-chat">
+        New chat
+      </Button>
+      <Button variant="secondary" icon={Plus} onClick={() => setFormOpen(true)} testId="new-project">
+        New project
+      </Button>
+      <button
+        ref={customiseRef}
+        type="button"
+        className={buttonClass('ghost')}
+        data-testid="dash-customise"
+        aria-expanded={customising}
+        aria-controls={customising ? 'dash-customise-bar' : undefined}
+        onClick={() => (customising ? leaveCustomise() : setCustomising(true))}
+      >
+        {customising ? 'Done' : 'Customise'}
+      </button>
+    </>
   )
 
   return (
     <>
-      <div className="topbar">
-        <h1>Home</h1>
-      </div>
+      <TopBar title="Home" back={nav.back} forward={nav.forward} testId="home-topbar" />
       <AppNavigateBanner />
-      <div className="dashboard" data-testid="dashboard" data-customising={customising ? '' : undefined} onKeyDown={onKeyDown}>
+      <div data-view-motion={viewMotion} className="dashboard hp-scroll" data-testid="dashboard" data-customising={customising ? '' : undefined} onKeyDown={onKeyDown}>
         <DashboardContext.Provider value={ctx}>
-          <div className="dash-page" ref={setPageEl} data-motion-paused={still ? '' : undefined} data-arriving={arriving ? '' : undefined}>
-            <div className="dash-inner">
-              <SecretNotices />
-              {forgetNotice && (
-                <div className="dash-forget-notice">
-                  <Banner tone="success" testId="forget-notice" onDismiss={() => setForgetNotice(null)}>
-                    {forgetNoticeText(forgetNotice.name, forgetNotice.result)}
-                  </Banner>
-                </div>
-              )}
-              {!empty && <HomeHero />}
-              <Briefing
-                firstLaunch={empty}
-                announce={announce}
-                onAnnounce={say}
-                customise={customiseButton}
-                onNewProject={() => setFormOpen(true)}
-                motionPaused={layout.motionPaused}
-                onMotionPaused={pauseMotion}
-                lastSeen={lastSeen}
-                firstVisit={firstVisit}
-              />
-              {!empty && customising && <CustomiseBar focus={layout.focus} onFocus={chooseFocus} onReset={reset} />}
-              {empty ? (
-                <FirstLaunch mockAvailable={mockAvailable} />
-              ) : (
-                <div className="dash-work" data-testid="dash-work" data-customising={customising ? '' : undefined}>
-                  {/* The two fixed columns, in reading order (board: Working now left, Waiting on you right): never hidden,
-                      reordered or listed in Customise. Each shows its quiet state through EmptyState when it has nothing. */}
-                  <RightNowBand caps={caps} onAnnounce={say} />
-                  <NeedsYouRegion caps={caps} onAnnounce={say} />
-                  {layout.order.map((id) => sections[id])}
-                  {!customising && layout.order.every((id) => layout.hidden.includes(id)) && (
-                    <p className="dash-all-hidden" data-testid="dash-all-hidden">
-                      All sections are hidden.
-                      <Button variant="ghost" size="sm" testId="dash-all-hidden-show" onClick={openCustomise}>
-                        Show sections
-                      </Button>
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
+          <div className="ui-page hp-page" data-motion-paused={still ? '' : undefined} data-arriving={arriving ? '' : undefined}>
+            <SecretNotices />
+            {forgetNotice && (
+              <Banner tone="success" testId="forget-notice" onDismiss={() => setForgetNotice(null)}>
+                {forgetNoticeText(forgetNotice.name, forgetNotice.result)}
+              </Banner>
+            )}
+            <HomeContext firstLaunch={empty} onAnnounce={say} actions={actions} lastSeen={lastSeen} firstVisit={firstVisit} />
+            <DashboardLive announce={announce} />
+            {!empty && customising && <CustomiseBar focus={layout.focus} onFocus={chooseFocus} onReset={reset} motionPaused={layout.motionPaused} onMotionPaused={pauseMotion} />}
+            {empty ? (
+              <FirstLaunch mockAvailable={mockAvailable} onAnnounce={say} />
+            ) : (
+              <Grid testId="dash-work">
+                <HomeHero />
+                {/* The two fixed regions, in reading order (board: Needs you left, Working now right): never hidden,
+                    reordered or listed in Customise. Needs you is drawn only while a decision is open. */}
+                <NeedsYouCard
+                  cap={caps.needs}
+                  onAnnounce={say}
+                  span={6}
+                  arrive={arriving ? 0 : undefined}
+                  fallbackFocus={() => document.getElementById(sectionHeadingId('now')) ?? document.querySelector<HTMLElement>('[data-testid="dash-greeting-brief"]')}
+                />
+                <RightNowBand caps={caps} span={needsShown ? 6 : 12} arrive={arriving ? 1 : undefined} />
+                {layout.order.map((id) => sections[id])}
+                {!customising && layout.order.every((id) => layout.hidden.includes(id)) && (
+                  <p className="ui-empty hp-all-hidden" data-testid="dash-all-hidden">
+                    All sections are hidden.
+                    <Button variant="ghost" size="sm" testId="dash-all-hidden-show" onClick={openCustomise}>
+                      Show sections
+                    </Button>
+                  </p>
+                )}
+              </Grid>
+            )}
           </div>
         </DashboardContext.Provider>
       </div>

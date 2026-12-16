@@ -1,169 +1,249 @@
-/* Assistants (Chat, MCP assistant, Skill assistant): sidebar group, first-launch Chat card, ended-session line. */
+/* Chat and the two helpers as one screen each (P4; docs/design/app-design-system/pages/Chat.md, Helpers.md; views/ChatView.tsx).
+   Page layout only: cards, rows, chips, tiles, status words, buttons, the message box and the selectors are the shared parts.
+   The reference's .og-chat* names became .chat-*. Reduced motion and Pause motion: nothing here animates on its own; the
+   middle's swap uses the kit's motion-view, which motion.css already turns off. */
 
-/* Sidebar: the group sits under the nav and above the (scrolling) project list. */
-.sidebar-assistants {
-  flex: none;
-}
-.sidebar[data-collapsed='true'] .sidebar-assistants {
-  border-top: 1px solid var(--border-subtle);
-  margin-top: var(--space-1);
-  padding-top: var(--space-2);
-}
-.sidebar[data-collapsed='true'] .sidebar-projects {
-  border-top: 1px solid var(--border-subtle);
-  margin-top: var(--space-1);
-  padding-top: var(--space-2);
-}
-
-/* First launch: the project form and the Chat card are two regions side by side, stacked when narrow. */
-.projects:has(> .projects-empty) {
-  container: projects-empty / inline-size;
-}
-.projects-empty {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-5);
-  align-items: start;
-}
-.projects-empty-main {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
+.chat-page {
+  flex: 1;
+  min-height: 0;
   min-width: 0;
-}
-.chat-now {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-2);
-  max-width: 640px;
 }
-.chat-now .form-title {
-  margin: 0;
+.chat-page-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: 0 var(--space-6) var(--space-4);
 }
-.chat-now p {
-  margin: 0;
-  color: var(--text-secondary);
+/* The middle: the greeting and recent sessions (own scroll), or one conversation filling the height. */
+.chat-middle {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
-@container projects-empty (min-width: 720px) {
-  .projects-empty {
-    grid-template-columns: minmax(0, 640px) minmax(240px, 320px);
-  }
+.chat-middle[data-middle='home'] {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+/* One centred reading column, 780 px at most, shared by the middle and the box so neither moves when the middle swaps. */
+.chat-page .chat-box-col {
+  max-height: 65vh;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding: var(--space-1);
+}
+.chat-col {
+  width: 100%;
+  max-width: 780px;
+  min-height: 0;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
-/* An ended assistant session: a line and one button replace the composer. */
-.composer-ended {
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding-block: var(--space-2);
+/* ---------- Home ---------- */
+.chat-home-col {
+  margin: auto;
+  padding: var(--space-2) 0;
 }
-.composer-ended-text {
+.chat-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: var(--space-1);
+  text-align: center;
+}
+.chat-mark {
+  width: 36px;
+  height: 36px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+}
+.chat-hi {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 26px;
+  line-height: 34px;
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+  color: var(--text-primary);
+}
+.chat-sentence {
   margin: 0;
   color: var(--text-secondary);
   font-size: var(--text-small);
   line-height: var(--text-small-lh);
 }
+.chat-recent-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.chat-recent-cost {
+  font-family: var(--font-mono);
+  font-size: var(--text-mono);
+  color: var(--text-tertiary);
+}
 
-/* Start pages: Chat options and the instruction form share the New run page's width (.new-run-inner). */
-.chat-options,
-.assistant-form {
-  container: assistant-form / inline-size;
+/* The helpers' strip: a label row over up to three tiles. */
+.chat-strip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.chat-strip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.chat-strip-label {
+  margin: 0;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+}
+.chat-strip-tiles {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  gap: var(--space-2);
+}
+.chat-tile {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-3);
+}
+.chat-tile-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.chat-tile-name,
+.chat-tile-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-tile-name {
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.chat-tile-meta {
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+}
+
+/* ---------- The box at the foot ---------- */
+.chat-box {
+  flex: none;
+}
+.chat-box-col {
+  gap: var(--space-2);
+}
+.chat-box-col > .composer {
+  flex-shrink: 0;
+}
+.chat-try {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+/* The quiet options under the new-chat box (folder, team, changes; the Tools helper's build switch). */
+.chat-options {
+  container: chat-options / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--text-small);
+}
+.chat-options-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+}
+.chat-summary {
+  margin: 0;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+}
+.chat-options-toggle[aria-disabled='true'] {
+  cursor: default;
+}
+.chat-options-panel {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--tile);
   min-width: 0;
 }
-.chat-options .chat-summary {
-  margin: 0;
-  font-size: var(--text-small);
-}
-.chat-folder-disclosure {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-2);
-  font-size: var(--text-small);
-}
-.chat-folder-toggle[aria-disabled='true'] {
-  cursor: default;
-}
-.chat-folder-panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  width: 100%;
-  min-width: 0;
+.chat-options-panel[hidden] {
+  display: none;
 }
 .chat-folder {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--space-2) var(--space-3);
-  font-size: var(--text-small);
 }
 .chat-folder-label {
+  padding: 0;
   color: var(--text-secondary);
 }
 .chat-folder .input {
   min-width: 0;
   width: 100%;
 }
-.chat-options-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-2) var(--space-5);
-}
-.assistant-switch-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.chat-edits-hint {
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-}
 .chat-folder-actions {
   display: inline-flex;
   gap: var(--space-1h);
 }
-@container assistant-form (max-width: 420px) {
+@container chat-options (max-width: 460px) {
   .chat-folder {
     grid-template-columns: minmax(0, 1fr) auto;
   }
-  .chat-folder-label {
+  .chat-folder > .chat-folder-label {
     grid-column: 1 / -1;
   }
 }
 .chat-note {
   margin: 0;
-  font-size: var(--text-small);
   color: var(--text-secondary);
 }
 .chat-note.is-error {
   color: var(--danger-text);
 }
 .chat-team {
-  font-size: var(--text-small);
-}
-.chat-team > summary {
-  cursor: pointer;
-  color: var(--text-secondary);
-  border-radius: var(--radius-sm);
-}
-.chat-team > summary:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-.chat-team-options {
-  border: 0;
-  margin: var(--space-2) 0 0;
-  padding: 0;
   display: flex;
-  flex-direction: column;
-  gap: var(--space-1h);
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1h) var(--space-4);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.chat-team > legend {
+  float: left;
+  margin-right: var(--space-2);
 }
 .chat-radio {
   display: inline-flex;
@@ -171,50 +251,162 @@
   gap: var(--space-2);
   color: var(--text-primary);
 }
-.assistant-switch-row {
+.chat-switch-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  font-size: var(--text-small);
   color: var(--text-primary);
 }
-.chat-summary,
-.assistant-model-line {
-  margin: 0;
-  font-size: var(--text-caption);
-}
-.assistant-form .field {
-  margin-bottom: 0;
-}
-.assistant-form-actions {
-  display: flex;
-  justify-content: flex-end;
-}
-
-.chat-model-change {
-  align-self: flex-start;
-  font-size: var(--text-caption);
-}
-
-/* Chat start page: a hint and example questions that fill the instruction field (docs/design/self-help.md). */
-.chat-examples {
+.chat-switch-text {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  min-width: 0;
 }
-.chat-examples-hint {
-  margin: 0;
-  font-size: var(--text-small);
+.chat-hint {
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
 }
-.chat-examples-list {
+
+/* ---------- One conversation, in place ---------- */
+.chat-thread-col {
+  flex: 1;
+  gap: 0;
+}
+.chat-head {
+  flex: none;
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-1h);
-  margin: 0;
-  padding: 0;
-  list-style: none;
+  align-items: center;
+  gap: var(--space-1) 10px;
+  min-height: 40px;
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
 }
-.chat-example {
-  min-height: var(--control-md);
+.chat-back {
+  margin-left: calc(-1 * var(--space-2));
+}
+.chat-title {
+  margin: 0;
+  min-width: 0;
+  max-width: 40ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-display);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.chat-head-spacer {
+  flex: 1;
+}
+.chat-head-meta {
+  font-family: var(--font-mono);
+  font-size: var(--text-mono);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.chat-head-disabled {
+  display: inline-flex;
+}
+/* The conversation and its tabs (the run view's stage tabs, kept: Usage, Logs, Plan, Files, Show thinking). */
+.chat-thread-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.chat-thread-body > .run-stage-tabs {
+  flex: 1;
+  min-height: 0;
+}
+/* Decisions this session waits on, under the conversation and above the box; never covers the box. */
+.chat-decisions {
+  flex: none;
+  max-height: 45vh;
+  overflow-y: auto;
+  padding-top: var(--space-2);
+  outline: none;
+}
+.chat-decisions:empty {
+  display: none;
+}
+.chat-decisions:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* The live box: the compact message box and the live selector bar as one surface, with one focus highlight (rule 3.3). */
+.chat-live-box {
+  flex: none;
+  margin-top: var(--space-2);
+  min-width: 0;
+  max-height: 60vh;
+  scrollbar-width: none;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: var(--glass-strong);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
+}
+.chat-live-box:has(.composer:focus-within) {
+  border-color: var(--accent-hover);
+}
+.chat-live-box:has(textarea:focus-visible) {
+  border-color: var(--accent-hover);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.chat-live-box > .composer {
+  background: none;
+  border: 0;
+  box-shadow: none;
+  margin: 0;
+}
+.chat-live-bar {
+  min-width: 0;
+  margin: 0 var(--space-3);
+  padding: 10px 0 var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+.chat-live-bar .ui-setbar {
+  min-width: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.chat-live-bar > .chat-hint {
+  margin: var(--space-1) 0 0;
+}
+.chat-live-bar .ui-setbar.dock > * {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+/* An ended or continued session: one line and one button where the message box was. */
+.chat-ended {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+}
+.chat-ended-text {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+}
+
+@media (max-width: 760px) {
+  .chat-page-body {
+    padding: 0 14px var(--space-3);
+  }
+}
+@media (max-width: 700px) {
+  .chat-hi {
+    font-size: 22px;
+    line-height: 30px;
+  }
 }

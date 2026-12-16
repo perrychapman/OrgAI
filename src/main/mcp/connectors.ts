@@ -29,7 +29,18 @@ export function connectorOf(entry: ConnectorRef | undefined, custom?: CustomConn
   }
   const def = connectorById(entry.connectorId)
   if (!def) return undefined
-  return { def, variant: connectorVariant(def, entry.connectorVariant) }
+  if (entry.connectorVariant === undefined) return { def, variant: connectorVariant(def) }
+  // A named variant the preset does not have (e.g. 'signin-full' while no client id is configured) never falls back to
+  // the default one: that would show read-only access for an entry that may hold a full-access sign-in token.
+  const variant = def.variants.find((v) => v.id === entry.connectorVariant)
+  return variant ? { def, variant } : undefined
+}
+
+/** True for a curated entry that names a variant its preset does not have (it is not served a stored token). */
+export function curatedVariantMissing(entry: ConnectorRef | undefined): boolean {
+  if (!entry?.connectorId || entry.connectorCustom === true || entry.connectorVariant === undefined) return false
+  const def = connectorById(entry.connectorId)
+  return !!def && !def.variants.some((v) => v.id === entry.connectorVariant)
 }
 
 /** The OAuth preset for runAuthorization / refreshTokens; undefined for token and no-auth connectors and ordinary entries. */
@@ -40,6 +51,9 @@ export function oauthPresetFor(entry: ConnectorRef | undefined, custom?: CustomC
   if (auth.kind === 'token' || auth.kind === 'none') return undefined
   // A custom preset's OAuth carries scopes only: discovery does the rest.
   if (entry?.connectorCustom === true) return auth.kind === 'oauth' && auth.scopes?.length ? { scopes: [...auth.scopes] } : {}
+  // Device sign-in (deviceFlow.ts runs it): the issuer and token endpoint for the refresh path's domain check and the
+  // refresh request; no browser endpoints, no resource parameter.
+  if (auth.kind === 'oauthDevice') return { issuer: auth.issuer, tokenEndpoint: auth.tokenEndpoint, endpointsMode: 'replace', scopes: [...auth.scopes], sendResource: false }
   const o = auth.overrides ?? {}
   return {
     ...(o.issuer ? { issuer: o.issuer } : {}),

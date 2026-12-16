@@ -11,6 +11,7 @@ log('fixture at', repo)
 
 const SIZES = [[1024, 640], [1600, 1000]]
 const THEMES = ['dark', 'light']
+const clean = (s) => String(s).replace(/\s+/g, ' ').trim()
 
 /** Seed one skill and two connections (none granted to any role) straight through the main-process APIs. */
 async function seed(page) {
@@ -25,22 +26,57 @@ async function seed(page) {
     })
   }, project)
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
   await openTeam(page)
 }
 
-/** A short window folds the Team assistant to its Ask bar: unfold the recommendations before driving them. */
+/** The Team assistant's checks live in the Suggestions pop-up: open it (from the slim bar) before driving them. */
 async function expandAssistant(page) {
-  const more = page.locator('[data-testid=team-assistant-more]')
-  await more.waitFor({ timeout: 10_000 })
-  if ((await more.getAttribute('aria-expanded')) === 'false') await more.click()
+  const open = await page.locator('[data-testid=team-suggestions]').evaluate((d) => d.open).catch(() => false)
+  if (!open) await page.locator('[data-testid=team-suggestions-open]').click()
   await page.locator('[data-testid=team-recommend]').waitFor({ state: 'visible', timeout: 5000 })
+}
+
+/** Close the Suggestions pop-up (Done) when it is open. */
+async function closeAssistant(page) {
+  const open = await page.locator('[data-testid=team-suggestions]').evaluate((d) => d.open).catch(() => false)
+  if (open) await page.locator('[data-testid=team-suggestions-done]').click()
+  await page.locator('[data-testid=team-recommend-pane]').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {})
+}
+
+/** The role panel's four tabs: about, model, access, team (Teamwork). */
+async function roleTab(page, id) {
+  await page.locator(`[data-testid=role-tab-${id}]`).click()
+  await page.locator(`[data-testid=role-tab-${id}][aria-selected=true]`).waitFor({ timeout: 5000 })
+}
+
+/** Run the free Quick check (was "Re-check setup") and wait for it to finish. */
+async function quickCheck(page) {
+  await expandAssistant(page)
+  await page.locator('[data-testid=team-mode-quick]').check()
+  await page.locator('[data-testid=team-recommend]').click()
+  await page.waitForFunction(() => document.querySelector('[data-testid=team-recommend-pane]')?.getAttribute('data-phase') === 'idle', null, { timeout: 20_000 })
+}
+
+/** Run the AI review (was "Recommend tools and skills"): choose it, then Check again. */
+async function aiReview(page) {
+  await expandAssistant(page)
+  await page.locator('[data-testid=team-mode-ai]').check()
+  await page.locator('[data-testid=team-recommend]').click()
+  await page.waitForFunction(() => document.querySelector('[data-testid=team-recommend-pane]')?.getAttribute('data-phase') === 'idle', null, { timeout: 20_000 })
+}
+
+/** Open a suggestion of the accordion (its body holds Apply and Dismiss). */
+async function openCard(card) {
+  if ((await card.getAttribute('data-expanded')) !== 'true') await card.locator('[data-testid=capability-toggle]').click()
+  await card.locator('[data-testid=capability-apply]').waitFor({ state: 'visible', timeout: 5000 })
 }
 
 async function selectReviewer(page) {
   await page.locator('.react-flow__node', { hasText: 'Reviewer' }).first().click()
   await teamPanelTab(page, 'Role').waitFor()
+  await roleTab(page, 'access')
   await page.locator('[data-testid=role-capabilities]').waitFor({ timeout: 10_000 })
 }
 
@@ -68,29 +104,33 @@ async function sectionBlock(page) {
   check(!/Manage in Tools|MCP/.test(await block.innerText()), 'the block never says "Manage in Tools" or "MCP"')
 }
 
-/** Spec 1.6 / 1.10: the role editor's order, Reports to, the placeholder Preview button, delegation and model wording. */
+/** TeamRole.md: the panel's header, its four tabs and what each holds, Reports to, the placeholder Preview button, delegation and model wording. */
 async function sectionEditor(page) {
   await selectReviewer(page)
-  const pane = page.locator('.team-panel-pane')
-  const order = await pane.evaluate((root) =>
-    ['role-section-job', 'role-section-model', 'role-capabilities', 'role-section-does', 'role-section-delegate', 'role-section-who'].map((id) => {
-      const el = root.querySelector(`[data-testid=${id}]`)
-      return el ? el.getBoundingClientRect().top + root.scrollTop : null
-    })
-  )
-  check(order.every((t) => t !== null) && order.every((t, i) => i === 0 || t > order[i - 1]), 'role editor order: What this role does, Model, What it can use, Instructions, Who it can delegate to, Who it is', JSON.stringify(order))
+  // Each tab holds its sections (About, Model, Access, Teamwork), one pane at a time.
+  const tabs = await page.getByRole('tablist', { name: 'Role settings' }).getByRole('tab').allInnerTexts()
+  check(tabs.map((x) => x.trim()).join() === 'About,Model,Access,Teamwork', 'the role panel has four tabs: About, Model, Access, Teamwork', tabs.join())
+  const holds = { about: ['role-section-job', 'role-section-does', 'role-responsibilities', 'role-section-color', 'role-details-fold'], model: ['role-section-model', 'role-section-count', 'role-staffing-fold'], access: ['role-capabilities', 'role-tools'], team: ['role-delegation'] }
+  for (const [tab, ids] of Object.entries(holds)) {
+    await roleTab(page, tab)
+    for (const id of ids) check((await page.locator(`.team-dock-body [data-testid=${id}]`).count()) === 1, `the ${tab} tab holds ${id}`)
+  }
+  await roleTab(page, 'about')
   const reports = page.locator('[data-testid=role-reports-to]')
   check((await reports.locator('option', { hasText: /Nobody/ }).count()) === 0, 'a non-root Reports to has no Nobody option')
-  check(await reports.evaluate((el) => !!el.closest('[data-testid=role-section-who]')), 'Reports to is in Who it is')
+  check(await reports.evaluate((el) => !!el.closest('.role-head')), 'Reports to is in the panel header')
   check(/What this role does/.test(await page.locator('[data-testid=role-section-job]').innerText()), 'the description is labelled "What this role does"')
-  check(/^Can /.test(await page.locator('[data-testid=role-tools-summary]').innerText()), 'What it can use names the tools once, in the Tools sentence')
-  check(await page.locator('[data-testid=role-model-tiers] input[type=radio]').count() > 0 || (await page.locator('[data-testid=role-model-tiers]').count()) === 0, 'the Model section offers the tiers as one radio group')
+  check((await page.locator('.team-dock-body').getByRole('button', { name: 'Remove', exact: true }).count()) === 0, 'no Remove button in the panel: it is in the ⋯ menu')
+  await roleTab(page, 'access')
+  check(/^Can /.test(await page.locator('[data-testid=role-tools-summary]').innerText()), 'the Access tab names the tools once, in its summary sentence')
+  await roleTab(page, 'model')
+  check(await page.locator('[data-testid=role-model-tiers] [role=radio]').count() > 0 || (await page.locator('[data-testid=role-model-tiers]').count()) === 0, 'the Model tab offers the tiers as one radio group')
   check(/reports to/i.test(await page.locator('[data-testid=role-subline]').innerText()), 'the panel header names the manager', await page.locator('[data-testid=role-subline]').innerText())
-  // Review M7: the sub-line is never cut off (it wraps) and does not repeat the role's own name.
+  // Review M7: the sub-line is never cut off and does not repeat the role's own name.
   const sub = await page.locator('[data-testid=role-subline]').evaluate((el) => ({ cut: el.scrollWidth > el.clientWidth + 1, text: el.textContent ?? '' }))
-  const roleName = (await page.locator('.role-inspector .ri-heading h2').innerText()).trim()
+  const roleName = (await page.locator('#role-name-input').inputValue()).trim()
   check(!sub.cut && !new RegExp(`^${roleName}\\b`).test(sub.text), 'the panel header sub-line is not truncated and does not repeat the name', JSON.stringify(sub))
-  check((await page.locator('[data-testid=role-model-advanced] > summary').innerText()).trim() === 'Choose an exact model', 'the exact model controls sit behind "Choose an exact model"')
+  check((await page.locator('[data-testid=role-model-advanced]').count()) === 0 && (await page.locator('[data-testid=role-section-model] ~ * [data-testid=role-model], .team-dock-body [data-testid=role-model]').count()) === 1, 'Model and Exact model are direct rows on the Model tab (no "Choose an exact model" reveal)')
   // How many at once is a real control (ROLE_CONCURRENCY_SUPPORTED): no limit by default, a set limit persists and shows on the card.
   const conc = page.locator('[data-testid=role-section-count] [data-testid=role-concurrency]')
   check((await conc.count()) === 1, 'How many at once is in the panel (Role.maxConcurrent)')
@@ -99,7 +139,7 @@ async function sectionEditor(page) {
   check((await page.locator(`.react-flow__node[data-id="${revId}"] [data-testid=role-node-many]`).count()) === 0, 'a role with no limit shows no "up to" chip')
   await conc.locator('[data-testid=role-concurrency-less]').click() // from no limit: starts at the most
   await conc.locator('[data-testid=role-concurrency-less]').click() // one fewer
-  const setN = Number((await conc.locator('.ri-step-n').innerText()).trim())
+  const setN = Number((await conc.locator('.ui-stepper-value').innerText()).trim())
   check(Number.isInteger(setN) && setN >= 1, 'Fewer sets a numeric limit', String(setN))
   await page.waitForFunction(([id, n]) => document.querySelector(`.react-flow__node[data-id="${id}"] [data-testid=role-node-many]`)?.textContent?.trim() === `up to ${n}`, [revId, setN], { timeout: 5000 })
   check(true, `the role card shows "up to ${setN}"`)
@@ -112,27 +152,32 @@ async function sectionEditor(page) {
     await more.click()
   }
   await sleep(400)
+  await roleTab(page, 'about')
   const preview = page.locator('[data-testid=role-preview-prompt]')
   check((await preview.getAttribute('aria-disabled')) === 'true' || (await preview.isDisabled()), '"Preview final prompt" is disabled')
+  check((await page.locator('[data-testid=role-details-fold] > summary').innerText()).trim() === 'Advanced', 'the ID and the preview sit under "Advanced"')
+  await roleTab(page, 'model')
   // Model and effort: one sentence, one select; Staffing details closed with the renamed labels.
   check((await page.locator('[data-testid=role-model-sentence]').innerText()).trim().length > 0, 'Model and effort shows its sentence')
-  await page.evaluate(() => { const d = document.querySelector('[data-testid=role-model-advanced]'); if (d && !d.open) d.open = true })
   const staffing = page.locator('[data-testid=role-staffing-fold]')
   check(!(await staffing.evaluate((d) => d.open)), 'Staffing details is closed by default')
   await staffing.evaluate((d) => { d.open = true })
-  const tabText = await page.locator('.editor').innerText()
+  const tabText = await page.locator('.team-page').innerText()
   check(!/Tier and effort|Follow the project|Lowest tier|Always as configured|May create subagents/.test(tabText), 'no retired wording remains on the tab')
   check(/How the model is chosen/.test(await staffing.innerText()), 'Staffing details uses the renamed labels')
   await staffing.evaluate((d) => { d.open = false })
-  // Delegation on the root: direct reports with "Can delegate to it" and "Always involve"; other branches closed.
+  // Delegation on the root: each direct report is one Off / Can use / Always row; other branches closed.
   const project = await findProject(page, NAME)
   const root = project.roles.find((r) => r.reportsTo === null)
   await page.locator(`.react-flow__node[data-id="${root.id}"]`).click()
   await teamPanelTab(page, 'Role').waitFor()
   check((await page.locator('[data-testid=role-reports-to-root]').count()) === 1, 'the root shows "Top of the team" instead of a select')
+  await roleTab(page, 'team')
   const del = page.locator('[data-testid=role-section-delegate]')
   const dtext = await del.innerText()
-  check(/Can delegate to it/.test(dtext) && /Always involve/.test(dtext), 'direct reports show "Can delegate to it" and "Always involve"', dtext)
+  check(/Off/.test(dtext) && /Can use/.test(dtext) && /Always/.test(dtext), 'direct reports show Off, Can use and Always', dtext)
+  const firstRow = del.locator('[data-testid^=role-delegate-row-]').first()
+  check((await firstRow.locator('[role=radiogroup] input[type=radio]').count()) === 3, 'a direct report is one three-way segmented row')
   const other = page.locator('[data-testid=role-delegate-other]')
   if ((await other.count()) > 0) {
     check(!(await other.evaluate((d) => d.open)), '"Roles on other branches" is closed by default')
@@ -157,10 +202,12 @@ async function sectionRequiredReports(page) {
   const report = project.roles.find((r) => r.id === reportId)
   await page.locator('.react-flow__node', { hasText: lead.name }).first().click()
   await teamPanelTab(page, 'Role').waitFor()
+  await roleTab(page, 'team')
   const box = page.locator(`[data-testid=role-required-report-${report.slug}]`)
   await box.waitFor({ state: 'attached', timeout: 10_000 })
-  check(await box.isEnabled(), 'the Required checkbox is enabled for a spawnable report')
+  check(await box.isEnabled(), 'Always is offered for a spawnable report')
   check(!(await box.isChecked()), 'a report is not required by default')
+  check(await page.locator(`[data-testid=role-delegate-${report.slug}]`).isChecked(), 'a spawnable report reads Can use')
   await box.check({ force: true })
   let saved
   for (let i = 0; i < 30 && !saved?.requiredReports?.includes(reportId); i++) {
@@ -169,15 +216,17 @@ async function sectionRequiredReports(page) {
   }
   check(saved?.requiredReports?.includes(reportId) === true, 'ticking Required saves requiredReports on the role', JSON.stringify(saved?.requiredReports))
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
   await openTeam(page)
   await page.locator('.react-flow__node', { hasText: lead.name }).first().click()
   await teamPanelTab(page, 'Role').waitFor()
+  await roleTab(page, 'team')
   const again = page.locator(`[data-testid=role-required-report-${report.slug}]`)
   await again.waitFor({ state: 'attached', timeout: 10_000 })
-  check(await again.isChecked(), 'the Required checkbox persists after a reload')
-  await again.uncheck({ force: true })
+  check(await again.isChecked(), 'Always persists after a reload')
+  // Can use (not Always): the report stays delegable, only the requirement goes.
+  await page.locator(`[data-testid=role-delegate-${report.slug}]`).check({ force: true })
   for (let i = 0; i < 30 && saved?.requiredReports; i++) {
     saved = (await findProject(page, NAME)).roles.find((r) => r.id === lead.id)
     if (saved?.requiredReports) await sleep(200)
@@ -185,20 +234,15 @@ async function sectionRequiredReports(page) {
   check(!saved?.requiredReports, 'unticking Required clears requiredReports', JSON.stringify(saved?.requiredReports))
 }
 
-/** Open the role model fold and its Advanced details, re-opening them if a re-render (project.updated) remounts the panel, until Exact model is visible. */
+/** Show the Model tab (re-selecting it if a re-render reset the panel to About) until Exact model is visible. */
 async function openAdvancedModel(page) {
-  await page.waitForFunction(
-    () => {
-      const fold = document.querySelector('[data-testid=role-section-model]')
-      if (fold && !fold.open) fold.open = true
-      const adv = document.querySelector('[data-testid=role-model-advanced]')
-      if (adv && !adv.open) adv.open = true
-      const sel = document.querySelector('[data-testid=role-exact-model]')
-      return !!sel && sel.getClientRects().length > 0
-    },
-    undefined,
-    { timeout: 20_000, polling: 100 }
-  )
+  for (let i = 0; i < 40; i++) {
+    const tab = page.locator('[data-testid=role-tab-model]')
+    if ((await tab.getAttribute('aria-selected').catch(() => null)) !== 'true') await tab.click().catch(() => {})
+    if (await page.locator('[data-testid=role-exact-model]').isVisible().catch(() => false)) return
+    await sleep(250)
+  }
+  check(false, 'Exact model shows on the Model tab')
 }
 
 /**
@@ -208,6 +252,7 @@ async function openAdvancedModel(page) {
  */
 async function sectionPanelAndAskBar(page) {
   await selectReviewer(page)
+  await roleTab(page, 'team')
   const project = await findProject(page, NAME)
   const rev = project.roles.find((r) => r.name === 'Reviewer')
   const manager = project.roles.find((r) => r.id === rev.reportsTo)
@@ -237,6 +282,11 @@ async function sectionPanelAndAskBar(page) {
   check(/You approve every change/.test(await page.locator('#team-ask-hint').innerText()), 'the Ask hint says you approve every change')
   const send = page.locator('[data-testid=team-ask-send]')
   check(await send.isDisabled(), 'Ask is disabled while the input is empty')
+  const initialHeight = await ask.evaluate(el => el.clientHeight)
+  await ask.fill('Add a writer')
+  await ask.press('Shift+Enter')
+  await ask.press('Shift+Enter')
+  check(await ask.evaluate((el, h) => el.clientHeight > h && el.scrollHeight <= el.clientHeight + 1, initialHeight), 'Team draft expands without an inner scrollbar')
   await ask.fill('add someone who writes docs')
   check(await send.isEnabled(), 'Ask is enabled once there is text')
   await ask.fill('')
@@ -245,6 +295,7 @@ async function sectionPanelAndAskBar(page) {
 /** ux-review-config-2 N3: a tier role's Exact model reads Not set; Not set on a custom role returns Model to a tier, never Inherit. */
 async function sectionExactModel(page) {
   await selectReviewer(page)
+  await roleTab(page, 'model')
   const roleSel = page.locator('[data-testid=role-model]')
   const exactSel = page.locator('[data-testid=role-exact-model]')
   await roleSel.waitFor({ state: 'attached', timeout: 10_000 })
@@ -304,14 +355,14 @@ async function sectionProxyExactModel(page, app, shot) {
     await page.waitForSelector('[data-testid=save-indicator].is-saving', { state: 'detached', timeout: 10_000 })
     await page.evaluate(([pid, id]) => window.orgai.projects.remapModels({ projectId: pid, connection: id }), [project.id, proxyId])
     await page.reload()
-    await page.waitForSelector('.sidebar', { timeout: 30_000 })
+    await page.waitForSelector('#sidebar', { timeout: 30_000 })
     await openProject(page, NAME)
     await openTeam(page)
     await selectReviewer(page)
     await openAdvancedModel(page)
     const exactSel = page.locator('[data-testid=role-exact-model]')
     await exactSel.waitFor({ state: 'visible', timeout: 20_000 })
-    check(await exactSel.evaluate((el) => !!el.closest('[data-testid=role-model-advanced]')), 'on a proxy project Exact model is in the "Choose an exact model" reveal beside Model')
+    check(await exactSel.evaluate((el) => !!el.closest('#role-tabs-panel-model')), 'on a proxy project Exact model is a row of the Model tab beside Model')
     for (const [w, h] of SIZES) {
       await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [w, h])
       await sleep(500)
@@ -347,7 +398,7 @@ async function sectionProxyExactModel(page, app, shot) {
       [project.id, proxyId]
     )
     await page.reload()
-    await page.waitForSelector('.sidebar', { timeout: 30_000 })
+    await page.waitForSelector('#sidebar', { timeout: 30_000 })
     await openProject(page, NAME)
     await openTeam(page)
     await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
@@ -357,36 +408,34 @@ async function sectionProxyExactModel(page, app, shot) {
 async function sectionTools(page) {
   const block = page.locator('[data-testid=role-capabilities]')
   const before = (await reviewer(page)).role.tools
-  await block.locator('[data-testid=role-edit-tools]').click()
-  // Spec 1.6: five plain-language groups, raw names beside each; the per-tool grid under "Choose individual tools".
-  for (const g of ['read', 'change', 'run', 'web', 'plan']) check((await block.locator(`[data-testid=role-tool-group-${g}]`).count()) === 1, `the tools editor has the ${g} group`)
-  const individual = block.locator('[data-testid=role-tools-individual]')
-  check(!(await individual.evaluate((d) => d.open)), '"Choose individual tools" is closed by default')
-  // Space toggles a native disclosure inside the Team page (React Flow's pan key no longer swallows it).
-  await individual.locator('summary').focus()
+  check((await block.locator('[data-testid=role-edit-tools]').count()) === 0, 'no Edit / Done toggle: the switches are always live')
+  // TeamRole.md 3.4: five plain-language groups as switches, raw names beside each; per-tool switches behind "Choose individual tools".
+  for (const g of ['read', 'change', 'run', 'web', 'plan']) check((await block.locator(`[data-testid=role-tool-group-${g}][role=switch]`).count()) === 1, `What it may do has the ${g} switch`)
+  check(/Changes things/.test(await block.locator('[data-testid=role-tool-group-change]').evaluate((el) => el.closest('.role-trow')?.textContent ?? '')), 'Change files carries the "Changes things" tag')
+  const each = block.locator('[data-testid=role-tools-each]')
+  check((await each.getAttribute('aria-expanded')) === 'false', '"Choose individual tools" is closed by default')
+  await each.focus()
   await page.keyboard.press('Space')
   await sleep(150)
-  check(await individual.evaluate((d) => d.open), 'Space on a <summary> in the role editor opens the disclosure')
+  check((await each.getAttribute('aria-expanded')) === 'true', 'Space on "Choose individual tools" shows the per-tool switches')
+  const individual = block.locator('[data-testid=role-tools-individual]')
   check((await individual.locator('[data-testid^=role-tool-]:not([data-testid^=role-tool-group-])').count()) === 12, '"Choose individual tools" lists all 12 tools', String(await individual.locator('[data-testid^=role-tool-]:not([data-testid^=role-tool-group-])').count()))
   await page.keyboard.press('Space')
   await sleep(150)
-  check(!(await individual.evaluate((d) => d.open)), 'Space on the <summary> closes it again')
+  check((await each.getAttribute('aria-expanded')) === 'false', 'Space hides them again')
   const run = block.locator('[data-testid=role-tool-group-run]')
   const want = !before.includes('Bash')
   await run.setChecked(want)
   await sleep(1200)
   const after = (await reviewer(page)).role.tools
-  check(after.includes('Bash') === want, 'ticking "Run commands" saves Bash on the role', after.join(','))
+  check(after.includes('Bash') === want, 'switching "Run commands" saves Bash on the role', after.join(','))
   if (want) {
-    await block.locator('[data-testid=role-edit-tools]').click()
     const summary = block.locator('[data-testid=role-tools-summary]')
     const text = (await summary.innerText()).replace(/\s+/g, ' ').trim()
-    check(/run commands/.test(text), 'the collapsed summary names "run commands"', text)
+    check(/run commands/.test(text), 'the summary names "run commands"', text)
     check((await summary.locator('svg').count()) >= 1, 'the elevated phrase has an icon beside its words')
-    await block.locator('[data-testid=role-edit-tools]').click()
   }
   await run.setChecked(!want)
-  await block.locator('[data-testid=role-edit-tools]').click()
   await sleep(1200)
 }
 
@@ -472,18 +521,55 @@ async function sectionConnections(page, shot) {
 async function sectionAssistant(page, shot) {
   const tray = page.locator('[data-testid=team-assistant]')
   await tray.waitFor({ timeout: 10_000 })
+  // TeamAssistant.md: one slim bar; no tray head, no Recommend or Re-check buttons on the page.
+  check((await page.locator('[data-testid=team-assistant-more]').count()) === 0, 'the slim bar has no fold toggle')
+  check((await page.locator('[data-testid=team-recheck]').count()) === 0, 'there is no "Re-check setup" button')
+  check((await page.locator('[data-testid=team-recommend]').count()) === 0, 'no check button sits on the page until the pop-up opens')
+  check(/^Suggestions/.test((await page.locator('[data-testid=team-suggestions-open]').getAttribute('aria-label')) ?? ''), 'the Suggestions button names its count')
   await expandAssistant(page)
-  check((await page.locator('[data-testid=architect-open]').count()) === 0, 'the tray has no Design tab (the Architect is in Start from)')
+  check((await page.locator('[data-testid=architect-open]').count()) === 0, 'the pop-up has no Design tab (the Architect is in Start from)')
   check((await page.locator('[data-testid=org-change-start]').count()) === 0, 'no Architect form is mounted until the dialog opens')
+  check(await page.locator('[data-testid=team-mode-quick]').isChecked(), 'Quick check is the default way to check')
+  check(/Free/.test(await page.locator('[data-testid=team-mode-note]').innerText()), 'the Quick check note says it is free')
+  await page.locator('[data-testid=team-mode-ai]').check()
+  const aiNote = await page.locator('[data-testid=team-mode-note]').innerText()
+  check(/Counts toward your usage/.test(aiNote) && !/\$/.test(aiNote), 'the AI review note states the cost in words, with no figure', aiNote)
+  check((await page.locator('[data-testid=team-recommend]').getAttribute('data-call')) === 'recommend', 'AI review makes the recommend call')
+  // Walk 5 M3: the press that spends says so; the free press keeps its words; the toggle says what it does to the cost.
+  check((await page.locator('[data-testid=team-recommend]').innerText()).trim() === 'Run AI review', 'with AI review chosen the main button reads Run AI review')
+  check(/uses the model/.test(aiNote), 'the AI review note names that it uses the model', aiNote)
+  check(/no cost/.test(await page.locator('[data-testid=team-outside-note]').innerText()), 'the outside-sources note says it adds no cost to the AI review')
+  await page.locator('[data-testid=team-mode-quick]').check()
+  check((await page.locator('[data-testid=team-recommend]').innerText()).trim() === 'Check again', 'with Quick check chosen the main button reads Check again')
+  check(/free/.test(await page.locator('[data-testid=team-outside-note]').innerText()), 'the outside-sources note says looking outside stays free for the Quick check')
+  await page.locator('[data-testid=team-mode-ai]').check()
+  // The AI choice is not remembered: closing and opening again is back on Quick check.
+  await closeAssistant(page)
+  await expandAssistant(page)
+  // Opening resets the mode in an effect: wait for it, a read in the same tick can still see the old choice.
+  await page.waitForFunction(() => document.querySelector('[data-testid=team-mode-quick]')?.checked === true && document.querySelector('[data-testid=team-recommend]')?.getAttribute('data-call') === 'review', null, { timeout: 5000 }).catch(() => {})
+  check(await page.locator('[data-testid=team-mode-quick]').isChecked(), 'AI review is not remembered across openings')
+  check((await page.locator('[data-testid=team-recommend]').getAttribute('data-call')) === 'review', 'Quick check makes the free review call')
   check((await tray.locator('[data-testid=team-include-outside]').count()) === 1, 'the outside-sources opt-in is present')
   check(!(await tray.locator('[data-testid=team-include-outside]').isChecked()), 'outside sources are off by default')
   check((await tray.locator('[data-testid=team-scope] select').count()) === 1, 'the scope chip is present')
   // Outside sources (the mock registry) are opt-in; the local candidates come first either way.
   await tray.locator('[data-testid=team-include-outside]').check()
   await tray.locator('[data-testid=team-scope] select').selectOption('team')
+  await page.locator('[data-testid=team-mode-ai]').check()
   await tray.locator('[data-testid=team-recommend]').click()
   const cards = tray.locator('[data-testid=capability-card]')
   await cards.first().waitFor({ timeout: 20_000 })
+  await page.waitForFunction(() => document.querySelector('[data-testid=team-recommend-pane]')?.getAttribute('data-phase') === 'idle', null, { timeout: 20_000 })
+  check((await cards.first().getAttribute('data-expanded')) === 'true' && (await tray.locator('[data-testid=capability-card][data-expanded=true]').count()) === 1, 'the first suggestion is open, one at a time')
+  // Review H2: opening the pop-up with suggestions waiting puts focus on Check again (on Quick check), never on Apply.
+  await closeAssistant(page)
+  await page.locator('[data-testid=team-suggestions-open]').focus()
+  await page.keyboard.press('Enter')
+  await page.locator('[data-testid=team-recommend]').waitFor({ state: 'visible', timeout: 5000 })
+  await sleep(200)
+  check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'team-recommend'), 'opening Suggestions focuses Check again, not an Apply')
+  check(await page.locator('[data-testid=team-mode-quick]').isChecked(), 'and it is on Quick check again')
   const n = await cards.count()
   check(n >= 1, 'Recommend shows at least one card', String(n))
   check((await cards.first().locator('[data-testid=capability-source]').innerText()).trim().length > 0, 'a card has a source badge')
@@ -513,6 +599,7 @@ async function sectionAssistant(page, shot) {
   const card = tray.locator("[data-testid=capability-card][data-kind=mcp][data-origin=local]").first()
   if ((await card.count()) > 0) {
     const name = await card.getAttribute('data-name')
+    await openCard(card)
     await card.locator('[data-testid=capability-apply]').click()
     const applied = tray.locator('[data-testid=capability-applied]').first()
     await applied.waitFor({ timeout: 10_000 })
@@ -533,12 +620,17 @@ async function sectionAssistant(page, shot) {
   // Dismiss hides a card and it does not come back on a re-check.
   const before = await cards.count()
   const dname = await cards.first().getAttribute('data-name')
+  await openCard(cards.first())
   await cards.first().locator('[data-testid=capability-dismiss]').click()
   await sleep(500)
   check((await cards.count()) === before - 1, 'Dismiss hides the card')
-  await tray.locator('[data-testid=team-recheck]').click()
-  await page.waitForFunction(() => document.querySelector('[data-testid=team-recommend-pane]')?.getAttribute('data-phase') === 'idle', null, { timeout: 20_000 })
-  check((await tray.locator(`[data-testid=capability-card][data-name="${dname}"]`).count()) === 0, 'a dismissed card does not return after Re-check setup')
+  check((await tray.locator('[data-testid=capability-card][data-expanded=true]').count()) <= 1, 'Dismiss leaves at most one suggestion open')
+  await quickCheck(page)
+  check((await tray.locator(`[data-testid=capability-card][data-name="${dname}"]`).count()) === 0, 'a dismissed card does not return after a Quick check')
+  // Escape closes the pop-up when nothing runs; focus returns to the Suggestions button.
+  await page.keyboard.press('Escape')
+  await page.locator('[data-testid=team-recommend-pane]').waitFor({ state: 'detached', timeout: 5000 })
+  check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'team-suggestions-open'), 'closing the pop-up returns focus to Suggestions')
 
   // Design mode (the Architect session is an ordinary run in Live) is covered by sectionDesignDecisions and
   // e2e/org-change.mjs; starting one here would end a run before sectionDismiss, which changes its dismissed list.
@@ -561,16 +653,16 @@ async function sectionDesignDecisions(page, shot) {
   await startOrgChange(page)
   check((await page.locator('[data-testid=tab-live]').getAttribute('aria-selected')) === 'true', 'the org change session opens in Live')
   check((await page.locator('.run-tab').count()) >= 1, 'the org change session has its own run tab')
-  const card = page.locator('.frame-tray .decision-card').first()
+  const card = page.locator('[data-testid=decisions] .decision-card').first()
   await card.waitFor({ timeout: 20_000 }).catch(() => {})
-  check((await card.count()) === 1 && (await card.isVisible()), 'the Architect permission card shows in the Live tray')
-  check(!/R\?/.test(await page.locator('.frame-tray').innerText()), 'the Architect card is not labelled R?')
+  check((await card.count()) === 1 && (await card.isVisible()), 'the Architect permission card shows under the conversation on Live')
+  check(!/R\?/.test(await page.locator('[data-testid=decisions]').innerText()), 'the Architect card is not labelled R?')
   await shot('design-permission')
   await openTeam(page)
   check((await tray.locator('[data-testid=org-change-pointer]').count()) === 1, 'the Team tray points at the open session')
   check(/is open/.test(await page.locator('[data-testid=team-notice-row]').innerText()), 'the notice row says the Architect session is open', await page.locator('[data-testid=team-notice-row]').innerText())
   await page.locator('[data-testid=topbar-needs-you]').click()
-  await page.locator('.frame-tray .decision-card').first().waitFor({ timeout: 5_000 })
+  await page.locator('[data-testid=decisions] .decision-card').first().waitFor({ timeout: 5_000 })
   check((await page.locator('[data-testid=tab-live]').getAttribute('aria-selected')) === 'true', 'the Needs-you pill lands on the Architect card in Live')
   await endSession(page)
   await openTeam(page)
@@ -594,9 +686,12 @@ async function sectionFirstConnection(page, shot) {
   await add.locator('[data-testid=add-service-option][data-connector=github]').click()
   const dlg = page.locator('[data-testid=connector-dialog]')
   await dlg.waitFor({ timeout: 10_000 })
-  // Walk 4 S2: the token dialog opens on its token field, not on Close dialog.
+  // GitHub opens on "Sign in with GitHub" (Walk 4 S2 now: focus lands on its primary button, not on Close dialog);
+  // this walk takes the token route (Paste a token, read-only).
   await sleep(200)
-  check(await dlg.getByLabel('Personal access token', { exact: true }).evaluate((el) => el === document.activeElement), 'the token dialog focuses the token field')
+  check(await dlg.locator('[data-testid=connector-connect]').evaluate((el) => el === document.activeElement), 'the GitHub dialog focuses its sign-in button')
+  await dlg.locator('[data-testid=connector-variant][data-variant=readonly] input').check()
+  check(await dlg.getByLabel('Personal access token', { exact: true }).isVisible(), 'picking the token choice shows the token field')
   await dlg.getByLabel('Personal access token', { exact: true }).fill('ghp_e2e_fake_token')
   await shot('first-connection-token')
   await dlg.locator('[data-testid=connector-connect]').click()
@@ -616,7 +711,7 @@ async function sectionFirstConnection(page, shot) {
   // N1: clear the token; the role row's Sign in goes to the tile, and Back returns to Team with Reviewer selected.
   await page.evaluate(() => window.orgai.connectors.setToken({ connectorId: 'github', token: null }))
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
   await openTeam(page)
   await selectReviewer(page)
@@ -637,7 +732,7 @@ async function sectionFirstConnection(page, shot) {
   const back = page.locator('[data-testid=back-to-team]')
   check(await back.isVisible(), 'App settings offers Back to Team')
   await back.click()
-  await page.locator('.editor [data-testid=team-panel-tabs]').waitFor({ timeout: 10_000 })
+  await page.locator('.team-page [data-testid=team-panel-tabs]').waitFor({ timeout: 10_000 })
   check((await page.locator('[data-testid=tab-team]').getAttribute('aria-selected')) === 'true', 'Back to Team lands on the Team tab')
   check(/Reviewer/.test(await page.locator('.react-flow__node.selected').first().innerText().catch(() => '')), 'Back to Team keeps Reviewer selected')
 
@@ -645,7 +740,7 @@ async function sectionFirstConnection(page, shot) {
   // through mcp.upsert (linkLibrary would refuse "already linked").
   await page.evaluate(([pid, spec]) => window.orgai.mcp.upsert({ projectId: pid, spec: { ...spec, roles: [] } }), [project.id, gh.spec ?? gh])
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
   await openTeam(page)
   await selectReviewer(page)
@@ -660,6 +755,7 @@ async function sectionFirstConnection(page, shot) {
   await add2.locator('[data-testid=add-service-option][data-connector=github]').click()
   const dlg2 = page.locator('[data-testid=connector-dialog]')
   await dlg2.waitFor({ timeout: 10_000 })
+  await dlg2.locator('[data-testid=connector-variant][data-variant=readonly] input').check()
   await dlg2.getByLabel('Personal access token', { exact: true }).fill('ghp_e2e_fake_token_2')
   await dlg2.locator('[data-testid=connector-connect]').click()
   await page.waitForFunction(
@@ -720,9 +816,7 @@ async function sectionLocalSkill(page) {
 async function sectionRiskAndKeyboard(page) {
   const block = page.locator('[data-testid=role-capabilities]')
   const setBash = async (on) => {
-    await block.locator('[data-testid=role-edit-tools]').click()
     await block.locator('[data-testid=role-tool-group-run]').setChecked(on)
-    await block.locator('[data-testid=role-edit-tools]').click()
     await sleep(1200)
   }
   const had = (await reviewer(page)).role.tools.includes('Bash')
@@ -746,11 +840,13 @@ async function sectionDismiss(page, shot, app) {
   await sleep(600)
   await expandAssistant(page)
   await tray.locator('[data-testid=team-scope] select').selectOption('team')
+  await page.locator('[data-testid=team-mode-ai]').check()
   await tray.locator('[data-testid=team-recommend]').click()
   await page.waitForFunction(() => document.querySelector('[data-testid=team-recommend-pane]')?.getAttribute('data-phase') === 'idle', null, { timeout: 20_000 })
   const cards = tray.locator('[data-testid=capability-card]')
   await cards.first().waitFor({ timeout: 20_000 })
   const name = await cards.first().getAttribute('data-name')
+  await openCard(cards.first())
   await cards.first().locator('[data-testid=capability-dismiss]').click()
   const row = tray.locator('[data-testid=capability-dismissed]')
   await row.waitFor({ timeout: 5000 })
@@ -777,6 +873,7 @@ async function sectionDismiss(page, shot, app) {
   await row.locator('[data-testid=capability-dismiss-undo]').click()
   await tray.locator(`[data-testid=capability-card][data-name="${name}"]`).waitFor({ timeout: 10_000 })
   check(/Restored/.test(await page.locator('[data-testid=team-announce]').innerText()), 'Undo announces the restore')
+  await openCard(tray.locator(`[data-testid=capability-card][data-name="${name}"]`))
   await tray.locator(`[data-testid=capability-card][data-name="${name}"] [data-testid=capability-dismiss]`).click()
   await row.waitFor({ timeout: 5000 })
   // The Dismissed list leaves out a card whose "Dismissed X. Undo" row is still showing (the row holds the card's place
@@ -784,8 +881,8 @@ async function sectionDismiss(page, shot, app) {
   await row.waitFor({ state: 'detached', timeout: 15_000 })
   const toggle = tray.locator('[data-testid=team-dismissed-toggle]')
   await toggle.waitFor({ timeout: 5000 })
-  check(/Dismissed \(\d+\)/.test(await toggle.innerText()), 'a Dismissed (n) disclosure appears', await toggle.innerText())
-  await toggle.click()
+  check(/Dismissed\s*\d+/.test(await tray.locator('[data-testid=team-dismissed]').innerText()), 'a Dismissed block with its count appears in the side column', await tray.locator('[data-testid=team-dismissed]').innerText())
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
   const item = tray.locator('[data-testid=team-dismissed-item]', { hasText: name })
   await item.first().waitFor({ timeout: 5000 })
   await item.first().locator('[data-testid=team-dismissed-restore]').click()
@@ -796,6 +893,7 @@ async function sectionDismiss(page, shot, app) {
     await sleep(300)
     check(await page.evaluate(() => document.activeElement?.id === 'capability-gaps-title'), 'the gap link focuses the Gaps heading')
   }
+  await closeAssistant(page)
 }
 
 /** The role node context menu (docs/design/context-menus.md row 9): right click, Shift+F10, Add a report, root guard. */
@@ -855,7 +953,7 @@ async function sectionNodeMenu(page) {
     JSON.stringify(copy && { name: copy.name, reportsTo: copy.reportsTo, slug: copy.slug })
   )
   // Review H1: the toolbar's click must not re-select the original; the copy is selected and its description has focus.
-  const panelTitle = ((await page.locator('aside.side-panel .side-header h2').first().textContent()) ?? '').trim()
+  const panelTitle = ((await page.locator('.team-dock #role-name-input').first().inputValue()) ?? '').trim()
   const focusedDesc = await page.evaluate(() => document.activeElement?.id === 'role-description')
   check(panelTitle === 'Reviewer copy' && focusedDesc, 'after Duplicate the copy is selected and its description has focus', `${panelTitle} / ${focusedDesc}`)
   await page.locator('[data-testid=team-notice-undo]').click()
@@ -863,6 +961,9 @@ async function sectionNodeMenu(page) {
   check((await findProject(page, NAME)).roles.length === beforeDup.length, 'Undo removes the duplicate')
 
   const rootName = before.find((r) => r.reportsTo === null)?.name
+  // At 1024x640 the chart is short (the dock sits under it): fit first so the root is in view.
+  await page.locator('.team-page .react-flow__controls-fitview').click()
+  await sleep(400)
   await page.locator('.react-flow__node', { hasText: rootName }).first().click({ button: 'right' })
   await menu.waitFor({ timeout: 5000 })
   check((await page.locator('[data-testid=role-menu-remove]').getAttribute('aria-disabled')) === 'true', 'Remove role is aria-disabled on the root role')
@@ -881,10 +982,10 @@ async function chartRects(page) {
       return el ? r(el) : null
     }
     return {
-      stage: r(document.querySelector('.editor .frame-stage')),
-      nodes: [...document.querySelectorAll('.editor .react-flow__node')].map((el) => ({ id: el.dataset.id, ...r(el) })),
+      stage: r(document.querySelector('.team-page .team-canvas')),
+      nodes: [...document.querySelectorAll('.team-page .react-flow__node')].map((el) => ({ id: el.dataset.id, ...r(el) })),
       // QA S1: what floats over the stage's bottom corners.
-      overlays: [opt('.editor .react-flow__controls'), opt('.editor .react-flow__minimap')].filter(Boolean)
+      overlays: [opt('.team-page .react-flow__controls'), opt('.team-page .react-flow__minimap')].filter(Boolean)
     }
   })
 }
@@ -918,7 +1019,7 @@ async function sectionAddAndDrag(page, app, shot) {
   await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [1440, 900])
   await sleep(600)
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
-  const toolbar = page.locator('.editor .frame-toolbar')
+  const toolbar = page.locator('.team-page .team-ctx')
   const addBtn = page.locator('[data-testid=team-add-role]')
   const pop = page.locator('[data-testid=add-role-popover]')
   const rolesNow = async () => (await findProject(page, NAME)).roles
@@ -936,7 +1037,7 @@ async function sectionAddAndDrag(page, app, shot) {
   // The stage top and the notice row's box. (The stage bottom also follows the Team assistant tray, whose content changes
   // with the selection; that tray becomes a closed drawer in phase 3.)
   const stageEdges = () => page.evaluate(() => {
-    const b = document.querySelector('.editor .frame-stage').getBoundingClientRect()
+    const b = document.querySelector('.team-page .team-canvas').getBoundingClientRect()
     const n = document.querySelector('[data-testid=team-notice-row]').getBoundingClientRect()
     return { top: Math.round(b.top), rowTop: Math.round(n.top), rowHeight: Math.round(n.height) }
   })
@@ -946,7 +1047,7 @@ async function sectionAddAndDrag(page, app, shot) {
   check((await toolbar.locator('.btn.primary').count()) === 1 && /Add role/.test(await toolbar.locator('.btn.primary').innerText()), 'Add role is the only primary button in the header')
   check((await toolbar.locator('.toolbar-note').count()) === 0 && !/New roles report to/.test(await toolbar.innerText()), 'the header has no "New roles report to" note')
   check(!/Canvas style|Templates|Import from other tools|Auto-layout/.test(await toolbar.innerText()), 'no Canvas style, Templates, Import or Auto-layout button in the header')
-  await page.locator('.editor .react-flow__pane').click({ position: { x: 5, y: 5 } })
+  await page.locator('.team-page .react-flow__pane').click({ position: { x: 5, y: 5 } })
   await addBtn.click()
   await pop.waitFor({ timeout: 5000 })
   // The popover focuses and selects the Name in an effect after it mounts: wait for the focus, then read the selection once.
@@ -1035,7 +1136,7 @@ async function sectionAddAndDrag(page, app, shot) {
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
   await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [1440, 900])
   await sleep(800)
-  await page.locator('.editor .react-flow__controls-fitview').click()
+  await page.locator('.team-page .react-flow__controls-fitview').click()
   await sleep(700)
 
   // (3) D5: drop on the middle of another node's body re-parents it, with a highlight while hovering.
@@ -1060,10 +1161,11 @@ async function sectionAddAndDrag(page, app, shot) {
   // Review L1: let the root delegate to Implementer as well, then drop Implementer on the manager it already reports to.
   // That drop must change nothing (it used to strip the root's delegation through setReportsTo).
   // The drops can leave the root under the side panel's edge: fit the chart first so the click lands on the node.
-  await page.locator('.editor .react-flow__controls-fitview').click()
+  await page.locator('.team-page .react-flow__controls-fitview').click()
   await sleep(400)
   await page.locator(`.react-flow__node[data-id="${root.id}"]`).click()
   await teamPanelTab(page, 'Role').waitFor()
+  await roleTab(page, 'team')
   await page.evaluate(() => document.querySelectorAll('[data-testid=role-delegate-other]').forEach((d) => d.setAttribute('open', '')))
   await page.locator(`[data-testid="role-delegate-${impl.slug}"]`).check()
   await sleep(500)
@@ -1126,8 +1228,10 @@ async function sectionAddAndDrag(page, app, shot) {
   const leafNow = (await rolesNow()).find((r) => r.id === first.id)
   const child = (await rolesNow()).find((r) => r.reportsTo === first.id)
   check(!!child && leafNow.canSpawn && leafNow.spawnable.includes(child.id), 'Add a report lets the manager delegate to it')
-  check(!/subagent/i.test(await page.locator('.editor').innerText()), 'no "subagent" wording on the Team tab after Add a report')
-  await page.locator('.team-panel-pane').getByRole('button', { name: 'Remove', exact: true }).click()
+  check(!/subagent/i.test(await page.locator('.team-page').innerText()), 'no "subagent" wording on the Team tab after Add a report')
+  // Remove lives in the panel's ⋯ menu (TeamRole.md 3.1), with the same confirm and Undo.
+  await page.locator('[data-testid=role-more]').click()
+  await page.locator('[data-testid=role-more-remove]').click()
   await sleep(300)
   check((await page.getByRole('button', { name: 'Remove role', exact: true }).count()) === 0, 'removing a role without reports asks nothing')
   const msg2 = page.locator('[data-testid=team-notice-row] .team-notice-text')
@@ -1142,7 +1246,9 @@ async function sectionAddAndDrag(page, app, shot) {
   // Removing a role WITH reports asks first, with the new body (spec 1.7).
   await page.locator(`.react-flow__node[data-id="${first.id}"]`).click()
   await teamPanelTab(page, 'Role').waitFor()
-  await page.locator('.team-panel-pane').getByRole('button', { name: 'Remove', exact: true }).click()
+  // Remove lives in the panel's ⋯ menu (TeamRole.md 3.1), with the same confirm and Undo.
+  await page.locator('[data-testid=role-more]').click()
+  await page.locator('[data-testid=role-more-remove]').click()
   const dlgBody = page.locator('dialog[open]', { hasText: 'Remove role' }).last()
   await dlgBody.waitFor({ timeout: 5000 })
   check(/Its 1 report moves up to /.test(await dlgBody.innerText()), 'the confirm says where its report moves', await dlgBody.innerText())
@@ -1189,14 +1295,23 @@ async function sectionRunsEnded(page) {
   await sleep(500)
   await openTeam(page)
   const tray = page.locator('[data-testid=team-assistant]')
+  // The bar's count exists before the pop-up has ever been opened (the last review is loaded with the page).
+  await page.locator('[data-testid=team-suggestions-count]').waitFor({ timeout: 10_000 }).catch(() => {})
+  const count = (await page.locator('[data-testid=team-suggestions-count]').count()) > 0 ? Number((await page.locator('[data-testid=team-suggestions-count]').innerText()).trim()) : 0
+  check(count > 0, 'the Suggestions button shows its count with the pop-up never opened', String(count))
+  check(new RegExp(`Suggestions, ${count} waiting`).test((await page.locator('[data-testid=team-suggestions-open]').getAttribute('aria-label')) ?? ''), 'the Suggestions button names the count')
+  await expandAssistant(page)
   const since = tray.locator('[data-testid=team-since]')
   await since.waitFor({ timeout: 10_000 }).catch(() => {})
   const text = (await since.count()) > 0 ? (await since.innerText()).trim() : ''
-  check(/^\d+ suggestions? since your last run$/.test(text), 'after runs end, Team shows "N suggestions since your last run"', text)
+  check(/^\d+ suggestions? since your last run$/.test(text), 'after runs end, the Suggestions pop-up shows "N suggestions since your last run"', text)
+  await closeAssistant(page)
   await live()
   await openTeam(page)
+  await expandAssistant(page)
   await sleep(1500)
   check((await tray.locator('[data-testid=team-since]').count()) === 0, 'the since line is not repeated without a new run')
+  await closeAssistant(page)
 }
 
 /**
@@ -1255,22 +1370,21 @@ async function sectionAddIdsAndLongName(page, app, shot) {
   check(inside(box.name, box.card) && inside(box.slug, box.card), 'a 200-character name and its ID line stay inside the role card (QA S1)', JSON.stringify(box))
   check(box.nameOverflow === 'ellipsis' && box.title === long, 'the card name clips with an ellipsis and keeps the full name in its tooltip')
   check(box.aria.startsWith(long), 'the card keeps the full name in its accessible name')
-  check(Math.abs(box.card.h - box.otherH) <= 1 && Math.abs(box.card.w / box.zoom - 220) <= 1, 'the long-name card keeps the normal card size', JSON.stringify({ h: box.card.h, other: box.otherH, w: box.card.w, zoom: box.zoom }))
+  check(Math.abs(box.card.h - box.otherH) <= 1 && Math.abs(box.card.w / box.zoom - 224) <= 1, 'the long-name card keeps the normal card size', JSON.stringify({ h: box.card.h, other: box.otherH, w: box.card.w, zoom: box.zoom }))
   await shot('long-name-card')
-  // P4: the editor header stays one row with Remove beside the name.
+  // P4: the panel header stays one block with the ⋯ menu beside the name.
   await node.click()
   await teamPanelTab(page, 'Role').waitFor()
   const head = await page.evaluate(() => {
-    const hd = document.querySelector('aside.side-panel .side-header, .team-panel-pane .side-header') ?? document.querySelector('.side-header')
-    const h2 = hd.querySelector('h2')
-    const btn = [...hd.querySelectorAll('button')].find((b) => /Remove/.test(b.textContent ?? ''))
-    // The name and its "{group} · reports to {manager}" line form one block (.ri-heading); Remove is centred beside it.
-    const hb = hd.getBoundingClientRect(), tb = (hd.querySelector('.ri-heading') ?? h2).getBoundingClientRect(), bb = btn.getBoundingClientRect()
-    return { headH: hb.height, firstRowMid: tb.top + 22, h2Mid: tb.top + tb.height / 2, btnMid: bb.top + bb.height / 2, btnBottom: bb.bottom, headBottom: hb.bottom, btnRight: bb.right, headRight: hb.right, title: h2.getAttribute('title'), ellipsis: getComputedStyle(h2).textOverflow }
+    const hd = document.querySelector('.team-dock .role-head')
+    const name = hd.querySelector('#role-name-input')
+    const btn = hd.querySelector('[data-testid=role-more]')
+    const hb = hd.getBoundingClientRect(), nb = name.getBoundingClientRect(), bb = btn.getBoundingClientRect()
+    return { nameRight: nb.right, btnLeft: bb.left, btnBottom: bb.bottom, headBottom: hb.bottom, btnRight: bb.right, headRight: hb.right, title: name.getAttribute('title'), value: name.value }
   })
-  // A long name wraps (two lines at most), so Remove sits beside its first row, not centred on the block.
-  check(Math.abs(head.firstRowMid - head.btnMid) <= 14 && head.btnBottom <= head.headBottom && head.btnRight <= head.headRight + 0.5, 'the role editor header keeps Remove on the name row (QA P4)', JSON.stringify(head))
-  check(head.title === long && head.ellipsis === 'ellipsis', 'the long header name truncates and keeps its full text in the title')
+  check(head.nameRight <= head.btnLeft + 0.5 && head.btnBottom <= head.headBottom && head.btnRight <= head.headRight + 0.5, 'the role panel header keeps the ⋯ menu beside the name (QA P4)', JSON.stringify(head))
+  check(head.title === long && head.value === long, 'the long name keeps its full text in the field and its title')
+  await roleTab(page, 'access')
   // P1: the collapsed tools summary has no double space.
   const summary = await page.evaluate(() => {
     const els = [...document.querySelectorAll('[data-testid=role-capabilities] *')].filter((e) => /^Can\b/.test((e.textContent ?? '').trim()) && e.children.length > 0 && /files|commands|web/.test(e.textContent ?? ''))
@@ -1285,7 +1399,7 @@ async function sectionAddIdsAndLongName(page, app, shot) {
 const stageGap = (page, selector) =>
   page.evaluate((s) => {
     const el = document.querySelector(s)
-    const st = document.querySelector('.editor .frame-stage')
+    const st = document.querySelector('.team-page .team-canvas')
     if (!el || !st) return null
     const b = el.getBoundingClientRect()
     const v = st.getBoundingClientRect()
@@ -1311,7 +1425,7 @@ async function sectionReviewFixes(page, app, shot) {
       // The toolbar's own box (not the node's) must be inside the stage.
       const gap = await page.evaluate(() => {
         const el = document.querySelector('.role-node-toolbar-row')
-        const st = document.querySelector('.editor .frame-stage')
+        const st = document.querySelector('.team-page .team-canvas')
         if (!el || !st) return null
         const b = el.getBoundingClientRect(), v = st.getBoundingClientRect()
         return { left: Math.round(b.left - v.left), right: Math.round(v.right - b.right), top: Math.round(b.top - v.top), bottom: Math.round(v.bottom - b.bottom) }
@@ -1349,7 +1463,7 @@ async function sectionReviewFixes(page, app, shot) {
   check(insideStage(gap), 'the duplicated role is brought into view', JSON.stringify(gap))
   check(await page.evaluate(() => document.activeElement?.id === 'role-description'), 'focus stays on the copy\'s description after Duplicate')
   const tbGap = await page.evaluate(() => {
-    const el = document.querySelector('.role-node-toolbar-row'), v = document.querySelector('.editor .frame-stage').getBoundingClientRect()
+    const el = document.querySelector('.role-node-toolbar-row'), v = document.querySelector('.team-page .team-canvas').getBoundingClientRect()
     const b = el?.getBoundingClientRect()
     return b ? { left: b.left - v.left, right: v.right - b.right, top: b.top - v.top } : null
   })
@@ -1387,28 +1501,34 @@ const { app, page, shot } = await launch({ shotPrefix: 'team' })
 try {
   await createProject(page, { path: repo, name: NAME })
   await openTeam(page)
+  // Walk 5 M3 / M4: with nothing seeded yet the quick check finds nothing to change: the pop-up says what was checked and what to do
+  // next, opens on the free check's button, and "Choose AI review" turns the main button into the one that says it spends.
+  await quickCheck(page)
+  if ((await page.locator('[data-testid=team-nothing-found]').count()) === 1) {
+    const heading = clean(await page.locator('[data-testid=team-results-head]').innerText())
+    const body = clean(await page.locator('[data-testid=team-nothing-found]').innerText())
+    check(/^Nothing needs changing for the whole team\.$/.test(heading) && /matched your library/.test(body) && /Close this window, or choose AI review/.test(body), 'the empty quick result says what was checked, that nothing needs changing and what to do next', `${heading} | ${body}`)
+    await page.locator('[data-testid=team-choose-ai]').click()
+    check(await page.locator('[data-testid=team-mode-ai]').isChecked(), 'Choose AI review selects the AI check')
+    check((await page.locator('[data-testid=team-recommend]').innerText()).trim() === 'Run AI review', 'and the main button then reads Run AI review')
+    // Focus moves on the next animation frame: wait for it.
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'team-recommend', null, { timeout: 5000 }).catch(() => {})
+    check(await page.evaluate(() => document.activeElement?.getAttribute('data-testid') === 'team-recommend'), 'focus lands on the main button, which does not run anything by itself')
+  } else log('info: the first quick check found suggestions here, so the empty result was not shown')
+  await closeAssistant(page)
   for (const [w, h] of SIZES) {
     await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [w, h])
     await sleep(500)
-    // Review M8: a short window folds the Team assistant to its Ask bar, so the chart keeps its room.
-    const more = page.locator('[data-testid=team-assistant-more]')
-    // The fold follows a (max-height: 760px) media query whose change event arrives after the OS finishes the resize (macOS
-    // animates it), so wait for the expected state instead of reading once; the last observed state goes in the detail.
-    const wantFolded = h <= 760
-    await until(async () => ((await more.getAttribute('aria-expanded')) === 'false') === wantFolded, 5000)
-    const folded = (await more.getAttribute('aria-expanded')) === 'false'
-    check(folded === (h <= 760), `the Team assistant is ${h <= 760 ? 'folded to the Ask bar' : 'open'} at ${w}x${h}`, String(folded))
-    if (folded) {
-      check(!(await page.locator('[data-testid=team-recommend]').isVisible()), 'folded: the recommendations are hidden')
-      check((await page.locator('.editor .frame-stage').evaluate((el) => el.getBoundingClientRect().height)) >= 360, `the chart has at least 360 px of height at ${w}x${h}`)
-    }
+    // Team.md: the Team assistant is one slim bar at every size, so the chart keeps its room.
+    check((await page.locator('[data-testid=team-assistant-more]').count()) === 0 && (await page.locator('[data-testid=team-recommend]').count()) === 0, `the Team assistant is one slim bar at ${w}x${h}`)
+    check((await page.locator('.team-page .team-canvas').evaluate((el) => el.getBoundingClientRect().height)) >= 300, `the chart has at least 300 px of height at ${w}x${h}`)
     for (const theme of THEMES) {
       await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme)
       await teamPanelTab(page, 'Catalog').click()
       await page.locator('[data-testid=team-catalog]').waitFor()
       const scroll = await page.evaluate(() => {
-        const pane = document.querySelector('.team-panel-pane')
-        const side = pane.closest('.side-panel')
+        const pane = document.querySelector('.team-dock-body > .team-catalog')
+        const side = document.querySelector('.team-dock')
         const tabs = document.querySelector('.team-panel-tabs')
         const top = tabs.getBoundingClientRect().top
         pane.scrollTop = pane.scrollHeight
@@ -1419,10 +1539,26 @@ try {
           tabsFixed: tabs.getBoundingClientRect().top === top
         }
       })
-      check(!scroll.outerScrollable, `Team has no outer scrollbar at ${w}x${h} ${theme}`, JSON.stringify(scroll))
+      check(!scroll.outerScrollable, `the dock has no scrollbar of its own around its body at ${w}x${h} ${theme}`, JSON.stringify(scroll))
+      // The window is never under 1024 px wide, so the dock stays beside the chart (at its minimum width under 1100 px);
+      // only under 760 px does it sit under the chart (not reachable in a real window).
       check(scroll.moved && scroll.atBottom && scroll.tabsFixed, `Catalog scrolls to the end with fixed tabs at ${w}x${h} ${theme}`, JSON.stringify(scroll))
+      const beside = await page.evaluate(() => {
+        const d = document.querySelector('.team-dock').getBoundingClientRect()
+        const c = document.querySelector('.team-canvas').getBoundingClientRect()
+        return { dockLeft: d.left, canvasRight: c.right, dockW: d.width }
+      })
+      check(beside.dockLeft >= beside.canvasRight && beside.dockW >= 359, `the dock sits beside the chart at ${w}x${h} ${theme}`, JSON.stringify(beside))
       await shot(`catalog-scroll-${w}x${h}-${theme}`)
     }
+    // Walk 5 H1: a mouse click on a role must visibly open its panel (beside the chart, so it is already on screen).
+    await page.locator('.react-flow__node').nth(1).click()
+    await sleep(500)
+    const opened = await page.evaluate(() => {
+      const head = document.querySelector('.team-dock .role-head')?.getBoundingClientRect()
+      return head ? { top: head.top, bottom: head.bottom, vh: window.innerHeight } : null
+    })
+    check(!!opened && opened.top >= 0 && opened.bottom <= opened.vh, `after a mouse click on a role its panel heading is inside the window at ${w}x${h}`, JSON.stringify(opened))
   }
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
   await sectionFirstConnection(page, shot)
@@ -1454,19 +1590,24 @@ try {
   for (const [w, h] of SIZES) {
     await app.evaluate(({ BrowserWindow }, [cw, ch]) => BrowserWindow.getAllWindows()[0].setContentSize(cw, ch), [w, h])
     await sleep(500)
-    await expandAssistant(page)
-    await page.locator('[data-testid=team-recommend]').click()
-    await page.waitForFunction(() => document.querySelector('[data-testid=team-recommend-pane]')?.getAttribute('data-phase') === 'idle', null, { timeout: 20_000 })
+    await quickCheck(page)
     await sleep(400)
-    const tg = await page.evaluate(() => ({ tray: document.querySelector('.editor .frame-tray')?.getBoundingClientRect().height ?? 0, frame: document.querySelector('.editor .frame-grid')?.getBoundingClientRect().height ?? 1 }))
-    check(tg.tray >= Math.min(260, tg.frame * 0.4), `the tray has room for the results at ${w}x${h}`, JSON.stringify(tg))
+    // The pop-up's results region has room and the pop-up fits the window.
+    const tg = await page.evaluate(() => {
+      const panel = document.querySelector('dialog[data-testid=team-suggestions] .dialog-panel')?.getBoundingClientRect()
+      const body = document.querySelector('.team-assist-body')?.getBoundingClientRect()
+      return { results: body?.height ?? 0, bottom: panel?.bottom ?? 0, vh: window.innerHeight }
+    })
+    check(tg.results >= 160 && tg.bottom <= tg.vh, `the Suggestions pop-up fits and has room for the results at ${w}x${h}`, JSON.stringify(tg))
+    await shot(`tray-results-${w}x${h}`)
+    await closeAssistant(page)
     // Walk 3: the skip link lands on the visible panel tabs, or on the railed panel itself when there is no room.
     await page.locator('[data-testid=skip-to-role-panel]').focus()
     await page.keyboard.press('Enter')
     await sleep(300)
     const skip = await page.evaluate(() => {
       const a = document.activeElement
-      return { inTabs: !!a?.closest('[data-testid=team-panel-tabs]'), inPanel: !!a?.closest('aside.side-panel') || a?.matches('aside.side-panel') === true }
+      return { inTabs: !!a?.closest('[data-testid=team-panel-tabs]'), inPanel: !!a?.closest('.team-dock') || a?.matches('.team-dock') === true }
     })
     check(skip.inTabs || skip.inPanel, `Skip to role panel lands in the panel (tabs or rail) at ${w}x${h}`, JSON.stringify(skip))
     for (const theme of THEMES) {
@@ -1475,9 +1616,8 @@ try {
       const m = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }))
       check(m.sw <= m.cw, `no horizontal scroll at ${w}x${h} ${theme}`, JSON.stringify(m))
       await shot(`role-block-${w}x${h}-${theme}`)
-      await shot(`tray-results-${w}x${h}-${theme}`)
-      const g = await page.evaluate(() => ({ stage: document.querySelector('.editor .frame-stage')?.getBoundingClientRect().height ?? 0, stageW: document.querySelector('.editor .frame-stage')?.getBoundingClientRect().width ?? 0 }))
-      check(g.stage >= 140 && g.stageW >= 280, `the stage keeps its room beside the open tray at ${w}x${h}`, JSON.stringify(g))
+      const g = await page.evaluate(() => ({ stage: document.querySelector('.team-page .team-canvas')?.getBoundingClientRect().height ?? 0, stageW: document.querySelector('.team-page .team-canvas')?.getBoundingClientRect().width ?? 0 }))
+      check(g.stage >= 140 && g.stageW >= 280, `the chart keeps its room beside the dock at ${w}x${h}`, JSON.stringify(g))
     }
   }
   await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))

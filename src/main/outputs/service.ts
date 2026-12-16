@@ -45,6 +45,7 @@ import {
   NOT_OPENABLE_MESSAGE,
   checkDeletableFile,
   checkRegisteredPath,
+  checkStoredOutputScope,
   checkWritablePath,
   isOpenablePath,
   readRegularCapped,
@@ -458,7 +459,10 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
       const description = cleanDescription(input.description)
       if (input.fileName !== undefined && typeof input.fileName !== 'string') throw new Error('The file name must be text.')
       const images = deckImagesFor(scope)
-      const bytes = await (await writersModule()).renderProduced(input, images)
+      const rendered = await (await writersModule()).renderProducedWithNotes(input, images, title)
+      const bytes = rendered.bytes
+      // Template notes ride on every success below (a template's path never reaches this module, only its bytes).
+      const withNotes = (r: OutputWriteResult): OutputWriteResult => (rendered.notes.length ? { ...r, notes: rendered.notes } : r)
       const separate = input.separate === true
       const realOf = (abs: string): string | undefined => {
         try {
@@ -490,7 +494,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
           const patch: Partial<StoredOutput> = { title }
           if (description !== undefined) patch.description = description
           const updated = store.update(projectId, e.id, patch) ?? e
-          return { output: publicEntry(updated), created: false, versioned: false }
+          return withNotes({ output: publicEntry(updated), created: false, versioned: false })
         }
         assertRoom(projectId, bytes.length, e.id)
         const written = writeProduced({ ...target, overwrite: fileThere }, bytes)
@@ -501,7 +505,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
         const patch: Partial<StoredOutput> = { path: real, relPath: relPathFor(scope.projectPath, real), fileName: basename(real) }
         if (description !== undefined) patch.description = description
         try {
-          return agentVersion(projectId, e, bytes, snapshotExt(real), title, source, statOf(target.file), patch)
+          return withNotes(agentVersion(projectId, e, bytes, snapshotExt(real), title, source, statOf(target.file), patch))
         } catch (err) {
           throw new Error(`The file was written to ${relPathFor(scope.projectPath, real)} but could not be added to the outputs list: ${(err as Error).message}`)
         }
@@ -534,7 +538,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
           stat: statOf(real)
         }
         if (description) entry.description = description
-        return { output: publicEntry(store.add(projectId, entry)), created: true }
+        return withNotes({ output: publicEntry(store.add(projectId, entry)), created: true })
       } catch (e) {
         throw new Error(`The file was written to ${relPath} but could not be added to the outputs list: ${(e as Error).message}`)
       }
@@ -692,13 +696,34 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
   async function preview(scope: OutputScope, outputId: string, version?: number): Promise<OutputPreview> {
     checkScope(scope)
     const e = entryOf(scope.projectId, outputId)
+    if (e.kind === 'pdf') {
+      return queuedHeavy(async () => {
+        const { checkPdfPath, previewPdfFile } = await import('./pdfPreview')
+        try {
+          if (version === undefined || version === (e.version ?? 1)) {
+            checkStoredOutputScope(e.path, scope, dataDir)
+            const expected = checkPdfPath(e.path)
+            const current = currentChecked(scope, e)
+            checkStoredOutputScope(current.path, scope, dataDir)
+            return previewPdfFile(current.path, { dev: expected.dev, ino: expected.ino, digest: e.contentDigest })
+          }
+          const meta = e.versions.find((v) => v.n === version)
+          if (!meta) return { kind: 'none', reason: NO_VERSION }
+          const path = snapshotPath(realpathSync.native(dataDir), scope.projectId, e.id, meta.n, meta.ext)
+          const { dev, ino } = checkPdfPath(path)
+          return previewPdfFile(path, { dev, ino, digest: meta.digest })
+        } catch (err) {
+          return { kind: 'none', reason: (err as Error).message }
+        }
+      }, { kind: 'none', reason: PREVIEW_BUSY })
+    }
     let path: string
     try {
       path = versionFile(scope, e, version)
     } catch (err) {
       return { kind: 'none', reason: (err as Error).message }
     }
-    return queuedHeavy(async () => (await previewModule()).previewFile(path, e.kind), { kind: 'none', reason: PREVIEW_BUSY })
+    return queuedHeavy(async () => (await previewModule()).previewFile(path, e.kind, { viewer: true }), { kind: 'none', reason: PREVIEW_BUSY })
   }
 
   async function thumb(scope: OutputScope, outputId: string, version: number): Promise<OutputThumb> {
@@ -1046,6 +1071,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
     },
     preview,
     checkedPath,
+    indexedPath: (projectId, outputId) => entryOf(projectId, outputId).path,
     openablePath,
     forget(projectId: string, outputId: string): RunOutput[] {
       if (typeof outputId !== 'string' || !store.remove(projectId, outputId)) throw new Error(NOT_LISTED)
@@ -1071,7 +1097,7 @@ export function createOutputsService(dataDir: string, options: OutputsServiceOpt
     noteAdd(projectId, input: Omit<OutputNoteAddInput, 'projectId'>) {
       const e = entryOf(projectId, input.outputId)
       if (!versionExists(e, input.version)) throw new Error(NO_VERSION)
-      if (e.kind === 'pdf' || e.kind === 'other') throw new Error('Notes are not available for this kind of file.')
+      if (e.kind === 'other') throw new Error('Notes are not available for this kind of file.')
       const { note, all } = addNote(dataDir, projectId, e.id, input, now(), e.kind)
       syncOpenCount(projectId, e.id, all)
       return note

@@ -1,5 +1,5 @@
 /* In-window previews of run outputs (docs/design/outputs.md section 4). Tokens only; both themes. */
-
+.output-pdf-text { white-space: pre-wrap; overflow-wrap: anywhere; text-align: start; padding: var(--space-3); user-select: text; }
 .output-preview {
   display: flex;
   flex-direction: column;
@@ -34,8 +34,7 @@
 }
 
 .output-preview-lead,
-.output-preview-note,
-.output-quiet {
+.output-preview-note {
   margin: 0;
   color: var(--text-secondary);
   font-size: var(--text-small);
@@ -61,6 +60,19 @@
   border-radius: var(--radius-lg);
   background: var(--glass-strong, var(--surface-1));
   color: var(--text-primary);
+}
+/* Document region frame: one radius for every look; markdown reads on the reading surface, the page and the grid sit on
+   the --surface-0 backdrop (their own files set it), code on --code-bg. Opaque in every glass setting where it matters. */
+.output-preview .output-scroll {
+  border-radius: var(--radius-md);
+}
+.output-preview[data-look='markdown'] .output-scroll {
+  background: var(--surface-1);
+}
+@media (forced-colors: active) {
+  .output-preview .output-scroll {
+    border-color: CanvasText;
+  }
 }
 .output-scroll:focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -105,7 +117,6 @@
 .output-doc-body ul,
 .output-doc-body ol {
   margin: 0 0 var(--space-3);
-  max-width: 90ch;
 }
 .output-doc-body ul,
 .output-doc-body ol {
@@ -198,9 +209,6 @@ h6.output-doc-heading {
   background: var(--surface-2);
   font-weight: var(--weight-semibold);
 }
-.output-doc-table tbody tr:nth-child(even) td {
-  background: var(--surface-2);
-}
 
 /* ---------- Sheets and CSV ---------- */
 
@@ -237,11 +245,6 @@ h6.output-doc-heading {
   text-overflow: ellipsis;
   text-align: left;
 }
-/* The panel is narrow: a small table still fits it, so its columns start narrower (the Larger view keeps 96 px). */
-.output-preview[data-context='detail'] .output-sheet-table th,
-.output-preview[data-context='detail'] .output-sheet-table td {
-  min-width: 72px;
-}
 /* The row numbers and the corner stay as narrow as their digits. */
 .output-preview[data-context] .output-sheet-table tbody th[scope='row'],
 .output-preview[data-context] .output-sheet-table .output-sheet-corner {
@@ -274,16 +277,28 @@ h6.output-doc-heading {
   left: 0;
   z-index: calc(var(--z-sticky) + 1);
 }
-.output-sheet-table tbody tr:nth-child(even) td {
-  background: var(--surface-2);
-}
-/* A CSV table has its header as the first row, not letters and numbers. */
-.output-csv-table thead th {
-  text-align: left;
-}
 
 /* The diagram, SVG and image viewers live in outputs-diagram.css. */
 /* A transparent image still reads on both themes. */
 .output-image {
   background: var(--surface-0);
 }
+.output-compact-bar:empty { display: none; }
+.output-compact-bar .output-pv-bar {
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-height: 34px;
+  padding: 3px 4px;
+  scrollbar-width: thin;
+}
+.output-compact-bar .output-pv-bar > * { flex-shrink: 0; white-space: nowrap; }
+.output-compact-bar .output-pv-bar .output-pv-end { flex-wrap: nowrap; gap: 3px; }
+.output-compact-bar .output-pv-bar .btn.sm { padding-inline: 6px; }
+.output-pv-extra-popover { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px; }
+.output-pdf-external { align-items: center; justify-content: center; text-align: center; }
+.output-pdf-tools { display: flex; align-items: center; justify-content: center; gap: var(--space-2); flex-wrap: wrap; }
+.output-pdf-scroll { flex: 1 1 auto; min-height: 0; width: 100%; overflow: auto; }
+.output-pdf-scroll canvas:not([hidden]) { display: block; margin-inline: auto; width: 100%; max-width: 960px; }
+.output-pdf-scroll[data-zoomed] canvas { width: 180%; max-width: none; }
+.output-pdf-external p { margin: 0; color: var(--text-secondary); }

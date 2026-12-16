@@ -385,7 +385,8 @@ describe('OAuth', () => {
     const a = svc.authorize({ libraryId: 'mcpl_1' })
     runAuthorization.mockResolvedValue(flow())
     const b = svc.authorize({ libraryId: 'mcpl_1' })
-    expect((await a).error).toBe('Authorization was cancelled.')
+    // The replaced sign-in says why it stopped (one flow per server: the newer one wins).
+    expect((await a).error).toBe('Authorization was cancelled: another sign-in started.')
     expect((await b).state).toBe('authorized')
   })
 

@@ -47,6 +47,7 @@ import type {
   PendingCards,
   MergeReview,
   PermissionDecision,
+  PermissionSuggestion,
   PermissionRequest,
   PermissionRuleDecision,
   PermissionRuleRequest,
@@ -87,6 +88,9 @@ import type {
   SwitchRunModelResult,
   SetRunPermissionModeInput,
   SetRunPermissionModeResult,
+  SetRunEffortInput,
+  SetRunEffortResult,
+  TokenUsage,
   Effort,
   PermissionMode,
   PlanningMode,
@@ -95,7 +99,7 @@ import type {
   UserQuestion,
   LiveRunChange
 } from '@shared/types'
-import { LIVE_RUN_CHANGE_WAIT_MS, AGENT_MESSAGE_MAX_CHARS } from '@shared/types'
+import { LIVE_RUN_CHANGE_WAIT_MS, AGENT_MESSAGE_MAX_CHARS, PROJECT_ALLOWED_DIRECTORIES_MAX } from '@shared/types'
 import type { LiveChangeWhat, ProjectSpend } from '@shared/types'
 import {
   applyGrantEdits,
@@ -113,6 +117,8 @@ import {
   roleEditOf,
   SKILL_LINK_OWN,
   ungrantsOf,
+  folderEditOf,
+  type FolderEdit,
   type GrantEdit,
   type HostProjectChange
 } from './hostChange'
@@ -128,6 +134,7 @@ import { BridgedSessions, bridgeKey } from './bridge'
 import { applyRosterChange, liveRosterApplies, liveRosterTakesSave, rosterChanged, rosterOf, runBaselineOf } from './runRoster'
 import { QUICK_ASSISTANT_SLUG, adapterForProject, cleanRunStaffing, effortOptionsFor, effectiveSubagentLimits, connectionName, connectionRecord, roleConnection, roleConnectionProblems, isKnownConnection, agentProducedNothing, isolateWritersOn, mcpSecretNames, mcpServersForRole, mixedFamilyRefusal, modelFamily, newId, projectConnection, projectKindOf, projectRulesLocation, resolveModelSetting, runMessagingOn, settingTier, singleRunProject, staffingGoalOf, writesToProjectFolder } from '@shared/defaults'
 import { referenceFolderOf } from './referenceDirectories'
+import { projectForRunProvider } from '@shared/projectRunProvider'
 import { aliasesFor, priceAgentUsage, resolvePrice, type PricingContext } from './pricing'
 import {
   IntervalTimer,
@@ -159,6 +166,9 @@ import { ROOT_AGENT_ID, isSetupLikeRun, type RootTurnEnd, type CompletionInput, 
 import type { DelegationGate, RunManagerScheduleHooks, SelfKnowledgeHooks } from './types'
 import type { RunManagerTodoHooks, RuntimeTodoAccess } from './types'
 import type { SkillSpec, TodoItem, TodoScope } from '@shared/types'
+import { RUN_USAGE_SAMPLE_INTERVAL_MS } from '@shared/types'
+import { appendUsagePoint, usagePointOf } from './usageSeries'
+import { stampPlanStepTimes } from './planTimes'
 import type { EvolvePostRunResult, EvolveStrategy } from '@shared/types'
 import { OPEN_IN_APP_MIN_INTERVAL_MS, OPEN_IN_APP_PER_RUN_MAX, type AppNavigateEvent, type AppNavigateOutcome, type AppReferenceQuery } from '@shared/types'
 import { atlasPath, atlasSurface, isAtlasSurfaceId, type AtlasSurfaceId } from '@shared/view/atlas'
@@ -173,14 +183,16 @@ import { log, logPermission, logRunEvent } from '../log'
 import { hasContent, sanitizeImages } from './attachments'
 import { breakParentCycles } from './agentTree'
 import { describePlanChange, peerDeliveryBlocked, planApprovalRefusal, planNudgesApply, sameApprovedPlan } from './continuation'
-import { PermissionModeRefusal } from './permissionModeRefusal'
-import { isAuthFailure, isLiveAgent, runOutcome, settleAgent, withSkillActivity, type RunOutcome } from './activity'
+import { projectCiOrigin } from './ciWatch'
+import { EffortChangeRefusal, PermissionModeRefusal } from './permissionModeRefusal'
+import { activityKindFor, isAuthFailure, isLiveAgent, runOutcome, settleAgent, withSkillActivity, type RunOutcome } from './activity'
 import { canNarrowPermissionMode, effectiveRunProject, execBudgetUsd, overlaidByAcceptEdits, overridesWidening, projectBudgetUsd, withoutWaitPolicy } from './runOverrides'
 import { modelHandoff } from './modelHandoff'
 import { defaultEndedBy, execOutcomeFor, execQuiescent } from './execSettle'
 import { delegationPreflight, hasValidReceipt, obligationsFor, subtreeFailed } from './delegation'
 import { DelegationLedger } from './delegationLedger'
-import { projectSpend } from './projectSpend'
+import { projectSpend, type HelperSpend } from './projectSpend'
+import { HelperSpendLedger } from './helperSpendLedger'
 import {
   addBudgetRefusal,
   capPeriods,
@@ -204,7 +216,8 @@ import { keepsHostBusy, runActivityState, type RunActivityState } from './runAct
 import { countsAsDenial, fullPolicy, policyAction, type PolicyDecisions } from './decisionPolicy'
 import { DecisionIndex } from './decisionIndex'
 import { cancelPending, cleanProposalDecision, emptyPending, listPending, proposalEffect, proposalOutcome, type PendingCardMaps } from './pendingCards'
-import { addRules, addRulesReport, allowRuleRefusal, isBlanketAllowRule, isUnsafeAllowRule, listRules, tooBroadRuleRefusal } from './permissionRules'
+import { addRules, addRulesReport, allowRuleRefusal, isBlanketAllowRule, isOfferableDirectory, isUnsafeAllowRule, isWithinDir, listRules, permissionTargetOf, setKnownDocumentsDirs, suggestionLabels, tooBroadRuleRefusal, type SuggestOptions } from './permissionRules'
+import { newFolderOfferState, recordAndOffer, recordDecline, type FolderOfferState } from './folderOffer'
 import { projectRulesFile, readEngagementDocument } from '../store/projectData'
 import { allowCountKey, allowCountOf, bumpAllowCount } from './allowCounter'
 import { readStaffingProfile, recordRunInStaffingProfile, staffingProfileApplies } from '../store/staffingProfile'
@@ -220,7 +233,7 @@ function noFolderWrites(p: Project): Project {
   const on = isolateWritersOn(p)
   return p.isolateWriters === on ? p : { ...p, isolateWriters: on }
 }
-import { allowedDirectoryRisk } from './allowedDirectories'
+import { allowedDirectoryRisk, isGrantableDirectory, isRealSpelling } from './allowedDirectories'
 import { isValidRule } from './ruleMatch'
 import { controlProtectedPaths } from './selfControlGate'
 import { validateSpec } from '../mcp/validate'
@@ -228,6 +241,7 @@ import { ProposalSecretsNotSaved } from '../mcp/proposalSecrets'
 import { assistContext, buildToolsFor } from '../mcp/assist'
 import { skillAssistContext } from '../skills/assist'
 import { generateRunTitle } from '../ai/runTitle'
+import { validModelId } from '../connections/codexAccount'
 
 /** The path as the file system spells it (true case on Windows). Falls back to the input when it cannot be resolved. */
 export function canonicalPath(p: string): string {
@@ -236,6 +250,18 @@ export function canonicalPath(p: string): string {
   } catch {
     return p
   }
+}
+
+/**
+ * isRealSpelling (allowedDirectories.ts): a folder offer is only made, and only granted, for a folder the file system
+ * spells exactly as typed (review M1), so the project never stores a link spelling whose target can move.
+ */
+export { isRealSpelling }
+
+/** `path.resolve(p)`, lower-cased on win32 and darwin (case-insensitive file systems by default). */
+function foldPath(p: string): string {
+  const r = resolvePath(p)
+  return process.platform === 'win32' || process.platform === 'darwin' ? r.toLowerCase() : r
 }
 
 /** Result of resolveAllowedDirectories. */
@@ -472,6 +498,31 @@ interface ActiveRun {
    * Set once ctx exists; undefined = the change applies from the next run. Undefined result = nothing in it for this run.
    */
   hostApply?: (saved: Project, change: HostProjectChange, source: 'user' | 'card') => Promise<LiveRunChange | undefined>
+  /**
+   * Folder offers (folderOffer.ts, PermissionRequest.folderOffer): bound in start() only on work runs of a stored project
+   * (code or engagement) that can save folders, never on exec, setup-like, Chat or trust-restricted runs. `grant`
+   * re-validates the folder on real paths and returns false (nothing granted) when it fails.
+   */
+  folderAccess?: {
+    projectPath: string
+    free(): string[]
+    offerable(dir: string): boolean
+    atCap(): boolean
+    grant(dir: string, scope: 'session' | 'project'): boolean
+  }
+  folderOffers?: FolderOfferState
+  /**
+   * Folder offer review N1: true when a folder may appear in a card's addDirectories and be granted by its answer
+   * (allowedDirectories.ts isGrantableDirectory with this run's project, data folder and reference folders). Bound in
+   * start() once ctx exists; missing = no folder is ever shown or granted (fails closed).
+   */
+  cardFolderOk?: (dir: string) => boolean
+  /**
+   * RuntimeContext.revokedDirectories bookkeeping (review M2): decide() calls it with the addDirectories folders of a
+   * session or project allow, which take those folders (and folders inside them) off the revoked list. Bound in start()
+   * wherever allowed folders are on.
+   */
+  unrevokeFolders?: (dirs: readonly string[]) => void
   pending: PendingCardMaps['pending']
   pendingProposals: PendingCardMaps['pendingProposals']
   pendingQuestions: PendingCardMaps['pendingQuestions']
@@ -577,6 +628,11 @@ interface ActiveRun {
   trailing?: TrailingStretch
   /** Trailing timer for the throttled run.usage event. */
   usageTimer?: ReturnType<typeof setTimeout>
+  /**
+   * F5 A10: the usage sampler (every RUN_USAGE_SAMPLE_INTERVAL_MS) while the run lives. Armed by the first usage change,
+   * cleared when the run ends, pauses or is torn down (a resumed run re-arms it on its next usage change).
+   */
+  usageSampler?: ReturnType<typeof setInterval>
   /** When run.usage was last published (epoch ms; 0 = never). */
   lastUsageAt: number
   /** summary.usage changed since it was last published and saved. */
@@ -667,6 +723,8 @@ interface ActiveRun {
   liveProject?: () => Project
   /** A runs:setPermissionMode call is waiting on the session: a second one is refused (serialized per run). */
   permissionModeChanging?: boolean
+  /** A runs:setEffort call (F5 A2) is waiting on the session: a second one is refused (serialized per run). */
+  effortChanging?: boolean
   /** teardown ran (it may be reached from both the finalizer and session.finished). */
   tornDown?: boolean
   // ---------- UI overhaul: holds and spending limits ----------
@@ -751,6 +809,9 @@ const UNPRICED_ADD_BUDGET_REFUSAL = 'This run stopped because part of it has no 
  * otherwise stall the run's flush chain: the sender's message_run and every later peer message to that run.
  */
 export const RUN_MESSAGE_RECEIVE_TIMEOUT_MS = 30_000
+
+/** runs:setEffort: how long main waits for the session to take an effort change (a Claude query rebuild included). */
+export const EFFORT_CHANGE_TIMEOUT_MS = 30_000
 
 /** Cards waiting for the user on a run (permission, proposal, question, merge review, install, rules). */
 function pendingCount(a: ActiveRun): number {
@@ -851,6 +912,7 @@ function excerpt(prompt: string, max = 60): string {
 }
 
 export interface RunManagerOptions {
+  recordDecision?: (event: RunEvent) => void
   /**
    * Mid-run org changes (runRoster.ts liveRosterApplies): true only on a host whose approval surface renders the org
    * chart diff against OrgChartProposalPayload.runBaseline with every field that can move. The desktop app sets it
@@ -896,6 +958,14 @@ export interface RunManagerOptions {
   /** OrgAI's data dir, for the allowed-folder checks. Tests may omit it (the data-dir check is then skipped). */
   dataDir?: string
   /**
+   * The user's real Documents folder(s) (folder offer review N2): the desktop passes Electron's
+   * app.getPath('documents'), the CLI host resolves it without Electron (host/documentsFolder.ts). The constructor hands
+   * them to permissionRules.ts setKnownDocumentsDirs, so every card rule (isOfferableDirectory) in every adapter refuses
+   * a folder at or above them. A function runs once, at the first card check that needs it (never at boot). Missing =
+   * only the lexical Documents rules.
+   */
+  documentsDirs?: readonly string[] | (() => readonly string[])
+  /**
    * Team files (teamFiles/service.ts): called at the top of start() for work and setup runs. Returns the fresh stored
    * project (the team is fixed for the run from here on) and a warning when the files hold changes waiting for approval.
    * Never throws; virtual and engagement projects come back unchanged.
@@ -920,6 +990,8 @@ export interface RunManagerOptions {
   communityPrices?: () => Record<string, ModelPrice> | undefined
   /** Delay between a turn ending and the automatic-continue check (RuntimeContext.continuationDelayMs). */
   continuationDelayMs?: number
+  /** How long runs:setEffort waits for the session's answer (default EFFORT_CHANGE_TIMEOUT_MS). Tests only. */
+  effortChangeTimeoutMs?: number
   /** The model catalog used to decide which adapter a proxy project runs on (adapterForProject). Default: empty. */
   catalog?: () => ProviderModel[]
   /** The last background model-discovery failure of a connection (ConnectionInfo.modelsError), for the run-start model check. */
@@ -929,7 +1001,7 @@ export interface RunManagerOptions {
    * Missing = the built-in roles use the 'deep' tier on the run's connection.
    */
   appSettings?: () => Pick<AppSettings, 'setupModel' | 'mcpAssistModel' | 'connections'> &
-    Partial<Pick<AppSettings, 'modelPrices' | 'communityPrices' | 'skillAssistModel' | 'quickRunModel' | 'spendWarnPercent'>>
+    Partial<Pick<AppSettings, 'proxies' | 'modelPrices' | 'communityPrices' | 'skillAssistModel' | 'quickRunModel' | 'spendWarnPercent'>>
   /** How a run reaches its models; errors become start errors. Missing = no RuntimeContext.connection. */
   resolveConnection?: (project: Project, choice: AdapterChoice) => RunConnection
   /**
@@ -1126,6 +1198,7 @@ export interface StartInput {
   /** The run being continued. */
   resumedFrom?: string
   modelSelection?: RunSummary['modelSelection']
+  projectRunProvider?: RunSummary['projectRunProvider']
   conversationBudgetUsd?: number
   /** Cost already recorded on the run being continued. */
   resumeBaseCostUsd?: number
@@ -1197,6 +1270,10 @@ export interface StartUserChoice {
 const CARRIED_CHOICES = Symbol('carriedChoices')
 
 interface CarriedChoices {
+  /** Route used to decide whether the continuation needs a transcript handoff and a remaining budget. */
+  route: Pick<AdapterChoice, 'connection' | 'adapter'>
+  /** Retire paused predecessors only after the successor passes start preflight. */
+  handover: () => void
   /** The continued run's root effort; start() drops it (with a warning) on an adapter that does not take it. */
   rootEffort?: Effort
   /** A chosen permission mode that continueRun decided to carry. */
@@ -1490,7 +1567,10 @@ export class RunManager {
   /** Post-run evolve passes not settled yet: shutdown waits for them (evolvePassCount) before it lets go of the folder. */
   private evolvePassesInFlight = 0
   /** Paused run id -> its auto-resume timer. Lives only as long as the app process. */
-  /** Every pending title query, live run or not, with its project id; stopAll and removeProject abort them. */
+  /**
+   * Every pending title query, live run or not, and every completeCapped call (F5 drafts), with its project id; stopAll,
+   * markQuit and removeProject abort them.
+   */
   private titleAborts = new Map<AbortController, string>()
   private resumeTimers =new Map<string, ReturnType<typeof setTimeout>>()
   /**
@@ -1517,9 +1597,11 @@ export class RunManager {
     private keepRunsFor: (projectId: string) => number,
     private options: RunManagerOptions = {}
   ) {
+    if (options.documentsDirs) setKnownDocumentsDirs(options.documentsDirs)
     // Card requests and resolutions change how long a run waits on the user (RunUsage.waitingMs).
     const raw = broadcast
     this.broadcast = (e) => {
+      if (e.type.endsWith('.resolved')) options.recordDecision?.(e)
       raw(e)
       if ('runId' in e && /\.(request|resolved)$/.test(e.type)) {
         const a = this.runs.get(e.runId)
@@ -1546,6 +1628,8 @@ export class RunManager {
         await r.session?.stop().catch(() => {})
         if (r.flushTimer) clearTimeout(r.flushTimer)
         if (r.usageTimer) clearTimeout(r.usageTimer)
+        // F5 A10: the sampler goes with the run (no last point: the project and its records are being removed).
+        this.stopUsageSampler(r, false)
         for (const st of r.knowledgeRecalled.values()) if (st.timer) clearTimeout(st.timer)
         r.knowledgeRecalled.clear()
         this.runs.delete(r.summary.id)
@@ -1571,16 +1655,7 @@ export class RunManager {
     // A quitting app (or draining host) spends no tokens on helpers.
     if (this.quitting) throw new Error('OrgAI is quitting; no model calls start now.')
     if (isVirtualProjectId(project.id)) throw new Error('The harness and the built-in assistant projects have no model connection for completions.')
-    const { adapter, choice } = this.choose(project, 'setup')
-    const connection = this.options.resolveConnection?.(project, choice)
-    let model: string | undefined
-    if (input.tier === 'fast') {
-      model = this.options.fastModel?.(project, choice) ?? (choice.adapter === 'claude' ? 'haiku' : undefined)
-    } else if (choice.adapter !== 'mock') {
-      const tiered = connectionRecord(this.options.appSettings?.() ?? {}, choice.connection)?.tierModels?.everyday
-      const fromRole = project.roles.find((r) => r.tier === 'everyday' && r.model !== 'inherit')?.model
-      model = (typeof tiered === 'string' && tiered.trim()) || fromRole || undefined
-    }
+    const { adapter, connection, model } = this.completionPlan(project, input.tier)
     const text = await adapter.complete({
       system: input.system,
       prompt: input.prompt,
@@ -1592,6 +1667,141 @@ export class RunManager {
       ...(input.onUsage ? { onUsage: input.onUsage } : {})
     })
     return { text, ...(model ? { model } : {}) }
+  }
+
+  /** The adapter, connection and model a one-shot completion on `project` uses (the shared part of completeForProject and completeCapped). */
+  private completionPlan(
+    project: Project,
+    tier: ProjectCompletionInput['tier']
+  ): { adapter: RuntimeAdapter; choice: AdapterChoice; connection: RunConnection | undefined; model: string | undefined } {
+    const { adapter, choice } = this.choose(project, 'setup')
+    const connection = this.options.resolveConnection?.(project, choice)
+    let model: string | undefined
+    if (tier === 'fast') {
+      model = this.options.fastModel?.(project, choice) ?? (choice.adapter === 'claude' ? 'haiku' : undefined)
+    } else if (choice.adapter !== 'mock') {
+      const codexProxy = choice.adapter === 'codex' && !isBuiltinConnectionId(choice.connection)
+      const tiered = codexProxy ? connection?.tierModels?.everyday
+        : connectionRecord(this.options.appSettings?.() ?? {}, choice.connection)?.tierModels?.everyday
+      const catalog = codexProxy ? this.options.catalog?.() ?? [] : []
+      const fromRole = project.roles.find((r) => {
+        if (r.tier !== 'everyday' || r.model === 'inherit') return false
+        if (!codexProxy) return true
+        if (!r.model.trim() || roleConnection(r, project) !== choice.connection) return false
+        const entry = catalog.find((m) => m.connection === choice.connection && m.id === r.model)
+        return entry ? entry.adapter === 'codex' : modelFamily(r.model) !== 'claude'
+      })?.model
+      model = (typeof tiered === 'string' && tiered.trim()) || fromRole || undefined
+    }
+    return { adapter, choice, connection, model }
+  }
+
+  /**
+   * App redesign F5 A3 / A5: a one-shot completion that spends under the caps (schedule drafts, to-do break-downs). Like
+   * completeForProject, plus: the stored project's daily and monthly caps refuse it when reached (startRefusal's sentence); a
+   * project with any spending limit (daily, monthly or per-run) refuses a model with no known price (or the adapter's own
+   * default, which cannot be priced), except on the mock adapter; Chat (QUICK_PROJECT_ID) has no daily or monthly caps;
+   * the harness and skills projects are refused. The cost is the adapter's reported figure when finite and above zero, else
+   * the tokens priced with the run pricing table (priceAgentUsage), else null: unknown is never 0. A failing adapter call is
+   * logged raw and replaced by one fixed sentence, so provider text never reaches a window.
+   */
+  async completeCapped(project: Project, input: ProjectCompletionInput): Promise<{ text: string; model?: string; costUsd: number | null }> {
+    if (this.quitting) throw new Error('OrgAI is quitting; no model calls start now.')
+    const quick = project.id === QUICK_PROJECT_ID
+    if (isVirtualProjectId(project.id) && !quick) throw new Error('The harness and the built-in assistant projects have no model connection for completions.')
+    this.assertSpendAllowed(project, quick)
+    const { adapter, choice, connection, model } = this.completionPlan(project, input.tier)
+    const capProject = this.liveCapProject(project.id, quick, project)
+    const limited = this.capsOn(capProject) || projectBudgetUsd(capProject ?? project) !== undefined
+    if (limited && choice.adapter !== 'mock') {
+      const known = model !== undefined && this.modelIsPriced(model, choice.connection, connection)
+      if (!known) {
+        throw new Error(
+          `This project has a spending limit, but ${model !== undefined ? logText(model) : 'its default model'} has no known price, so the limit cannot be enforced. Set a model price in Settings or remove the limit.`
+        )
+      }
+    }
+    let usage: { tokens: TokenUsage; costUsd?: number; model?: string } | undefined
+    let text: string
+    // The adapter gets our own signal: the caller's stop, a quit (stopAll / markQuit) and the project's removal all abort it.
+    const abort = new AbortController()
+    const forward = (): void => abort.abort()
+    if (input.signal?.aborted) abort.abort()
+    else input.signal?.addEventListener('abort', forward, { once: true })
+    this.titleAborts.set(abort, project.id)
+    try {
+      text = await adapter.complete({
+        system: input.system,
+        prompt: input.prompt,
+        kind: input.kind,
+        cwd: project.path,
+        ...(model ? { model } : {}),
+        ...(connection ? { connection } : {}),
+        signal: abort.signal,
+        onUsage: (u) => {
+          usage = u
+          try {
+            input.onUsage?.(u)
+          } catch {
+            /* a caller's usage callback never fails the completion */
+          }
+        }
+      })
+    } catch (e) {
+      // A call that failed or was stopped after the provider reported usage still spent: count it.
+      this.recordHelperSpend(project.id, quick, this.completionCost(usage, model, choice.connection, connection))
+      log.warn(`A ${input.kind} completion failed: ${logText((e as Error)?.message ?? String(e))}`)
+      throw new Error(abort.signal.aborted ? 'Stopped.' : 'The model did not answer. Check the model and the connection, then try again.')
+    } finally {
+      this.titleAborts.delete(abort)
+      input.signal?.removeEventListener('abort', forward)
+    }
+    const used = usage?.model || model
+    const costUsd = this.completionCost(usage, model, choice.connection, connection)
+    this.recordHelperSpend(project.id, quick, costUsd)
+    return { text, ...(used ? { model: used } : {}), costUsd }
+  }
+
+  /**
+   * F5 A3 / A5 review: what completeCapped spent per stored project, so drafts count toward its daily and monthly caps
+   * (spendNow) and the spend the window shows (helperSpendOf). Kept in `<dataDir>/draft-spend.json` (helperSpendLedger.ts),
+   * pruned to the current month. A call whose provider never reported usage (stopped or timed out first) is not counted.
+   */
+  private helperSpendLedger?: HelperSpendLedger
+
+  private helperSpend(): HelperSpendLedger {
+    this.helperSpendLedger ??= new HelperSpendLedger({ ...(this.options.dataDir ? { dataDir: this.options.dataDir } : {}), log: (m) => log.warn(m) })
+    return this.helperSpendLedger
+  }
+
+  private recordHelperSpend(projectId: string, quick: boolean, usd: number | null): void {
+    if (quick || isVirtualProjectId(projectId) || usd === null || !Number.isFinite(usd) || usd <= 0) return
+    this.helperSpend().record(projectId, usd, Date.now())
+  }
+
+  /** The priced drafts of a stored project this month (copies), for projectSpend's `extras`. */
+  helperSpendOf(projectId: string): HelperSpend[] {
+    if (isVirtualProjectId(projectId)) return []
+    return this.helperSpend().of(projectId, Date.now())
+  }
+
+  /** What a one-shot completion cost, or null when that cannot be known (never 0 for unknown). */
+  private completionCost(
+    usage: { tokens: TokenUsage; costUsd?: number; model?: string } | undefined,
+    chosen: string | undefined,
+    on: ConnectionId,
+    rc: RunConnection | undefined
+  ): number | null {
+    if (!usage) return null
+    if (typeof usage.costUsd === 'number' && Number.isFinite(usage.costUsd) && usage.costUsd > 0) return usage.costUsd
+    const model = usage.model || chosen
+    const t = usage.tokens
+    if (!model || !t || t.input + t.output + t.cacheRead + t.cacheWrite <= 0) return null
+    const priced = priceAgentUsage(
+      { ...emptyAgentUsage(), models: [{ model, tokens: { input: t.input, output: t.output, cacheRead: t.cacheRead, cacheWrite: t.cacheWrite }, costUsd: null, priceSource: 'unknown' }] },
+      this.pricingContext(on, rc)
+    )
+    return typeof priced.costUsd === 'number' && Number.isFinite(priced.costUsd) ? priced.costUsd : null
   }
 
   /**
@@ -1865,6 +2075,37 @@ export class RunManager {
     return this.options.resolveProject?.(run.projectId)
   }
 
+  private projectOnRunProvider(project: Project, connection: ConnectionId | undefined): Project {
+    if (!connection) return project
+    const settings = this.options.appSettings?.()
+    return projectForRunProvider(project, {
+      connection,
+      tierModels: connectionRecord(settings, connection)?.tierModels ?? {},
+      anthropicAuth: settings?.connections.anthropic.auth,
+      proxies: settings?.proxies,
+      catalog: this.options.catalog?.()
+    })
+  }
+
+  private projectWithRunTeam(project: Project, team: RunTeam | undefined, quick: QuickRunInfo | undefined): { project: Project; warning?: string } {
+    if (team === 'single') project = singleRunProject(project, this.options.appSettings?.().quickRunModel)
+    return quick?.team === 'single' || team === 'single' ? this.resolveQuickAssistant(project) : { project }
+  }
+
+  private projectWithRunModel(project: Project, selection: RunSummary['modelSelection']): Project {
+    if (!selection) return project
+    const selected = this.options.catalog?.().find((m) => m.id === selection.model && m.connection === selection.connection)
+    const originalConnection = projectConnection(project)
+    if (!selected && selection.connection !== originalConnection) throw new Error('Selected model is no longer available')
+    return {
+      ...project,
+      provider: { ...project.provider, connection: selection.connection, id: project.provider.id === 'mock' ? 'mock' : selected?.adapter ?? project.provider.id },
+      roles: project.roles.map((r) => r.reportsTo === null
+        ? { ...r, model: selection.model, connection: selection.connection }
+        : { ...r, connection: r.connection ?? originalConnection })
+    }
+  }
+
   async start({
     project,
     prompt,
@@ -1873,6 +2114,7 @@ export class RunManager {
     scaffold,
     resumeSessionId,
     modelSelection,
+    projectRunProvider,
     conversationBudgetUsd,
     resumedFrom,
     resumeBaseCostUsd,
@@ -1935,21 +2177,22 @@ export class RunManager {
     // Linked MCP servers come from the library as it is now (a deleted entry disables its links).
     if (continuationBudget !== undefined && continuationBudget <= 0) throw new Error('The conversation budget is spent; switching models does not reset it.')
     project = this.options.mcp?.withLibrary?.(project) ?? project
+    // Team-file refresh can reload the saved routing, so apply the user's run provider after it.
+    project = this.projectOnRunProvider(project, projectRunProvider)
     // Team/library refreshes return stored projects, whose cap has not had conversation spend deducted.
     if (continuationBudget !== undefined) project = { ...project, maxBudgetUsd: Math.min(continuationBudget, projectBudgetUsd(project) ?? Infinity) }
     // The Chat's single assistant settles its model before the adapter is chosen.
-    let quickWarning: string | undefined
-    if (team === 'single') project = singleRunProject(project, this.options.appSettings?.().quickRunModel)
-    if (quick?.team === 'single' || team === 'single') {
-      const resolved = this.resolveQuickAssistant(project)
-      project = resolved.project
-      quickWarning = resolved.warning
-    }
+    const resolvedTeam = this.projectWithRunTeam(project, team, quick)
+    project = resolvedTeam.project
+    const quickWarning = resolvedTeam.warning
     // ---- The desktop user's start-time choices (userChoice). Every check below runs before `summary` is created, so a
     // refusal leaves no run: nothing is stored and nothing is in this.runs. Model first (it settles the adapter), then
     // the effort against that adapter, the permission mode, and the price of an explicitly chosen model under a cap.
     const choiceRun: StartChoiceRun = { kind, ...(quick ? { quick } : {}), ...(buildWorkspace ? { buildWorkspace } : {}), exec: !!overrides?.execMode, ...(team === 'single' ? { single: true } : {}) }
     const chosen = userChoice ? checkStartChoice(userChoice, choiceRun, this.options.catalog?.() ?? []) : undefined
+    if (projectRunProvider && chosen?.modelSelection && chosen.modelSelection.connection !== projectRunProvider) {
+      throw new Error(`This run uses ${connectionName(projectRunProvider, this.options.appSettings?.())}. Choose a model on that provider.`)
+    }
     // An explicit choice wins over the single assistant's quick-run model settled above.
     if (chosen?.modelSelection) modelSelection = chosen.modelSelection
     // UI overhaul, roles left out ("Who will work on it"): the user's choice is refused when it names an unknown role or the
@@ -1974,12 +2217,7 @@ export class RunManager {
       project = { ...project, maxBudgetUsd: runBudgetUsd }
     }
     // Adapter and connection are settled before a run exists, so a refusal leaves no run behind.
-    if (modelSelection) {
-      const selected = this.options.catalog?.().find((m) => m.id === modelSelection.model && m.connection === modelSelection.connection)
-      if (!selected && modelSelection.connection !== projectConnection(project)) throw new Error('Selected model is no longer available')
-      const originalConnection = projectConnection(project)
-      project = { ...project, provider: { ...project.provider, connection: modelSelection.connection, id: project.provider.id === 'mock' ? 'mock' : selected?.adapter ?? project.provider.id }, roles: project.roles.map((r) => r.reportsTo === null ? { ...r, model: modelSelection.model, connection: modelSelection.connection } : { ...r, connection: r.connection ?? originalConnection }) }
-    }
+    project = this.projectWithRunModel(project, modelSelection)
     const { adapter, choice } = this.choose(project, kind)
     if (modelSelection && modelSelection.connection !== choice.connection) {
       throw new Error(chosen?.modelSelection ? 'That connection is not available. Choose another model.' : 'The original connection is no longer available for this session')
@@ -2000,15 +2238,37 @@ export class RunManager {
     const chosenMode: PermissionMode | undefined = chosen?.permissionMode ?? (carried?.permissionMode && !overrides?.execMode ? carried.permissionMode : undefined)
     const bridging = this.resolveBridged(project, choice, kind, { quick, team, buildWorkspace })
     const connection = this.options.resolveConnection?.(project, choice)
+    const effectiveConnection = connection?.connection ?? choice.connection
+    if (carried && (carried.route.connection !== choice.connection || carried.route.adapter !== choice.adapter ||
+      carried.route.connection !== effectiveConnection || (connection && carried.route.adapter !== connection.adapter))) {
+      throw new Error('The provider route changed while preparing this continuation. Try again.')
+    }
+    if (projectRunProvider && connection && (connection.connection !== choice.connection || connection.adapter !== choice.adapter)) {
+      throw new Error('The resolved provider does not match the selected run route. Try again.')
+    }
     // An explicit model under a project cap needs a known price, or the cap could not be enforced. Checked here, with
     // the same pricing as active.modelPriced, so the refusal still leaves no run.
     if (chosen?.modelSelection && projectBudgetUsd(project) !== undefined && !overrides?.allowUnpricedBudget && !this.modelIsPriced(chosen.modelSelection.model, choice.connection, connection)) {
       throw new Error('This model has no known price, so the project budget cannot be enforced.')
     }
-    // A daily / monthly cap is only enforceable on a priced model: an unknown-cost run would never count toward it.
-    const unpricedUnderCap = this.capUnpricedModel(project, kind, choice, connection, bridging, !!quick || !!buildWorkspace)
+    const builtinModel = this.builtinRoleModel(kind, project, choice)
+    const periodCap = this.capsOn(this.liveCapProject(project.id, !!quick || !!buildWorkspace, project))
+    const effectiveProject = effectiveRunProject(project, overrides, { allowWidening })
+    // Exec and legacy conversation starts already have a budget refusal before adapter launch. Projected runs
+    // must check before any title completion or paused handover as well.
+    const budget = overrides?.execMode ? execBudgetUsd(effectiveProject, overrides) : runBudgetUsd ?? projectBudgetUsd(effectiveProject)
+    const perRunCap = budget !== undefined && !overrides?.allowUnpricedBudget &&
+      (!!projectRunProvider || (!overrides?.execMode && conversationBudgetUsd === undefined))
+    const sdkBudget = !periodCap && !overrides?.execMode && conversationBudgetUsd === undefined && runBudgetUsd === undefined &&
+      choice.adapter === 'claude' && effectiveConnection === 'anthropic'
+    const unpricedUnderCap = periodCap || perRunCap
+      ? this.capUnpricedModel(project, kind, choice, connection, bridging, modelSelection?.model ?? builtinModel?.model, {
+        skipNative: sdkBudget,
+        projected: !!projectRunProvider
+      })
+      : undefined
     if (unpricedUnderCap !== undefined) {
-      throw new Error(`This project has a daily or monthly spending limit, but ${logText(unpricedUnderCap)} has no known price, so the limit cannot be enforced. Set a model price in Settings or remove the limit.`)
+      throw new Error(`This project has a ${periodCap ? 'daily or monthly' : 'per-run'} spending limit, but ${logText(unpricedUnderCap)} has no known price, so the limit cannot be enforced. Set a model price in Settings or remove the limit.`)
     }
     const libraryEntries = (): McpLibraryEntry[] => this.options.mcp?.libraryEntries?.() ?? []
     if (hiddenContext === undefined && kind === 'mcp-assist') hiddenContext = assistContext(project, libraryEntries(), buildWorkspace ? { allowBuild: true } : {})
@@ -2033,9 +2293,10 @@ export class RunManager {
       startedAt: Date.now(),
       totalCostUsd: 0,
       modelAdapter: choice.adapter,
+      ...(projectRunProvider ? { projectRunProvider } : {}),
       ...(conversationBudgetUsd !== undefined && conversationBudgetUsd > 0 && Number.isFinite(conversationBudgetUsd) ? { conversationBudgetUsd } : {}),
       // Labels the run's cost in the UI (CLI estimate, proxy prices, or none on a ChatGPT plan).
-      connection: connection?.connection ?? choice.connection
+      connection: effectiveConnection
     }
     if (resumedFrom) summary.resumedFrom = resumedFrom
     if (carriedTitle && kind === 'work') summary.title = carriedTitle
@@ -2131,6 +2392,7 @@ export class RunManager {
     // Only the automatic resume of a waitForReset chain is the same invocation; nothing else re-applies the grant.
     if (allowWidening && overrides?.execMode && overrides.waitForReset) this.widenedRuns.add(summary.id)
     this.store.upsert(summary)
+    carried?.handover()
     // The run this one continues is no longer waiting on the user: its hold ends with the continuation (RunHold).
     if (resumedFrom) this.clearHold(resumedFrom)
 
@@ -2145,10 +2407,12 @@ export class RunManager {
     active.modelPriced = (setting: string): boolean => this.modelIsPriced(setting, choice.connection, connection)
 
     const emit = (raw: RunEvent, from?: { bridged: true }): void => {
+      // Settlements and run ownership changes originate only in the host.
+      if (raw.type.endsWith('.resolved') || raw.type === 'run.removed' || raw.type === 'run.moved') return
       // Usage is computed by the host; an adapter's run.usage is dropped.
-      if (raw.type === 'run.usage' || raw.type === 'run.model' || raw.type === 'run.permissionMode' || raw.type === 'run.roster' || raw.type === 'run.liveChange') return
+      if (raw.type === 'run.usage' || raw.type === 'run.usageSeries' || raw.type === 'run.model' || raw.type === 'run.effort' || raw.type === 'run.permissionMode' || raw.type === 'run.roster' || raw.type === 'run.liveChange') return
       // Holds and spending warnings are RunManager's alone (an adapter can neither set nor clear them).
-      if (raw.type === 'run.hold' || raw.type === 'run.spendWarning') return
+      if (raw.type === 'run.hold' || raw.type === 'run.spendWarning' || raw.type === 'run.ci') return
       // The provider is retrying (adapters): RunSummary.providerRetry follows it; the event is rebuilt, never passed through.
       if (raw.type === 'provider.retry') {
         this.noteProviderRetry(active, raw)
@@ -2214,6 +2478,8 @@ export class RunManager {
         // Priced into a copy (never the adapter's object) before it is recorded or broadcast. The delegation display is the ledger's.
         const priced = priceAgent({ ...agent, connection: on }, pricingFor(on))
         delete priced.delegation
+        // F5 A9: the kind is RunManager's, read back from activity.ts's own decision for this string (never the adapter's value).
+        priced.activityKind = activityKindFor(priced, active.record.agents[agent.id])
         const compacted = active.compactions?.get(agent.id)
         if (compacted) priced.compactions = compacted
         else delete priced.compactions
@@ -2285,6 +2551,9 @@ export class RunManager {
       if (e.type === 'agent.upsert' || e.type === 'run.cost' || e.type === 'run.status' || e.type === 'plan.updated' || e.type === 'skill.used') {
         if (closing) this.closeTimers(active)
         this.refreshUsage(active, closing)
+        // F5 A10: the series takes a last point and its sampler stops when the run ends or pauses; otherwise it runs.
+        if (closing) this.stopUsageSampler(active, true)
+        else this.armUsageSampler(active)
       }
       // Root and cut-off reports read Finished / Stopped / Failed instead of "Waiting for you".
       if (outcome) {
@@ -2324,13 +2593,17 @@ export class RunManager {
       const first = prompt.trim().split(/\r?\n/)[0].replace(/\s+/g, ' ').trim()
       summary.title = first.length > RUN_TITLE_MAX_CHARS ? `${first.slice(0, RUN_TITLE_MAX_CHARS - 1).trimEnd()}…` : first
     } else if (kind === 'work' && !summary.title && prompt.trim() && prompt.trim() !== RESUME_TEXT.trim()) {
-      active.titleTask = this.titleRun(active, adapter, {
-        prompt,
-        cwd: project.path,
-        model: this.options.fastModel?.(project, choice),
-        connection,
-        ...(titleContext ? { continues: titleContext } : {})
-      })
+      const titleModel = this.options.fastModel?.(project, choice)
+      // Advisory completions are outside run usage. Do not spend beyond a projected run's cap.
+      if (!projectRunProvider || choice.adapter === 'mock' || (!periodCap && budget === undefined)) {
+        active.titleTask = this.titleRun(active, adapter, {
+          prompt,
+          cwd: project.path,
+          model: titleModel,
+          connection,
+          ...(titleContext ? { continues: titleContext } : {})
+        })
+      }
     }
 
     // Plan first 'approve': RunPlan.approvedAt is main-owned. Only approvePlan (the user's answer on the plan card) stamps
@@ -2340,7 +2613,8 @@ export class RunManager {
     // it is the plan the user approved; a replacing set_plan asks again.
     const storePlan = async (plan: RunPlan, approved: boolean): Promise<void> => {
       const previous = active.record.plan
-      const next = structuredClone(plan)
+      // F5 A11: step times are main's: whatever the tool input says is dropped, then stamped from the stored plan and now.
+      const next = stampPlanStepTimes(previous, structuredClone(plan), Date.now())
       if (approved && active.summary.planning === 'approve') next.approvedAt = Date.now()
       else if (typeof previous?.approvedAt === 'number' && sameApprovedPlan(previous, next)) next.approvedAt = previous.approvedAt
       else delete next.approvedAt
@@ -2466,7 +2740,6 @@ export class RunManager {
           log.warn(`Run ${summary.id}: skills unavailable (${(e as Error).message})`)
         }
       }
-      const builtinModel = this.builtinRoleModel(kind, project, choice)
       if (builtinModel?.warning) emit({ type: 'log', runId: summary.id, level: 'warn', message: builtinModel.warning })
       if (quickWarning) emit({ type: 'log', runId: summary.id, level: 'warn', message: quickWarning })
       if (teamWarning) emit({ type: 'log', runId: summary.id, level: 'warn', message: teamWarning })
@@ -2734,6 +3007,19 @@ export class RunManager {
       const folderSave = this.options.saveProjectPermissions
       const foldersOn = !restricted && !isVirtualProjectId(project.id)
       let allowedDirs: string[] = []
+      /** Folders the user allowed for this run only on a folder offer card (canonical; part of allowedDirectories()). */
+      let sessionFolders: string[] = []
+      /**
+       * RuntimeContext.revokedDirectories (review M2): folders the user removed from the allowed folders while this run
+       * runs, typed and real spelling. An addition of the folder (or of a folder containing it) takes it off.
+       */
+      let revokedFolders: string[] = []
+      const unrevoke = (dirs: readonly string[]): void => {
+        const added = dirs.filter((d): d is string => typeof d === 'string' && d.length > 0).flatMap((d) => [d, canonicalDeep(d)])
+        if (!added.length || !revokedFolders.length) return
+        revokedFolders = revokedFolders.filter((r) => !added.some((a) => isWithinDir(a, r, process.platform)))
+      }
+      if (foldersOn) active.unrevokeFolders = unrevoke
       const warnedMissing = new Set<string>()
       const resolveFolders = (): void => {
         const r = resolveAllowedDirectories(live.allowedDirectories, { projectPath: live.path, dataDir: this.options.dataDir })
@@ -2778,6 +3064,17 @@ export class RunManager {
         resolveFolders()
         resolveReferences()
       }
+      /**
+       * The card rule's options for this run (isGrantableDirectory / isOfferableDirectory): the run's folder (a folder
+       * containing it is never offered), OrgAI's data folder in both spellings, and the reference folders (resolved and as
+       * stored). Read at each call, so a live save moves them.
+       */
+      const cardFolderOpts = (): SuggestOptions => ({
+        platform: process.platform,
+        cwd: active.ctx?.project?.path ?? live.path,
+        deniedDirs: protectedDirsOf(this.options.dataDir),
+        readOnlyDirs: [...refDirs, ...(live.referenceDirectories ?? []).filter((r): r is string => typeof r === 'string' && r.length > 0)]
+      })
       // Folder config gate (folderConfigTrust.ts): decided at run start and latched. A run that started without the
       // folder's own agent config never gains it mid-run (accepting applies from the next run); one that started with
       // it loses it for good when the folder changes. Omitted for projects with no gate field (legacy, virtual,
@@ -2854,7 +3151,18 @@ export class RunManager {
       const gate = kind === 'work' && !summary.quick && summary.team !== 'single' ? this.createDelegation(active, project, choice.adapter, bridging.bridged.map((b) => b.roleId)) : undefined
       // The project's staffing profile, read once: a snapshot for the life of the run (spec 4.5).
       const staffingProfile = this.options.dataDir && staffingProfileApplies(summary, runProject) ? readStaffingProfile(this.options.dataDir, summary.projectId) : undefined
+      // Snapshot the bytes now, but only watch_ci waits for the parser. Never suspend startup here.
+      let pinnedOrigin: string | undefined
+      const ciOrigin = kind === 'work' && !restricted && choice.adapter !== 'mock' && projectKindOf(project) === 'code'
+        ? projectCiOrigin(project.path).then(origin => { pinnedOrigin = origin; return origin }) : undefined
       const ctx: RuntimeContext = {
+        ...(ciOrigin ? { ciOrigin } : {}),
+        publishCi: (watch) => {
+          if (!pinnedOrigin || watch.repo.toLowerCase() !== pinnedOrigin || (!isWorkingRunStatus(summary.status) && summary.status !== 'idle')) return
+          const event: RunEvent = { type: 'run.ci', runId: summary.id, watch }
+          this.recordEvent(active, event)
+          this.broadcast(event)
+        },
         ...(staffingProfile ? { staffingProfile: () => staffingProfile } : {}),
         run: summary,
         project: runProject,
@@ -2998,21 +3306,41 @@ export class RunManager {
           : {}),
         ...(foldersOn
           ? {
-              allowedDirectories: () => [...allowedDirs],
+              // Folders granted for this run on a folder offer card count like allowed folders until the run ends.
+              allowedDirectories: () => [...allowedDirs, ...sessionFolders.filter((d) => !allowedDirs.some((a) => samePath(a, d)))],
               referenceDirectories: () => [...refDirs],
+              revokedDirectories: () => [...revokedFolders],
               ...(folderSave
                 ? {
                     allowDirectories: (requested: string[]) => {
                       // A reference folder (or anything inside one) stays read-only: never saved as writable.
                       const refs = [...new Set([...refDirs, ...(live.referenceDirectories ?? []).filter((r): r is string => typeof r === 'string')])]
                       const dirs = requested.filter((d) => {
-                        if (!referenceFolderOf(d, refs, live.path)) return true
-                        log.info(`Run ${summary.id}: ${d} is a reference folder; it stays read-only.`)
-                        return false
+                        if (typeof d !== 'string') return false
+                        if (referenceFolderOf(d, refs, live.path)) {
+                          log.info(`Run ${summary.id}: ${logText(d)} is a reference folder; it stays read-only.`)
+                          return false
+                        }
+                        // Review N4: a card answer saves only what a card may offer (isGrantableDirectory), checked here
+                        // BEFORE the store; the store's own rule is the looser one kept for folders typed in by hand.
+                        if (!isGrantableDirectory(d, cardFolderOpts())) {
+                          emit({ type: 'log', runId: summary.id, level: 'warn', message: `Not saved for this project: ${logText(d)} is not a folder agents may be given from a permission card.` })
+                          return false
+                        }
+                        return true
                       })
+                      // A folder inside one already allowed for the project adds nothing (a folder offer saved its parent
+                      // just before the adapter applied its own, narrower suggestion): nothing more is saved.
+                      const covered = dirs.filter((d) => typeof d === 'string' && allowedDirs.some((a) => isWithinDir(a, d, process.platform)))
+                      if (covered.length === dirs.length && covered.length) return resolveAllowedDirectories(covered, { projectPath: live.path, dataDir: this.options.dataDir }).dirs
                       if (!dirs.length) return []
-                      const saved = folderSave(live.id, { addDirectories: dirs })
-                      setLive(saved, 'folders')
+                      const fresh = dirs.filter((d) => !covered.includes(d))
+                      const saved = folderSave(live.id, { addDirectories: fresh })
+                      // Review L4: the run takes the folders this card named (as the store kept them), never other
+                      // stored folders it did not take (another session's grant).
+                      const had = (live.allowedDirectories ?? []).filter((d): d is string => typeof d === 'string')
+                      const kept = (saved.allowedDirectories ?? []).filter((d): d is string => typeof d === 'string' && fresh.some((f) => samePath(f, d)) && !had.some((h) => samePath(h, d)))
+                      setLive({ ...saved, allowedDirectories: [...had, ...kept] }, 'folders')
                       this.broadcast({ type: 'project.updated', runId: summary.id, project: saved })
                       resolveFolders()
                       resolveReferences()
@@ -3114,10 +3442,44 @@ export class RunManager {
         this.store.upsert(summary)
       }
       active.ctx = ctx
+      // Card folders (folder offer review N1): every addDirectories folder a card shows, and every folder a card answer
+      // grants or saves, passes isGrantableDirectory with the run's project, data folder and reference folders.
+      active.cardFolderOk = (dir) => isGrantableDirectory(dir, cardFolderOpts())
+      // Folder offers (folderOffer.ts): team and single work runs of a stored project (code or engagement) that can save
+      // folders. Never exec runs (nobody is there to answer), setup-like, Chat or trust-restricted runs.
+      if (foldersOn && folderSave && ctx.allowDirectories && kind === 'work' && !bare && !summary.overrides?.execMode) {
+        /**
+         * Re-checked at answer time on real paths: the folder shown must be grantable (isGrantableDirectory: its own real
+         * spelling, review M1; offerable typed and real; no PowerShell profile child) and resolve to exactly itself.
+         */
+        const valid = (dir: string): boolean => {
+          if (typeof dir !== 'string' || !isGrantableDirectory(dir, cardFolderOpts())) return false
+          const r = resolveAllowedDirectories([dir], { projectPath: live.path, dataDir: this.options.dataDir })
+          return r.dirs.length === 1 && foldPath(r.dirs[0]) === foldPath(dir) && isGrantableDirectory(r.dirs[0], cardFolderOpts())
+        }
+        active.folderAccess = {
+          projectPath: live.path,
+          free: () => [live.path, ...allowedDirs, ...sessionFolders],
+          // Offered only when grantable now (typed and real spelling, review M1 / N1).
+          offerable: (dir) => isGrantableDirectory(dir, cardFolderOpts()),
+          atCap: () => ((this.options.resolveProject?.(project.id) ?? live).allowedDirectories?.length ?? 0) >= PROJECT_ALLOWED_DIRECTORIES_MAX,
+          grant: (dir, scope) => {
+            if (!valid(dir)) return false
+            if (scope === 'project') {
+              const inForce = ctx.allowDirectories!([dir])
+              return inForce.some((d) => samePath(d, dir))
+            }
+            if (!sessionFolders.some((d) => samePath(d, dir))) sessionFolders = [...sessionFolders, dir]
+            emit({ type: 'log', runId: summary.id, level: 'info', message: `Allowed folder for this run only: ${dir}` })
+            return true
+          }
+        }
+        active.folderOffers = newFolderOfferState()
+      }
       // Host changes in a live run (applyProjectChange, hostChange.ts): the setLive machinery approved cards use, fed
       // only what the user's own action changed. What it takes away moves at once (gates read it at their next call);
       // what it adds moves only when the session is told through hostConfigChanged, which never starts a turn for it.
-      active.hostApply = async (saved, change, source) => {
+      const applyHost = async (saved: Project, change: HostProjectChange, source: 'user' | 'card', foldersMoved: boolean): Promise<LiveRunChange | undefined> => {
         const session = active.session
         const takes = !!session?.hostConfigChanged && !bare
         const config: ConfigChange = {}
@@ -3126,6 +3488,7 @@ export class RunManager {
         const partly: string[] = []
         /** What this change touched, for the run.liveChange event. */
         const touched = new Set<LiveChangeWhat>()
+        if (foldersMoved) touched.add('folders')
         /** The grant pairs this change named for this run, for LiveRunChange.grants. */
         const grantShown: { roleId: string; field: GrantEdit['field']; id: string; granted: boolean }[] = []
         // Review M2 / L5: what the change takes away (a removal, a turn-off, an ungrant) moves onto the run's state whatever
@@ -3508,6 +3871,53 @@ export class RunManager {
           throw e
         }
       }
+      /**
+       * A projects:save (desktop window, or `orgai permissions folders add|remove` on the terminal's own host) that changed
+       * Project.allowedDirectories: the user's own save, so additions and removals both reach the run at once (hostChange.ts
+       * folderEditOf: only folders the request itself added or removed, confirmed by the saved project). A removed folder
+       * also leaves the folders granted for this run only. Returns what moved, or null.
+       */
+      const applyFolderSave = (saved: Project, change: HostProjectChange): FolderEdit | null => {
+        if (!foldersOn || change.kind !== 'projectSave') return null
+        const edit = folderEditOf(change.before.allowedDirectories, change.request.allowedDirectories, saved.allowedDirectories)
+        if (!edit.added.length && !edit.removed.length) return null
+        // Only the save's own edit moves onto the run's list (never a stored change the run did not take).
+        const had = (live.allowedDirectories ?? []).filter((d): d is string => typeof d === 'string')
+        const next = [...had.filter((d) => !edit.removed.some((r) => samePath(r, d))), ...edit.added.filter((a) => !had.some((d) => samePath(d, a)))]
+        setLive({ ...saved, allowedDirectories: next }, 'folders')
+        unrevoke(edit.added)
+        if (edit.removed.length) {
+          // Review L3: typed and real spellings both, so a removal spelled through a link still ends the session grant.
+          const gone = [...new Set(edit.removed.flatMap((r) => [r, canonicalDeep(r)]))]
+          sessionFolders = sessionFolders.filter((d) => !gone.some((r) => isWithinDir(r, d, process.platform)))
+          // Review M2: adapters also hold folders of their own (Codex / mock session folders from earlier cards, the
+          // Claude query's start-time and card-added working folders); RuntimeContext.revokedDirectories tells them.
+          revokedFolders = [...revokedFolders, ...gone.filter((g) => !revokedFolders.some((r) => samePath(r, g)))]
+        }
+        resolveFolders()
+        resolveReferences()
+        const parts = [edit.added.length ? `added ${edit.added.map((d) => logText(d)).join(', ')}` : '', edit.removed.length ? `removed ${edit.removed.map((d) => logText(d)).join(', ')}` : ''].filter(Boolean)
+        // Review M2 (second pass): what is true after a removal. OrgAI's own checks (cd, edit approvals, Claude's hook for
+        // file tools) ask again at once in every adapter; what the provider enforces itself does not move until its
+        // session restarts (the Codex sandbox's writable_roots, shell commands the Claude CLI allows on its own).
+        const removedNote = edit.removed.length
+          ? ' Agents now ask before reading or changing files in a removed folder; shell commands the provider allows on its own may still reach it until its session restarts.'
+          : ''
+        emit({ type: 'log', runId: summary.id, level: 'info', message: `You changed the allowed folders (${parts.join('; ')}).${edit.added.length ? ' Agents in this run can use the added folders now.' : ''}${removedNote}` })
+        return edit
+      }
+      active.hostApply = async (saved, change, source) => {
+        const folders = applyFolderSave(saved, change)
+        // A single-agent run takes only the folders (applyProjectChange lets it through for them alone).
+        const rest = summary.team === 'single' ? undefined : await applyHost(saved, change, source, !!folders)
+        if (rest || !folders) return rest
+        const title = logText(summary.title || excerpt(summary.prompt, 80) || summary.id)
+        const out: LiveRunChange = { runId: summary.id, title, availability: 'now' }
+        if (this.runs.get(summary.id) === active && active.outcome === undefined && !active.finalizing && !active.userStopped) {
+          this.broadcast({ type: 'run.liveChange', runId: summary.id, projectId: summary.projectId, source, what: ['folders'], change: structuredClone(out) })
+        }
+        return out
+      }
       if (gate && active.ledger) {
         const problems = active.ledger.snapshot().problems
         for (const message of problems) emit({ type: 'log', runId: summary.id, level: exec ? 'error' : 'warn', message: `Required delegation: ${message}` })
@@ -3521,7 +3931,7 @@ export class RunManager {
         // Budget before launch (cli-spec 6.2(3)): a spent chain (maxBudgetUsd 0 included) or an unpriced role model
         // ends the run as 'budget-exceeded' without ever starting the adapter.
         this.applyExecBudget(active, ctx)
-        const refusal = this.preLaunchBudgetRefusal(active, ctx)
+        const refusal = this.preLaunchBudgetRefusal(active, ctx, !!projectRunProvider && perRunCap)
         if (refusal) {
           emit({ type: 'log', runId: summary.id, level: 'warn', message: refusal })
           await this.finalizeExecRun(summary.id, 'budget-exceeded', { endedBy: 'budget' })
@@ -3581,13 +3991,13 @@ export class RunManager {
   }
 
   /** Why an exec run may not start under its budget, or null. */
-  private preLaunchBudgetRefusal(a: ActiveRun, ctx: RuntimeContext): string | null {
+  private preLaunchBudgetRefusal(a: ActiveRun, ctx: RuntimeContext, pricesChecked: boolean): string | null {
     const budget = a.execBudget
     if (budget === undefined) return null
     if (a.chainPriorCostUsd >= budget) {
       return `The budget of $${budget.toFixed(2)} is spent ($${a.chainPriorCostUsd.toFixed(2)} so far in this exec chain); the run did not start.`
     }
-    if (a.summary.overrides?.allowUnpricedBudget || !a.modelPriced) return null
+    if (pricesChecked || a.summary.overrides?.allowUnpricedBudget || !a.modelPriced) return null
     for (const role of ctx.roles) {
       if (a.modelPriced(role.model)) continue
       const name = logText(String(role.model))
@@ -4254,7 +4664,13 @@ export class RunManager {
         list: () => hooks.list(scope),
         add: (text, c) => row('Added', hooks.add(scope, text, caller(c))),
         setStatus: (id, status, c) => row(status === 'done' ? 'Completed' : 'Reopened', hooks.setStatus(scope, id, status, caller(c))),
-        update: (id, text, c) => row('Updated', hooks.update(scope, id, text, caller(c)))
+        update: (id, text, c) => row('Updated', hooks.update(scope, id, text, caller(c))),
+        // App redesign F5 A7: a suggestion for the user to accept or dismiss; one row on a change, the title only.
+        propose: (text, c) => {
+          const r = hooks.propose(scope, text, caller(c))
+          if (r.changed && r.suggestion) this.knowledgeRow(a, ROOT_AGENT_ID, `Suggested "${r.suggestion.title}" for your to-dos`)
+          return r
+        }
       }
     }
   }
@@ -4674,6 +5090,51 @@ export class RunManager {
     else a.usageTimer = setTimeout(() => this.publishUsage(a), wait)
   }
 
+  /** F5 A10: start the usage sampler of a live run (no-op when it runs, or when the run ended, paused or was torn down). */
+  private armUsageSampler(a: ActiveRun): void {
+    if (a.tornDown) return
+    if (a.usageSampler) {
+      // The series starts at the first spend, not at the next tick.
+      if (!a.record.usageSeries) this.sampleUsage(a, false)
+      return
+    }
+    const s = a.summary.status
+    if (s === 'finished' || s === 'error' || s === 'paused') return
+    a.usageSampler = setInterval(() => this.sampleUsage(a, false), RUN_USAGE_SAMPLE_INTERVAL_MS)
+    a.usageSampler.unref?.()
+    // The first point marks where the run's usage started being sampled.
+    this.sampleUsage(a, false)
+  }
+
+  /** F5 A10: stop the sampler; `final` takes one last point (the run ended, paused or was torn down). */
+  private stopUsageSampler(a: ActiveRun, final: boolean): void {
+    if (a.usageSampler) clearInterval(a.usageSampler)
+    a.usageSampler = undefined
+    if (final) this.sampleUsage(a, true)
+  }
+
+  /**
+   * F5 A10: one sample of the run's cumulative usage into RunRecord.usageSeries (bounded by appendUsagePoint), recorded,
+   * saved with the record's flush and broadcast as run.usageSeries. Nothing happens when usage did not change, when the
+   * last point is closer than the series' interval (unless final), or before anything was spent.
+   */
+  private sampleUsage(a: ActiveRun, final: boolean): void {
+    // A run no longer live (its project was removed) is never written again. teardown samples before it leaves the live set.
+    if (this.runs.get(a.summary.id) !== a) {
+      this.stopUsageSampler(a, false)
+      return
+    }
+    const usage = a.summary.usage
+    if (!usage) return
+    const point = usagePointOf(Object.values(a.record.agents), usage, Date.now())
+    if (!a.record.usageSeries && point.tokens === 0 && !point.costUsd) return
+    const series = appendUsagePoint(a.record.usageSeries, point, { final })
+    if (!series) return
+    const e: RunEvent = { type: 'run.usageSeries', runId: a.summary.id, series }
+    this.recordEvent(a, e)
+    this.broadcast(e)
+  }
+
   private publishUsage(a: ActiveRun): void {
     if (a.usageTimer) clearTimeout(a.usageTimer)
     a.usageTimer = undefined
@@ -4720,6 +5181,8 @@ export class RunManager {
     // Always recompute after the timers close so waitingMs / idleMs / limitHoldMs are final (publish skips no-op changes).
     this.closeTimers(active)
     this.refreshUsage(active, true)
+    // F5 A10: no sampler outlives its run; the last point goes into the record before it is flushed below.
+    this.stopUsageSampler(active, true)
     // A stopped run's pending title is dropped; a run that ended on its own may still get its title afterwards.
     if (active.userStopped) active.titleAbort?.abort()
     // Servers approved for this run only (and their secrets) are forgotten.
@@ -4808,6 +5271,9 @@ export class RunManager {
       case 'log':
         r.logs.push({ at: Date.now(), level: e.level, message: e.message })
         break
+      case 'run.ci':
+        r.ciWatch = e.watch
+        break
       case 'plan.updated':
         r.plan = e.plan
         break
@@ -4816,6 +5282,9 @@ export class RunManager {
         break
       case 'run.roster':
         r.roster = e.roster
+        break
+      case 'run.usageSeries':
+        r.usageSeries = e.series
         break
       case 'run.title':
         // record.summary is the live summary object; this only schedules the save.
@@ -5315,6 +5784,13 @@ export class RunManager {
     if (quick && !quick.allowEdits && isQuickWriteTool(request.toolName)) request.quickReadOnly = true
     if (request.referenceFolder || request.autoModeDenial) request.maxScope = 'once'
     else if (this.isRestricted(active.summary)) request.maxScope = 'session'
+    // Folder offers are RunManager's alone: whatever an adapter sent is dropped, then this run's count decides (against the
+    // adapter's own folders, which it applies after the answer).
+    delete request.folderOffer
+    this.offerFolder(active, request)
+    // Review N1: no card shows a folder that is not grantable now, for every adapter (each adapter also filters what it
+    // applies with the same test).
+    this.cleanCardFolders(active, request)
     if (quick) {
       request.workingFolder = quick.folder
       if (quick.scratch) request.workingFolderScratch = true
@@ -5332,6 +5808,134 @@ export class RunManager {
       this.broadcast({ type: 'permission.request', runId: active.summary.id, request })
       this.cardCreated(active, 'permission', request.id, request)
     })
+  }
+
+  /**
+   * PermissionRequest.folderOffer (folderOffer.ts): count this request's target when it lies outside the project, its
+   * allowed folders and the folders granted for this run, and once FOLDER_OFFER_THRESHOLD requests fall under one
+   * offerable folder, offer it: the card's addDirectories suggestions become exactly that folder (its other suggestions
+   * stay). Only where start() bound folderAccess (work runs of stored projects that can save folders, never exec); never
+   * with a reference folder, an auto mode denial or a maxScope, while the run is held or usage-limited, or when the
+   * project already lists PROJECT_ALLOWED_DIRECTORIES_MAX folders. Fails closed: any error means no offer.
+   */
+  private offerFolder(active: ActiveRun, request: PermissionRequest): void {
+    const access = active.folderAccess
+    const state = active.folderOffers
+    if (!access || !state || request.referenceFolder || request.autoModeDenial || request.maxScope) return
+    try {
+      // Absolute targets only (review L1): a relative path or `cd` depends on the agent's own cwd (a worktree), which
+      // RunManager does not know, so it is never counted.
+      const target = permissionTargetOf(request.toolName, request.input, { platform: process.platform })
+      const offer = recordAndOffer(state, target, { free: access.free(), offerable: (d) => access.offerable(d), platform: process.platform })
+      if (!offer || active.held || active.limitHold || access.atCap()) return
+      // Review M2: an adapter that offered no "don't ask again" choice (the provider forbade one) gets no offer either.
+      const sent = Array.isArray(request.suggestions) ? request.suggestions : []
+      if (!sent.length) return
+      // Review H1: the adapter applies its OWN suggestions after the answer, so every folder it would grant must lie inside
+      // the offered folder (lexically and by real path); otherwise the card could save a folder it never showed: no offer.
+      const realOffer = canonicalDeep(offer.folder)
+      const inside = (d: unknown): boolean =>
+        typeof d === 'string' && isWithinDir(offer.folder, d, process.platform) && isWithinDir(realOffer, canonicalDeep(d), process.platform)
+      if (!sent.every((s) => s?.type !== 'addDirectories' || (Array.isArray(s.directories) && s.directories.every(inside)))) return
+      request.folderOffer = offer
+      request.suggestions = [...(request.suggestions ?? []).filter((s) => s.type !== 'addDirectories'), { type: 'addDirectories', directories: [offer.folder], destination: 'session' }]
+      request.ruleLabels = suggestionLabels(request.suggestions)
+    } catch (e) {
+      delete request.folderOffer
+      log.warn(`Run ${active.summary.id}: no folder offer (${logText((e as Error)?.message ?? String(e))})`)
+    }
+  }
+
+  /**
+   * Review N1: drop every addDirectories folder that is not grantable now (ActiveRun.cardFolderOk: its own real
+   * spelling, offerable as typed and by real path, no PowerShell profile child), and the suggestion with none left;
+   * ruleLabels follow. Fails closed: without cardFolderOk, or on any error, every folder is dropped.
+   */
+  private cleanCardFolders(active: ActiveRun, request: PermissionRequest): void {
+    if (!Array.isArray(request.suggestions) || !request.suggestions.some((s) => s?.type === 'addDirectories')) return
+    const ok = (d: unknown): boolean => {
+      try {
+        return typeof d === 'string' && !!active.cardFolderOk && active.cardFolderOk(d)
+      } catch {
+        return false
+      }
+    }
+    let dropped = 0
+    const kept: PermissionSuggestion[] = []
+    for (const s of request.suggestions) {
+      if (s?.type !== 'addDirectories') {
+        kept.push(s)
+        continue
+      }
+      const all = Array.isArray(s.directories) ? s.directories : []
+      const directories = all.filter(ok)
+      dropped += all.length - directories.length
+      if (directories.length) kept.push({ ...s, directories })
+    }
+    if (!dropped) return
+    if (request.folderOffer && !kept.some((s) => s.type === 'addDirectories' && s.directories.some((d) => samePath(d, request.folderOffer!.folder)))) delete request.folderOffer
+    log.info(`Run ${active.summary.id}: ${dropped} folder${dropped === 1 ? '' : 's'} left off a permission card (not a folder agents may be given)`)
+    if (kept.length) {
+      request.suggestions = kept
+      request.ruleLabels = suggestionLabels(kept)
+    } else {
+      delete request.suggestions
+      delete request.ruleLabels
+    }
+  }
+
+  /**
+   * Review N1 at answer time: the addDirectories folders an ordinary card showed must still be grantable (a folder swapped
+   * for a link, moved or deleted since). Returns the folders that fail now; empty when none or not a session / project
+   * allow. A folder offer card is judged by settleFolderOffer instead.
+   */
+  private failingCardFolders(active: ActiveRun, request: PermissionRequest): string[] {
+    const dirs = (request.suggestions ?? []).flatMap((s) => (s?.type === 'addDirectories' && Array.isArray(s.directories) ? s.directories : []))
+    return dirs.filter((d) => {
+      try {
+        return !(typeof d === 'string' && !!active.cardFolderOk && active.cardFolderOk(d))
+      } catch {
+        return true
+      }
+    })
+  }
+
+  /**
+   * The grant or decline of a folder offer card's answer (decide()). An allow for the session or the project grants exactly
+   * the folder shown, re-validated on real paths now; when that fails the allow is narrowed to once (nothing saved, the
+   * adapter keeps nothing for the session) and the run log says so. Any other answer is a decline (folderOffer.ts fatigue).
+   */
+  private settleFolderOffer(active: ActiveRun, request: PermissionRequest, decision: PermissionDecision): PermissionDecision {
+    const offer = request.folderOffer
+    const access = active.folderAccess
+    if (!offer || !access || !active.folderOffers) return decision
+    const scope = decision?.behavior === 'allow' ? decision.scope : undefined
+    if (scope !== 'session' && scope !== 'project') {
+      recordDecline(active.folderOffers, offer.folder)
+      return decision
+    }
+    let granted = false
+    try {
+      granted = access.grant(offer.folder, scope)
+    } catch (e) {
+      log.warn(`Run ${active.summary.id}: folder grant failed (${logText((e as Error)?.message ?? String(e))})`)
+    }
+    if (granted) return decision
+    // Review L3 (second pass): a grant that fails counts as a decline, so a folder offerable by spelling but refused by
+    // real path is not offered on every later ask.
+    recordDecline(active.folderOffers, offer.folder)
+    // Review L2: a project save may have landed before the folder failed its in-force check; say what is true.
+    const stored = (() => {
+      try {
+        return this.options.resolveProject?.(active.summary.projectId)?.allowedDirectories ?? []
+      } catch {
+        return []
+      }
+    })()
+    const savedAnyway = scope === 'project' && stored.some((d) => typeof d === 'string' && samePath(d, offer.folder))
+    const message = `Could not allow ${logText(offer.folder)}: it is missing, moved, or no longer a folder agents may be given. This call was allowed once${savedAnyway ? '; the folder is listed in the project settings but agents cannot use it until it exists again' : '; nothing was saved'}.`
+    active.emit({ type: 'log', runId: active.summary.id, level: 'warn', message })
+    return { behavior: 'allow', scope: 'once' }
   }
 
   /**
@@ -5380,6 +5984,28 @@ export class RunManager {
     } else if (pending.request.referenceFolder && narrowed?.behavior === 'allow' && (narrowed.scope === 'session' || narrowed.scope === 'project')) {
       log.info(`Narrowed a ${narrowed.scope} grant to once: the call touches a reference folder`)
       narrowed = { ...narrowed, scope: 'once' }
+    }
+    // A folder offer: the folder shown is granted (or the allow narrowed to once) before the adapter applies its answer.
+    narrowed = this.settleFolderOffer(active, pending.request, narrowed)
+    // Review N1: an ordinary card's folders are re-checked now; one that changed since the card was shown (a link swapped
+    // in, moved, deleted) narrows the allow to once, so nothing is granted or saved and the card's result says so.
+    if (!pending.request.folderOffer && narrowed?.behavior === 'allow' && (narrowed.scope === 'session' || narrowed.scope === 'project')) {
+      const failing = this.failingCardFolders(active, pending.request)
+      if (failing.length) {
+        active.emit({
+          type: 'log',
+          runId,
+          level: 'warn',
+          message: `Could not allow ${failing.map((d) => logText(String(d))).join(', ')}: it is missing, moved, or not a folder agents may be given. This call was allowed once; nothing was saved.`
+        })
+        narrowed = { behavior: 'allow', scope: 'once' }
+      }
+    }
+    // A session or project allow of a card naming folders takes them off the revoked list (review M2): the user allowed
+    // them again, so the adapter's own session folders for them count again.
+    if (narrowed?.behavior === 'allow' && (narrowed.scope === 'session' || narrowed.scope === 'project') && active.unrevokeFolders) {
+      const dirs = (pending.request.suggestions ?? []).flatMap((s) => (s?.type === 'addDirectories' && Array.isArray(s.directories) ? s.directories.filter((d): d is string => typeof d === 'string') : []))
+      if (dirs.length) active.unrevokeFolders(dirs)
     }
     if (isQuickSessionEditGrant(active.summary, pending.request, narrowed) && !active.quickSessionEdits) {
       active.quickSessionEdits = true
@@ -5660,12 +6286,15 @@ export class RunManager {
     const allowed = this.options.liveHostChanges === true || (this.options.liveUserSaves === true && typed)
     if (!allowed || typeof projectId !== 'string' || isVirtualProjectId(projectId) || saved?.id !== projectId) return []
     const out: Promise<LiveRunChange | undefined>[] = []
+    const folderEdit = change?.kind === 'projectSave' ? folderEditOf(change.before?.allowedDirectories, change.request?.allowedDirectories, saved.allowedDirectories) : null
+    const foldersEdited = !!folderEdit && folderEdit.added.length + folderEdit.removed.length > 0
     for (const a of this.runs.values()) {
       const s = a.summary
       // Team work runs of this stored project: the runs that take MCP / skill / org chart cards today. Setup-like,
       // assistant, Chat and single-agent runs keep what they started with. Ended or ending runs need nothing: a
       // continuation reads the saved project.
-      if (s.projectId !== projectId || s.kind !== 'work' || s.quick || s.team === 'single' || s.id === opts.exceptRunId) continue
+      // A single-agent run takes a save's allowed-folder edit only (hostApply skips everything else for it).
+      if (s.projectId !== projectId || s.kind !== 'work' || s.quick || (s.team === 'single' && !foldersEdited) || s.id === opts.exceptRunId) continue
       if (a.userStopped || a.finalizing || a.outcome !== undefined || s.status === 'stopping') continue
       if (!a.hostApply) {
         // Still starting: start() read the project before this save. Said, never dropped silently.
@@ -6103,6 +6732,100 @@ export class RunManager {
     return { run: updated, applied: !active || ['finished', 'error', 'paused'].includes(run.status) ? false : true, ...(!active || ['finished', 'error', 'paused'].includes(run.status) ? { reason: 'Model will be used when the run continues.' } : {}) }
   }
 
+  /**
+   * runs:setEffort (App redesign F5 A2; desktop window only, main/overhaulIpc.ts): the root's reasoning effort of a run's
+   * conversation, with the live model switch's rules. The newest run of the chain is the target. Refused (throws) for an
+   * unknown run, an effort that is not one of EFFORTS or that the run's adapter does not take (effortOptionsFor), and an
+   * exec run. Ended or paused: saved as RunSummary.rootEffort for the next continuation (continueRun carries it), applied
+   * false. Live: only at an idle safe boundary (status 'idle', no open card, no report or bridged child still working, no
+   * other effort change waiting on the session); the adapter's setEffort checks the same and refuses without changing
+   * anything. Otherwise applied false with a fixed sentence and nothing changed. Never sends, never starts a turn, never
+   * resets or raises the budget; reports keep what runtime/staffing.ts gives them (the adapter's contract).
+   */
+  async setEffort(input: SetRunEffortInput): Promise<SetRunEffortResult> {
+    this.refuseWhileQuitting()
+    if (!input || typeof input !== 'object' || typeof input.runId !== 'string' || !isEffort(input.effort)) throw new Error('Invalid effort level')
+    if (input.expectedRunId !== undefined && !isValidId(input.expectedRunId)) throw new Error('Invalid expected run id')
+    const effort = input.effort
+    let run = this.summary(input.runId)
+    if (!run) throw new Error('Run not found')
+    run = this.chainOf(run).reduce((latest, item) => item.startedAt > latest.startedAt || (item.startedAt === latest.startedAt && item.resumedFrom === latest.id) ? item : latest, run)
+    if (input.expectedRunId !== undefined && run.id !== input.expectedRunId) return { run, applied: false, reason: 'The conversation has continued; choose the effort again.' }
+    if (run.overrides?.execMode) throw new Error('A headless run keeps the effort it was started with.')
+    const active = this.runs.get(run.id)
+    const ended = !active || run.status === 'finished' || run.status === 'error' || run.status === 'paused'
+    // The adapter that will take it: the live session's, else the one the saved model selection routes the continuation to.
+    const selected = run.modelSelection ? (this.options.catalog?.() ?? []).find((m) => m.id === run.modelSelection?.model && m.connection === run.modelSelection?.connection)?.adapter : undefined
+    const adapter: ProviderId | undefined = active && !ended ? active.adapter : selected ?? run.modelAdapter
+    if (adapter && !effortOptionsFor(adapter).includes(effort)) throw new Error(`This model does not take the ${effort} effort level.`)
+    if (ended) {
+      const saved = this.patchSummary(run.id, { rootEffort: effort }) ?? run
+      this.broadcast({ type: 'run.effort', runId: run.id, effort })
+      return { run: saved, applied: false, reason: 'The effort will be used when the run continues.' }
+    }
+    if (run.status !== 'idle') return { run, applied: false, reason: 'Change the effort when the reply has finished.' }
+    if (pendingCount(active) > 0) return { run, applied: false, reason: 'Answer the open decisions first, then change the effort.' }
+    if (Object.values(active.record.agents).some((a) => a.id !== ROOT_AGENT_ID && a.parentId !== null && isLiveAgent(a))) {
+      return { run, applied: false, reason: 'Change the effort when the reports have finished.' }
+    }
+    if (active.execBudget !== undefined && active.chainPriorCostUsd + (run.usage?.costUsd ?? run.totalCostUsd) >= active.execBudget) {
+      return { run, applied: false, reason: 'The conversation budget is spent; changing the effort does not reset it.' }
+    }
+    const session = active.session
+    if (!session?.setEffort || !active.ctx) return { run, applied: false, reason: 'This session cannot change its effort. End the session, then choose the effort before you continue.' }
+    if (active.effortChanging) return { run, applied: false, reason: 'Another effort change for this run is still in progress. Try again in a moment.' }
+    active.effortChanging = true
+    const ctx = active.ctx
+    const runId = run.id
+    // Main records the effort only once the session took it (here, or late after a timeout below), so the summary never
+    // says an effort the session is not using.
+    const record = (): RunSummary | null => {
+      const root = ctx.roles.find((r) => r.reportsTo === null) ?? ctx.roles[0]
+      if (root) root.effort = effort
+      const updated = this.patchSummary(runId, { rootEffort: effort })
+      this.broadcast({ type: 'run.effort', runId, effort })
+      return updated
+    }
+    const setEffortOf = session.setEffort.bind(session)
+    // A synchronous throw counts as a refusal like a rejection.
+    const change = Promise.resolve().then(() => setEffortOf(effort))
+    // Review L2: a session that never answers must not hold the run's effort changes for good. After the timeout the
+    // answer is "not changed" and the flag is released; a late success is still recorded (and logged), a late failure is
+    // only logged.
+    const timeoutMs = this.options.effortChangeTimeoutMs ?? EFFORT_CHANGE_TIMEOUT_MS
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), timeoutMs)
+    })
+    try {
+      const outcome = await Promise.race([change.then(() => 'done' as const), timeout])
+      if (outcome === 'timeout') {
+        change.then(
+          () => {
+            log.info(`Run ${runId}: the session took the effort change after the wait ended; it is recorded now.`)
+            record()
+          },
+          (error: unknown) => log.info(`Run ${runId}: the effort was not changed (${logText((error as Error)?.message ?? String(error))})`)
+        )
+        return { run: this.summary(runId) ?? run, applied: false, reason: 'The session did not answer in time, so the effort may not have changed. Check the run, then try again.' }
+      }
+    } catch (error) {
+      // The adapter refused (not at a safe boundary, or the provider rejected it): nothing changed. The reason is a fixed
+      // sentence; the adapter's own text (possibly a provider message) goes to the log only.
+      log.info(`Run ${runId}: the effort was not changed (${logText((error as Error)?.message ?? String(error))})`)
+      // A typed refusal carries one of OrgAI's fixed sentences (permissionModeRefusal.ts), never provider text; it is
+      // still cleaned and bounded like a PermissionModeRefusal before it is shown.
+      // eslint-disable-next-line no-control-regex
+      const clean = error instanceof EffortChangeRefusal ? error.message.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300) : ''
+      if (clean) return { run: this.summary(runId) ?? run, applied: false, reason: clean }
+      return { run: this.summary(runId) ?? run, applied: false, reason: 'The session could not change its effort now. Wait until the agents are idle and every decision is answered, then try again.' }
+    } finally {
+      if (timer) clearTimeout(timer)
+      delete active.effortChanging
+    }
+    return { run: record() ?? run, applied: true }
+  }
+
   /** The refusal text when `model` has no known price while the run's project has a daily or monthly cap, else undefined. */
   private switchUnpricedUnderCap(run: RunSummary, active: ActiveRun | undefined, model: ProviderModel, connection: ConnectionId): string | undefined {
     const live = !!active && !['finished', 'error', 'paused'].includes(run.status)
@@ -6304,39 +7027,47 @@ export class RunManager {
   /** The project's spend today and this month, only when it has a cap to compare with (no work otherwise). */
   private spendNow(p: Project | undefined, now: number = Date.now()): ProjectSpend | undefined {
     if (!this.capsOn(p)) return undefined
-    return projectSpend(p, this.spendRuns(p.id), now)
+    return projectSpend(p, this.spendRuns(p.id), now, this.helperSpendOf(p.id))
   }
 
-  /**
-   * The first model of a run that has no known price while the project has a daily or monthly cap (M2), or undefined. Uses
-   * the same pricing as the exec-budget check (modelIsPriced) and its mock exemption: a mock run, a mock bridged role, an
-   * 'inherit' model and a model that only the CLI resolves (a bare tier name) are not refused. A work run checks every role
-   * (a bridged role by its own connection); a setup-like run checks its built-in role's model. Chats, build sessions and
-   * virtual projects have no caps.
-   */
+  /** Projected model ids must have a known price on the route that will run them. */
+  private projectedModelIsPriced(model: string, route: Pick<AdapterChoice, 'connection' | 'adapter'>, connection: RunConnection | undefined): boolean {
+    if (!validModelId(model) || model === 'inherit') return false
+    // Codex passes a concrete id through. A tier or an unavailable Claude alias would select the CLI default.
+    if (route.adapter === 'codex' && (isModelTier(model.toLowerCase()) || (settingTier(model) && !connection?.models?.includes(model)))) return false
+    return resolvePrice(model, this.pricingContext(route.connection, connection)) !== null
+  }
+
+  /** The first unpriced model on a capped route. Bridged sessions use their own adapter and pricing. */
   private capUnpricedModel(
     project: Project,
     kind: RunKind,
     choice: AdapterChoice,
     connection: RunConnection | undefined,
     bridging: { bridged: BridgedRoleChoice[]; connections: Map<string, RunConnection> },
-    quickLike: boolean
+    builtinRootModel: string | undefined,
+    { skipNative, projected }: { skipNative: boolean; projected: boolean }
   ): string | undefined {
-    if (!this.capsOn(this.liveCapProject(project.id, quickLike, project))) return undefined
     if (choice.adapter === 'mock') return undefined
+    const priced = (model: string, route: Pick<AdapterChoice, 'connection' | 'adapter'>, rc: RunConnection | undefined): boolean =>
+      projected ? this.projectedModelIsPriced(model, route, rc) : this.modelIsPriced(model, route.connection, rc)
     if (kind === 'work') {
+      const root = project.roles.find((role) => role.reportsTo === null) ?? project.roles[0]
+      if (projected && !skipNative && !root) return 'the default model'
       for (const role of project.roles) {
-        if (typeof role.model !== 'string' || !role.model) continue
         const bridged = bridging.bridged.find((b) => b.roleId === role.id)
+        const model = role.model || 'inherit'
         if (bridged) {
           if (bridged.adapter === 'mock') continue
-          if (!this.modelIsPriced(role.model, bridged.connection, bridging.connections.get(bridgeKey(bridged.connection, bridged.adapter)))) return role.model
-        } else if (!this.modelIsPriced(role.model, choice.connection, connection)) return role.model
+          if (!priced(model, bridged, bridging.connections.get(bridgeKey(bridged.connection, bridged.adapter)))) return model === 'inherit' ? 'the default model' : model
+        } else if (!skipNative && (role === root || model !== 'inherit') && !priced(model, choice, connection)) {
+          return model === 'inherit' ? 'the default model' : model
+        }
       }
       return undefined
     }
-    const builtin = this.builtinRoleModel(kind, project, choice)?.model
-    if (typeof builtin === 'string' && builtin && !this.modelIsPriced(builtin, choice.connection, connection)) return builtin
+    const model = builtinRootModel || 'inherit'
+    if (!skipNative && !priced(model, choice, connection)) return model === 'inherit' ? 'the default model' : model
     return undefined
   }
 
@@ -6958,10 +7689,30 @@ export class RunManager {
     const target = chain
       .filter((r) => (r.sessionId || r.modelSelection) && (r.status === 'finished' || r.status === 'error' || r.status === 'paused'))
       .reduce((best, r) => (r.startedAt > best.startedAt || (r.startedAt === best.startedAt && r.resumedFrom === best.id) ? r : best), from)
-    const sessionId = target.sessionId ?? from.sessionId
-
-    const selectedAdapter = this.options.catalog?.().find((m) => m.id === target.modelSelection?.model && m.connection === target.modelSelection?.connection)?.adapter
-    const switching = target.modelSelection && (!target.sessionId || target.modelSelection.connection !== target.connection || (selectedAdapter && selectedAdapter !== (target.modelAdapter ?? project.provider.id) && (target.modelAdapter ?? project.provider.id) !== 'mock'))
+    let projectRunProvider = target.projectRunProvider
+    const settings = this.options.appSettings?.()
+    if (projectRunProvider && settings && project.provider.id !== 'mock' && !isKnownConnection(settings, projectRunProvider)) {
+      const replacement = target.modelSelection?.connection
+      if (!replacement || !isKnownConnection(settings, replacement)) {
+        throw new Error('The provider used for this run no longer exists. Choose a model on another provider to continue.')
+      }
+      projectRunProvider = replacement
+    }
+    const projected = this.projectOnRunProvider(project, projectRunProvider)
+    const routedTeam = this.projectWithRunTeam(projected, target.team, target.quick).project
+    const route = adapterForProject(this.projectWithRunModel(routedTeam, target.modelSelection), this.options.catalog?.() ?? [])
+    const recordedConnection = target.connection ?? target.projectRunProvider ?? (target.modelAdapter === 'codex' ? 'openai' : 'anthropic')
+    const recordedAdapter = target.modelAdapter ?? (project.provider.id === 'mock' ? 'mock' :
+      recordedConnection === 'anthropic' ? 'claude' : recordedConnection === 'openai' ? 'codex' : undefined)
+    // A changed project default is not permission to send the transcript to another account.
+    if (route.connection !== recordedConnection && target.modelSelection?.connection !== route.connection) {
+      throw new Error('The project provider changed. Choose a model on the intended provider before continuing.')
+    }
+    // A mock transport can represent a stored native session. Compare its selected model's logical adapter.
+    const sessionAdapter = route.adapter === 'mock' && recordedAdapter !== 'mock' && target.modelSelection
+      ? this.options.catalog?.().find((m) => m.connection === route.connection && m.id === target.modelSelection?.model)?.adapter
+      : route.adapter
+    const switching = !target.sessionId || route.connection !== recordedConnection || sessionAdapter !== recordedAdapter
     const overrides = continuedOverrides(target.overrides ?? from.overrides, switching ? { ...opts, exec: !!target.overrides?.execMode } : opts, project)
     // A new provider session must not regain the conversation's already spent desktop budget.
     let carriedBudget = target.conversationBudgetUsd
@@ -6992,7 +7743,20 @@ export class RunManager {
     // as is (start() drops it with a warning where the adapter cannot take it). A chosen permission mode is carried
     // when it narrows the project's current mode, or the desktop user / the resume timer / a 'configure' caller is
     // continuing; otherwise the project's mode applies and the new run says so.
-    const carried: CarriedChoices = {}
+    const carried: CarriedChoices = {
+      route,
+      handover: () => {
+        for (const r of target.id === from.id ? [from] : [target, from]) {
+          if (r.status !== 'paused') continue
+          this.clearResume(r.id)
+          const strand = !!r.overrides?.execMode && !r.execOutcome && !handedToExec
+          const done = this.patchSummary(r.id, { status: 'finished', autoResume: false, ...(strand ? { execOutcome: 'interrupted' as const, endedBy: 'user' as const } : {}) })
+          if (!done) continue
+          this.broadcast(withEndFacts({ type: 'run.status', runId: done.id, status: 'finished', pausedUntil: done.pausedUntil, pauseReason: done.pauseReason, autoResume: false }, done))
+          if (strand) this.broadcastFinalized(done, 'interrupted')
+        }
+      }
+    }
     if (target.rootEffort && isEffort(target.rootEffort)) carried.rootEffort = target.rootEffort
     if (target.permissionModeChosen && target.permissionMode && isPermissionMode(target.permissionMode) && !handedToExec) {
       const chosenMode = target.permissionMode
@@ -7014,15 +7778,6 @@ export class RunManager {
     const ownCap = add ? add.usd : capValue(target.runBudgetUsd)
     if (ownCap !== undefined && target.kind === 'work') carried.runBudgetUsd = ownCap
     if (add) carried.logs = [...(carried.logs ?? []), { level: 'info', message: `You added ${money(add.usd)} to this run's budget.` }]
-    for (const r of target.id === from.id ? [from] : [target, from]) {
-      if (r.status !== 'paused') continue
-      this.clearResume(r.id)
-      const strand = !!r.overrides?.execMode && !r.execOutcome && !handedToExec
-      const done = this.patchSummary(r.id, { status: 'finished', autoResume: false, ...(strand ? { execOutcome: 'interrupted' as const, endedBy: 'user' as const } : {}) })
-      if (!done) continue
-      this.broadcast(withEndFacts({ type: 'run.status', runId: done.id, status: 'finished', pausedUntil: done.pausedUntil, pauseReason: done.pauseReason, autoResume: false }, done))
-      if (strand) this.broadcastFinalized(done, 'interrupted')
-    }
     const next = await this.start({
       project,
       prompt,
@@ -7030,7 +7785,7 @@ export class RunManager {
       kind: target.kind,
       ...(overrides ? { overrides } : {}),
       ...(opts.allowWidening ? { allowWidening: true } : {}),
-      ...(carried.rootEffort || carried.permissionMode || carried.logs || carried.excludedRoleIds || carried.planning || carried.runBudgetUsd !== undefined ? { [CARRIED_CHOICES]: carried } : {}),
+      [CARRIED_CHOICES]: carried,
       // The harness's own resume message is not a new task: keep the title of the run it continues.
       // A follow-up is titled with the task it continues as context, so it stays recognisable.
       ...(prompt === RESUME_TEXT.trim() && target.title
@@ -7044,13 +7799,14 @@ export class RunManager {
       ...(target.buildWorkspace ? { buildWorkspace: target.buildWorkspace } : {}),
       ...(target.team === 'single' ? { team: target.team } : {}),
       ...(opts[SCHEDULED_RESUME] ? { schedule: { ...opts[SCHEDULED_RESUME] } } : {}),
-      resumeSessionId: switching ? undefined : sessionId,
+      resumeSessionId: switching ? undefined : target.sessionId,
       ...(target.modelSelection ? { modelSelection: target.modelSelection } : {}),
+      ...(projectRunProvider ? { projectRunProvider } : {}),
       ...(carriedBudget !== undefined ? { conversationBudgetUsd: carriedBudget } : {}),
       resumedFrom: target.id,
       // totalCostUsd may be a computed cost; only the provider's own total is subtracted from the next provider total.
       // On a proxy project the adapter total was a proxy estimate (older records may carry it as providerCostUsd): no base.
-      resumeBaseCostUsd: !isBuiltinConnectionId(projectConnection(project)) ? 0 : target.usage ? (target.usage.providerCostUsd ?? 0) : target.totalCostUsd,
+      resumeBaseCostUsd: switching || !isBuiltinConnectionId(recordedConnection) ? 0 : target.usage ? (target.usage.providerCostUsd ?? 0) : target.totalCostUsd,
       plan: target.kind === 'work' ? this.get(target.id)?.plan : undefined,
       ...(target.id !== from.id
         ? { notice: `Continued from run ${target.id} ("${excerpt(target.prompt)}"), the newest run of this session, instead of the older run ${from.id}.` }

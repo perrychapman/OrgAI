@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { PermissionMode, Schedule } from '@shared/types'
+import type { PermissionMode, Schedule, ScheduleSaveInput, ScheduleUse } from '@shared/types'
 import { SCHEDULE_NAME_MAX_CHARS, SCHEDULE_PROMPT_MAX_CHARS, isVirtualProjectId } from '@shared/types'
 import { describeScheduleTiming } from '@shared/schedule'
 import { formatDateTime, formatFullDateTime } from '@shared/view/dates'
@@ -33,6 +33,11 @@ import { Checkbox } from '../ui/Checkbox'
 import { Switch } from '../ui/Switch'
 import { useConfirm } from '../ui/ConfirmDialog'
 import { StartModelControl } from '../runSettings/StartModelControl'
+import { CHAT_NO_USES, USES_LEFT_OUT_NOTE } from '../../lib/scheduleLibrary'
+import LibraryDialog from './LibraryDialog'
+import { UsesChips } from './UsesChips'
+import { useScheduleLibrary } from './useScheduleLibrary'
+import '../../styles/schedules.css'
 
 /** Weekday checkboxes, Monday first like a work week (values are Date.getDay()). */
 const WEEKDAYS: readonly { value: number; label: string }[] = [
@@ -45,6 +50,31 @@ const WEEKDAYS: readonly { value: number; label: string }[] = [
   { value: 0, label: 'Sun' }
 ]
 const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+
+const sameUses = (a: readonly ScheduleUse[] | undefined, b: readonly ScheduleUse[]): boolean =>
+  (a ?? []).length === b.length && (a ?? []).every((u, i) => u.kind === b[i].kind && u.libraryId === b[i].libraryId)
+
+/** A drafted save input as a stored schedule's shape, so the editor reads it with the same scheduleToForm as Edit. */
+function draftAsSchedule(d: ScheduleSaveInput, now: number): Schedule {
+  return {
+    id: '',
+    name: d.name,
+    prompt: d.prompt,
+    target: d.target,
+    timing: d.timing,
+    enabled: true,
+    missed: d.missed ?? 'run-once',
+    ...(d.modelSelection ? { modelSelection: d.modelSelection } : {}),
+    ...(d.permissionMode ? { permissionMode: d.permissionMode } : {}),
+    ...(typeof d.budgetUsd === 'number' ? { budgetUsd: d.budgetUsd } : {}),
+    state: 'active',
+    createdAt: now,
+    updatedAt: now,
+    createdBy: 'user',
+    consecutiveFailures: 0,
+    unread: 0
+  }
+}
 
 const FIELD_TEST_ID: Record<FormField, string> = {
   name: 'schedule-field-name',
@@ -75,6 +105,7 @@ export default function ScheduleEditor({
   open,
   editing,
   initial,
+  draft,
   onClose,
   onSaved
 }: {
@@ -83,6 +114,8 @@ export default function ScheduleEditor({
   editing: Schedule | null
   /** A new schedule's starting values (the New run page's "Save as a schedule instead"). Ignored when editing. */
   initial?: ScheduleSeed
+  /** A new schedule from the Schedules page's draft card ("Edit details"); wins over `initial`. Ignored when editing. */
+  draft?: ScheduleSaveInput
   onClose: () => void
   onSaved: (saved: Schedule, created: boolean) => void
 }): ReactElement {
@@ -95,6 +128,9 @@ export default function ScheduleEditor({
   const [saveError, setSaveError] = useState<string | null>(null)
   const [pickError, setPickError] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
+  const [uses, setUses] = useState<ScheduleUse[]>([])
+  const [libOpen, setLibOpen] = useState(false)
+  const library = useScheduleLibrary()
   const { confirm, dialog: confirmDialog } = useConfirm()
   const bodyRef = useRef<HTMLDivElement>(null)
   const uid = useId()
@@ -109,6 +145,10 @@ export default function ScheduleEditor({
     const pid = selected && !isVirtualProjectId(selected) && projects.some((p) => p.id === selected) ? selected : projects[0]?.id
     const start = initial?.projectId && projects.some((p) => p.id === initial.projectId) ? initial.projectId : pid
     const prompt = initial?.prompt?.slice(0, SCHEDULE_PROMPT_MAX_CHARS) ?? ''
+    if (!editing && draft) {
+      const { id: _id, loadedUpdatedAt: _loaded, ...fromDraft } = scheduleToForm(draftAsSchedule(draft, t), t)
+      setForm(fromDraft)
+    } else
     setForm(
       editing
         ? scheduleToForm(editing, t)
@@ -122,11 +162,12 @@ export default function ScheduleEditor({
             ...(typeof initial?.budgetUsd === 'number' ? { budget: String(initial.budgetUsd) } : {})
           }
     )
+    setUses([...(editing ? (editing.uses ?? []) : (draft?.uses ?? []))])
     setTried(false)
     setSaveError(null)
     setPickError(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, editing])
+  }, [open, editing, draft])
 
   // A save refusal sits under the last field: bring it into view inside the dialog body (small windows).
   useEffect(() => {
@@ -187,6 +228,12 @@ export default function ScheduleEditor({
       else setSaveError(result.problem)
       return
     }
+    // Uses (library skills and tools) are a team schedule's only: main refuses them on a Chat schedule.
+    if (form.targetKind === 'team') {
+      if (!editing) {
+        if (uses.length > 0) result.value.uses = uses
+      } else if (!sameUses(editing.uses, uses)) result.value.uses = uses.length > 0 ? uses : null
+    } else if (editing && (editing.uses ?? []).length > 0) result.value.uses = null
     // A mode that asks less than the target's own is standing consent: confirm it unless nothing about it changed
     // (same mode on the same target as the stored schedule).
     const mode = form.permissionMode
@@ -241,7 +288,7 @@ export default function ScheduleEditor({
           </>
         }
       >
-        <div className="schedule-form" ref={bodyRef}>
+        <div className="sched-form" ref={bodyRef}>
           <div className="field">
             <label htmlFor={id('name')}>Name</label>
             <Input id={id('name')} data-testid="schedule-field-name" value={form.name} maxLength={SCHEDULE_NAME_MAX_CHARS} onChange={(v) => set('name', v)} invalid={err('name').invalid} aria-describedby={err('name').describedBy} data-autofocus="" autoComplete="off" />
@@ -267,14 +314,14 @@ export default function ScheduleEditor({
             {errorText('prompt')}
           </div>
 
-          <fieldset className="schedule-fieldset">
+          <fieldset className="sched-fieldset">
             <legend>Run as</legend>
-            <div className="schedule-radios">
-              <label className="schedule-radio">
+            <div className="sched-radios">
+              <label className="sched-radio">
                 <input type="radio" name={id('target')} data-testid="schedule-field-target-team" checked={form.targetKind === 'team'} onChange={() => setTarget('team')} />
                 Team run on a project
               </label>
-              <label className="schedule-radio">
+              <label className="sched-radio">
                 <input type="radio" name={id('target')} data-testid="schedule-field-target-ask" checked={form.targetKind === 'ask'} onChange={() => setTarget('ask')} />
                 Chat
               </label>
@@ -314,7 +361,7 @@ export default function ScheduleEditor({
               <>
                 <div className="field">
                   <label htmlFor={id('folder')}>Work in a folder (optional)</label>
-                  <div className="schedule-folder">
+                  <div className="sched-folder">
                     <Input id={id('folder')} mono data-testid="schedule-field-folder" value={form.folder} placeholder="No folder (a scratch area per run)" title={form.folder || undefined} spellCheck={false} autoComplete="off" onChange={(v) => set('folder', v)} />
                     <Button size="sm" testId="schedule-field-folder-browse" onClick={() => void browse()}>
                       Browse
@@ -331,7 +378,7 @@ export default function ScheduleEditor({
                     </p>
                   )}
                 </div>
-                <div className="schedule-switch-row">
+                <div className="sched-switch-row">
                   <Switch checked={form.allowEdits} onChange={(v) => set('allowEdits', v)} label={CHAT_CHANGES_SWITCH} describedBy={id('edits-hint')} testId="schedule-field-allow-edits" />
                   <span aria-hidden="true">{CHAT_CHANGES_SWITCH}</span>
                 </div>
@@ -342,9 +389,29 @@ export default function ScheduleEditor({
             )}
           </fieldset>
 
-          <fieldset className="schedule-fieldset">
+          <fieldset className="sched-fieldset" data-testid="schedule-field-uses">
+            <legend>Skills and tools it uses</legend>
+            {form.targetKind === 'team' ? (
+              <>
+                <div className="ui-line">
+                  <UsesChips uses={uses} items={library.items} icons empty="Nothing from your library" testId="schedule-editor-uses" />
+                  <Button size="sm" onClick={() => setLibOpen(true)} testId="schedule-field-uses-add">
+                    Add from library
+                  </Button>
+                </div>
+                <p className="hint">{USES_LEFT_OUT_NOTE}</p>
+              </>
+            ) : (
+              <p className="hint" data-testid="schedule-field-uses-chat">
+                {CHAT_NO_USES}
+                {uses.length > 0 ? ' The ones chosen are not saved with a Chat schedule.' : ''}
+              </p>
+            )}
+          </fieldset>
+
+          <fieldset className="sched-fieldset">
             <legend>When</legend>
-            <div className="schedule-when">
+            <div className="sched-when">
               <div className="field">
                 <label htmlFor={id('preset')}>Repeat</label>
                 <select
@@ -397,7 +464,7 @@ export default function ScheduleEditor({
                 </>
               )}
               {form.preset === 'custom' && (
-                <div className="field schedule-cron">
+                <div className="field sched-cron">
                   <label htmlFor={id('cron')}>Cron expression</label>
                   <Input id={id('cron')} mono data-testid="schedule-field-cron" value={form.cron} spellCheck={false} autoComplete="off" onChange={(v) => set('cron', v)} invalid={!!problems.timing} aria-describedby={`${id('cron-hint')} ${timingDesc}`} />
                   <span className="hint" id={id('cron-hint')}>
@@ -407,10 +474,10 @@ export default function ScheduleEditor({
               )}
             </div>
             {form.preset === 'weekly' && (
-              <fieldset className="schedule-days" data-testid="schedule-field-days">
+              <fieldset className="sched-days" data-testid="schedule-field-days">
                 <legend>On these days</legend>
                 {WEEKDAYS.map((d) => (
-                  <label key={d.value} className="schedule-day">
+                  <label key={d.value} className="sched-day">
                     <input
                       type="checkbox"
                       data-testid={`schedule-field-day-${d.value}`}
@@ -428,8 +495,8 @@ export default function ScheduleEditor({
                 {problems.timing}
               </p>
             ) : (
-              <div className="schedule-next" id={id('next-runs')} data-testid="schedule-next-runs">
-                <p className="schedule-next-desc">{describedTiming}</p>
+              <div className="sched-next" id={id('next-runs')} data-testid="schedule-next-runs">
+                <p className="sched-next-desc">{describedTiming}</p>
                 {nextRuns.length > 0 ? (
                   <p className="hint">
                     Next runs:{' '}
@@ -447,21 +514,21 @@ export default function ScheduleEditor({
             )}
           </fieldset>
 
-          <fieldset className="schedule-fieldset">
+          <fieldset className="sched-fieldset">
             <legend>If OrgAI was closed at the time</legend>
-            <div className="schedule-radios">
-              <label className="schedule-radio">
+            <div className="sched-radios">
+              <label className="sched-radio">
                 <input type="radio" name={id('missed')} data-testid="schedule-field-missed-run-once" checked={form.missed === 'run-once'} onChange={() => set('missed', 'run-once')} />
                 Run once when OrgAI is next open
               </label>
-              <label className="schedule-radio">
+              <label className="sched-radio">
                 <input type="radio" name={id('missed')} data-testid="schedule-field-missed-skip" checked={form.missed === 'skip'} onChange={() => set('missed', 'skip')} />
                 Skip it
               </label>
             </div>
           </fieldset>
 
-          <div className="schedule-grid">
+          <div className="sched-grid-fields">
             <div className="field" data-testid="schedule-field-model">
               <span className="field-label" id={id('model-label')}>
                 Model (optional)
@@ -523,12 +590,12 @@ export default function ScheduleEditor({
           </div>
 
           {!editing && initial?.notKept && (
-            <p className="schedule-unattended" data-testid="schedule-not-kept-note">
+            <p className="sched-unattended" data-testid="schedule-not-kept-note">
               {initial.notKept.length > 0 ? `Not carried over from New run: ${initial.notKept.join(', ')}. ` : ''}
               {initial.single ? 'A schedule cannot hold effort or goal.' : 'A schedule always starts with the whole team and the project’s own effort and goal.'}
             </p>
           )}
-          <p className="schedule-unattended" data-testid="schedule-unattended-note">
+          <p className="sched-unattended" data-testid="schedule-unattended-note">
             {SCHEDULE_UNATTENDED_NOTE}
           </p>
           {saveError && (
@@ -538,6 +605,18 @@ export default function ScheduleEditor({
           )}
         </div>
       </Dialog>
+      <LibraryDialog
+        open={libOpen}
+        onClose={() => setLibOpen(false)}
+        scheduleName={form.name}
+        target={form.targetKind === 'team' ? { kind: 'team', projectId: form.projectId } : { kind: 'ask' }}
+        projectName={project?.name}
+        items={library.items}
+        failed={library.failed}
+        uses={uses}
+        onChange={setUses}
+        canManage={false}
+      />
       {confirmDialog}
     </>
   )

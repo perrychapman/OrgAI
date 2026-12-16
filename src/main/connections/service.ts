@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
@@ -17,6 +18,7 @@ import {
   isKnownConnection,
   modelFamily,
   modelForTier,
+  nearestTiers,
   projectConnection,
   roleConnection,
   proxyModelsUrl,
@@ -44,6 +46,7 @@ import type {
   ConnectionLoginUpdate,
   ConnectionSecretInput,
   ConnectionStatus,
+  ConnectionUpdateInput,
   ModelRef,
   ModelTier,
   ModelsQuery,
@@ -52,6 +55,7 @@ import type {
   ProviderConnection,
   ProviderId,
   ProviderModel,
+  ProxyRoute,
   RemapModelsInput,
   RemapModelsOutput,
   RemapReason,
@@ -64,13 +68,13 @@ import { listModelPrices, sanitizeModelPrice } from '../runtime/pricing'
 import type { ProjectStore } from '../store/projects'
 import { proxySecretKey, type SecretStore } from '../store/secrets'
 import type { SettingsStore } from '../store/settings'
-import { SyncedFile, storeSyncFor } from '../store/shared/storeSync'
+import { SyncedFile, storeSyncFor, type StoreSync } from '../store/shared/storeSync'
 import type { AdapterModelInfo, RunConnection } from '../runtime/types'
 import { anthropicStatus } from './anthropicAuth'
 import { anthropicModelsToCatalog, builtinTierModels, makeDiscoveredModel, newerClaudeModel, openaiDiscoveredTier, suggestTierModels } from './catalog'
 import { cancelLogin, listModels, validModelId, MODEL_TEXT_MAX, logoutAccount, onLoginCompleted, readAccount, readRateLimits, startLogin, type CodexRpc } from './codexAccount'
 import { mapCodexRateLimits } from './codexUsage'
-import { LITELLM_MAX_MODELS, fetchLiteLLMKeyInfo, fetchLiteLLMSpend, fetchProxyModels, normalizeBaseUrl } from './litellm'
+import { LITELLM_MAX_MODELS, catalogEcho, fetchLiteLLMKeyInfo, fetchLiteLLMSpend, fetchProxyModels, normalizeBaseUrl } from './litellm'
 import { pricingFromCatalog } from '../runtime/pricing'
 import { remapProject } from './remap'
 import { defaultRefusal, withoutReplaced } from './defaultPick'
@@ -142,6 +146,13 @@ function withBaseUrl(proxy: ProxyConnection, m: Pick<ProviderModel, 'family'>): 
 
 /** discover(): a ChatGPT connection with no signed-in account has nothing to discover (not an error). */
 const SIGNED_OUT = 'signed-out' as const
+/** Version 2 proxy rows have been checked for raw and hashed credentials before persistence. */
+const MODELS_FILE_VERSION = 2
+
+/** A separate digest namespace prevents a quarantined ID equal to a key from storing the key's SHA-256. */
+function quarantinedModelDigest(model: string): string {
+  return createHash('sha256').update('OrgAI quarantined proxy model\0').update(model.trim()).digest('hex')
+}
 
 /** The provider label a project stores for a connection ('Claude', 'Codex (ChatGPT)' or the proxy's name). */
 function providerLabelFor(id: ConnectionId, v: Pick<AppSettings, 'proxies'>): string {
@@ -160,6 +171,11 @@ function proxyOrigins(p: ProxyConnection): Set<string> {
     }
   }
   return out
+}
+
+function sameProxyRoute(a: ProxyRoute, b: ProxyRoute): boolean {
+  return a.anthropicBaseUrl === b.anthropicBaseUrl && (a.openaiBaseUrl ?? '') === (b.openaiBaseUrl ?? '') &&
+    (a.modelsUrl ?? '') === (b.modelsUrl ?? '')
 }
 
 /**
@@ -198,10 +214,60 @@ export class ConnectionService {
 
   /** Keeps models.json correct when several orgai sessions share the data folder (store/shared/storeSync.ts). */
   private modelsSync: SyncedFile
+  private readonly storeSync: StoreSync
+  private readonly overlayRoutes = new Map<string, ProxyRoute>()
+  private readonly quarantinedModels = new Map<ConnectionId, Set<string>>()
+  private readonly legacyModelCandidates = new Map<ConnectionId, Set<string>>()
 
   constructor(private deps: ConnectionServiceDeps) {
     this.modelsFile = join(deps.dataDir, 'models.json')
-    this.modelsSync = new SyncedFile(this.modelsFile, storeSyncFor(deps.dataDir), (first) => this.loadModels(first))
+    this.storeSync = storeSyncFor(deps.dataDir)
+    this.storeSync.locked(() => {
+      for (const proxy of this.settingsNow().proxies) {
+        if (!deps.secrets.fromOverlay(proxySecretKey(proxy.id))) continue
+        const { anthropicBaseUrl, openaiBaseUrl, modelsUrl } = proxy
+        this.overlayRoutes.set(proxy.id, { anthropicBaseUrl, openaiBaseUrl, modelsUrl })
+      }
+    })
+    this.modelsSync = new SyncedFile(this.modelsFile, this.storeSync, (first) => this.loadModels(first))
+    deps.settings.setProxyReadView((proxy) => this.readableProxy(proxy))
+    deps.projects.setModelReadView((project) => this.readableProject(project))
+  }
+
+  private quarantined(id: ConnectionId, model: string): boolean {
+    const digests = this.quarantinedModels.get(id)
+    return !!digests?.size && digests.has(quarantinedModelDigest(model))
+  }
+
+  private quarantineReadReference(id: ConnectionId, model: string): boolean {
+    if (this.quarantined(id, model)) return true
+    const candidates = this.legacyModelCandidates.get(id)
+    if (!candidates?.size) return false
+    const digest = quarantinedModelDigest(model)
+    if (!candidates.has(digest)) return false
+    return this.storeSync.locked(() => {
+      const route = this.deps.settings.proxyRoute(id)
+      const key = route && this.proxyCredential(route).key
+      if (!key || !catalogEcho(key)(model)) return false
+      this.rememberModelDigests(this.quarantinedModels, id, [digest])
+      return true
+    })
+  }
+
+  private readableProxy(proxy: ProxyConnection): ProxyConnection {
+    if (!this.quarantinedModels.has(proxy.id) && !this.legacyModelCandidates.has(proxy.id)) return proxy
+    const tierModels = { ...proxy.tierModels }
+    for (const tier of MODEL_TIERS) {
+      const model = tierModels[tier]
+      if (model && this.quarantineReadReference(proxy.id, model)) delete tierModels[tier]
+    }
+    return { ...proxy, tierModels }
+  }
+
+  private readableProject(project: Project): Project {
+    if (!this.quarantinedModels.size && !this.legacyModelCandidates.size) return project
+    return { ...project, roles: project.roles.map((role) =>
+      this.quarantineReadReference(roleConnection(role, project), role.model) ? { ...role, model: 'inherit' } : role) }
   }
 
   private settingsNow(): AppSettings {
@@ -237,9 +303,23 @@ export class ConnectionService {
   private loadModels(first: boolean): void {
     try {
       if (!existsSync(this.modelsFile)) return
-      const parsed = JSON.parse(readFileSync(this.modelsFile, 'utf8')) as { models?: Record<string, unknown>; refreshedAt?: Record<string, unknown> }
+      const parsed = JSON.parse(readFileSync(this.modelsFile, 'utf8')) as {
+        version?: number; models?: Record<string, unknown>; refreshedAt?: Record<string, unknown>
+        quarantine?: Record<string, unknown>; legacyCandidates?: Record<string, unknown>
+      }
       // Only connections that exist now: entries of a removed proxy (or junk ids) in an old file are left behind.
       for (const id of this.allIds()) {
+        // Old proxy catalogs can contain credentials. Drop their freshness stamp too, so discovery runs again.
+        if (!isBuiltinConnectionId(id) && parsed.version !== MODELS_FILE_VERSION) {
+          this.quarantineLegacyModels(id, parsed.models?.[id])
+          delete this.discovered[id]
+          delete this.refreshedAt[id]
+          continue
+        }
+        if (!isBuiltinConnectionId(id)) {
+          this.rememberModelDigests(this.quarantinedModels, id, parsed.quarantine?.[id])
+          this.rememberModelDigests(this.legacyModelCandidates, id, parsed.legacyCandidates?.[id])
+        }
         const at = parsed.refreshedAt?.[id]
         if (typeof at === 'number' && Number.isFinite(at) && at > 0) this.refreshedAt[id] = at
         const list = parsed.models?.[id]
@@ -276,10 +356,37 @@ export class ConnectionService {
     }
   }
 
+  private quarantineLegacyModels(id: ConnectionId, list: unknown): void {
+    if (!Array.isArray(list)) return
+    const models = list.slice(0, LITELLM_MAX_MODELS).flatMap((entry) => {
+      const model: unknown = entry?.id
+      return typeof model === 'string' && validModelId(model) ? [model] : []
+    })
+    this.rememberModelDigests(this.legacyModelCandidates, id, models.map(quarantinedModelDigest))
+    this.storeSync.locked(() => {
+      const route = this.deps.settings.proxyRoute(id)
+      const key = route && this.proxyCredential(route).key
+      if (!key) return
+      this.rememberModelDigests(this.quarantinedModels, id, models.filter(catalogEcho(key)).map(quarantinedModelDigest))
+    })
+  }
+
+  private rememberModelDigests(index: Map<ConnectionId, Set<string>>, id: ConnectionId, digests: unknown): void {
+    if (!Array.isArray(digests) || !digests.length) return
+    const all = index.get(id) ?? new Set<string>()
+    for (const digest of digests.slice(0, LITELLM_MAX_MODELS)) {
+      if (all.size >= LITELLM_MAX_MODELS) break
+      if (typeof digest === 'string' && /^[0-9a-f]{64}$/.test(digest)) all.add(digest)
+    }
+    if (all.size) index.set(id, all)
+  }
+
   private persistModels(): void {
     mkdirSync(dirname(this.modelsFile), { recursive: true })
     const tmp = `${this.modelsFile}.tmp`
-    writeFileSync(tmp, JSON.stringify({ version: 1, models: this.discovered, refreshedAt: this.refreshedAt }, null, 2), 'utf8')
+    const quarantine = Object.fromEntries([...this.quarantinedModels].map(([id, digests]) => [id, [...digests]]))
+    const legacyCandidates = Object.fromEntries([...this.legacyModelCandidates].map(([id, digests]) => [id, [...digests]]))
+    writeFileSync(tmp, JSON.stringify({ version: MODELS_FILE_VERSION, models: this.discovered, refreshedAt: this.refreshedAt, quarantine, legacyCandidates }, null, 2), 'utf8')
     renameSync(tmp, this.modelsFile)
   }
 
@@ -288,7 +395,7 @@ export class ConnectionService {
   private catalogFor(id: ConnectionId): ProviderModel[] {
     // Models another orgai session discovered since this one last looked.
     this.modelsSync.fresh()
-    const found = this.discovered[id] ?? []
+    const found = (this.discovered[id] ?? []).filter((model) => !this.quarantined(id, model.id))
     if (id === 'anthropic') {
       // Discovered entries first (newest or recommended first), then any builtin alias discovery did not list: saved
       // roles keep working with their alias.
@@ -334,12 +441,16 @@ export class ConnectionService {
     const ids = query?.connection ? [query.connection] : this.allIds().filter((id) => this.record(id)?.enabled)
     const results: RemapResult[] = []
     for (const id of ids) {
+      const request = this.proxyRequest(id)
       try {
         const found = await this.discover(id)
-        if (Array.isArray(found)) results.push(...this.applyCatalog(id, found, ['catalog']))
-        else if (found === SIGNED_OUT) delete this.modelsErrors[id]
+        this.finishProxyRequest(request, () => {
+          if (Array.isArray(found)) results.push(...this.applyCatalog(id, found, ['catalog']))
+          else if (found === SIGNED_OUT) delete this.modelsErrors[id]
+        })
       } catch (e) {
-        this.setStatus(id, { state: 'error', detail: this.safeMessage(e), checkedAt: this.now() })
+        this.finishProxyRequest(request, () =>
+          this.setStatus(id, { state: 'error', detail: this.safeMessage(e), checkedAt: this.now() }))
       }
     }
     this.broadcastRemaps(results)
@@ -353,14 +464,18 @@ export class ConnectionService {
    */
   private async discover(id: ConnectionId): Promise<ProviderModel[] | null | typeof SIGNED_OUT> {
     const found = await this.discoverRaw(id)
-    return Array.isArray(found) ? found.filter((m) => validModelId(m.id)) : found
+    return Array.isArray(found) ? found.filter((m) => validModelId(m.id) && !this.quarantined(id, m.id)) : found
   }
 
   private async discoverRaw(id: ConnectionId): Promise<ProviderModel[] | null | typeof SIGNED_OUT> {
-    const proxy = proxyOf(this.settingsNow(), id)
-    if (proxy) {
+    const route = this.storeSync.locked(() => {
+      const proxy = proxyOf(this.settingsNow(), id)
+      if (!proxy) return undefined
       if (!proxy.anthropicBaseUrl) throw new Error(`${proxy.name} has no base URL`)
-      const key = this.proxyKey(proxy, `${proxy.name} has no API key`)
+      return { proxy, key: this.proxyKey(proxy, `${proxy.name} has no API key`) }
+    })
+    if (route) {
+      const { proxy, key } = route
       const models = await fetchProxyModels(proxyModelsUrl(proxy), key, this.deps.fetch ?? fetch, { kind: proxy.kind, litellmFeatures: proxy.litellmFeatures, connection: proxy.id, baseUrl: proxy.anthropicBaseUrl })
       return models.map((m) => ({ ...m, ...withBaseUrl(proxy, m) }))
     }
@@ -556,26 +671,61 @@ export class ConnectionService {
     return this.list()
   }
 
+  /** Call under the data-folder lock with the current saved proxy. An environment key is valid only on its startup route. */
+  private proxyCredential(proxy: ProxyRoute & { id: string }): { key?: string; unreadable?: string } {
+    const name = proxySecretKey(proxy.id)
+    if (this.deps.secrets.fromOverlay(name)) {
+      const startup = this.overlayRoutes.get(proxy.id)
+      if (!startup || !sameProxyRoute(startup, proxy)) {
+        return { unreadable: 'The proxy addresses changed since this session started. Restart the CLI to use an environment key.' }
+      }
+    }
+    const key = this.deps.secrets.get(name)
+    if (key) return { key }
+    const status = this.deps.secrets.status(name)
+    return typeof status === 'object' ? { unreadable: status.unreadable } : {}
+  }
+
   /**
    * The stored key of a proxy connection, else a throw: a key that is stored but cannot be read here says why with the store's reason
    * (Wave 7, 5.4: saved by the OrgAI app and not yet shared, a locked or damaged vault), never "no API key" (which would
    * send the user to type it again); `missing` is the sentence for a key that is not stored at all.
    */
   private proxyKey(proxy: ProxyConnection, missing: string): string {
-    const stored = this.deps.secrets.status(proxySecretKey(proxy.id))
-    if (typeof stored === 'object') throw new Error(`The ${proxy.name} API key cannot be read here: ${stored.unreadable.replace(/[.\s]+$/, '')}.`)
-    const key = this.deps.secrets.get(proxySecretKey(proxy.id))
+    const { key, unreadable } = this.proxyCredential(proxy)
+    if (unreadable) throw new Error(`The ${proxy.name} API key cannot be read here: ${unreadable.replace(/[.\s]+$/, '')}.`)
     if (!key) throw new Error(missing)
     return key
   }
 
-  private safeMessage(e: unknown): string {
-    let msg = e instanceof Error ? e.message : String(e)
-    for (const p of this.settingsNow().proxies) {
-      const key = this.deps.secrets.get(proxySecretKey(p.id))
-      if (key) msg = msg.split(key).join('***')
+  /** Compare a network request's route and key against the current stores before applying its result. */
+  private proxyRequest(id: ConnectionId): (() => boolean) | undefined {
+    if (isBuiltinConnectionId(id)) return undefined
+    const snapshot = () => {
+      const conn = proxyOf(this.settingsNow(), id)
+      return conn ? JSON.stringify([
+        conn.anthropicBaseUrl, conn.openaiBaseUrl, conn.modelsUrl, conn.enabled, conn.name, conn.litellmFeatures,
+        conn.hasApiKey, this.proxyCredential(conn).key
+      ]) : undefined
     }
-    return msg.slice(0, 200)
+    const before = this.storeSync.locked(snapshot)
+    return () => before !== undefined && before === snapshot()
+  }
+
+  private finishProxyRequest<T>(current: (() => boolean) | undefined, apply: () => T): T | undefined {
+    if (!current) return apply()
+    return this.storeSync.locked(() => current() ? apply() : undefined)
+  }
+
+  private safeMessage(e: unknown): string {
+    return this.storeSync.locked(() => {
+      let msg = e instanceof Error ? e.message : String(e)
+      for (const p of this.settingsNow().proxies) {
+        const { key } = this.proxyCredential(p)
+        if (key) msg = msg.split(key).join('***')
+      }
+      return msg.slice(0, 200)
+    })
   }
 
   /**
@@ -631,7 +781,7 @@ export class ConnectionService {
       if (id === 'openai') return await this.probeOpenAI()
       const proxy = proxyOf(s, id)
       if (!proxy) return { state: 'disconnected', detail: 'This connection no longer exists.', checkedAt: this.now() }
-      return await this.probeProxy(proxy)
+      return await this.probeProxy(proxy.id)
     } catch (e) {
       return { state: 'error', detail: this.safeMessage(e), checkedAt: this.now() }
     }
@@ -660,23 +810,26 @@ export class ConnectionService {
     return { state: 'disconnected', detail: 'Not signed in. Sign in with ChatGPT.', checkedAt }
   }
 
-  private async probeProxy(conn: ProxyConnection): Promise<ConnectionStatus> {
+  private async probeProxy(id: ConnectionId): Promise<ConnectionStatus> {
     const checkedAt = this.now()
-    if (!conn.anthropicBaseUrl) return { state: 'disconnected', detail: 'Set the proxy base URL.', checkedAt }
-    // A key that is stored but cannot be read here (Wave 7, 5.4: saved by the app and not yet shared, a locked or damaged
-    // vault, safeStorage failure) is an error with the store's reason, not a definite disconnect: it must not move the
-    // automatic default, and "set it again" would be the wrong advice.
-    const stored = this.deps.secrets.status(proxySecretKey(conn.id))
-    if (typeof stored === 'object') return { state: 'error', detail: stored.unreadable, checkedAt }
-    const key = this.deps.secrets.get(proxySecretKey(conn.id))
-    if (!key && conn.hasApiKey) return { state: 'error', detail: 'The stored key could not be read. Set the API key again.', checkedAt }
-    if (!key) return { state: 'disconnected', detail: 'Set an API key.', checkedAt }
+    const route = this.storeSync.locked((): ConnectionStatus | { conn: ProxyConnection; key: string } => {
+      const conn = proxyOf(this.settingsNow(), id)
+      if (!conn?.anthropicBaseUrl) return { state: 'disconnected', detail: 'Set the proxy base URL.', checkedAt }
+      // An unreadable key is an error, so it does not move the automatic default.
+      const { key, unreadable } = this.proxyCredential(conn)
+      if (unreadable) return { state: 'error', detail: unreadable, checkedAt }
+      if (!key && conn.hasApiKey) return { state: 'error', detail: 'The stored key could not be read. Set the API key again.', checkedAt }
+      if (!key) return { state: 'disconnected', detail: 'Set an API key.', checkedAt }
+      return { conn, key }
+    })
+    if (!('conn' in route)) return route
+    const { conn, key } = route
     // The list alone answers "reachable and the key works"; prices (LiteLLM /model/info) wait for discovery.
     let models: ProviderModel[]
     try {
       models = await fetchProxyModels(proxyModelsUrl(conn), key, this.deps.fetch ?? fetch, { kind: conn.kind, connection: conn.id, listOnly: true })
     } catch (e) {
-      const detail = this.safeMessage(e)
+      const detail = this.safeMessage((e instanceof Error ? e.message : String(e)).split(key).join('***'))
       const refused = /invalid key|\(40[13]\)|\b40[13] from/i.test(detail)
       const unreachable = !refused && /Could not reach|Timed out|redirected/i.test(detail)
       const checks: ConnectionChecks = { reached: !unreachable, keyAccepted: refused ? false : null, modelCount: null, reportsPrices: null, reportsSpend: null }
@@ -709,7 +862,10 @@ export class ConnectionService {
 
   async test(id: ConnectionId): Promise<ConnectionStatus> {
     this.need(id)
-    return this.setStatus(id, await this.probe(id))
+    const request = this.proxyRequest(id)
+    const status = await this.probe(id)
+    return this.finishProxyRequest(request, () => this.setStatus(id, status)) ??
+      { state: 'disconnected', detail: 'Changed. Test and connect to apply.', checkedAt: this.now() }
   }
 
   // ---------- settings records ----------
@@ -753,28 +909,48 @@ export class ConnectionService {
     }
   }
 
-  async update(c: ProviderConnection): Promise<ConnectionInfo> {
+  async update(c: ConnectionUpdateInput, options: { requireExpectedRoute?: boolean } = {}): Promise<ConnectionInfo> {
+    return this.storeSync.locked(() => this.updateConnection(c, options.requireExpectedRoute === true))
+  }
+
+  private updateConnection(c: ConnectionUpdateInput, requireExpectedRoute: boolean): ConnectionInfo {
     if (!c || typeof c !== 'object') throw new Error('Unknown connection')
     const old = this.need(c.id)
+    const { expectedRoute, ...record } = c
+    let incoming: ProviderConnection
+    if (isProxyConnection(old)) {
+      incoming = this.editedProxy(old, record)
+      if (expectedRoute ? !sameProxyRoute(old, expectedRoute) : requireExpectedRoute && !sameProxyRoute(old, incoming)) {
+        throw new Error('The proxy addresses could not be confirmed. Reload the connection and confirm the addresses before saving changes.')
+      }
+    } else {
+      if (isProxyConnection(c)) throw new Error('Unknown connection')
+      incoming = record
+    }
     const before = this.effectiveDefault()
     const wasConfigured = connectionConfigured(c.id, this.settingsNow())
-    let incoming: ProviderConnection = c
-    if (isProxyConnection(old)) incoming = this.editedProxy(old, c)
-    else if (isProxyConnection(c)) throw new Error('Unknown connection')
     // autoTiers is main-owned (the renderer's copy is ignored): a tier the caller changed is the user's from now on.
     const wasAuto = this.autoTiersOf(c.id, old.tierModels, old.autoTiers, suggestTierModels(c.id, this.catalogFor(c.id)))
     for (const tier of MODEL_TIERS) if ((incoming.tierModels?.[tier] ?? '') !== (old.tierModels[tier] ?? '')) wasAuto.delete(tier)
-    // The settings store keeps the stored hasApiKey and mirrors Anthropic auth into providerAuth.
+    let revokedKey = false
+    if (isProxyConnection(old) && isProxyConnection(incoming)) {
+      const oldOrigins = proxyOrigins(old)
+      if ([...proxyOrigins(incoming)].some((origin) => !oldOrigins.has(origin))) {
+        const key = proxySecretKey(old.id)
+        revokedKey = old.hasApiKey || this.deps.secrets.status(key) !== 'unset'
+        // Revoke before publishing a destination that must never receive the previous key.
+        this.deps.secrets.clear(key)
+        if (this.deps.secrets.status(key) !== 'unset') {
+          throw new Error('The saved key could not be removed. The proxy address was not changed.')
+        }
+        incoming = { ...incoming, hasApiKey: false }
+      }
+    }
     this.saveConnection({ ...incoming, autoTiers: MODEL_TIERS.filter((t) => wasAuto.has(t)) } as ProviderConnection)
     const fresh = this.need(c.id)
     if (isProxyConnection(old) && isProxyConnection(fresh)) {
       const moved = (['name', 'anthropicBaseUrl', 'openaiBaseUrl', 'modelsUrl'] as const).some((k) => (old[k] ?? '') !== (fresh[k] ?? ''))
-      const oldOrigins = proxyOrigins(old)
-      const newHost = [...proxyOrigins(fresh)].some((o) => !oldOrigins.has(o))
-      if (newHost && fresh.hasApiKey) {
-        // The saved key must never travel to a host the user did not enter it for.
-        this.deps.secrets.delete(proxySecretKey(fresh.id))
-        this.deps.settings.setProxyKeyStored(fresh.id, false)
+      if (revokedKey) {
         this.setStatus(
           old.id,
           { state: 'disconnected', detail: 'The address moved to another host, so the saved key was removed. Enter the key again.', checkedAt: this.now() },
@@ -802,6 +978,10 @@ export class ConnectionService {
   }
 
   async setSecret(input: ConnectionSecretInput): Promise<ConnectionInfo> {
+    return this.storeSync.locked(() => this.setProxySecret(input))
+  }
+
+  private setProxySecret(input: ConnectionSecretInput): ConnectionInfo {
     const id = input?.id
     const proxy = typeof id === 'string' ? proxyOf(this.settingsNow(), id) : undefined
     if (!proxy) {
@@ -809,6 +989,12 @@ export class ConnectionService {
       throw new Error('Unknown connection')
     }
     const key = cleanProxyKey(input.apiKey)
+    if (key) {
+      const expected = input.expectedRoute
+      if (!expected || !sameProxyRoute(proxy, expected)) {
+        throw new Error('The proxy addresses could not be confirmed. Reload the connection and confirm the addresses before saving the API key.')
+      }
+    }
     // An explicit clear is checked before anything changes (Wave 7, 5.5 Deletes).
     if (!key) this.refuseClear(proxySecretKey(proxy.id))
     const before = this.effectiveDefault()
@@ -899,21 +1085,27 @@ export class ConnectionService {
   // ---------- connect / logout ----------
 
   async connect(id: ConnectionId): Promise<ConnectionInfo> {
-    const conn = this.need(id)
-    if (!conn.enabled) this.saveConnection({ ...conn, enabled: true } as ProviderConnection)
-    this.setStatus(id, { state: 'connecting', checkedAt: this.now() })
-    const status = this.setStatus(id, await this.probe(id))
-    if (status.state === 'connected') {
+    const request = this.storeSync.locked(() => {
+      const conn = this.need(id)
+      if (!conn.enabled) this.saveConnection({ ...conn, enabled: true } as ProviderConnection)
+      this.setStatus(id, { state: 'connecting', checkedAt: this.now() })
+      return this.proxyRequest(id)
+    })
+    const probed = await this.probe(id)
+    const status = this.finishProxyRequest(request, () => this.setStatus(id, probed))
+    if (status?.state === 'connected') {
       try {
         const found = await this.discover(id)
-        const results = Array.isArray(found) ? this.applyCatalog(id, found, ['connected', 'catalog']) : this.reapplyTiers(id)
-        if (Array.isArray(found) && status.checks) {
-          // Discovery knows what the list-only probe could not: whether any model carries a price.
-          this.setStatus(id, { ...status, checks: { ...status.checks, modelCount: found.length, reportsPrices: found.some((m) => m.price !== undefined) } })
-        }
-        this.broadcastRemaps(results)
+        this.finishProxyRequest(request, () => {
+          const results = Array.isArray(found) ? this.applyCatalog(id, found, ['connected', 'catalog']) : this.reapplyTiers(id)
+          if (Array.isArray(found) && status.checks) {
+            this.setStatus(id, { ...status, checks: { ...status.checks, modelCount: found.length, reportsPrices: found.some((m) => m.price !== undefined) } })
+          }
+          this.broadcastRemaps(results)
+        })
       } catch (e) {
-        this.setStatus(id, { state: 'error', detail: this.safeMessage(e), checkedAt: this.now() })
+        this.finishProxyRequest(request, () =>
+          this.setStatus(id, { state: 'error', detail: this.safeMessage(e), checkedAt: this.now() }))
       }
     }
     return this.info(id)
@@ -941,12 +1133,15 @@ export class ConnectionService {
       }
       this.setStatus('openai', { state: 'disconnected', detail: 'Signed out', checkedAt })
     } else if (!isBuiltinConnectionId(id)) {
-      // Removing the key is the user's explicit clear (5.5): refused before anything changes when it cannot be recorded.
-      this.refuseClear(proxySecretKey(id))
-      this.deps.secrets.clear(proxySecretKey(id))
-      this.deps.settings.setProxyKeyStored(id, false)
-      this.setStatus(id, { state: 'disconnected', detail: 'API key removed', checkedAt })
-      this.deps.broadcast({ type: 'connections.changed' })
+      this.storeSync.locked(() => {
+        this.need(id)
+        // Refuse an explicit clear before anything changes when it cannot be recorded.
+        this.refuseClear(proxySecretKey(id))
+        this.deps.secrets.clear(proxySecretKey(id))
+        this.deps.settings.setProxyKeyStored(id, false)
+        this.setStatus(id, { state: 'disconnected', detail: 'API key removed', checkedAt })
+        this.deps.broadcast({ type: 'connections.changed' })
+      })
     } else {
       this.setStatus('anthropic', { state: 'disconnected', detail: 'Marked disconnected', checkedAt })
     }
@@ -1132,11 +1327,20 @@ export class ConnectionService {
     const settings = this.effectiveSettings()
     const id = creationConnection(settings)
     if (id === 'anthropic') return project
-    const tierModels = this.record(id)?.tierModels ?? {}
-    // A tiered role without a mapping would keep its Anthropic alias, which the other connection cannot serve.
-    // Stay on Anthropic then; the user maps the tier in Settings > Connections and switches the project.
-    const unmapped = project.roles.some((r) => r.tier && r.model !== 'inherit' && !tierModels[r.tier]?.trim())
-    if (unmapped) {
+    const mapped = this.record(id)?.tierModels ?? {}
+    const tierModels: Tiers = {}
+    for (const tier of MODEL_TIERS) {
+      const source = nearestTiers(tier).find((candidate) => {
+        const model = mapped[candidate]?.trim()
+        return model && model !== 'inherit' &&
+          (!project.askBeforeStrongerModel || MODEL_TIERS.indexOf(candidate) >= MODEL_TIERS.indexOf(tier))
+      })
+      if (source) tierModels[tier] = mapped[source]?.trim()
+    }
+    // The local fallback supplies a model without changing the role's desired tier or the connection's mappings.
+    const unmapped = project.roles.some((r) =>
+      (r.reportsTo === null || !r.connection) && r.tier && r.model !== 'inherit' && !tierModels[r.tier])
+    if (unmapped || (!Object.keys(tierModels).length && !this.catalogFor(id).length)) {
       console.warn(`New project stays on Anthropic: the ${id} connection has no model for every tier the roles use.`)
       return project
     }
@@ -1201,14 +1405,34 @@ export class ConnectionService {
   private staleTierWarned = new Set<string>()
 
   runConnection(project: Project | undefined, choice: AdapterChoice): RunConnection {
-    const built = { ...this.buildRunConnection(project, choice), name: connectionName(choice.connection, this.deps.settings.get()) }
-    if (choice.adapter === 'mock') return built
-    const id = choice.connection
-    return {
-      ...built,
-      tierModels: { ...(this.record(id)?.tierModels ?? {}) },
-      models: this.catalogFor(id).map((m) => m.id)
+    return this.storeSync.locked(() => {
+      const id = choice.connection
+      const built = { ...this.buildRunConnection(project, choice), name: connectionName(id, this.deps.settings.get()) }
+      if (choice.adapter === 'mock') return built
+      const catalog = this.catalogFor(id)
+      const codexProxy = choice.adapter === 'codex' && !isBuiltinConnectionId(id)
+      return {
+        ...built,
+        tierModels: this.runTierModels(choice, this.record(id)?.tierModels, catalog),
+        models: catalog.filter((m) => !codexProxy || m.adapter === 'codex').map((m) => m.id)
+      }
+    })
+  }
+
+  private runTierModels(
+    choice: Pick<AdapterChoice, 'adapter' | 'connection'>,
+    saved: ProviderConnection['tierModels'] | undefined,
+    catalog: readonly ProviderModel[]
+  ): ProviderConnection['tierModels'] {
+    const tiers = { ...saved }
+    if (choice.adapter === 'codex' && !isBuiltinConnectionId(choice.connection)) {
+      const adapters = new Map(catalog.map((model) => [model.id, model.adapter]))
+      for (const tier of MODEL_TIERS) {
+        const model = tiers[tier]?.trim()
+        if (model && (adapters.get(model) ?? adapterForFamily(modelFamily(model))) !== 'codex') delete tiers[tier]
+      }
     }
+    return tiers
   }
 
   /**
@@ -1315,10 +1539,13 @@ export class ConnectionService {
     if (choice.adapter === 'mock') return undefined
     const conn = this.record(choice.connection)
     if (!conn) return undefined
-    const fast = conn.tierModels.fast?.trim()
-    if (fast) return fast
     const catalog = this.catalogFor(choice.connection)
-    const hit = modelForTier('fast', { connection: choice.connection, tierModels: conn.tierModels, catalog })
+    const tierModels = this.runTierModels(choice, conn.tierModels, catalog)
+    const fast = tierModels.fast?.trim()
+    if (fast) return fast
+    const choices = choice.adapter === 'codex' && !isBuiltinConnectionId(choice.connection)
+      ? catalog.filter((model) => model.adapter === 'codex') : catalog
+    const hit = modelForTier('fast', { connection: choice.connection, tierModels, catalog: choices })
     if (!hit) return undefined
     const family = catalog.find((m) => m.id === hit.model)?.family ?? modelFamily(hit.model)
     return adapterForFamily(family) === choice.adapter ? hit.model : undefined
@@ -1327,11 +1554,13 @@ export class ConnectionService {
   // ---------- scheduled discovery ----------
 
   private configured(id: ConnectionId): boolean {
-    const conn = this.record(id)
-    if (!conn?.enabled) return false
-    if (id === 'anthropic') return true
-    if (id === 'openai') return !isProxyConnection(conn) && conn.id === 'openai' && conn.auth.kind === 'chatgpt'
-    return isProxyConnection(conn) && !!conn.anthropicBaseUrl && !!this.deps.secrets.get(proxySecretKey(conn.id))
+    return this.storeSync.locked(() => {
+      const conn = this.record(id)
+      if (!conn?.enabled) return false
+      if (id === 'anthropic') return true
+      if (id === 'openai') return !isProxyConnection(conn) && conn.id === 'openai' && conn.auth.kind === 'chatgpt'
+      return isProxyConnection(conn) && !!conn.anthropicBaseUrl && !!this.proxyCredential(conn).key
+    })
   }
 
   /**
@@ -1350,16 +1579,21 @@ export class ConnectionService {
         // A timestamp in the future (clock skew, a tampered file) counts as never refreshed.
         const now = this.now()
         if (at && at <= now && now - at < staleAfterMs) continue
+        const request = this.proxyRequest(id)
         try {
           const found = await this.discover(id)
           if (this.disposed) continue
-          if (found === SIGNED_OUT) delete this.modelsErrors[id]
-          else if (found?.length) results.push(...this.applyCatalog(id, found, ['catalog']))
-          else this.modelsErrors[id] = 'No models returned'
+          this.finishProxyRequest(request, () => {
+            if (found === SIGNED_OUT) delete this.modelsErrors[id]
+            else if (found?.length) results.push(...this.applyCatalog(id, found, ['catalog']))
+            else this.modelsErrors[id] = 'No models returned'
+          })
         } catch (e) {
-          const message = this.safeMessage(e)
-          if (this.modelsErrors[id] !== message) console.warn(`Model discovery for ${id} failed: ${message}`)
-          this.modelsErrors[id] = message
+          this.finishProxyRequest(request, () => {
+            const message = this.safeMessage(e)
+            if (this.modelsErrors[id] !== message) console.warn(`Model discovery for ${id} failed: ${message}`)
+            this.modelsErrors[id] = message
+          })
         }
       }
       this.broadcastRemaps(results)
@@ -1412,22 +1646,35 @@ export class ConnectionService {
    */
   async probeProxyUsages(): Promise<UsageStatus[]> {
     const settings = this.effectiveSettings()
-    const out: UsageStatus[] = []
-    for (const conn of settings.proxies) {
-      if (!(conn.litellmFeatures ?? conn.kind === 'litellm') || !conn.enabled || !conn.anthropicBaseUrl) continue
-      if (isMockProxyUrl(conn.anthropicBaseUrl) || isMockProxyUrl(proxyModelsUrl(conn))) continue
-      if (!connectionInUse(conn.id, settings, this.deps.projects.list())) continue
-      const key = this.deps.secrets.get(proxySecretKey(conn.id))
-      if (!key) continue
+    const pending: { usage: UsageStatus; current?: () => boolean }[] = []
+    for (const { id } of settings.proxies) {
       try {
+        const route = this.storeSync.locked(() => {
+          const current = this.effectiveSettings()
+          const conn = proxyOf(current, id)
+          if (!conn || !(conn.litellmFeatures ?? conn.kind === 'litellm') || !conn.enabled || !conn.anthropicBaseUrl) return
+          if (isMockProxyUrl(conn.anthropicBaseUrl) || isMockProxyUrl(proxyModelsUrl(conn))) return
+          if (!connectionInUse(id, current, this.deps.projects.list())) return
+          const { key } = this.proxyCredential(conn)
+          if (key) return { conn, key, request: this.proxyRequest(id) }
+        })
+        if (!route) continue
+        const { conn, key, request } = route
         const now = this.now()
         const spend = await fetchLiteLLMSpend(conn.anthropicBaseUrl, key, this.deps.fetch ?? fetch, now)
-        if (spend) out.push({ connection: conn.id, authMode: 'apiKey', subscriptionType: null, available: true, windows: {}, spend, updatedAt: now })
+        if (spend) pending.push({
+          current: request,
+          usage: { connection: conn.id, authMode: 'apiKey', subscriptionType: null, available: true, windows: {}, spend, updatedAt: now }
+        })
       } catch {
         // a proxy that cannot report spend simply shows none
       }
     }
-    return out
+    try {
+      return this.storeSync.locked(() => pending.filter(({ current }) => !current || current()).map(({ usage }) => usage))
+    } catch {
+      return []
+    }
   }
 
   /** Kick off background status probes for enabled connections. Never blocks or throws. */
@@ -1435,8 +1682,9 @@ export class ConnectionService {
     for (const id of this.allIds()) {
       if (!this.record(id)?.enabled) continue
       this.statuses[id] = { state: 'connecting' }
+      const request = this.proxyRequest(id)
       void this.probe(id).then((status) => {
-        if (!this.disposed) this.setStatus(id, status)
+        if (!this.disposed) this.finishProxyRequest(request, () => this.setStatus(id, status))
       })
     }
   }

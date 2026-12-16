@@ -20,7 +20,7 @@ const row = (id) => page.locator(`[data-testid=preset-row][data-preset=${id}]`)
 const dialog = () => page.locator('[data-testid=connector-dialog]')
 const form = () => page.locator('[data-testid=preset-form]')
 const field = (id) => form().locator(`[data-testid=${id}]`)
-const chip = (f) => page.locator(`[data-testid=connector-filter][data-filter=${f}]`)
+const chip = (f) => page.locator(`[data-testid=connector-filter].connector-filter-${f}`)
 const noHScroll = async (what) => {
   const ov = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }))
   check(ov.sw <= ov.cw, `no horizontal scroll: ${what}`, JSON.stringify(ov))

@@ -1,9 +1,10 @@
 import { createContext, useContext, useEffect } from 'react'
 import type { OutputKind } from '@shared/types'
+import type { CompactFileBar } from './fileSheetLayout'
 
 /** The line shown for a kind OrgAI draws no preview of: one that says what to do, by kind. Main's reason is the generic fallback. */
 export function noPreviewSentence(kind: OutputKind, reason: string): string {
-  return kind === 'pdf' ? 'OrgAI cannot show PDFs yet. Open the file in your PDF app.' : reason
+  return kind === 'pdf' ? 'PDF files open in your PDF app.' : reason
 }
 
 /** Lets a preview body (the Mermaid drawing) speak through OutputPreview's one always-mounted status region. */
@@ -27,6 +28,7 @@ export interface OutputViewValue {
   /** The Larger view covers the whole window. */
   full?: boolean
   onToggleFull?: () => void
+  compactBar?: CompactFileBar
 }
 
 export const OutputViewContext = createContext<OutputViewValue>({ context: 'detail' })

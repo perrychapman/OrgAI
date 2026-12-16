@@ -39,6 +39,7 @@ import ConnectedServices from '../connectors/ConnectedServices'
 import { useConnectors } from '../connectors/useConnectors'
 import { projectWriter } from './mcpWriter'
 import { useMcpLibrary } from './useMcpLibrary'
+import { deviceHostOf } from '../../lib/connectorFlow'
 
 type Modal =
   | { kind: 'service' }
@@ -387,9 +388,9 @@ export default function McpSection({ project, onSelectRole }: { project: Project
         {!empty && servers !== null && (
           <p className="hint catalog-note">
             Sign-in and tokens are managed in App settings.{' '}
-            <button type="button" className="link-btn" data-testid="catalog-open-connectors" onClick={openConnectors}>
+            <Button variant="link" testId="catalog-open-connectors" onClick={openConnectors}>
               Open Connectors
-            </button>
+            </Button>
           </p>
         )}
       </div>
@@ -604,7 +605,7 @@ function McpRow({
         </div>
         <div className="mcp-row-actions">
           {remote && !info.libraryMissing && (
-            <AuthorizeControl target={authTarget(project.id, spec)} auth={info.auth} serverName={spec.name} onChanged={onRefresh} />
+            <AuthorizeControl target={authTarget(project.id, spec)} auth={info.auth} serverName={spec.name} onChanged={onRefresh} devicePage={deviceHostOf(spec)} />
           )}
           {testing ? (
             <Button size="sm" onClick={cancelTest} title="Cancel the test (Esc)">
@@ -660,9 +661,9 @@ function McpRow({
           <Icon icon={TriangleAlert} size="sm" />
           <span>
             Secrets not set in the library: <span className="mono">{info.missingSecrets.join(', ')}</span>.{' '}
-            <button type="button" className="link-btn" onClick={() => useAppStore.getState().openMcpLibrary(spec.libraryId)}>
+            <Button variant="link" onClick={() => useAppStore.getState().openMcpLibrary(spec.libraryId)}>
               {spec.connectorId ? 'Open in Connectors' : 'Open in library'}
-            </button>
+            </Button>
           </span>
         </p>
       )}
@@ -764,6 +765,7 @@ function McpRow({
           serverName={spec.name}
           result={result}
           focusOnMount={focusResult}
+          devicePage={deviceHostOf(spec)}
           authorize={
             remote
               ? {

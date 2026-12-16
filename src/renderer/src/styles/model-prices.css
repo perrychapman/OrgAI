@@ -7,9 +7,6 @@
   min-width: 0;
   container: model-prices / inline-size;
 }
-.model-prices-lead {
-  margin: 0;
-}
 .model-prices-skeleton {
   display: flex;
   flex-direction: column;

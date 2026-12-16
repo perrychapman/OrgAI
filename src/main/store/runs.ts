@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
+import { ANSWERED_CAP, ANSWERED_TTL, closedDecision } from '@shared/view/answeredDecisions'
+import type { AnsweredDecision, RunEvent } from '@shared/types'
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, isAbsolute } from 'node:path'
 import { renameSyncRetry } from '../host/fsRetry'
@@ -7,15 +9,16 @@ import { storeSyncFor, type StoreSync } from './shared/storeSync'
 // Types only: the digest code (which pulls in the redaction helpers) is handed in as RunStore.digester, so the
 // read-only CLI reader, which imports this file, does not load it.
 import type { RunDigest, RunDigester } from './runDigest'
-import { mapTranscriptImages } from '../runtime/transcriptMedia'
+import { mapTranscriptImages, validClip } from '../runtime/transcriptMedia'
 import { sanitizeImages } from '../runtime/attachments'
-import { MAX_AUTO_CONTINUES_LIMIT, isSafeId } from '@shared/defaults'
+import { MAX_AUTO_CONTINUES_LIMIT, isConnectionId, isSafeId } from '@shared/defaults'
 import { DEFAULT_HEADLESS_DECISION_POLICY, EXEC_OUTCOMES, OUTPUT_COLOR_RE, QUICK_PROJECT_ID, isEffort, isPermissionMode, isStaffingGoal, isVirtualProjectId } from '@shared/types'
 import type {
   ExecOutcome,
   HeadlessDecisionPolicy,
   ImageAttachment,
   ImageMediaType,
+  PlaybackAttachment,
   RunEndedBy,
   RunHold,
   RunHoldAction,
@@ -37,9 +40,9 @@ const MAX_LOG_LINES = 400
 const DIGEST_FILE = 'digest.json'
 const DIGEST_FILE_MAX_BYTES = 2 * 1024 * 1024
 
-const IMAGE_EXT: Record<ImageMediaType, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' }
+const IMAGE_EXT: Record<ImageMediaType | PlaybackAttachment['mediaType'], string> = { 'audio/wav': 'wav', 'audio/mpeg': 'mp3', 'audio/ogg': 'ogg', 'audio/webm': 'webm', 'video/webm': 'webm', 'video/mp4': 'mp4', 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' }
 /** The only image refs ever written or read: a content hash plus a known extension, so a ref cannot leave the run's directory. */
-const IMAGE_REF = /^[a-f0-9]{64}\.(png|jpg|gif|webp)$/
+const IMAGE_REF = /^[a-f0-9]{64}\.(png|jpg|gif|webp|wav|mp3|ogg|webm|mp4)$/
 
 const ENDED_BY: readonly RunEndedBy[] = ['user', 'app', 'policy', 'budget']
 const EXEC_CHAIN_ID_MAX = 100
@@ -176,6 +179,7 @@ export function normalizeCrashedRunSummary(input: RunSummary, now: number = Date
   const r: RunSummary = { ...input }
   if (typeof r.conversationBudgetUsd !== 'number' || !Number.isFinite(r.conversationBudgetUsd) || r.conversationBudgetUsd <= 0) delete r.conversationBudgetUsd
   if (r.modelAdapter !== 'claude' && r.modelAdapter !== 'codex' && r.modelAdapter !== 'mock') delete r.modelAdapter
+  if (!isConnectionId(r.projectRunProvider)) delete r.projectRunProvider
   // Schedules (untrusted file): a schedule id and a one-line name of at most 80 characters, both or neither.
   // eslint-disable-next-line no-control-regex
   if (typeof r.scheduleId !== 'string' || !/^sch_[0-9a-f]{4,64}$/.test(r.scheduleId) || typeof r.scheduleName !== 'string' || r.scheduleName.length > 80 || /[\u0000-\u001f\u007f]/.test(r.scheduleName)) {
@@ -312,6 +316,7 @@ export function parseRunIndex(parsed: unknown): RunSummary[] {
   const runs = (parsed as { runs?: unknown } | null)?.runs
   return Array.isArray(runs)
     ? (runs as unknown[]).filter((r): r is RunSummary => !!r && typeof r === 'object' && !Array.isArray(r) && typeof (r as { id?: unknown }).id === 'string')
+        .map(({ answeredDecisions: _projection, ...run }) => run)
     : []
 }
 
@@ -367,6 +372,7 @@ export class RunStore {
   private file: string
   private recordsDir: string
   private runs: RunSummary[] = []
+  private decisions: (AnsweredDecision & { runId: string })[] = []
   /**
    * Shared data folder only: the session hosting each run that is not ended (run id -> session id), as `runs.json`
    * says and trimmed to sessions that are running. Empty with one process per data folder.
@@ -376,12 +382,13 @@ export class RunStore {
   private ownersCheckedAt = 0
   private sync: StoreSync
   /** Images already written, by object identity, so periodic flushes of a live record skip hashing. */
-  private storedImages = new WeakMap<ImageAttachment, string>()
+  private storedImages = new WeakMap<ImageAttachment | PlaybackAttachment, string>()
   /**
    * Called with the summaries a prune or removeProject just deleted (after the index write), so a quick run's
    * scratch dir can be removed once no record points to it. Errors are swallowed: deletion never fails on a hook.
    */
   onRunsRemoved?: (removed: RunSummary[]) => void
+  onHistoryEvicted?: (runId: string) => void
   /** What getDigest digests with (store/runDigest.ts `runDigester`). Absent = getDigest returns null. */
   digester?: RunDigester
 
@@ -413,6 +420,21 @@ export class RunStore {
     const loaded = loadRunIndex(parsed, this.sync.shared ? (id) => this.sync.isSessionLive(id) : undefined)
     this.runs = loaded.runs
     this.owners = loaded.owners
+    const rows = (parsed as { decisions?: unknown } | null)?.decisions
+    this.decisions = []
+    if (Array.isArray(rows)) {
+      for (const row of rows.slice(0, ANSWERED_CAP)) {
+        if (!row || typeof row !== 'object') continue
+        const { runId, key, at, kind, surface } = row
+        const outcome = row.outcome === 'Always allowed in this project' ? 'Chose Always allow for this project' : row.outcome
+        if (!isSafeId(runId) || !isSafeId(key) || !Number.isSafeInteger(at)) continue
+        if (!['Answered', 'Allowed once', 'Allowed for session', 'Chose Always allow for this project', 'Denied', 'Always allowed for project', 'Allowed for this run', 'Merged', 'Discarded', 'Held for later', 'Approved', 'Changes requested', 'Declined'].includes(outcome)) continue
+        if (surface !== undefined && !['desktop', 'policy', 'cli', 'tui'].includes(surface)) continue
+        if (!['permission', 'rules', 'question', 'merge', 'install', 'proposal'].includes(kind)) continue
+        this.decisions.push({ runId, key, at, kind, outcome, surface: typeof surface === 'string' ? surface : undefined })
+      }
+    }
+    this.trimDecisions()
   }
 
   /**
@@ -438,12 +460,59 @@ export class RunStore {
     return this.sync.write(this.file, () => this.loadIndex(false), fn)
   }
 
+  private trimDecisions(): void {
+    if (!this.decisions.length) return
+    const ids = new Set(this.runs.slice(-500).map(r => r.id))
+    const now = Date.now()
+    this.decisions = this.decisions.filter(d => ids.has(d.runId) && d.at > now - ANSWERED_TTL && d.at <= now).slice(0, ANSWERED_CAP)
+  }
+
+  /** Only the host records resolutions. A removed run cannot be recreated by a late event. */
+  recordDecision(event: RunEvent): void {
+    const decision = closedDecision(event, Date.now())
+    if (!decision || !('runId' in event) || !isSafeId(event.runId) || !isSafeId(decision.key)) return
+    if (decision.surface !== undefined && !['desktop', 'policy', 'cli', 'tui'].includes(decision.surface)) return
+    const runId = event.runId
+    this.change(() => {
+      if (!this.runs.some(r => r.id === runId) || this.decisions.some(d => d.runId === runId && d.key === decision.key)) return
+      this.decisions.unshift({ runId, ...decision })
+      this.persist()
+    })
+  }
+
+  /** Derive ownership from the index on every read, including Chat promotions. */
+  desktopList(projectId: string): RunSummary[] {
+    const runs = this.list(projectId)
+    this.trimDecisions()
+    const byRun = new Map<string, AnsweredDecision[]>()
+    for (const { runId, ...d } of this.decisions) {
+      const list = byRun.get(runId) ?? []
+      list.push(d)
+      byRun.set(runId, list)
+    }
+    return runs.map(r => byRun.has(r.id) ? { ...r, answeredDecisions: byRun.get(r.id) } : r)
+  }
+
   private persist(): void {
     mkdirSync(dirname(this.file), { recursive: true })
     const tmp = `${this.file}.tmp`
     const owners = this.sync.shared && Object.keys(this.owners).length ? { owners: this.owners } : {}
-    writeFileSync(tmp, JSON.stringify({ version: 1, runs: this.runs.slice(-500), ...owners }, null, 2), 'utf8')
+    const before = this.decisions
+    this.trimDecisions()
+    const journal = this.decisions.length ? { decisions: this.decisions } : {}
+    writeFileSync(tmp, JSON.stringify({ version: 1, runs: this.runs.slice(-500), ...owners, ...journal }, null, 2), 'utf8')
     renameSyncRetry(tmp, this.file)
+    if (this.onHistoryEvicted && this.runs.length > 500 && before.length !== this.decisions.length) {
+      const overflow = new Set(this.runs.slice(0, -500).map(r => r.id))
+      for (const id of new Set(before.map(d => d.runId))) {
+        if (!overflow.has(id)) continue
+        try {
+          this.onHistoryEvicted(id)
+        } catch {
+          // The index has committed. Continue notifying the remaining windows.
+        }
+      }
+    }
   }
 
   /** Several orgai sessions share this data folder (false for the desktop app and a lone-owner host). */
@@ -529,7 +598,7 @@ export class RunStore {
         else delete this.owners[run.id]
       }
       // liveElsewhere is what a read adds for the caller, never part of the stored summary.
-      const { liveElsewhere: _seen, ...stored } = run
+      const { liveElsewhere: _seen, answeredDecisions: _history, ...stored } = run
       const idx = this.runs.findIndex((r) => r.id === run.id)
       if (idx === -1) this.runs.push(stored)
       else this.runs[idx] = stored
@@ -621,7 +690,7 @@ export class RunStore {
   }
 
   /** Write an image once (content-addressed) and return its ref; null if it could not be written. */
-  private storeImage(runId: string, img: ImageAttachment): string | null {
+  private storeImage(runId: string, img: ImageAttachment | PlaybackAttachment): string | null {
     const known = this.storedImages.get(img)
     if (known) return known
     const ext = IMAGE_EXT[img.mediaType]
@@ -677,7 +746,7 @@ export class RunStore {
             const stat = lstatSync(file)
             if (stat.isFile() && !stat.isSymbolicLink() && !isAbsolute(rel) && !rel.startsWith('..') && stat.size <= 10 * 1024 * 1024 && hydratedCount < 8 && hydratedBytes + stat.size <= 10 * 1024 * 1024) {
               const read = readFileSync(file).toString('base64')
-              const validated = sanitizeImages([{ ...rest, data: read }])[0]
+              const validated = validClip(rest.mediaType, read) ? { ...rest, data: read } : sanitizeImages([{ ...rest, data: read }])[0]
               if (validated && validated.mediaType === rest.mediaType) {
                 data = validated.data
                 hydratedBytes += stat.size
@@ -689,7 +758,9 @@ export class RunStore {
           }
         }
         if (!data) console.warn(`Image ${String(ref)} of run ${runId} is missing from the image store`)
-        return { ...rest, data }
+        const hydrated = { ...img, data }
+        delete hydrated.ref
+        return hydrated
       })
       return mapped === block ? entry : { ...entry, block: mapped }
     })
@@ -849,8 +920,8 @@ export class RunStore {
       return drop
     })
     if (!gone.length) return 0
-    for (const r of gone) this.removeRecord(r.id)
     this.notifyRemoved(gone)
+    for (const r of gone) this.removeRecord(r.id)
     return gone.length
   }
 
@@ -877,8 +948,8 @@ export class RunStore {
       return gone
     })
     if (!removed.length) return 0
-    for (const r of removed) this.removeRecord(r.id)
     this.notifyRemoved(removed)
+    for (const r of removed) this.removeRecord(r.id)
     return removed.length
   }
 

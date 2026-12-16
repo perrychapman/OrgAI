@@ -339,7 +339,7 @@ try {
         const body = document.querySelector('[data-testid=team-files-body]')
         const items = document.querySelectorAll('[data-testid=team-files-change]')
         const last = items[items.length - 1]?.getBoundingClientRect()
-        return { stage: r('.frame-stage')?.height ?? 0, frame: r('.frame-grid')?.height ?? 0, body: body?.clientHeight ?? 0, scrolls: !!body && body.scrollHeight - body.clientHeight > 4, lastBottom: last?.bottom ?? 0, bodyTop: body?.getBoundingClientRect().top ?? 0 }
+        return { stage: r('.team-canvas')?.height ?? 0, frame: r('.team-layout')?.height ?? 0, body: body?.clientHeight ?? 0, scrolls: !!body && body.scrollHeight - body.clientHeight > 4, lastBottom: last?.bottom ?? 0, bodyTop: body?.getBoundingClientRect().top ?? 0 }
       })
       check(g.stage >= 150, `the chart keeps a usable height with the card open (${tag})`, JSON.stringify(g))
       check(g.body >= 60 || !g.scrolls, `the change list has room to be read (${tag})`, JSON.stringify(g))

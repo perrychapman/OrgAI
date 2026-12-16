@@ -37,7 +37,7 @@ async function size(w, h, theme) {
   await sleep(200)
 }
 
-const CARD = 'section.frame-tray article.decision-card[data-kind="permission"]'
+const CARD = '[data-testid=decisions] article.decision-card[data-kind="permission"]'
 const newRunPage = async () => {
   await projectTab(page, 'Live').click()
   if (!(await page.locator('.new-run').count())) {
@@ -170,7 +170,7 @@ try {
         const el = document.querySelector('[data-testid=topbar-folder-trust]')
         const b = el?.getBoundingClientRect()
         const top = b ? document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2) : null
-        const bar = document.querySelector('.project-topbar')
+        const bar = document.querySelector('main .ui-top')
         return { inView: !!b && b.left >= 0 && b.right <= window.innerWidth && b.top >= 0 && b.bottom <= window.innerHeight, topmost: !!el && !!top && el.contains(top), barOverflow: bar ? bar.scrollWidth - bar.clientWidth : 0 }
       })
       check(r.inView && r.topmost && r.barOverflow <= 0, `${tag} ${tab}: topbar pointer is in view, topmost, and the bar does not overflow`, JSON.stringify(r))
@@ -230,8 +230,8 @@ try {
     // M1 / M5: one line why and what Allow does; the rules row has no doubled period and no appended trust sentence.
     const row = await textOf('folder-trust-status')
     check(row.includes('ignore') && row.includes('Allow lets agents use them from the next run'), 'settings row says why and what Allow does', row)
-    const sum = await textOf('permissions-summary')
-    check(!sum.includes('..') && !sum.includes('not allowed yet'), 'rules summary has no doubled period or trust sentence', sum)
+    // P15: the rules and folders summary row is gone (the cards carry count badges); the trust row stays one sentence.
+    check(!row.includes('..'), 'the folder trust row has no doubled period', row)
   }
   await tid('folder-trust-review-open').focus()
   check((await activeTestId()) === 'folder-trust-review-open', 'Review is focusable')
@@ -371,8 +371,6 @@ try {
     const tag = `${w}x${h} ${theme}`
     await size(w, h, theme)
     await openPermissionsPane()
-    const toggle = tid('permissions-summary-toggle')
-    if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
     await tid('rules-ignored').waitFor()
     const rows = tid('rule-ignored-row')
     check((await rows.count()) === 3, `${tag}: three ignored rules listed`, String(await rows.count()))
@@ -388,8 +386,6 @@ try {
   await size(1024, 640, 'dark')
   await openPermissionsPane()
   {
-    const toggle = tid('permissions-summary-toggle')
-    if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
     await tid('rules-ignored').waitFor()
     await tid('rule-ignored-remove').first().click()
     await page.waitForFunction(() => document.querySelectorAll('[data-testid=rule-ignored-row]').length === 2, null, { timeout: 8000 })

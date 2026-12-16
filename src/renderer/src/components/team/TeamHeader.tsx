@@ -3,17 +3,35 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, Download, FolderPlus, LayoutGrid, Check, Undo2 } from 'lucide-react'
 import { Icon } from '../ui/Icon'
 import { Popover } from '../ui/Popover'
+import { PageContext } from '../ui/PageContext'
+import { buttonClass } from '../ui/Button'
+import { chipClass } from '../ui/Chip'
 import StartFromMenu, { type StartFromMenuProps } from './StartFromMenu'
 import TeamFilesChip, { type TeamFilesChipProps } from './TeamFilesChip'
 import type { TeamLayoutDirection } from '../../lib/teamPrefs'
 
-/** Under this header width the Team files chip, Layout and Start from keep their icon only (label in title and aria-label). */
-export const HEADER_COMPACT_BELOW = 800
+/**
+ * Under this row width the context-row buttons and chips keep their icon only (label in title and aria-label; SPEC 6e).
+ * SPEC 6e names 800 px; the app's row holds seven labelled controls (about 870 px with the summary), so it folds at the
+ * width where they stop fitting on one line instead (a 1024 px window with the full sidebar gives the row about 910 px).
+ */
+export const HEADER_COMPACT_BELOW = 1000
+
+/** The chip-with-caret look of Theme, Layout and Start from (`.og-chip` with a caret in the board). */
+export const CTX_CHIP = chipClass('neutral', false, 'chip-btn team-ctx-pick')
 
 const LAYOUT_CHOICES: { id: TeamLayoutDirection; label: string; testId: string }[] = [
   { id: 'top-down', label: 'Top to bottom', testId: 'team-layout-top-down' },
   { id: 'left-right', label: 'Left to right', testId: 'team-layout-left-right' }
 ]
+
+/** "4 roles", "1 role"; and " in 1 group" / " in 2 groups" only when there are groups. Pure. */
+export function teamCountText(roleCount: number, groupCount: number): { roles: string; groups: string | null } {
+  return {
+    roles: `${roleCount} ${roleCount === 1 ? 'role' : 'roles'}`,
+    groups: groupCount > 0 ? `in ${groupCount} ${groupCount === 1 ? 'group' : 'groups'}` : null
+  }
+}
 
 /** Arrow keys, Home and End move between a menu's items; a disabled item stays reachable to read its reason. */
 function onMenuKey(e: KeyboardEvent<HTMLDivElement>): void {
@@ -33,9 +51,10 @@ function LayoutMenu({ layout, compact, onLayoutChange, onArrange }: { layout: Te
       label="Layout"
       role="menu"
       placement="bottom-end"
-      triggerClassName="btn sm team-header-btn"
+      triggerClassName={CTX_CHIP}
       triggerTestId="team-layout"
       testId="team-layout-menu"
+      className="team-menu"
       triggerLabel={compact ? 'Layout' : undefined}
       triggerTitle={compact ? 'Layout' : undefined}
       trigger={
@@ -44,7 +63,7 @@ function LayoutMenu({ layout, compact, onLayoutChange, onArrange }: { layout: Te
           {!compact && (
             <>
               <span>Layout</span>
-              <Icon icon={ChevronDown} size="sm" />
+              <Icon icon={ChevronDown} size="xs" />
             </>
           )}
         </>
@@ -63,38 +82,38 @@ function LayoutMenuBody({ layout, onLayoutChange, onArrange, close }: { layout: 
     return () => cancelAnimationFrame(frame)
   }, [])
   return (
-    <div className="team-header-menu" role="presentation" ref={ref} onKeyDown={onMenuKey}>
+    <div className="team-menu-list" role="presentation" ref={ref} onKeyDown={onMenuKey}>
       {LAYOUT_CHOICES.map((c) => (
         <button
           key={c.id}
           type="button"
           role="menuitemradio"
           aria-checked={layout === c.id}
-          className="team-header-menu-item"
+          className="ctx-menu-item"
           data-testid={c.testId}
           onClick={() => {
             close()
             if (c.id !== layout) onLayoutChange(c.id)
           }}
         >
-          <span className="team-header-menu-check" aria-hidden="true">
-            {layout === c.id && <Icon icon={Check} size="sm" />}
+          <span className="team-menu-check" aria-hidden="true">
+            {layout === c.id && <Icon icon={Check} size="xs" />}
           </span>
           {c.label}
         </button>
       ))}
-      <div className="team-header-menu-sep" role="separator" />
+      <div className="ctx-menu-sep" role="separator" />
       <button
         type="button"
         role="menuitem"
-        className="team-header-menu-item"
+        className="ctx-menu-item"
         data-testid="team-layout-arrange"
         onClick={() => {
           close()
           onArrange()
         }}
       >
-        <span className="team-header-menu-check" aria-hidden="true" />
+        <span className="team-menu-check" aria-hidden="true" />
         Arrange automatically
       </button>
     </div>
@@ -102,7 +121,7 @@ function LayoutMenuBody({ layout, onLayoutChange, onArrange, close }: { layout: 
 }
 
 /**
- * The chart's theme (owner decision 4: themes are a dropdown because more are coming). The Team editor draws the org
+ * The chart's theme (owner decision 4: themes are a dropdown because more are coming). The Team page draws the org
  * chart only (Pocket Office and the Factory floor are Live presentations), so it lists one checked choice and says where
  * the others are.
  */
@@ -112,9 +131,10 @@ function ThemeMenu({ compact }: { compact: boolean }): ReactElement {
       label="Chart theme"
       role="menu"
       placement="bottom-end"
-      triggerClassName="btn sm team-header-btn team-theme-btn"
+      triggerClassName={CTX_CHIP}
       triggerTestId="team-theme"
       testId="team-theme-menu"
+      className="team-menu"
       triggerLabel={compact ? 'Theme: Org chart' : undefined}
       triggerTitle={compact ? 'Theme: Org chart' : undefined}
       trigger={
@@ -122,32 +142,23 @@ function ThemeMenu({ compact }: { compact: boolean }): ReactElement {
           <span className="team-theme-swatch" aria-hidden="true" />
           {!compact && (
             <>
-              <span className="team-theme-word">Theme</span>
-              <span className="team-theme-name">Org chart</span>
-              <Icon icon={ChevronDown} size="sm" />
+              <span>Theme · Org chart</span>
+              <Icon icon={ChevronDown} size="xs" />
             </>
           )}
         </>
       }
     >
       {({ close }) => (
-        <div className="team-header-menu" role="presentation" onKeyDown={onMenuKey}>
-          <button
-            type="button"
-            role="menuitemradio"
-            aria-checked="true"
-            aria-describedby="team-theme-note"
-            className="team-header-menu-item"
-            data-testid="team-theme-org-chart"
-            onClick={close}
-          >
-            <span className="team-header-menu-check" aria-hidden="true">
-              <Icon icon={Check} size="sm" />
+        <div className="team-menu-list" role="presentation" onKeyDown={onMenuKey}>
+          <button type="button" role="menuitemradio" aria-checked="true" aria-describedby="team-theme-note" className="ctx-menu-item" data-testid="team-theme-org-chart" onClick={close}>
+            <span className="team-menu-check" aria-hidden="true">
+              <Icon icon={Check} size="xs" />
             </span>
             Org chart
           </button>
           {/* Read as the item's description; hidden from the menu's own children (a menu holds only items). */}
-          <p className="team-header-menu-note" id="team-theme-note" aria-hidden="true">
+          <p className="team-menu-note" id="team-theme-note" aria-hidden="true">
             Pocket Office and Factory floor show a running team.
           </p>
         </div>
@@ -170,23 +181,23 @@ export interface TeamHeaderProps {
   onArrange: () => void
   startFrom: Omit<StartFromMenuProps, 'compact'>
   files: Omit<TeamFilesChipProps, 'compact'>
-  /** The Add role control (AddRolePopover): the one primary button of the tab. */
+  /** The Add role control (AddRolePopover): the one primary button of the page. */
   addRole: ReactNode
   /**
-   * Engagements (EngagementTeam board): the latest change's Undo as a header button and the line that says the Team saves
-   * as you edit (there is no Save button). `undo` is null while no change has an Undo to offer.
+   * Engagements: the latest change's Undo as a context-row button and the tag that says the Team saves as you edit (there
+   * is no Save button). `undo` is null while no change has an Undo to offer.
    */
   engagement?: { undo: { label: string; busy?: boolean; onUndo: () => void } | null }
 }
 
 /**
- * The Team tab's one-row header (docs/design/team-tab-overhaul.md 1.1). It sits inside the shared FrameToolbar slot, so
- * the frame keeps its toolbar. Never wraps: under HEADER_COMPACT_BELOW the Team files chip, Layout and Start from keep
- * only their icon. The problems chip and the view switch are placeholders for phases 4 and 5.
+ * The Team page's context row (Team.md section 3, `PageContext`): the role and group count on the left, the page's
+ * actions on the right. The project top bar holds the page's one h1, so there is no title here. Under
+ * HEADER_COMPACT_BELOW the buttons and chips keep only their icon.
  */
 export default function TeamHeader({ roleCount, groupCount = 0, onAddGroup, onImport, layout, onLayoutChange, onArrange, startFrom, files, addRole, engagement }: TeamHeaderProps): ReactElement {
   const rootRef = useRef<HTMLDivElement>(null)
-  // The header's own width (it follows the frame, not the window): measured, not guessed from a media query.
+  // The row's own width (it follows the page, not the window): measured, not guessed from a media query.
   const [width, setWidth] = useState<number | null>(null)
   useEffect(() => {
     const el = rootRef.current
@@ -197,73 +208,71 @@ export default function TeamHeader({ roleCount, groupCount = 0, onAddGroup, onIm
     return () => ro.disconnect()
   }, [])
   const compact = width !== null && width < HEADER_COMPACT_BELOW
-  const countText = `${roleCount} ${roleCount === 1 ? 'role' : 'roles'}`
+  const count = teamCountText(roleCount, groupCount)
   return (
-    <div className="team-header" ref={rootRef} data-compact={compact ? 'true' : undefined} data-testid="team-header">
-      <div className="team-header-left">
-        <h1 className="team-header-title" data-testid="team-title" title={`Team, ${countText}${groupCount > 0 ? ` in ${groupCount} ${groupCount === 1 ? 'group' : 'groups'}` : ''}`}>
-          Team
-        </h1>
-        <span className="team-header-count">
-          <span data-testid="team-role-count">{countText}</span>
-          {groupCount > 0 && <span className="team-header-groups" data-testid="team-group-count">{` in ${groupCount} ${groupCount === 1 ? 'group' : 'groups'}`}</span>}
-        </span>
-        {/* The problems chip (`team-problems-chip`) stays out of the DOM until the check is live (phase 4). */}
-        {/* Empty until the Chart | List | Capabilities switch lands (phases 4 and 5). */}
-        <div className="team-view-switch" data-testid="team-view-switch" />
-        {engagement && (
-          <span className="team-header-saved" data-testid="team-saves-hint" title="Every change saves as you make it, so there is no Save button. Undo reverses the latest one.">
-            Saves as you edit
-          </span>
-        )}
-      </div>
-      <div className="team-header-right">
-        {engagement?.undo && (
-          <button
-            type="button"
-            className="btn sm team-header-btn"
-            data-testid="team-undo"
-            aria-label={compact ? `Undo: ${engagement.undo.label}` : undefined}
-            title={engagement.undo.label}
-            disabled={engagement.undo.busy}
-            onClick={engagement.undo.onUndo}
-          >
-            <Icon icon={Undo2} size="sm" />
-            {!compact && <span>Undo</span>}
-          </button>
-        )}
-        {onAddGroup && (
-          <button
-            type="button"
-            className="btn sm team-header-btn"
-            data-testid="team-add-group"
-            aria-label={compact ? 'Add group' : undefined}
-            title={compact ? 'Add group: a lead who reports to the top of the team' : 'A lead who reports to the top of the team'}
-            onClick={onAddGroup}
-          >
-            <Icon icon={FolderPlus} size="sm" />
-            {!compact && <span>Add group</span>}
-          </button>
-        )}
-        {onImport && (
-          <button
-            type="button"
-            className="btn sm team-header-btn"
-            data-testid="team-import"
-            aria-label={compact ? 'Import agents' : undefined}
-            title={compact ? 'Import agents' : 'Import agent files into this team'}
-            onClick={onImport}
-          >
-            <Icon icon={Download} size="sm" />
-            {!compact && <span>Import</span>}
-          </button>
-        )}
-        <ThemeMenu compact={compact} />
-        <LayoutMenu layout={layout} compact={compact} onLayoutChange={onLayoutChange} onArrange={onArrange} />
-        <StartFromMenu {...startFrom} compact={compact} />
-        <TeamFilesChip {...files} compact={compact} />
-        {addRole}
-      </div>
+    <div className="team-ctx" ref={rootRef} data-compact={compact ? 'true' : undefined} data-testid="team-header">
+      <PageContext
+        summary={
+          <>
+            <b data-testid="team-role-count">{count.roles}</b>
+            {count.groups && <span data-testid="team-group-count">{` ${count.groups}`}</span>}
+            {engagement && (
+              <span className="team-saves-hint" data-testid="team-saves-hint" title="Every change saves as you make it, so there is no Save button. Undo reverses the latest one.">
+                Saves as you edit
+              </span>
+            )}
+          </>
+        }
+        actions={
+          <>
+            {engagement?.undo && (
+              <button
+                type="button"
+                className={buttonClass('secondary', 'sm')}
+                data-testid="team-undo"
+                aria-label={compact ? `Undo: ${engagement.undo.label}` : undefined}
+                title={engagement.undo.label}
+                disabled={engagement.undo.busy}
+                onClick={engagement.undo.onUndo}
+              >
+                <Icon icon={Undo2} size="sm" />
+                {!compact && <span>Undo</span>}
+              </button>
+            )}
+            {onAddGroup && (
+              <button
+                type="button"
+                className={buttonClass('secondary', 'sm')}
+                data-testid="team-add-group"
+                aria-label={compact ? 'Add group' : undefined}
+                title={compact ? 'Add group: a lead who reports to the top of the team' : 'A lead who reports to the top of the team'}
+                onClick={onAddGroup}
+              >
+                <Icon icon={FolderPlus} size="sm" />
+                {!compact && <span>Add group</span>}
+              </button>
+            )}
+            {onImport && (
+              <button
+                type="button"
+                className={buttonClass('secondary', 'sm')}
+                data-testid="team-import"
+                aria-label={compact ? 'Import agents' : undefined}
+                title={compact ? 'Import agents' : 'Import agent files into this team'}
+                onClick={onImport}
+              >
+                <Icon icon={Download} size="sm" />
+                {!compact && <span>Import</span>}
+              </button>
+            )}
+            <ThemeMenu compact={compact} />
+            <LayoutMenu layout={layout} compact={compact} onLayoutChange={onLayoutChange} onArrange={onArrange} />
+            <StartFromMenu {...startFrom} compact={compact} />
+            <TeamFilesChip {...files} compact={compact} />
+            {addRole}
+          </>
+        }
+      />
     </div>
   )
 }

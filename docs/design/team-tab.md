@@ -1,5 +1,7 @@
 # Team tab: design spec
 
+> Screen note (app redesign, built 2026-12): the Team page was rebuilt (a context row, the chart, a slim Team assistant bar and a dock with a four-tab role panel). Where this document names controls, panes or layout of that screen, `docs/agent-notes/renderer.md` "App redesign (built 2026-12)" and `docs/design/app-design-system/impl/P10.md` say what is built; the behaviour rules here still hold.
+
 Status: spec only. Input: `ux-review-team-tab.md` (findings F1 to F12; "finding N" below means F-N). Pick of the name: the user chose **Team**.
 Contract names marked "per the contract" come from the Runtime Lead's `capabilities:*` work and may change; the renderer imports them from `src/shared/types.ts` and reaches them only through `preload/index.d.ts`.
 

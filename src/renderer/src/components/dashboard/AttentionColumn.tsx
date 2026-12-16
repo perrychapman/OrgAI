@@ -1,47 +1,74 @@
-import type { CSSProperties, ReactElement } from 'react'
-import { useEffect, useId, useMemo, useRef } from 'react'
+import type { ReactElement } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useAppStore } from '../../store/useAppStore'
 import { projectKindOf } from '@shared/defaults'
 import { Button } from '../ui/Button'
-import { useArrivalSettle, useAttentionList, useRowExits, type RowMotion } from './AttentionSection'
-import { sectionHeadingId, useDashboard } from './DashboardContext'
-import { HomeEmpty } from './HomeEmpty'
-import type { DashCaps } from './dashCaps'
+import { useArrivalSettle, useAttentionList, useRowExits, MoreLink, type RowMotion } from './AttentionSection'
+import { HomeCard } from './DashboardContext'
 import { NeedsRow, needsItemKey, useNewDecisionAnnouncer, type NeedsItem } from './NeedsInline'
-import { useDecisionTotal, useWaitingRuns } from './useDashboardData'
+import { useWaitingRuns } from './useDashboardData'
 import { decisionLocationLabel } from '../../lib/chatPermissions'
 import { openTeamFilesDecision, useTeamAttentionItems } from '../../lib/menuActions'
 import { displayRunName } from '../../lib/orgChange'
 import { waitingItems } from '../../lib/needsYou'
-import { needsCountText } from '../../lib/needsInline'
 import { waitingOrder, type WaitingOrderFacts } from '../../lib/waitingOrder'
 import { useBellCue } from '../../lib/useBellCue'
+import type { SectionSpan } from '../../lib/dashboardLayout'
 
 /** Spoken once when the last decision leaves while focus was in Needs you. */
 export const NOTHING_ELSE_NEEDS_YOU = 'Nothing else needs you.'
+
+/** The heading id of Needs you (Home and project homes). */
+export const NEEDS_HEADING_ID = 'dash-h-needs'
 
 /** What the order reads of a row: its kind, the start of its run (a team-files item has none) and its key. */
 const orderFacts = (it: NeedsItem): WaitingOrderFacts => ({ key: needsItemKey(it), kind: it.kind, start: it.kind === 'team' ? 0 : it.run.summary.startedAt })
 
 /**
- * Needs you (docs/design/dashboard-usage-redesign/project/components/NeedsYou): fixed, never hidden, reordered or
- * collapsed, and drawn only while a decision is open. Every open decision is a row, answerable in place (Allow once and
- * Deny, or the options of a short question; the rules are in NeedsInline.tsx and lib/needsInline.ts). The only amber
- * surface of the Dashboard. A row that arrives after the page settled rises and rings once and the count pings; rows on
- * screen never move for it (`waitingOrder` places only keys that are new). Runs idle on a reply are not decisions: the
- * Briefing says so and Right now lists them.
+ * Needs you (app redesign pages/Main.md "Needs you", Project.md and Engagement.md): the amber card, fixed, never hidden,
+ * reordered or collapsed, and drawn only while a decision is open. Every open decision is a row, answerable in place
+ * (Deny and Allow once, or the options of a short question; the rules are in NeedsInline.tsx and lib/needsInline.ts);
+ * the rest open where they were asked. A row that arrives after the page settled rises and rings once and the count
+ * pings; rows on screen never move for it (`waitingOrder` places only keys that are new). A decision row never takes
+ * focus from a text field: rows appear without moving focus.
+ *
+ * `projectId` narrows it to one project (a project home): that project's runs and its team-files approvals, the same
+ * data the top bar's "Needs you" chip counts.
  */
-function NeedsYouSection({ cap, onAnnounce }: { cap: number; onAnnounce: (text: string) => void }): ReactElement | null {
-  const waiting = useWaitingRuns()
+export function NeedsYouCard({
+  cap,
+  onAnnounce,
+  projectId,
+  span,
+  arrive,
+  fallbackFocus,
+  testId = 'dash-needs-you',
+  rowOpenTestId
+}: {
+  cap: number
+  onAnnounce: (text: string) => void
+  projectId?: string
+  span: SectionSpan
+  /** Arrival stagger index, or undefined when the page is not arriving. */
+  arrive?: number
+  /** Where focus goes when the last decision is answered while focus was in the card (a heading or the page sentence). */
+  fallbackFocus: () => HTMLElement | null
+  /** The card's test id (an engagement home keeps `eng-waiting`). */
+  testId?: string
+  /** Test id of each row's open button (an engagement home keeps `eng-review`, the jump to the decision). */
+  rowOpenTestId?: string
+}): ReactElement | null {
+  const allWaiting = useWaitingRuns()
   const projects = useAppStore((s) => s.projects)
-  const teamItems = useTeamAttentionItems()
-  const decisionTotal = useDecisionTotal()
+  const allTeamItems = useTeamAttentionItems()
   const jumpToDecision = useAppStore((s) => s.jumpToDecision)
   const setView = useAppStore((s) => s.setView)
+  const waiting = useMemo(() => (projectId ? allWaiting.filter((r) => r.summary.projectId === projectId) : allWaiting), [allWaiting, projectId])
+  const teamItems = useMemo(() => (projectId ? allTeamItems.filter((t) => t.projectId === projectId) : allTeamItems), [allTeamItems, projectId])
   // Every project's history is in: the first data load is over, and the baseline of seen decisions is taken then.
   const ready = useAppStore((s) => s.projects.length > 0 && s.projects.every((p) => p.id in s.historyByProject))
   // The order of the rows last shown. The rule (kind, run start, key) places only keys that are new, so an event on
-  // another row never moves one under the pointer (docs/design/dashboard-overhaul.md 7.2).
+  // another row never moves one under the pointer.
   const shownOrder = useRef<string[]>([])
   const items = useMemo<NeedsItem[]>(() => {
     const all: NeedsItem[] = [
@@ -59,25 +86,23 @@ function NeedsYouSection({ cap, onAnnounce }: { cap: number; onAnnounce: (text: 
     [items, projects]
   )
   useNewDecisionAnnouncer(announced, ready, onAnnounce)
-  // Arrival rule: rows present once the data is in (plus a beat for pending cards to arrive) are the baseline and never
-  // animate; a row that arrives later rises and rings. A row arriving is never announced; only a new decision is (above).
+  // Arrival rule: rows present once the data is in (plus a beat for pending cards) are the baseline and never animate.
   const settled = useArrivalSettle(ready)
   const exits = useRowExits()
-  const headingId = useId()
   const headingRef = useRef<HTMLHeadingElement>(null)
   const sectionRef = useRef<HTMLElement>(null)
   const model = useAttentionList<NeedsItem>({ items, cap, itemKey: needsItemKey, arrive: settled, exits, headingRef, sectionRef })
-  const cue = useBellCue(decisionTotal)
-  const { arriving } = useDashboard()
+  // The count is the number of open decisions (one per row); it pings once when it rises, never on mount.
+  const cue = useBellCue(items.length, projectId ?? '')
   const { rows } = model
 
-  // The last decision is answered (or goes): the section is drawn no more, so focus cannot stay in it. It moves to the
-  // Right now heading when a run is open, else to the status sentence under the greeting, and the live region says so
-  // once. Only when focus was inside the section and nothing real holds it by then; the hook above has already handed
-  // focus to the next row when one remains.
+  // The last decision is answered: the card is drawn no more, so focus cannot stay in it. It moves to the fallback and the
+  // live region says so once, only when focus was inside the card and nothing real holds it by then.
   const none = rows.length === 0
   const hadRows = useRef(false)
   const focusInside = useRef(false)
+  const fallbackRef = useRef(fallbackFocus)
+  fallbackRef.current = fallbackFocus
   useEffect(() => {
     const onIn = (e: FocusEvent): void => {
       focusInside.current = !!sectionRef.current?.contains(e.target as Node)
@@ -97,7 +122,7 @@ function NeedsYouSection({ cap, onAnnounce }: { cap: number; onAnnounce: (text: 
     const frame = requestAnimationFrame(() => {
       const active = document.activeElement
       if (!active || active === document.body || active === document.documentElement) {
-        const target = document.getElementById(sectionHeadingId('now')) ?? document.querySelector<HTMLElement>('[data-testid="dash-greeting-brief"]')
+        const target = fallbackRef.current()
         if (target) {
           if (!target.hasAttribute('tabindex')) target.tabIndex = -1
           target.focus({ preventScroll: true })
@@ -108,29 +133,30 @@ function NeedsYouSection({ cap, onAnnounce }: { cap: number; onAnnounce: (text: 
     return () => cancelAnimationFrame(frame)
   }, [none, onAnnounce])
 
-  if (none) return <HomeEmpty kind="needs" />
+  if (none) return null
 
-  const runIds = new Set(items.flatMap((it) => (it.kind === 'team' ? [] : [it.run.summary.id])))
   return (
-    <section
-      ref={sectionRef}
-      className={arriving ? 'dash-section dash-needs motion-arrive-band' : 'dash-section dash-needs'}
-      style={arriving ? ({ '--i': 0 } as CSSProperties) : undefined}
-      data-testid="dash-needs-you"
-      aria-labelledby={headingId}
-    >
-      <div className="dash-section-head">
-        <h2 id={headingId} ref={headingRef} tabIndex={-1} data-section-heading="">
-          Waiting on you
-        </h2>
-        <span className="dash-count" data-testid="dash-needs-count" data-ping={cue.ping ? '' : undefined} onAnimationEnd={cue.onPingEnd}>
-          {needsCountText(decisionTotal, runIds.size)}
-        </span>
-        <Button variant="ghost" size="sm" className="dash-section-action" testId="dash-open-inbox" onClick={() => setView('inbox')}>
-          Open inbox
+    <HomeCard
+      title="Needs you"
+      headingId={NEEDS_HEADING_ID}
+      testId={testId}
+      tone="needs"
+      list
+      span={span}
+      arrive={arrive}
+      count={items.length}
+      countTestId="dash-needs-count"
+      countPing={cue.ping}
+      onCountPingEnd={cue.onPingEnd}
+      sectionRef={sectionRef}
+      headingRef={headingRef}
+      action={
+        <Button variant="link" size="sm" testId="dash-open-inbox" onClick={() => setView('inbox')}>
+          Open all
         </Button>
-      </div>
-      <ul className="dash-rows dash-needs-list" ref={model.listRef} onFocus={model.onFocus} onBlur={model.onBlur}>
+      }
+    >
+      <ul className="ui-list hp-rows" ref={model.listRef} onFocus={model.onFocus} onBlur={model.onBlur}>
         {rows.map((r) => {
           const it = r.item
           const key = needsItemKey(it)
@@ -144,21 +170,13 @@ function NeedsYouSection({ cap, onAnnounce }: { cap: number; onAnnounce: (text: 
               projectName={it.kind === 'team' ? it.projectName : decisionLocationLabel(it.run.summary, projects)}
               runName={it.kind === 'team' ? undefined : displayRunName(it.run.summary)}
               onAnnounce={onAnnounce}
+              openTestId={rowOpenTestId}
               onOpen={() => (it.kind === 'team' ? openTeamFilesDecision(it.projectId) : void jumpToDecision(it.projectId, it.runId, it.kind === 'plan' ? undefined : it.key))}
             />
           )
         })}
       </ul>
-      {model.hiddenCount > 0 && (
-        <Button id={model.moreId} variant="ghost" size="sm" onClick={model.toggle} testId="dash-needs-more">
-          {model.expanded ? 'Show fewer' : `Show ${model.hiddenCount} more`}
-        </Button>
-      )}
-    </section>
+      {model.hiddenCount > 0 && <MoreLink id={model.moreId} expanded={model.expanded} hidden={model.hiddenCount} onToggle={model.toggle} testId="dash-needs-more" />}
+    </HomeCard>
   )
-}
-
-/** Needs you: a fixed region drawn only while a decision is open. */
-export function NeedsYouRegion({ caps, onAnnounce }: { caps: DashCaps; onAnnounce: (text: string) => void }): ReactElement | null {
-  return <NeedsYouSection cap={caps.needs} onAnnounce={onAnnounce} />
 }

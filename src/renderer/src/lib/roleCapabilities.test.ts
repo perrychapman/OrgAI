@@ -5,6 +5,7 @@ import {
   grantableServers,
   grantedServers,
   needsSignIn,
+  serverReadOnly,
   waitingLabel,
   revokePlan,
   roleSkillSplit,
@@ -182,5 +183,17 @@ describe('panel header and chips', () => {
       { name: 'C:/ref', mode: 'Read only' }
     ])
     expect(roleWorkPlaces({ name: 'Acme' }, ['Write'])).toEqual([{ name: 'Acme (working folder)', mode: 'Can write' }])
+  })
+})
+
+describe('serverReadOnly', () => {
+  it('reads the access of a known variant and states none for a variant this catalog does not know', () => {
+    expect(serverReadOnly({ connectorId: 'github', connectorVariant: 'readonly' })).toBe(true)
+    expect(serverReadOnly({ connectorId: 'github', connectorVariant: 'full' })).toBe(false)
+    expect(serverReadOnly({ connectorId: 'github' })).toBe(true)
+    expect(serverReadOnly({ connectorId: 'github', connectorVariant: 'signin-full' })).toBe(false)
+    // A variant this catalog does not know: never borrow another's access.
+    expect(serverReadOnly({ connectorId: 'github', connectorVariant: 'no-such-variant' })).toBeNull()
+    expect(serverReadOnly({})).toBeNull()
   })
 })

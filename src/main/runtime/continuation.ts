@@ -658,6 +658,30 @@ export class ContinuationDriver {
 
   constructor(private host: ContinuationHost) {}
 
+  private watch?: {
+    runId: number
+    poll: ((signal: AbortSignal) => Promise<string | undefined>) & {
+      report?: (state: 'watching' | 'unknown' | 'stopped') => void
+    }
+    controller: AbortController
+    deadline: number
+    timer?: ReturnType<typeof setTimeout>
+    waiting: boolean
+    result?: string
+  }
+
+  watchCi(runId: number, poll: (signal: AbortSignal) => Promise<string | undefined>): string {
+    const plan = drivablePlan(this.host.planning, this.host.getPlan())
+    if (!this.enabled || this.disposed || this.held || this.host.stopping() || plan?.status !== 'active' ||
+        plan.autoContinues >= (this.host.maxAutoContinues ?? DEFAULT_MAX_AUTO_CONTINUES) || this.thrashStopped)
+      return 'Watch unavailable. An active plan with automatic continuation remaining is required.'
+    if (this.watch) return 'Already watching CI run ' + this.watch.runId + '. End your turn to wait.'
+    this.watch = { runId, poll, controller: new AbortController(), deadline: Date.now() + 2 * 60 * 60_000, waiting: false }
+    this.watch.poll.report?.('watching')
+    void this.checkCi()
+    return 'Watching CI run ' + runId + '. End your turn now. Leave the plan active. The harness will report the result.'
+  }
+
   /** Read at every check: the host's autoContinue may change while the run is live (setLive re-clamp). */
   private get enabled(): boolean {
     return this.host.kind === 'work' && this.host.autoContinue !== false
@@ -686,7 +710,7 @@ export class ContinuationDriver {
 
   /** No timer, no evaluation in flight, and `gen` was evaluated without a nudge (or skipped, or the driver is off). */
   isSettledForTurn(gen: number): boolean {
-    return !this.timer && !this.evaluating && this.lastEvaluatedTurnGen === gen
+    return !this.watch && !this.timer && !this.evaluating && this.lastEvaluatedTurnGen === gen
   }
 
   private markSettled(gen: number): void {
@@ -704,11 +728,12 @@ export class ContinuationDriver {
    */
   turnEnded(turnGen?: number): void {
     this.currentTurnGen = turnGen ?? this.currentTurnGen + 1
-    this.cancel()
+    this.cancel(true)
     // A turn that ended well ends a provider failure streak.
     this.recoveryAttempts = 0
     this.recoveryGaveUp = false
     if (!this.enabled || this.disposed) {
+      this.stopWatch()
       this.markSettled(this.currentTurnGen)
       return
     }
@@ -766,8 +791,8 @@ export class ContinuationDriver {
    */
   turnFailed(turnGen: number, input: { transient: boolean }): boolean {
     this.currentTurnGen = turnGen
-    this.cancel()
     const d = this.recoveryDecision(input.transient)
+    this.cancel(d.kind === 'retry')
     if (d.kind === 'give-up' && !this.recoveryGaveUp) {
       // Once per failure streak: a report waking the root into another failed turn does not say it again.
       this.recoveryGaveUp = true
@@ -791,6 +816,7 @@ export class ContinuationDriver {
     const again = this.recoveryDecision(true)
     const busy = this.host.orchestratorBusy()
     if (again.kind !== 'retry' || busy) {
+      if (!busy) this.stopWatch()
       this.host.log('info', `Provider retry ${attempt} dropped: ${busy ? 'the orchestrator is busy' : again.kind === 'none' ? again.reason : 'no tries left'}.`)
       try {
         this.host.recoveryDropped?.()
@@ -829,7 +855,7 @@ export class ContinuationDriver {
 
   /** The user spoke: drop a pending evaluation and lift an interrupt's hold. Unsettled until the next turn end. */
   userMessage(): void {
-    this.cancel()
+    this.cancel(true)
     this.held = false
     this.directAnswerSettled = false
     this.thrashStopped = false
@@ -842,7 +868,7 @@ export class ContinuationDriver {
 
   /** The user interrupted the turn: no automatic continues until they send a message. */
   hold(): void {
-    const pending = !!this.timer
+    const pending = !!this.timer || !!this.watch?.waiting
     this.cancel()
     this.held = true
     // A held run never nudges: a turn end still waiting for its evaluation is settled now.
@@ -856,12 +882,50 @@ export class ContinuationDriver {
 
   dispose(): void {
     this.disposed = true
-    const pending = !!this.timer
+    const pending = !!this.timer || !!this.watch?.waiting
     this.cancel()
     if (pending) this.markSettled(this.currentTurnGen)
   }
 
-  private cancel(): void {
+  // Poll independently of the turn timer. Only an idle turn awaiting CI can be woken.
+  private async checkCi(): Promise<void> {
+    const watch = this.watch
+    if (!watch) return
+    const plan = drivablePlan(this.host.planning, this.host.getPlan())
+    if (!this.enabled || this.host.stopping() || plan?.status !== 'active' ||
+        plan.autoContinues >= (this.host.maxAutoContinues ?? DEFAULT_MAX_AUTO_CONTINUES)) {
+      this.stopWatch()
+      if (watch.waiting) void this.evaluate()
+      return
+    }
+    try {
+      watch.result = Date.now() >= watch.deadline
+        ? 'Timed out after two hours. Status unknown.'
+        : await watch.poll(watch.controller.signal)
+    } catch {
+      watch.result = 'Status unavailable. Check GitHub Actions before proceeding.'
+    }
+    if (this.watch !== watch) return
+    if (watch.result) {
+      watch.poll.report?.('unknown')
+      if (watch.waiting) void this.evaluate()
+    } else {
+      watch.timer = setTimeout(() => void this.checkCi(), 30_000)
+    }
+  }
+
+  private stopWatch(): void {
+    const watch = this.watch
+    this.watch = undefined
+    if (!watch) return
+    clearTimeout(watch.timer)
+    watch.controller.abort()
+    if (!watch.result) watch.poll.report?.('stopped')
+  }
+
+  private cancel(keepWatch = false): void {
+    if (!keepWatch) this.stopWatch()
+    else if (this.watch) this.watch.waiting = false
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
   }
@@ -880,11 +944,11 @@ export class ContinuationDriver {
       return result.decision
     } finally {
       this.evaluating = false
-      if (!sent) this.markSettled(gen)
+      if (!sent && !this.watch && !this.timer && gen === this.currentTurnGen) this.markSettled(gen)
     }
   }
 
-  private async decide(): Promise<{ decision: NudgeDecision; sent: boolean }> {
+  private async decide(ciResult?: string): Promise<{ decision: NudgeDecision; sent: boolean }> {
     if (this.disposed) return { decision: { kind: 'none' }, sent: false }
     const stored = this.host.getPlan()
     // Plan first 'approve': an unapproved active plan is no plan to the driver (same rule as nextNudge).
@@ -910,6 +974,31 @@ export class ContinuationDriver {
     }
     if (!plan && !nudgeBlocked(input)) input.turnsWithoutPlan = ++this.turnsWithoutPlan
     const decision = nextNudge(input)
+    const watch = this.watch
+    if (watch) {
+      const temporary = input.liveReports > 0 || input.pendingInteractions > 0 || input.orchestratorBusy || input.rateLimited
+      if (temporary && plan?.status === 'active' && input.autoContinue && !input.stopping && !input.compactionThrash &&
+          plan.autoContinues < input.maxAutoContinues) {
+        watch.waiting = true
+        if (watch.result && !this.timer) {
+          this.timer = setTimeout(() => {
+            this.timer = null
+            void this.evaluate()
+          }, 5000)
+        }
+        return { decision: { kind: 'none' }, sent: false }
+      }
+      if (decision.kind !== 'continue' || nudgeBlocked(input)) {
+        this.stopWatch()
+      } else {
+        if (!watch.result) {
+          watch.waiting = true
+          return { decision: { kind: 'none' }, sent: false }
+        }
+        this.stopWatch()
+        return this.decide('GitHub Actions run ' + watch.runId + ': ' + watch.result)
+      }
+    }
     if (!plan && input.directAnswerOnly && decision.kind === 'none' && input.turnsWithoutPlan === 1) {
       // A direct answer is not a plan-less work turn: the next plan-less turn (the user asking for work after a question)
       // is still the first one, so it gets the set-plan nudge.
@@ -941,7 +1030,7 @@ export class ContinuationDriver {
       this.host.log('info', 'The orchestrator ended a turn without a plan; asking it to set one.')
     }
     if (this.disposed) return { decision, sent: false }
-    this.host.nudge(decision.text, activity, summary)
+    this.host.nudge(ciResult ? ciResult + '\n' + decision.text : decision.text, activity, ciResult ?? summary)
     if (decision.kind === 'set-plan') this.setPlanNudgeSent = true
     return { decision, sent: true }
   }

@@ -1,11 +1,13 @@
 import type { ReactElement } from 'react'
 import { Input } from '../ui/Input'
-import { defaultModelsUrl, defaultOpenAIUrl, otherModelsHost } from '../../lib/proxyForm'
+import { defaultModelsUrl, defaultOpenAIUrl, otherModelsHost, urlProblem } from '../../lib/proxyForm'
 import type { ProxyFormErrors, ProxyFormValues } from '../../lib/proxyForm'
 
 type Fields = Pick<ProxyFormValues, 'name' | 'anthropicBaseUrl' | 'openaiBaseUrl' | 'modelsUrl'>
 
-/** The four proxy fields shared by the Add proxy dialog and the proxy card. `prefix` makes the DOM ids unique per use. */
+export const proxyKeyHint = 'Encrypted on this computer and kept hidden. OrgAI sends it with Claude and Codex requests and to the models endpoint.'
+
+/** The four proxy fields shared by the Add proxy dialog and the proxy pop-up's Address group. `prefix` makes the DOM ids unique per use. */
 export function ProxyFields({
   prefix,
   values,
@@ -24,6 +26,8 @@ export function ProxyFields({
   const openaiDefault = defaultOpenAIUrl(values.anthropicBaseUrl)
   const modelsDefault = defaultModelsUrl(values.anthropicBaseUrl, values.openaiBaseUrl)
   const otherHost = otherModelsHost(values.anthropicBaseUrl, values.openaiBaseUrl, values.modelsUrl)
+  const openaiOnly = !values.anthropicBaseUrl.trim() && values.openaiBaseUrl.trim() &&
+    !urlProblem(values.openaiBaseUrl, 'OpenAI URL', false)
   const tid = (n: string): string | undefined => (testIds ? n : undefined)
   const field = (key: keyof Fields, label: string, opts: { mono?: boolean; placeholder?: string; hint?: string; testId: string }): ReactElement => {
     const err = errors[key]
@@ -47,20 +51,31 @@ export function ProxyFields({
     )
   }
   return (
-    <div className="conn-fields">
+    <div className="pp-fields">
       {field('name', 'Name', { placeholder: 'Work gateway', testId: 'proxy-name' })}
-      {field('anthropicBaseUrl', 'Proxy base URL', { mono: true, placeholder: 'https://proxy.example.com', hint: 'Claude requests. OpenAI uses the address below.', testId: 'proxy-anthropic-url' })}
+      {field('anthropicBaseUrl', 'Proxy base URL', {
+        mono: true,
+        placeholder: 'https://proxy.example.com',
+        hint: openaiOnly
+          ? `Claude requests and optional reporting use the OpenAI base as entered: ${values.openaiBaseUrl.trim()}`
+          : 'Base for Claude requests and optional reporting. If blank, OrgAI uses the OpenAI base as entered.',
+        testId: 'proxy-anthropic-url'
+      })}
       {field('openaiBaseUrl', 'OpenAI base URL (optional)', {
         mono: true,
         placeholder: openaiDefault || 'https://proxy.example.com/v1',
-        hint: openaiDefault ? `Left empty: ${openaiDefault}` : 'Left empty, it is the proxy base URL plus /v1.',
+        hint: 'Codex requires the Responses API (/responses) at this base.' + (values.openaiBaseUrl.trim()
+          ? ''
+          : openaiDefault ? ` Default: ${openaiDefault}` : ' Default: the proxy base with /v1.'),
         testId: 'proxy-openai-url'
       })}
-      <div className="conn-field-wide">
+      <div className="pp-field-wide">
         {field('modelsUrl', 'Models endpoint (optional)', {
           mono: true,
           placeholder: modelsDefault || 'https://proxy.example.com/v1/models',
-          hint: modelsDefault ? `Left empty: ${modelsDefault}` : 'Left empty, it is the OpenAI URL plus /models.',
+          hint: 'OrgAI uses this endpoint for model discovery.' + (values.modelsUrl.trim()
+            ? ''
+            : modelsDefault ? ` Default: ${modelsDefault}` : ' Default: the OpenAI base plus /models.'),
           testId: 'proxy-models-url'
         })}
         {otherHost && (

@@ -1,507 +1,493 @@
-/* ---------- Connections, remap notices, project connection picker, role model picker ---------- */
+/* ---------- AI providers (Providers.md, P14): the pane's tiles and the provider pop-ups ---------- */
+/* The pop-up is the app's Dialog (size modal, 920 px); these rules lay out its body as orgai.css section 36 does:
+   a status line, two columns (5fr | 6fr) that scroll on their own, and one footer that stays. Tokens only; both themes
+   come from the tokens. Remap notices, the project connection picker and the role model picker rules follow below. */
 
-/* AI providers (Providers board): the selected card sits in the gallery's glass aside without a second card frame. */
-.settings-gallery-aside .conn-card {
-  background: transparent;
-  border: 0;
-  box-shadow: none;
-  backdrop-filter: none;
-  padding: 0;
-}
-.settings-gallery-aside .conn-card > .card-sec {
-  padding-left: 0;
-  padding-right: 0;
-}
-.settings-gallery-aside .conn-head {
-  flex-wrap: wrap;
-  row-gap: var(--space-2);
-}
-.settings-gallery-aside .conn-title {
-  flex: 1 1 180px;
-  min-width: 0;
-}
-.settings-gallery-aside .conn-title h4 {
-  font-family: var(--font-display);
-  font-size: var(--text-title);
-}
-.providers-add-detail {
+.pp-pane {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-4);
+  min-width: 0;
 }
-.providers-add-detail p {
-  margin: 0;
-}
-.providers-tiers {
+.remap-stack {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
 }
-.providers-tier-grid {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-  gap: var(--space-3);
+.pp-pane-foot {
+  margin-top: calc(var(--space-2) * -1);
 }
-.providers-tier {
-  border-radius: var(--radius-xl);
-  padding: var(--space-3);
+.pp-spacer {
+  flex: 1 1 auto;
+}
+
+/* Tile: mark, name, status on one line; one line of facts (ellipsis, the full text in its title); buttons. */
+.pp-tile-in {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   min-width: 0;
 }
-.providers-tier-head {
+.pp-tile-h {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1) var(--space-2);
+  gap: var(--space-2);
+  min-width: 0;
 }
-.providers-tier-bars {
-  display: inline-flex;
-  align-items: flex-end;
-  gap: 2px;
-}
-.providers-tier-bars > span {
-  width: 4px;
-  border-radius: var(--radius-xs);
-  background: var(--border-strong);
-}
-.providers-tier-bars > span:nth-child(1) {
-  height: 6px;
-}
-.providers-tier-bars > span:nth-child(2) {
-  height: 9px;
-}
-.providers-tier-bars > span:nth-child(3) {
-  height: 12px;
-}
-.providers-tier-bars > span:nth-child(4) {
-  height: 15px;
-}
-.providers-tier-bars > span.is-lit {
-  background: var(--accent);
-}
-.providers-tier-name {
-  font-family: var(--font-display);
-  font-size: var(--text-body);
+.pp-tile-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: var(--weight-semibold);
 }
-.providers-tier-for {
-  margin: 0;
-  font-size: var(--text-small);
-  color: var(--text-secondary);
-}
-.providers-tier-facts {
-  margin: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  font-size: var(--text-small);
-}
-.providers-tier-facts > div {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.providers-tier-facts dt {
-  color: var(--text-tertiary);
-}
-.providers-tier-facts dd {
-  margin: 0;
-  min-width: 0;
-  text-align: right;
-  overflow-wrap: anywhere;
-}
-.providers-tier-auto {
-  font-family: var(--font-sans);
-  color: var(--text-tertiary);
-}
-@media (forced-colors: active) {
-  .providers-tier-bars > span.is-lit {
-    background: Highlight;
-    forced-color-adjust: none;
-  }
-}
-
-.conn-panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  min-width: 0;
-}
-.conn-stack,
-.remap-stack {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-.remap-stack {
-  gap: var(--space-2);
-}
-.conn-head {
-  flex-wrap: wrap;
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
-.conn-mark {
-  display: grid;
-  place-items: center;
-  width: var(--space-10);
-  height: var(--space-10);
+.pp-tile-h > .ui-status {
   flex: none;
-  border-radius: var(--radius-md);
-  background: var(--surface-3);
-  color: var(--text-primary);
 }
-.conn-title {
-  flex: 1;
+.pp-tile-line {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Pop-up body: the Dialog's own body scroller gives way to the columns, so the status line and the footer stay. */
+.dialog-body:has(> .pp-host) {
+  padding: 0;
+  overflow: hidden;
+  gap: 0;
+}
+.pp-host {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.pp {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.pp-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   min-width: 0;
+  padding: 0 var(--space-4) var(--space-3);
 }
-.conn-title h4 {
-  margin: 0;
-  font-size: var(--text-title-sm);
-  line-height: var(--text-title-sm-lh);
-  font-weight: var(--weight-semibold);
+.pp-status > .ui-avatar,
+.pp-status > .ui-status {
+  flex: none;
 }
-.conn-detail {
+.pp-status-detail {
+  flex: 1 1 auto;
+  min-width: 0;
   margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--text-small);
   line-height: var(--text-small-lh);
   color: var(--text-secondary);
-  overflow-wrap: anywhere;
 }
-.conn-auth {
+.pp-b {
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  min-height: 0;
+  border-top: 1px solid var(--border-subtle);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+.pp-col {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
-}
-.conn-auth .field {
-  margin-bottom: 0;
-}
-.conn-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-/* Proxies group */
-.conn-group-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  margin-top: var(--space-2);
-}
-.conn-group-head h3 {
-  margin: 0;
-  font-size: var(--text-title-sm);
-  line-height: var(--text-title-sm-lh);
-  font-weight: var(--weight-semibold);
-}
-.conn-field-wide {
-  grid-column: 1 / -1;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-.proxy-card .conn-title h4 {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-.conn-summary {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  overflow-wrap: normal;
-}
-.proxy-checks {
-  list-style: none;
-  margin: 0 0 var(--space-2);
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  font-size: var(--text-small);
-}
-.proxy-check::before {
-  display: inline-block;
-  width: 1.2em;
-  font-weight: var(--weight-semibold);
-}
-.proxy-check[data-ok='true']::before {
-  content: '\2713';
-  color: var(--success-text);
-}
-.proxy-check[data-ok='false']::before {
-  content: '\2717';
-}
-.proxy-check[data-ok='null']::before {
-  content: '\2013';
-}
-.proxy-check[data-ok='false'] {
-  color: var(--danger-text, var(--danger));
-}
-.proxy-form {
+  gap: var(--space-5);
   min-width: 0;
+  padding: var(--space-4) var(--space-4) var(--space-5);
 }
-.proxy-form-foot {
+.pp-col + .pp-col {
+  border-left: 1px solid var(--border-subtle);
+}
+.pp-f {
+  flex: none;
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border-subtle);
 }
-.conn-default-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
+.pp-f-start {
+  margin-right: auto;
+  flex: 1 1 200px;
 }
-.conn-fields {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: var(--space-3);
+.btn.pp-remove {
+  color: var(--danger-text);
 }
-@container settings-col (min-width: 720px) {
-  .conn-fields {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+@media (max-width: 860px) {
+  .pp-b {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pp-col + .pp-col {
+    border-left: 0;
+    border-top: 1px solid var(--border-subtle);
   }
 }
-/* In the detail panel (about 300 to 400 px wide) the fields always stack: two columns cut the second one off at the
-   panel's edge, because the container query above measures the settings column, not the panel. */
-.settings-gallery-aside .conn-fields {
-  grid-template-columns: minmax(0, 1fr);
-}
-.conn-fields > * {
-  min-width: 0;
-}
-.radio-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  border: 0;
-  margin: 0;
-  padding: 0;
-  min-width: 0;
-}
-.radio-list legend {
-  width: 100%;
-  padding: 0;
-  margin-bottom: var(--space-2);
-  font-size: var(--text-small);
-  color: var(--text-secondary);
-}
-.seg {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-self: flex-start;
-  gap: var(--space-0h);
-  padding: var(--space-0h);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  background: var(--surface-1);
-}
-.seg-item {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-1) var(--space-3);
-  border-radius: var(--radius-sm);
-  color: var(--text-secondary);
-  font-size: var(--text-small);
-  cursor: pointer;
-}
-.seg-item:not(.on):hover {
-  background: var(--surface-2);
-  color: var(--text-primary);
-}
-/* The chosen option reads at a glance (it was a grey fill one step from the track, hard to tell in dark): an accent wash
-   and an accent edge, which is a shape change as well as a colour one. */
-.seg-item.on {
-  background: var(--accent-soft);
-  color: var(--text-primary);
-  box-shadow: inset 0 0 0 1px var(--accent-soft-border);
-}
-.seg-item input {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  cursor: pointer;
-}
-.seg-item:has(input:focus-visible) {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
 
-.device-code {
+/* Groups (`.og-rgroup`): an h3 title line with an optional end, then the body. */
+.pp-group,
+.pp-stack {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-3);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  background: var(--code-bg);
+  min-width: 0;
 }
-.device-row {
+.pp-stack {
+  gap: var(--space-5);
+}
+.pp-group-h {
+  flex-wrap: nowrap;
+}
+.pp-group-h > .ui-sect-h {
+  flex: none;
+}
+.pp-group-end {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
 }
-.device-row > .muted:first-child {
+.pp-group > .seg {
+  align-self: flex-start;
+  max-width: 100%;
+}
+.pp-end {
+  margin-left: auto;
+}
+.pp-banners {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* A framed summary (`.og-rsum`): title and one line, an action at the end. */
+.pp-rsum,
+.pp-empty,
+.pp-code {
+  display: flex;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3) 14px;
+  background: var(--tile);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+.pp-rsum {
+  align-items: center;
+}
+.pp-rsum-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.pp-rsum-title {
+  font-weight: var(--weight-semibold);
+}
+.pp-empty {
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-4);
+}
+.pp-trow {
+  flex-wrap: nowrap;
+}
+.pp-trow-label {
+  flex: 1 1 auto;
+  font-weight: var(--weight-medium);
+}
+
+/* Device code (`.og-pp-code`, `.og-usercode`). */
+.pp-code {
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.pp-code-k {
   min-width: var(--space-10);
 }
-.code-chip {
+.pp-code-url {
   overflow-wrap: anywhere;
   user-select: text;
+  min-width: 0;
 }
-.user-code {
+.pp-usercode {
   font-family: var(--font-mono);
   font-size: var(--text-title);
   line-height: var(--text-title-lh);
   font-weight: var(--weight-semibold);
+  letter-spacing: 0.12em;
+  color: var(--text-primary);
   user-select: text;
 }
 
-/* Models */
-.group-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  border: 0;
-  background: transparent;
-  color: var(--text-primary);
-  cursor: pointer;
-  padding: var(--space-1) 0;
-  border-radius: var(--radius-sm);
-}
-.group-toggle:focus-visible,
-.remap-toggle:focus-visible,
-.model-scroll:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-.model-body {
+/* Plan limits: two windows, label and figure over a meter. */
+.pp-meters {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  margin-top: var(--space-2);
 }
-.model-tools {
+.pp-meter {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-1) var(--space-2);
+  align-items: baseline;
+}
+.pp-meter > .chart-meter {
+  grid-column: 1 / -1;
+}
+.pp-meter-label {
+  font-weight: var(--weight-semibold);
+}
+.pp-meter-figure {
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+/* Proxy address fields: one column (the fields hold long URLs). */
+.pp-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+.pp-fields > *,
+.pp-field-wide {
+  min-width: 0;
+}
+.pp-field-wide {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.pp-fields .field,
+.pp-group .field,
+.pp-form .field {
+  margin-bottom: 0;
+}
+/* Long URLs in a hint (the "Left empty: ..." defaults) wrap instead of running past the field. */
+.pp-fields .hint {
+  overflow-wrap: anywhere;
+}
+.pp-switch-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+.pp-switch-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.pp-switch-label {
+  font-weight: var(--weight-medium);
+}
+.pp-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.pp-form-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+/* Last test: what the call reported, one row per check; the mark is drawn, the state is also text. */
+.pp-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1h);
+}
+.pp-check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+}
+.pp-check-mark {
+  position: relative;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 50%;
+  background: linear-gradient(var(--text-tertiary), var(--text-tertiary)) center / 6px 1.5px no-repeat;
+  box-shadow: inset 0 0 0 1.5px var(--border-strong);
+}
+.pp-check[data-ok='true'] .pp-check-mark {
+  box-shadow: none;
+  background: var(--success);
+}
+.pp-check[data-ok='true'] .pp-check-mark::after {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 2.5px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--surface-0);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.pp-check[data-ok='false'] {
+  color: var(--danger-text);
+}
+.pp-check[data-ok='false'] .pp-check-mark {
+  box-shadow: none;
+  background:
+    linear-gradient(45deg, transparent 45%, var(--surface-0) 45% 55%, transparent 55%) center / 8px 8px no-repeat,
+    linear-gradient(-45deg, transparent 45%, var(--surface-0) 45% 55%, transparent 55%) center / 8px 8px no-repeat,
+    var(--danger);
+}
+@media (forced-colors: active) {
+  .pp-check-mark {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
+  }
+}
+
+/* Model for each tier: label and hint on the left, Auto and the picker on the right. */
+.pp-tiers {
+  display: flex;
+  flex-direction: column;
+}
+.pp-tier {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
   align-items: center;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border-subtle);
 }
-.search-field {
-  position: relative;
-  flex: 1 1 200px;
+.pp-tier:last-child {
+  border-bottom: 0;
+}
+.pp-tier-label {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 110px;
   min-width: 0;
-  color: var(--text-tertiary);
 }
-.search-field svg {
-  position: absolute;
-  left: var(--space-2);
-  top: 50%;
-  transform: translateY(-50%);
-  pointer-events: none;
+.pp-tier-name {
+  font-weight: var(--weight-medium);
 }
-.search-field .input {
-  padding-left: var(--space-6);
+.pp-tier-pick {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  flex: 0 1 300px;
+  min-width: 0;
+}
+.pp-tier-pick > .ui-chip {
+  margin-top: var(--space-1);
+  flex: none;
+}
+.pp-tier-pick > .model-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.pp-tier-pick .select {
+  width: 100%;
+}
+.pp-staged {
+  padding: var(--space-2) var(--space-3);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+}
+
+/* Models: search (and the family filter when families mix), then a list that scrolls inside itself. */
+.pp-models {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.pp-find {
+  flex-wrap: nowrap;
+}
+.pp-find > .ui-search {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+.pp-refreshed {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .model-scroll {
   max-height: 260px;
   overflow: auto;
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--tile);
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
-.model-group-title {
-  padding: var(--space-2) var(--space-3);
-  background: var(--surface-2);
+.model-scroll:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.pp-model-group > .ui-group {
   position: sticky;
   top: 0;
-  border-bottom: 1px solid var(--border-subtle);
+  z-index: 1;
+  background: var(--surface-2);
 }
-.model-group ul {
+.pp-model-rows {
   list-style: none;
   margin: 0;
   padding: 0;
 }
-.model-row {
-  display: flex;
+.pp-model-rows > li + li {
+  border-top: 1px solid var(--border-subtle);
+}
+.pp-model {
+  min-height: 36px;
+}
+.pp-model .ui-row-title {
+  font-family: var(--font-mono);
+  font-weight: var(--weight-regular);
+}
+.pp-model .ui-row-end {
   flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-3);
-  border-bottom: 1px solid var(--border-subtle);
+  justify-content: flex-end;
 }
-.model-id {
-  overflow-wrap: anywhere;
-}
-.model-label {
-  flex: 1;
-  min-width: 0;
-}
-.model-skel {
+.pp-skel {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-}
-.empty-inline {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-6);
-  color: var(--text-secondary);
 }
 
-/* Tier mapping */
-.tier-editor {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-.tier-head,
-.tier-foot {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  justify-content: space-between;
-}
-.tier-foot {
-  justify-content: flex-start;
-  flex-wrap: wrap;
-}
-.tier-rows {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-}
-.tier-row {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: var(--space-1);
-  align-items: start;
-}
-.tier-label {
-  display: flex;
-  flex-direction: column;
-}
-@container settings-col (min-width: 480px) {
-  .tier-row {
-    grid-template-columns: 1fr minmax(240px, 1fr);
-    gap: var(--space-4);
-  }
-}
-
+/* ---------- Remap notices, project connection picker (P15), role model picker, shared leftovers ---------- */
 /* Remap notice */
+.remap-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
 .remap-list {
   display: flex;
   flex-direction: column;
@@ -580,69 +566,6 @@
 .remap-error {
   margin: 0 0 0 var(--space-6);
 }
-
-/* Project connection picker */
-.pconn-cards {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: var(--space-2);
-  border: 0;
-  margin: 0;
-  padding: 0;
-  min-width: 0;
-}
-@container settings-col (min-width: 480px) {
-  .pconn-cards {
-    grid-template-columns: repeat(3, 1fr);
-  }
-}
-.pconn-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3);
-  border: 1px solid var(--border-input);
-  border-radius: var(--radius-md);
-  background: var(--field-bg);
-  cursor: pointer;
-}
-.pconn-card.on {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-.pconn-card.current:not(.on) {
-  border-style: dashed;
-  border-color: var(--border-strong);
-}
-.pconn-card input {
-  position: absolute;
-  opacity: 0;
-  inset: 0;
-  cursor: pointer;
-}
-.pconn-card:has(input:focus-visible) {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-.pconn-name {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-weight: var(--weight-semibold);
-}
-.pconn-foot {
-  display: flex;
-  gap: var(--space-2);
-  margin-top: var(--space-3);
-  flex-wrap: wrap;
-}
-.pconn-section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  margin-bottom: var(--space-4);
-}
 .tier-badge-row {
   display: flex;
   align-items: center;
@@ -664,29 +587,8 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
-
-.pconn-card .badge {
-  align-self: flex-start;
-}
 .role-model .select {
   width: 100%;
-}
-
-/* Mock adapter toggle (only when the app runs with ORGAI_MOCK=1) */
-.pconn-mock {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-3);
-}
-.pconn-mock p {
-  margin: 0;
-}
-.pconn-mock-warn {
-  margin: 0;
-  color: var(--danger-text);
-}
-.pconn-cards:disabled {
-  opacity: 0.8;
 }
 .about-path > :not(.mono) {
   flex-shrink: 0;
@@ -700,47 +602,7 @@
 .remap-roles.flush {
   margin-left: 0;
 }
-.skeleton.w-40 {
-  width: 40%;
-}
 .skeleton.w-70 {
   width: 70%;
   margin-top: var(--space-2);
-}
-
-/* Accent "Custom" hex field (App settings > Appearance) */
-.accent-custom {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-1) var(--space-2);
-}
-.accent-custom-label {
-  color: var(--text-secondary);
-}
-.accent-custom .input {
-  width: 96px;
-}
-
-.pconn-mark {
-  display: inline-grid;
-  place-items: center;
-  width: var(--space-6);
-  height: var(--space-6);
-  flex: none;
-  vertical-align: middle;
-  border-radius: var(--radius-sm);
-  background: var(--surface-3);
-  color: var(--text-primary);
-}
-
-.pconn-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-1) var(--space-3);
-  margin: 0;
-  font-size: var(--text-body);
-  color: var(--text-secondary);
 }

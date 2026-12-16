@@ -1,4 +1,5 @@
-import { keyWords, kindMark } from '../../lib/knowledge'
+import { keyWords } from '../../lib/knowledge'
+import { boardMark } from '../../lib/knowledgeBoard'
 import {
   LABELS_LIT,
   LABEL_HEIGHT,
@@ -18,6 +19,7 @@ import {
   neighbourLists,
   panIntoView,
   parseStoredLayout,
+  labelBudget,
   pickLabels,
   placeNew,
   prng,
@@ -40,10 +42,13 @@ import {
 import { mixRgb, readNeuralTheme, rgbCss, type NeuralTheme, type Rgb } from './neuralColors'
 
 /**
- * The draw loop of the neural canvas (docs/design/knowledge-graph-2.md sections 1.3-1.6). Two stacked canvases: the
- * field (wash, synapses, nodes, names) and, above it, the pulses. Everything is drawn from typed arrays; React only
- * hears about hover, clicks and a few attributes, never about a frame. One requestAnimationFrame loop runs while
- * something moves and is cancelled when nothing does.
+ * The draw loop of the Knowledge graph (docs/design/knowledge-graph-2.md sections 1.3-1.6, restyled by the app
+ * redesign, pages/Knowledge.md part B). Two stacked canvases over the card's dotted stage: the field (links, round kind
+ * coloured nodes, relation pills, names; transparent, so the stage shows through) and, above it, the pulses. Everything
+ * is drawn from typed arrays; React only hears about hover, clicks and a few attributes, never about a frame. One
+ * requestAnimationFrame loop runs while something moves and is cancelled when nothing does. Nothing moves on its own:
+ * there is no drift and no ambient pulse; only new items, recalls (run events) and a selection's spread animate, and
+ * reduced motion shows their end states.
  */
 
 export interface Hit {
@@ -67,17 +72,18 @@ export interface EngineHost {
   layout(): void
 }
 
-const AMBIENT_EVERY_MS = 1400
 const FIRE_MS = 900
 const FIRE_STATIC_MS = 2000
 const SPREAD_MS = 450
 const NEW_MS = 400
 const RADIUS_EASE_MS = 300
 const GHOST_MS = 200
-const DRIFT_PX = 2.5
 const LABEL_DEBOUNCE_MS = 150
 const GRID = 80
 const FONT_SIZE = 12
+const PILL_FONT_SIZE = 11
+/** A stage this narrow or narrower draws no relation pills (the board hides edge labels at 700 px). */
+const NARROW_STAGE_PX = 700
 
 interface Pulse {
   edge: number
@@ -85,7 +91,7 @@ interface Pulse {
   forward: boolean
   t0: number
   dur: number
-  kind: 'ambient' | 'fire' | 'spread'
+  kind: 'fire' | 'spread'
   /** Spread pulses: the node that flashes and sends one pulse on when this one arrives. */
   chain: boolean
 }
@@ -118,7 +124,6 @@ export class NeuralEngine {
   private theme: NeuralTheme
   private reduced = false
   private visible = true
-  private focused = true
   private disposed = false
 
   private projectId = ''
@@ -142,7 +147,7 @@ export class NeuralEngine {
   private radFrom = new Float64Array(0)
   private radT0 = 0
   private born = new Float64Array(0)
-  private phase = new Float64Array(0)
+  /** The largest nodes, which keep their soft ring in the medium and low tiers. */
   private topSize = new Uint8Array(0)
   private edgeList: number[] = []
   private settledOnce = false
@@ -154,6 +159,8 @@ export class NeuralEngine {
   // view
   private v: View = { x: 0, y: 0, k: 1 }
   private autoFit = true
+  /** A node to reveal once the first fit has happened (see `reveal`). */
+  private pendingReveal: string | null = null
   /** The user panned or zoomed since the last fit: a window resize keeps their view instead of refitting. */
   private userView = false
   private resizeBase: { view: View; w: number; h: number } | null = null
@@ -166,6 +173,7 @@ export class NeuralEngine {
   private gridCells = new Map<number, number[]>()
   private labels: PlacedLabel[] = []
   private labelsDirty = true
+  private labelBudget = 0
   private labelTimer = 0
   private measureCache = new Map<string, number>()
 
@@ -173,8 +181,6 @@ export class NeuralEngine {
   private pulses: Pulse[] = []
   private rings: Ring[] = []
   private ghosts: Ghost[] = []
-  private lastAmbient = 0
-  private rnd = prng(1)
   private fireRng = prng(2)
   private spreadBudget = 0
   private staticFireTimer = 0
@@ -196,7 +202,6 @@ export class NeuralEngine {
   private firedIds: string[] = []
   private attrCache = new Map<string, string>()
   private disposers: (() => void)[] = []
-  private fieldGrad: { key: string; g: CanvasGradient } | null = null
   private sprites = new Map<string, HTMLCanvasElement>()
 
   constructor(
@@ -219,7 +224,6 @@ export class NeuralEngine {
     window.addEventListener('focus', this.onFocus)
     window.addEventListener('blur', this.onFocus)
     this.visible = document.visibilityState !== 'hidden'
-    this.focused = document.hasFocus()
     this.disposers.push(
       () => document.removeEventListener('visibilitychange', this.onVisible),
       () => window.removeEventListener('focus', this.onFocus),
@@ -306,12 +310,14 @@ export class NeuralEngine {
       cv.width = Math.max(1, Math.round(this.w * dpr))
       cv.height = Math.max(1, Math.round(this.h * dpr))
     }
-    this.fieldGrad = null
     let fitted = false
     if (this.autoFit && this.n > 0 && this.w > 0) {
       this.fit(false)
       fitted = true
-      if (this.settledOnce) this.autoFit = false
+      if (this.settledOnce) {
+        this.autoFit = false
+        this.runPendingReveal()
+      }
     }
     this.labelsDirty = true
     this.dirtyA = true
@@ -379,7 +385,6 @@ export class NeuralEngine {
     this.n = n
     this.drawn = drawnMask(model, showRetired)
     this.nbrs = neighbourLists(model, this.drawn, showRetired)
-    this.rnd = prng(seedOf(`${projectId}:ambient`))
     this.fireRng = prng(seedOf(`${projectId}:fire`))
     // radii
     const oldRad = new Map<string, number>()
@@ -435,7 +440,7 @@ export class NeuralEngine {
     this.syncPositions()
     if (this.lay.settled && !first && !needInit && this.px.length === this.n && model.ids.some((id) => !known.has(id))) this.writeStored()
     this.buildEdges()
-    this.buildDrift()
+    this.buildTopSize()
     this.buildGrid()
     this.labelsDirty = true
     this.dirtyA = true
@@ -448,6 +453,7 @@ export class NeuralEngine {
     if (this.autoFit && this.w > 0 && this.settledOnce) {
       this.fit(false)
       this.autoFit = false
+      this.runPendingReveal()
     }
     this.writeAttrs()
     this.host.layout()
@@ -528,6 +534,7 @@ export class NeuralEngine {
   /** The Fit to view button: animated, and the next window resize refits again. */
   fitNow(): void {
     this.autoFit = false
+    this.pendingReveal = null
     this.userView = false
     this.resizeBase = null
     this.host.userMoved()
@@ -536,6 +543,7 @@ export class NeuralEngine {
 
   zoomBy(factor: number): void {
     this.autoFit = false
+    this.pendingReveal = null
     this.userView = true
     this.resizeBase = null
     this.host.userMoved()
@@ -550,8 +558,20 @@ export class NeuralEngine {
   }
 
   /** Bring a node within 48 px of the inside of the stage with the smallest pan. */
+  private runPendingReveal(): void {
+    const id = this.pendingReveal
+    this.pendingReveal = null
+    if (id) this.reveal(id, 0)
+  }
+
   reveal(id: string, ms: number): void {
     if (!this.model) return
+    // The first fit has not happened yet (a fresh layout still arranging, or no stage size): panning now would cancel
+    // it and leave the graph unfitted (a selection made in the list, or "Show in graph", on a first visit). Reveal after it.
+    if (this.autoFit) {
+      this.pendingReveal = id
+      return
+    }
     const i = this.model.index.get(id)
     if (i === undefined || this.drawn[i] !== 1 || this.w <= 0) return
     const to = panIntoView(this.anim ? this.anim.to : this.v, { x: this.px[i], y: this.py[i], r: this.rad[i] }, { w: this.w, h: this.h })
@@ -592,7 +612,6 @@ export class NeuralEngine {
     if (this.disposed) return
     this.theme = readNeuralTheme(this.root)
     this.sprites.clear()
-    this.fieldGrad = null
     this.dirtyA = true
     this.dirtyB = true
     this.kick()
@@ -600,14 +619,12 @@ export class NeuralEngine {
 
   private readonly onVisible = (): void => {
     this.visible = document.visibilityState !== 'hidden'
-    this.focused = document.hasFocus()
     this.dirtyA = true
     this.kick()
     this.writeAttrs()
   }
 
   private readonly onFocus = (): void => {
-    this.focused = document.hasFocus()
     this.dirtyA = true
     this.kick()
   }
@@ -681,21 +698,12 @@ export class NeuralEngine {
     })
   }
 
-  private buildDrift(): void {
+  private buildTopSize(): void {
     const model = this.model!
-    this.phase = new Float64Array(this.n * 4)
-    for (let i = 0; i < this.n; i++) {
-      const s = seedOf(`${this.projectId}:${model.ids[i]}`)
-      const r = prng(s)
-      this.phase[i * 4] = r() * Math.PI * 2
-      this.phase[i * 4 + 1] = r() * Math.PI * 2
-      this.phase[i * 4 + 2] = 11000 + r() * 8000
-      this.phase[i * 4 + 3] = 11000 + r() * 8000
-    }
     const order = [...Array(this.n).keys()].filter((i) => this.drawn[i] === 1).sort((a, b) => model.totals[b] - model.totals[a] || a - b)
     this.topSize = new Uint8Array(this.n)
     const spec = this.tierSpec()
-    const top = spec.halos === Infinity ? 0 : Math.max(spec.halos, spec.drift)
+    const top = spec.halos === Infinity ? 0 : spec.halos
     for (const i of order.slice(0, top)) this.topSize[i] = 1
   }
 
@@ -751,6 +759,7 @@ export class NeuralEngine {
     this.finishArranging()
     if (this.autoFit && this.w > 0) this.fit(false)
     this.autoFit = false
+    this.runPendingReveal()
     this.labelsDirty = true
     this.dirtyA = true
     this.writeAttrs()
@@ -824,6 +833,7 @@ export class NeuralEngine {
       if (!d.moved && Math.hypot(dx, dy) >= 4) {
         d.moved = true
         this.autoFit = false
+        this.pendingReveal = null
         this.userView = true
         this.resizeBase = null
         this.anim = null
@@ -859,6 +869,7 @@ export class NeuralEngine {
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1
     const factor = Math.exp(-e.deltaY * unit * 0.0015)
     this.autoFit = false
+    this.pendingReveal = null
     this.userView = true
     this.resizeBase = null
     this.anim = null
@@ -932,23 +943,11 @@ export class NeuralEngine {
     return LOD_SPECS[this.lod]
   }
 
-  /** Drift and ambient pulses run only in a visible, focused window without reduced motion. */
-  private ambientOn(): boolean {
-    return !this.reduced && this.visible && this.focused && this.w > 0 && this.h > 0 && this.n > 0
-  }
-
+  /** Something is moving: a view ease, the layout, a pulse, ring or ghost, a radius or a new node easing in. Never idle motion. */
   private busy(): boolean {
     if (this.w <= 0 || this.h <= 0 || !this.visible || this.n === 0) return false
     if (this.reduced) return false
-    return (
-      !!this.anim ||
-      (!!this.lay && !this.lay.settled) ||
-      this.pulses.length > 0 ||
-      this.rings.length > 0 ||
-      this.ghosts.length > 0 ||
-      this.easing() ||
-      (this.ambientOn() && (this.tierSpec().drift > 0 || (this.tierSpec().ambient > 0 && this.edgeList.length > 0)))
-    )
+    return !!this.anim || (!!this.lay && !this.lay.settled) || this.pulses.length > 0 || this.rings.length > 0 || this.ghosts.length > 0 || this.easing()
   }
 
   private easing(): boolean {
@@ -1023,6 +1022,7 @@ export class NeuralEngine {
         this.writeStored()
         if (this.autoFit && this.w > 0) this.fit(false)
         this.autoFit = false
+        this.runPendingReveal()
         this.labelsDirty = true
         this.writeAttrs()
         this.host.layout()
@@ -1049,22 +1049,14 @@ export class NeuralEngine {
       for (let i = 0; i < this.n; i++) this.rad[i] = this.radFrom[i] + (this.radT[i] - this.radFrom[i]) * e
       this.dirtyA = true
     }
-    // ambient pulses
-    if (this.ambientOn() && this.tierSpec().ambient > 0 && this.edgeList.length > 0 && now - this.lastAmbient >= AMBIENT_EVERY_MS) {
-      this.lastAmbient = now
-      this.spawnAmbient(now)
-    }
-    // drift needs the field redrawn
-    const driftOn = this.ambientOn() && this.tierSpec().drift > 0
-    if (driftOn) this.dirtyA = true
     if (this.ghosts.length || this.easingBorn(now)) this.dirtyA = true
     if (this.dirtyA) {
-      this.updateScreen(now, driftOn)
+      this.updateScreen(now)
       this.drawField(now)
       this.dirtyA = false
       this.dirtyB = true
     } else if (this.pulses.length || this.rings.length) {
-      this.updateScreen(now, driftOn)
+      this.updateScreen(now)
     }
     if (this.dirtyB || this.pulses.length || this.rings.length) {
       this.drawPulses(now)
@@ -1101,12 +1093,13 @@ export class NeuralEngine {
     set('data-zoom', this.v.k.toFixed(2))
     set('data-user-view', String(this.userView))
     set('data-named', String(this.labels.length))
+    set('data-label-budget', String(this.labelBudget))
     set('data-named-lit', String(em ? this.labels.reduce((s, l) => s + (em.kept[this.model?.index.get(l.id) ?? -1] === 1 ? 1 : 0), 0) : this.labels.length))
   }
 
   // ------------------------------------------------------------ screen cache and drawing
 
-  private updateScreen(now: number, driftOn: boolean): void {
+  private updateScreen(now: number): void {
     const n = this.n
     if (this.sx.length !== n) {
       this.sx = new Float32Array(n)
@@ -1114,16 +1107,9 @@ export class NeuralEngine {
       this.sr = new Float32Array(n)
     }
     const { x, y, k } = this.v
-    const spec = this.tierSpec()
     for (let i = 0; i < n; i++) {
-      let ox = 0
-      let oy = 0
-      if (driftOn && this.drawn[i] === 1 && (spec.drift === Infinity || this.topSize[i] === 1)) {
-        ox = DRIFT_PX * Math.sin((now / this.phase[i * 4 + 2]) * Math.PI * 2 + this.phase[i * 4])
-        oy = DRIFT_PX * Math.sin((now / this.phase[i * 4 + 3]) * Math.PI * 2 + this.phase[i * 4 + 1])
-      }
-      this.sx[i] = this.px[i] * k + x + ox
-      this.sy[i] = this.py[i] * k + y + oy
+      this.sx[i] = this.px[i] * k + x
+      this.sy[i] = this.py[i] * k + y
       let scale = 1
       const b = this.born[i]
       if (b > 0) scale = easeOut((now - b) / NEW_MS)
@@ -1200,17 +1186,8 @@ export class NeuralEngine {
     ctx.globalCompositeOperation = 'source-over'
     ctx.globalAlpha = 1
     ctx.setLineDash([])
-    ctx.fillStyle = rgbCss(th.field)
-    ctx.fillRect(0, 0, w, h)
-    const gkey = `${w}x${h}:${rgbCss(th.glow)}:${rgbCss(th.field)}`
-    if (!this.fieldGrad || this.fieldGrad.key !== gkey) {
-      const g = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) * 0.65)
-      g.addColorStop(0, rgbCss(th.glow))
-      g.addColorStop(1, rgbCss(th.field))
-      this.fieldGrad = { key: gkey, g }
-    }
-    ctx.fillStyle = this.fieldGrad.g
-    ctx.fillRect(0, 0, w, h)
+    // Transparent: the card's dotted stage (knowledge-neural.css) shows through.
+    ctx.clearRect(0, 0, w, h)
     if (!model || this.n === 0) {
       this.inferredDrawn = 0
       return
@@ -1286,8 +1263,9 @@ export class NeuralEngine {
       ctx.stroke(path)
     }
     if (activeCount > 0) {
-      ctx.globalAlpha = 0.9
-      ctx.lineWidth = 1.5
+      // The active node's links: accent, 2 px (the board's `is-on`).
+      ctx.globalAlpha = 1
+      ctx.lineWidth = 2
       ctx.strokeStyle = rgbCss(th.active)
       ctx.stroke(activePath)
     }
@@ -1306,36 +1284,44 @@ export class NeuralEngine {
       }
       this.inferredDrawn = count
       if (count > 0) {
-        // Round dots: bright enough to find on either field, and nothing like a recorded relation's thin solid curve.
+        // Dashed (5 5), unlike a recorded relation's solid line; the key and every row chip say "Inferred" too.
         ctx.globalAlpha = 0.95
-        ctx.lineWidth = 1.75
-        ctx.lineCap = 'round'
-        ctx.setLineDash([0.01, 5])
+        ctx.lineWidth = 1.25
+        ctx.setLineDash([5, 5])
         ctx.strokeStyle = rgbCss(th.inferred)
         ctx.stroke(p)
         ctx.setLineDash([])
-        ctx.lineCap = 'butt'
       }
     }
     ctx.globalAlpha = 1
 
-    // ---- recorded relation words on the active node's synapses
-    ctx.font = `${FONT_SIZE}px ${th.font}`
+    // ---- recorded relation words on the active node's links: a small pill at each midpoint (the board's `.og-glabel`).
+    // Hidden on a narrow stage (700 px or less), like the board.
+    ctx.font = `${PILL_FONT_SIZE}px ${th.font}`
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    if (active >= 0 && this.v.k >= 1 && activeCount > 0 && activeCount <= 8) {
-      ctx.lineJoin = 'round'
-      ctx.lineWidth = 3
+    if (active >= 0 && this.v.k >= 1 && activeCount > 0 && activeCount <= 8 && this.w > NARROW_STAGE_PX) {
       for (const ei of labelEdges) {
         const e = model.edges[ei]
         const c = this.controlPoint(ei, curved)
         const mx = 0.25 * this.sx[e.a] + 0.5 * c.cx + 0.25 * this.sx[e.b]
         const my = 0.25 * this.sy[e.a] + 0.5 * c.cy + 0.25 * this.sy[e.b]
-        const word = keyWords(e.relation)
-        ctx.strokeStyle = rgbCss(th.field)
-        ctx.strokeText(word, mx, my)
+        const word = cutLabel(keyWords(e.relation))
+        const tw = ctx.measureText(word).width
+        const pw = tw + 12
+        const ph = PILL_FONT_SIZE + 6
+        ctx.globalAlpha = 1
+        ctx.fillStyle = rgbCss(th.field)
+        ctx.strokeStyle = rgbCss(th.synapse)
+        ctx.lineWidth = 1
+        ctx.beginPath()
+        ctx.roundRect(mx - pw / 2, my - ph / 2, pw, ph, 4)
+        ctx.fill()
+        ctx.globalAlpha = 0.6
+        ctx.stroke()
+        ctx.globalAlpha = 1
         ctx.fillStyle = rgbCss(th.textSecondary)
-        ctx.fillText(word, mx, my)
+        ctx.fillText(word, mx, my + 0.5)
       }
     }
 
@@ -1344,6 +1330,8 @@ export class NeuralEngine {
     for (let i = 0; i < this.n; i++) if (this.drawn[i] === 1 && this.onScreen(i, 80)) order.push(i)
     order.sort((a, b) => (alpha ? alpha[a] - alpha[b] : 0) || this.sr[a] - this.sr[b])
     const dark = th.dark
+    const white = { r: 255, g: 255, b: 255 }
+    const black = { r: 0, g: 0, b: 0 }
     for (const i of order) {
       const nd = model.nodes[i]
       const a0 = alpha ? alpha[i] : 1
@@ -1354,49 +1342,37 @@ export class NeuralEngine {
       const y = this.sy[i]
       const r = this.sr[i]
       const near = !!em && em.near[i] === 1
-      const wantHalo = spec.halos === Infinity || near || this.topSize[i] === 1
-      if (wantHalo && r >= 3 && a0 > dim + 0.001 && spec.halos !== 0) {
-        const hr = r * (dark ? 2.4 : 2.2)
-        ctx.globalAlpha = th.haloOpacity * a * (dark ? 1.6 : 1.2)
-        ctx.globalCompositeOperation = th.composite
-        ctx.drawImage(this.sprite(rgb, !dark), x - hr, y - hr, hr * 2, hr * 2)
-        ctx.globalCompositeOperation = 'source-over'
+      // The soft ring (the board's disc halo): every node in the full tier, the near and the largest ones above it.
+      const wantRing = spec.halos === Infinity || near || this.topSize[i] === 1
+      if (wantRing && r >= 5 && a0 > dim + 0.001 && spec.halos !== 0) {
+        ctx.globalAlpha = a * th.haloOpacity
+        ctx.lineWidth = 3
+        ctx.strokeStyle = rgbCss(rgb)
+        ctx.beginPath()
+        ctx.arc(x, y, r + 2.5, 0, Math.PI * 2)
+        ctx.stroke()
       }
-      // The selected node glows in its own colour (the overhaul's selected-node look): a wider, stronger halo, static.
+      // The selected node glows softly in the accent (static).
       if (i === this.selected && a0 > dim + 0.001 && spec.halos !== 0) {
-        const gr = Math.max(r * 4, r + 18)
-        ctx.globalAlpha = Math.min(1, th.haloOpacity * 2.2) * a
-        ctx.globalCompositeOperation = th.composite
-        ctx.drawImage(this.sprite(rgb, !dark), x - gr, y - gr, gr * 2, gr * 2)
-        ctx.globalCompositeOperation = 'source-over'
+        const gr = Math.max(r * 2.6, r + 14)
+        ctx.globalAlpha = 0.45 * a
+        ctx.drawImage(this.sprite(th.active, !dark), x - gr, y - gr, gr * 2, gr * 2)
       }
       ctx.globalAlpha = a
-      const mark = kindMark(nd.kind)
+      const mark = boardMark(nd.kind)
       if (mark === 'solid') {
-        ctx.fillStyle = rgbCss(rgb)
+        // A disc: a gradient from a lighter top-left to the kind colour, with a 1 px rim.
+        const grad = ctx.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.1, x, y, r)
+        grad.addColorStop(0, rgbCss(mixRgb(rgb, white, dark ? 0.35 : 0.3)))
+        grad.addColorStop(1, rgbCss(rgb))
+        ctx.fillStyle = grad
         ctx.beginPath()
         ctx.arc(x, y, r, 0, Math.PI * 2)
         ctx.fill()
-        if (dark && r >= 5) {
-          ctx.globalAlpha = a * 0.55
-          ctx.fillStyle = rgbCss(mixRgb(rgb, { r: 255, g: 255, b: 255 }, 0.55))
-          ctx.beginPath()
-          ctx.arc(x, y, r * 0.45, 0, Math.PI * 2)
-          ctx.fill()
-          ctx.globalAlpha = a
-        } else if (!dark && r >= 4) {
+        if (r >= 3) {
           ctx.lineWidth = 1
-          ctx.strokeStyle = rgbCss(mixRgb(rgb, { r: 0, g: 0, b: 0 }, 0.4))
+          ctx.strokeStyle = rgbCss(dark ? mixRgb(rgb, white, 0.45) : mixRgb(rgb, black, 0.3))
           ctx.stroke()
-          // The same soft nucleus as on dark, over the ink: a cell, not a flat dot in a diagram. Never additive here.
-          if (r >= 5) {
-            ctx.globalAlpha = a * 0.5
-            ctx.fillStyle = rgbCss(mixRgb(rgb, { r: 255, g: 255, b: 255 }, 0.6))
-            ctx.beginPath()
-            ctx.arc(x, y, r * 0.42, 0, Math.PI * 2)
-            ctx.fill()
-            ctx.globalAlpha = a
-          }
         }
       } else {
         const lw = Math.max(2, r * 0.28)
@@ -1434,9 +1410,10 @@ export class NeuralEngine {
         ctx.stroke()
       }
       if (isSel || isMatch) {
+        // Selected: a surface gap, then the accent ring (the board's `is-selected`). A search match rings in its own colour.
         ctx.globalAlpha = 1
         ctx.lineWidth = 2
-        ctx.strokeStyle = rgbCss(rgb)
+        ctx.strokeStyle = rgbCss(isSel ? th.active : rgb)
         ctx.beginPath()
         ctx.arc(x, y, r + 3 + 1, 0, Math.PI * 2)
         ctx.stroke()
@@ -1494,6 +1471,7 @@ export class NeuralEngine {
       const near = [...this.nbrs[focus]].sort((a, b) => model.totals[b] - model.totals[a] || a - b).slice(0, 12)
       for (const i of near) priority.push(model.ids[i])
     }
+    this.labelBudget = Math.max(labelBudget({ w: this.w, h: this.h }, this.v.k), litOnly ? LABELS_LIT : 0)
     this.labels = pickLabels({ candidates: cands, stage: { w: this.w, h: this.h }, zoom: this.v.k, measure: (t) => this.measure(t), must, priority, minBudget: litOnly ? LABELS_LIT : 0 })
     this.writeAttrs()
   }
@@ -1517,39 +1495,6 @@ export class NeuralEngine {
     }
     const u = 1 - t
     return { x: u * u * ax + 2 * u * t * c.cx + t * t * bx, y: u * u * ay + 2 * u * t * c.cy + t * t * by }
-  }
-
-  private spawnAmbient(now: number): void {
-    const model = this.model!
-    const limit = this.tierSpec().ambient
-    this.pulses = this.pulses.filter((p) => p.kind !== 'ambient' || now - p.t0 < p.dur)
-    if (this.pulses.filter((p) => p.kind === 'ambient').length >= limit) return
-    const em = this.emphasis
-    // weighted by the larger nodes at the ends
-    let sum = 0
-    const cand: { ei: number; wgt: number }[] = []
-    for (const ei of this.edgeList) {
-      const e = model.edges[ei]
-      if (e.retired) continue
-      if (em && (em.kept[e.a] !== 1 || em.kept[e.b] !== 1)) continue
-      const wgt = 1 + model.totals[e.a] + model.totals[e.b]
-      sum += wgt
-      cand.push({ ei, wgt })
-    }
-    if (!cand.length) return
-    let pick = this.rnd() * sum
-    let chosen = cand[cand.length - 1].ei
-    for (const c of cand) {
-      pick -= c.wgt
-      if (pick <= 0) {
-        chosen = c.ei
-        break
-      }
-    }
-    const e = model.edges[chosen]
-    const len = Math.hypot(this.sx[e.a] - this.sx[e.b], this.sy[e.a] - this.sy[e.b])
-    const dur = Math.max(1400, Math.min(2200, 1400 + len * 2))
-    this.pulses.push({ edge: chosen, forward: this.rnd() < 0.5, t0: now, dur, kind: 'ambient', chain: false })
   }
 
   private drawPulses(now: number): void {

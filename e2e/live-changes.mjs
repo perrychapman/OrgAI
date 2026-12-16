@@ -54,11 +54,13 @@ const noHScroll = async (what) => {
 }
 
 /** Boxes of the regions around the org chart note: the stage, the Team assistant tray, the footer, the side panel and the inspector. */
-const LAYOUT_SELECTORS = ['.frame-toolbar', '.frame-stage', '.frame-tray', '.frame-footer', '[data-testid=team-panel-tabs]', '[data-testid=role-capabilities]']
+const LAYOUT_SELECTORS = ['.team-ctx', '.team-canvas', '.team-bar', '[data-testid=team-notice-row]', '[data-testid=team-panel-tabs]', '[data-testid=role-capabilities]']
 const layoutRects = () =>
   page.evaluate((sels) => Object.fromEntries(sels.map((s) => {
     const r = document.querySelector(s)?.getBoundingClientRect()
-    return [s, r ? [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)] : null]
+    // Under 1100 px the Team page scrolls as one (Team.md 2): positions are taken in page terms, not window terms.
+    const scrolled = document.querySelector('.team-page')?.scrollTop ?? 0
+    return [s, r ? [Math.round(r.x), Math.round(r.y + scrolled), Math.round(r.width), Math.round(r.height)] : null]
   })), LAYOUT_SELECTORS)
 // The rename itself legitimately changes the inspector's own content above the capabilities block (the slug follows the
 // name, hint rows settle, differently on macOS), so that block's y is not compared; its x, width and height are, and
@@ -203,9 +205,9 @@ try {
       await setTheme(theme)
       await sleep(150)
       const box = await ocLine.first().boundingBox()
-      const stage = await page.locator('.frame-stage').first().boundingBox()
+      const stage = await page.locator('.team-canvas').first().boundingBox()
       check(!!box && !!stage && box.x >= stage.x - 1 && box.x + box.width <= stage.x + stage.width + 1 && box.y >= stage.y - 1 && box.y + box.height <= stage.y + stage.height + 1, `the org chart line stays inside the canvas stage at ${w}x${h} ${theme}`, JSON.stringify({ box, stage }))
-      check((await page.locator('.frame-footer [data-testid=live-change-note]').count()) === 0, 'the org chart note is not in the footer')
+      check((await page.locator('[data-testid=team-notice-row] [data-testid=live-change-note]').count()) === 0, 'the org chart note is not in the footer')
       await noHScroll(`org chart ${w}x${h} ${theme}`)
       await shot(`org-chart-line-${w}x${h}-${theme}`)
     }
@@ -251,6 +253,9 @@ try {
   for (let i = 0; i < nodeCount && !removeBtn; i++) {
     await nodes.nth(i).click()
     await sleep(300)
+    // Skills are on the role panel's Access tab.
+    await page.locator('[data-testid=role-tab-access]').click()
+    await sleep(200)
     const btn = page.locator('[data-testid=role-skill][data-name="api-design"] [data-testid=role-skill-remove]')
     if (await btn.count()) removeBtn = btn.first()
   }
@@ -286,11 +291,12 @@ try {
   )
   // The renderer's project list only learns of a server saved behind its back after a reload.
   await page.reload()
-  await page.waitForSelector('.sidebar', { timeout: 30_000 })
+  await page.waitForSelector('#sidebar', { timeout: 30_000 })
   await openProject(page, NAME)
   await openTeam(page)
   await page.locator('.react-flow__node', { hasText: roleName }).first().click()
   await teamPanelTab(page, 'Role').waitFor({ timeout: 10_000 })
+  await page.locator('[data-testid=role-tab-access]').click()
   const connRemove = page.locator('[data-testid=role-service][data-name="docs-server"] [data-testid=role-connection-remove]')
   await connRemove.waitFor({ timeout: 15_000 })
   await connRemove.click()
@@ -383,6 +389,11 @@ try {
   const nameInput2 = page.locator('#role-name-input')
   await nameInput2.waitFor({ timeout: 10_000 })
   await ocNote.locator('[data-testid=live-change-line]').first().waitFor({ state: 'detached', timeout: 30_000 }).catch(() => {})
+  // Under 1100 px the dock sits under the chart and the page scrolls: bring the Name field into view first, so the
+  // comparison sees only what the note does.
+  await nameInput2.scrollIntoViewIfNeeded()
+  await nameInput2.focus()
+  await sleep(300)
   const quiet = await layoutRects()
   await nameInput2.fill(`${await nameInput2.inputValue()} Two`)
   const summaryText = ocNote.locator('[data-testid=live-change-summary-text]')
@@ -392,10 +403,10 @@ try {
   check((await page.locator('[data-testid=live-change-summary]').count()) === 1, 'one summary on the page')
   const withFour = await layoutRects()
   check(sameRects(quiet, withFour), 'four live runs move nothing around the note (the Team assistant keeps its height)', JSON.stringify({ quiet, withFour }))
-  check(quiet['.frame-tray'][3] === withFour['.frame-tray'][3] && withFour['.frame-footer'][3] === quiet['.frame-footer'][3], 'the Team assistant and the footer keep their height', JSON.stringify([quiet['.frame-tray'], withFour['.frame-tray']]))
+  check(quiet['.team-bar'][3] === withFour['.team-bar'][3] && withFour['[data-testid=team-notice-row]'][3] === quiet['[data-testid=team-notice-row]'][3], 'the Team assistant and the footer keep their height', JSON.stringify([quiet['.team-bar'], withFour['.team-bar']]))
   const bounded = async (what) => {
     const nb = await ocNote.boundingBox()
-    const st = await page.locator('.frame-stage').first().boundingBox()
+    const st = await page.locator('.team-canvas').first().boundingBox()
     const win = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }))
     check(!!nb && !!st && nb.height <= 11 * 16 + 1 && nb.y >= st.y && nb.y + nb.height <= st.y + st.height + 1 && nb.y + nb.height <= win.h && nb.x + nb.width <= win.w, `the note stays within its maximum height and the stage ${what}`, JSON.stringify({ nb, st }))
   }
@@ -485,7 +496,7 @@ try {
         await sleep(150)
         const nb = await note3.boundingBox()
         const cb = await card2.boundingBox()
-        const stage = await page.locator('.frame-stage').first().boundingBox()
+        const stage = await page.locator('.team-canvas').first().boundingBox()
         check(await note3.isVisible(), `the org chart note is visible with the approval card open at ${w}x${h} ${theme}`)
         check(!!nb && !!cb && !!stage && nb.y + nb.height <= cb.y + 1 && nb.y >= stage.y && nb.y + nb.height <= stage.y + stage.height + 1, `the note does not overlap the approval card at ${w}x${h} ${theme}`, JSON.stringify({ nb, cb, stage }))
         await shot(`card-note-${w}x${h}-${theme}`)
@@ -495,6 +506,41 @@ try {
   }
   await resizeTo(1600, 1000)
   await setTheme('dark')
+
+  // (e) Allowed folders saved in Settings > Permissions reach an idle live run: its log says so, in both directions.
+  {
+    const pidF = (await findProject(page, NAME)).id
+    const extraDir = path.join(fs.mkdtempSync(path.join(TMP, 'orgai-e2e-live-folder-')), 'Geteilter Ordner äöü 日本')
+    fs.mkdirSync(extraDir, { recursive: true })
+    const rF = await page.evaluate(({ id, prompt }) => window.orgai.runs.start({ projectId: id, prompt }), { id: pidF, prompt: 'Folder run [mock:model-switch]' })
+    const ridF = rF.id ?? rF.runId ?? rF
+    const settledF = await settledRecord(ridF)
+    check(settledF?.summary.status === 'idle', 'folders: the work run settles idle', settledF?.summary.status ?? '')
+    const turnsF = settledF.transcript.length
+    await openProject(page, NAME)
+    await projectTab(page, 'Settings').click()
+    await page.getByRole('tab', { name: 'Permissions', exact: true }).click()
+    await page.locator('#settings-section-permissions').waitFor({ timeout: 10_000 })
+    const finput = page.locator('[data-testid=allowed-folder-input]')
+    await finput.waitFor({ state: 'visible', timeout: 8000 })
+    await finput.fill(extraDir)
+    await finput.press('Enter')
+    await page.locator('[data-testid=allowed-folder-row]').first().waitFor({ timeout: 8000 })
+    let addLog = ''
+    for (const start = Date.now(); Date.now() - start < 15_000 && !addLog; await sleep(300)) addLog = (await logsOf(ridF)).find((m) => /^You changed the allowed folders \(added /.test(m)) ?? ''
+    check(!!addLog && addLog.includes(extraDir.slice(0, 60)) && addLog.includes('Agents in this run can use the added folders now'), 'folders: adding an allowed folder puts a line in the live run log', addLog)
+    const statusText = (await page.locator('[data-testid=live-change-line]').allInnerTexts()).join(' | ')
+    log('folders: live-change line(s) visible on the Permissions pane after adding:', JSON.stringify(statusText))
+    // No status line is drawn for a folders save (the renderer has no LiveChangeNote on the Permissions pane): reported, not asserted.
+    await shot('folders-added')
+    await page.locator('[data-testid=allowed-folder-remove]').first().click()
+    let rmLog = ''
+    for (const start = Date.now(); Date.now() - start < 15_000 && !rmLog; await sleep(300)) rmLog = (await logsOf(ridF)).find((m) => /^You changed the allowed folders \(removed /.test(m)) ?? ''
+    check(!!rmLog && rmLog.includes('Agents now ask before reading or changing files in a removed folder') && rmLog.includes('until its session restarts'), 'folders: removing it puts a line in the log, with the session caveat', rmLog)
+    const afterF = await record(ridF)
+    check(afterF.transcript.length === turnsF, 'folders: the saves started no new turn', `${turnsF} -> ${afterF.transcript.length}`)
+    await shot('folders-removed')
+  }
 
   finish('live-changes')
 } finally {

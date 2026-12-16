@@ -4,16 +4,18 @@
  * page's live loops are paused. Pure; kept in renderer localStorage under `orgai.dashboardLayout` (a view preference of
  * this machine's window: main has no reader for it). Every function returns a new object.
  *
- * Needs you and Right now are fixed regions of the page and are never in this list: personalisation never hides a
- * decision. Engagements, Commits and To-dos are kept from the previous Dashboard as optional sections after Projects
- * (implementation-notes.md, deviation D1).
+ * Needs you and Working now are fixed regions of the page and are never in this list: personalisation never hides a
+ * decision. The default order is the app redesign's Home board (docs/design/app-design-system/pages/Main.md section 2):
+ * Your week (four stat tiles and the activity grid), Commits this week, Pick up, To-dos, Up next, Projects.
  *
  * Version 2 replaced version 1 (resume, today, working, week, engagements, projects). A version-1 value migrates:
- * resume becomes Pick up, today becomes Up next and To-dos, working is dropped (Right now is fixed), order and hidden
- * are kept for the rest, pins are kept.
+ * resume becomes Pick up, today becomes Up next and To-dos, working is dropped (Working now is fixed), order and hidden
+ * are kept for the rest, pins are kept. The redesign removed the Engagements section (engagements are project tiles):
+ * a saved `engagements` id is dropped like any unknown id, and a saved order that was the previous default becomes the
+ * new default.
  */
 
-export const DASH_SECTIONS = ['week', 'pickup', 'upnext', 'projects', 'engagements', 'commits', 'todos'] as const
+export const DASH_SECTIONS = ['week', 'commits', 'pickup', 'todos', 'upnext', 'projects'] as const
 export type DashSectionId = (typeof DASH_SECTIONS)[number]
 
 /** The figure that leads Your week (its sparkline in the accent text colour). */
@@ -45,15 +47,17 @@ export const SECTION_TITLES: Record<DashSectionId, string> = {
   pickup: 'Pick up',
   upnext: 'Up next',
   projects: 'Projects',
-  engagements: 'Engagements',
   commits: 'Commits this week',
   todos: 'To-dos'
 }
 
 export const FOCUS_TITLES: Record<FocusFigure, string> = { spend: 'Spend', runs: 'Runs', time: 'Agent time', decisions: 'Decisions' }
 
-/** Sections that may share a row in two tracks; Your week and Projects always take the full row. */
-const HALF: ReadonlySet<DashSectionId> = new Set<DashSectionId>(['pickup', 'upnext', 'engagements', 'commits', 'todos'])
+/** The list cards: consecutive ones share a row (4 + 4 + 4, or 6 + 6). */
+const LISTS: ReadonlySet<DashSectionId> = new Set<DashSectionId>(['pickup', 'todos', 'upnext'])
+
+/** The default order before the redesign, after dropping `engagements`: a layout saved in it takes the new default. */
+const PREVIOUS_DEFAULT = 'week,pickup,upnext,projects,commits,todos'
 
 const isSection = (v: unknown): v is DashSectionId => typeof v === 'string' && (DASH_SECTIONS as readonly string[]).includes(v)
 const isFocus = (v: unknown): v is FocusFigure => typeof v === 'string' && (FOCUS_FIGURES as readonly string[]).includes(v)
@@ -68,12 +72,12 @@ const V1_MAP: Record<string, DashSectionId[]> = {
   today: ['upnext', 'todos'],
   working: [],
   week: ['week'],
-  engagements: ['engagements'],
+  engagements: [],
   projects: ['projects']
 }
 
-/** The version-1 default order after mapping (with or without the later Engagements). */
-const V1_DEFAULT_MAPPED = 'pickup,upnext,todos,week,engagements,projects'
+/** The version-1 default order after mapping (the Engagements section no longer exists). */
+const V1_DEFAULT_MAPPED = 'pickup,upnext,todos,week,projects'
 
 function uniqueSections(raw: unknown, v1: boolean): DashSectionId[] {
   if (!Array.isArray(raw)) return []
@@ -110,6 +114,8 @@ export function normalizeLayout(raw: unknown): DashboardLayout {
   // A version-1 layout in the old default order takes the new default order; otherwise ids it never had go last.
   if (v1 && order.join() === V1_DEFAULT_MAPPED) order = [...DASH_SECTIONS]
   if (v1) for (const id of DASH_SECTIONS) if (!order.includes(id)) order.push(id)
+  // A version-2 layout still in the pre-redesign default order (Engagements dropped) takes the new default order.
+  if (!v1 && order.join() === PREVIOUS_DEFAULT) order = [...DASH_SECTIONS]
   DASH_SECTIONS.forEach((id, i) => {
     if (order.includes(id)) return
     const after = DASH_SECTIONS.slice(i + 1)
@@ -176,29 +182,38 @@ export function isDefaultArrangement(l: DashboardLayout): boolean {
   return l.hidden.length === 0 && l.focus === 'spend' && l.order.every((id, i) => id === DASH_SECTIONS[i])
 }
 
-export interface PlacedSection {
-  id: DashSectionId
-  span: 'half' | 'full'
-}
+/** Grid spans of the 12-column page grid (the kit narrows them at 1100 and 760 px). */
+export type SectionSpan = 4 | 6 | 12
 
 /**
- * Pairing in two tracks: walking the visible sections in order, two consecutive half-width sections share a row; a
- * half-width section with no partner takes the full row. In one track everything is full.
+ * How many of the 12 columns each visible section's card takes (Main.md section 2), walking the visible sections in
+ * order: Your week's activity grid and Commits this week share a row (6 + 6) when Commits comes right after Your week;
+ * consecutive list cards (Pick up, To-dos, Up next) share one row (4 + 4 + 4, or 6 + 6); everything else takes the row.
+ * For `week` the span is that of its activity card (its four stat tiles always take a row of their own).
  */
-export function placeSections(visible: readonly DashSectionId[], twoTracks: boolean): PlacedSection[] {
-  if (!twoTracks) return visible.map((id) => ({ id, span: 'full' }))
-  const out: PlacedSection[] = []
+export function sectionSpans(visible: readonly DashSectionId[]): Partial<Record<DashSectionId, SectionSpan>> {
+  const out: Partial<Record<DashSectionId, SectionSpan>> = {}
   let i = 0
   while (i < visible.length) {
     const id = visible[i]!
-    const next = visible[i + 1]
-    if (HALF.has(id) && next !== undefined && HALF.has(next)) {
-      out.push({ id, span: 'half' }, { id: next, span: 'half' })
+    if (id === 'week' && visible[i + 1] === 'commits') {
+      out.week = 6
+      out.commits = 6
       i += 2
-    } else {
-      out.push({ id, span: 'full' })
-      i += 1
+      continue
     }
+    if (LISTS.has(id)) {
+      let j = i
+      while (j < visible.length && LISTS.has(visible[j]!)) j += 1
+      const run = visible.slice(i, j)
+      const span: SectionSpan = run.length >= 3 ? 4 : run.length === 2 ? 6 : 12
+      // Four or more cannot happen (three list ids), but a longer run would wrap at 4 anyway.
+      for (const r of run) out[r] = span
+      i = j
+      continue
+    }
+    out[id] = 12
+    i += 1
   }
   return out
 }

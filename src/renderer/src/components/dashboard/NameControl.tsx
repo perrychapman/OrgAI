@@ -72,8 +72,8 @@ function NameForm({ name, close, onSaved }: { name: string | undefined; close: (
   }
 
   return (
-    <form className="dash-name-form" onSubmit={(e) => void submit(e)} noValidate>
-      <label htmlFor={inputId} className="dash-name-label">
+    <form className="hp-name-form" onSubmit={(e) => void submit(e)} noValidate>
+      <label htmlFor={inputId} className="hp-name-label">
         Your name
       </label>
       <Input
@@ -90,15 +90,15 @@ function NameForm({ name, close, onSaved }: { name: string | undefined; close: (
           setError(null)
         }}
       />
-      <p className="dash-name-hint" id={hintId}>
+      <p className="hp-name-hint" id={hintId}>
         Greets you on the Dashboard. Stays on this computer.
       </p>
       {error && (
-        <p className="dash-name-error" id={errorId} role="alert" data-testid="dash-name-error">
+        <p className="hp-name-error" id={errorId} role="alert" data-testid="dash-name-error">
           {error}
         </p>
       )}
-      <div className="dash-name-actions">
+      <div className="hp-name-actions">
         <Button type="submit" variant="primary" size="sm" inert={busy} testId="dash-name-save">
           {removing ? 'Remove name' : 'Save'}
         </Button>
@@ -121,7 +121,7 @@ export function NameControl({ name, onSaved }: { name: string | undefined; onSav
         triggerClassName="icon-btn size-md"
         triggerTestId="dash-name-edit"
         label="Your name"
-        className="dash-name-panel"
+        className="hp-name-panel"
         testId="dash-name-panel"
       >
         {panel}
@@ -139,7 +139,7 @@ export function NameControl({ name, onSaved }: { name: string | undefined; onSav
       triggerClassName="btn ghost sm"
       triggerTestId="dash-name-add"
       label="Your name"
-      className="dash-name-panel"
+      className="hp-name-panel"
       testId="dash-name-panel"
     >
       {panel}

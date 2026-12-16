@@ -4,13 +4,17 @@ import type { ImageAttachment } from '@shared/types'
 import { MAX_IMAGES_PER_MESSAGE } from '@shared/defaults'
 import { useAppStore } from '../store/useAppStore'
 import { ComposerImages, filesToImages } from './ImageAttachments'
-import { CircleHelp, Paperclip } from 'lucide-react'
+import { ArrowUp, CircleHelp, Paperclip, Square } from 'lucide-react'
 import { Button } from './ui/Button'
 import { IconButton } from './ui/IconButton'
+import { Popover } from './ui/Popover'
+import { useFrameAnnounce } from './layout/frameAnnounce'
 import { Banner } from './ui/Banner'
 import { Icon } from './ui/Icon'
 import { cleanIpcError } from '../lib/ipcError'
 import { imageFilesFrom, pasteBelongsToBox, type PasteTargetLike } from '../lib/composerPaste'
+import { isStrayPrimaryClick, primaryButton, type ComposerForm, type ComposerStop } from './composerForm'
+import '../styles/message-box.css'
 
 const HINT = 'Enter to send · Shift+Enter for a new line · paste or drop images'
 
@@ -34,6 +38,38 @@ export function holdEnterAfterHandoff(): void {
   enterHeldUntil = performance.now() + HANDOFF_ENTER_HOLD_MS
 }
 
+/** Measure wrapping without shrinking the focused textarea or disturbing selection and scroll. */
+function DraftMeasure({ text }: { text: string }): ReactElement {
+  const mirror = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const node = mirror.current
+    const row = node?.parentElement
+    if (!node || !row) return
+    const observer = new ResizeObserver(([entry]) => {
+      const height = entry.borderBoxSize[0]?.blockSize
+      if (height) row.style.setProperty('--draft-height', Math.ceil(height) + 'px')
+    })
+    observer.observe(node, { box: 'border-box' })
+    const field = row.querySelector('textarea')
+    const container = row.closest<HTMLElement>('.live-composer-region, .chat-live-box, .chat-box-col')
+    if (!field || !container) return () => observer.disconnect()
+    // A paste can add more than a window of text in a frame. Follow the end only while
+    // editing there, never while reading back or selecting text earlier in the draft.
+    const follow = new ResizeObserver(() => {
+      if (field === document.activeElement && field.selectionStart === field.value.length && field.value) {
+        container.scrollTop = container.scrollHeight
+      }
+    })
+    follow.observe(field)
+    return () => {
+      observer.disconnect()
+      follow.disconnect()
+    }
+  }, [])
+  // Count the blank line after Shift+Enter.
+  return <div className="textarea composer-measure" aria-hidden="true" ref={mirror}>{text + '\u200b'}</div>
+}
+
 interface Props {
   /** Key of the draft in the store: a run's chain key (one draft per conversation), or newRunDraftKey(projectId). */
   draftKey: string
@@ -43,8 +79,12 @@ interface Props {
   placeholder: string
   /** Segmented control or other mode switch shown beside the mode label. */
   modeSwitch?: ReactNode
-  /** The run settings row: its own row between the label row and the field. */
+  /** The run settings bar: in the box's foot row, after Attach and before the primary button (Tab order: field, Attach, settings, button). */
   settings?: ReactNode
+  /** page (Chat, project Home; default), banner (New run: the settings bar is the box's foot) or compact (the run view: its region is the box). */
+  form?: ComposerForm
+  /** The primary button reads Stop (or `label`) and calls onStop; Enter in the field still sends. */
+  stop?: ComposerStop
   /** Look of the primary button ("secondary" for a start that skips a recommended step). Default primary. */
   primaryVariant?: 'primary' | 'secondary'
   /** No effect: the placeholder is always used as written (the hint line says the keys). Kept so callers still compile. */
@@ -73,6 +113,7 @@ interface Props {
    * in the store as it is, text and images, and an empty draft may be handed over too.
    */
   handoff?: boolean
+  sendBlocked?: string
   /** The keyboard hint beside the label (default: Enter to send ...). */
   hint?: string
   /** Draw the label as this heading level instead of a span (a page whose box is one of its regions). */
@@ -88,6 +129,16 @@ interface Props {
   pasteAnywhere?: boolean
   /** The field's accessible name when the placeholder is too long to be one (default: the placeholder). */
   fieldLabel?: string
+  /**
+   * Compact form: quiet icon buttons (the run's Interrupt turn, End session ...) drawn in the foot row to the left of
+   * the primary button, set apart from it by a divider so Send is never hit by aiming for them. Ignored by the other forms.
+   */
+  actions?: ReactNode
+  /**
+   * Compact form: the primary button is the accent arrow (Send) or a square (Stop), an icon button named by its label.
+   * Never for a button that names an action that spends (New run's Start): leave it off there.
+   */
+  iconSend?: boolean
 }
 
 /** What `side` needs to draw the Start of this composer. */
@@ -105,7 +156,8 @@ export interface ComposerSendApi {
  * The message box shared by the run page and the New run page. Its text and images live in the store under
  * `draftKey`, so a half-typed task survives switching tabs, runs and projects and never lands in the wrong run.
  */
-export default function Composer({ draftKey, modeLabel, primaryLabel, placeholder, modeSwitch, settings, primaryVariant = 'primary', notices, describedBy, autoFocus, focusToken, onSubmit, onFail, side, sendInSide, handoff, hint, labelAs, testId, fieldTestId, primaryTestId, pasteAnywhere, fieldLabel }: Props): ReactElement {
+export default function Composer({ draftKey, modeLabel, primaryLabel, placeholder, modeSwitch, settings, form = 'page', stop, primaryVariant = 'primary', notices, describedBy, autoFocus, focusToken, onSubmit, onFail, side, sendInSide, handoff, sendBlocked, hint, labelAs, testId, fieldTestId, primaryTestId, pasteAnywhere, fieldLabel, actions, iconSend }: Props): ReactElement {
+  const compact = form === 'compact'
   // The keyboard hint row already says Enter and Shift+Enter, so the placeholder never repeats it.
   const fieldPlaceholder = placeholder
   const draft = useAppStore((s) => s.composerDrafts[draftKey])
@@ -123,9 +175,16 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
   const labelId = useId()
   const hintId = useId()
   const reasonId = useId()
+  const announce = useFrameAnnounce()
+  useEffect(() => {
+    if (sendBlocked) announce?.(sendBlocked)
+  }, [announce, sendBlocked])
   const sendRef = useRef<HTMLSpanElement>(null)
   const Label = labelAs ?? 'span'
-  const canSend = (handoff || text.trim().length > 0 || images.length > 0) && !busy
+  const canSend = !sendBlocked && (handoff || text.trim().length > 0 || images.length > 0) && !busy
+  const primary = primaryButton({ primaryLabel, primaryVariant, canSend, stop })
+  const asIcon = form === 'compact' && !!iconSend
+  const trailed = form === 'compact' && !!actions
 
   useEffect(() => {
     if (autoFocus) ref.current?.focus()
@@ -157,6 +216,15 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
       window.removeEventListener('keyup', up, true)
       window.removeEventListener('blur', clear)
     }
+  }, [])
+  // When a popover (a selector menu) last closed: the second click of a double click on a menu option must not press Send.
+  const menuClosedAt = useRef(-Infinity)
+  useEffect(() => {
+    const onToggle = (e: Event): void => {
+      if ((e as ToggleEvent).newState === 'closed') menuClosedAt.current = performance.now()
+    }
+    document.addEventListener('toggle', onToggle, true)
+    return () => document.removeEventListener('toggle', onToggle, true)
   }, [])
   // Button takes no aria-describedby; point the Send button at the reason it is disabled.
   useEffect(() => {
@@ -233,9 +301,70 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
     }
   }
 
+  const mode = (
+    <div className="composer-mode">
+      <Label className="composer-mode-label" id={labelId} title={compact ? modeLabel : undefined}>
+        {modeLabel}
+      </Label>
+      {modeSwitch}
+      <span className="composer-hint">
+        {compact ? (
+          <Popover trigger={<Icon icon={CircleHelp} size="xs" />} triggerLabel="Message shortcuts"
+            triggerTitle={hint ?? HINT} triggerClassName="icon-btn size-sm" placement="top-start"
+            label="Message shortcuts" triggerTestId="message-help" testId="message-shortcuts">
+            {hint ?? HINT}
+          </Popover>
+        ) : <Icon icon={CircleHelp} size="xs" />}
+        <span id={hintId} className={compact ? 'sr-only' : 'composer-hint-text'}>
+          <HintText hint={hint ?? HINT} />
+        </span>
+      </span>
+    </div>
+  )
+
+  const sendButton = (
+    <span
+      ref={sendRef}
+      className="composer-send"
+      onClickCapture={(e) => {
+        if (isStrayPrimaryClick(e.detail, performance.now() - menuClosedAt.current, primary.action)) {
+          e.preventDefault()
+          e.stopPropagation()
+        }
+      }}
+    >
+      {asIcon ? (
+        <IconButton
+          icon={primary.action === 'stop' ? Square : ArrowUp}
+          label={primary.label}
+          size="sm"
+          variant={primary.action === 'stop' ? 'ghost' : 'primary'}
+          disabled={primary.disabled}
+          onClick={() => (primary.action === 'stop' ? stop?.onStop() : void submit())}
+          testId={primaryTestId}
+        />
+      ) : (
+        <Button
+          variant={primary.variant}
+          size={form === 'compact' ? 'sm' : undefined}
+          disabled={primary.disabled}
+          title={sendBlocked ?? (primary.action === 'stop' || canSend || handoff ? undefined : `Type a message to enable ${primaryLabel}`)}
+          onClick={() => (primary.action === 'stop' ? stop?.onStop() : void submit())}
+          testId={primaryTestId}
+        >
+          {primary.label}
+        </Button>
+      )}
+      <span id={reasonId} className="sr-only">
+        {sendBlocked ?? (primary.action === 'stop' || canSend || handoff ? '' : `Type a message to enable ${primaryLabel}`)}
+      </span>
+    </span>
+  )
+
   return (
     <div
-      className={`composer ${dragOver ? 'drag' : ''}${side ? ' composer--with-side' : ''}`}
+      className={`composer ui-composer ${dragOver ? 'drag' : ''}${side ? ' composer--with-side' : ''}`}
+      data-form={form}
       data-testid={testId}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
@@ -255,17 +384,7 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
       }}
     >
       <div className="composer-field">
-        <div className="composer-mode">
-          <Label className="composer-mode-label" id={labelId}>
-            {modeLabel}
-          </Label>
-          {modeSwitch}
-          <span className="composer-hint" id={hintId}>
-            <Icon icon={CircleHelp} size="xs" />
-            <HintText hint={hint ?? HINT} />
-          </span>
-        </div>
-        {settings && <div className="composer-settings">{settings}</div>}
+        {!compact && mode}
         {notices && <div className={`composer-notices${noticesAbsentBefore.current ? ' motion-enter' : ''}`}>{notices}</div>}
         {notice && (
           <Banner tone={notice.tone} testId="composer-error" onDismiss={() => setNotice(null)}>
@@ -291,11 +410,12 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
               if (files.length > 0) void addImages(files)
             }}
           />
+          <DraftMeasure text={text} />
           <textarea
             ref={ref}
             className="textarea"
             aria-label={fieldLabel ?? fieldPlaceholder}
-            aria-describedby={describedBy ? `${labelId} ${hintId} ${describedBy}` : `${labelId} ${hintId}`}
+            aria-describedby={[labelId, hintId, describedBy, sendBlocked && reasonId].filter(Boolean).join(' ')}
             value={text}
             onChange={(e) => setDraft(draftKey, { text: e.target.value, images })}
             data-testid={fieldTestId}
@@ -314,24 +434,17 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
               }
             }}
             placeholder={fieldPlaceholder}
-            rows={2}
+            rows={compact ? 1 : 2}
           />
-          <div className="composer-actions">
-            <IconButton icon={Paperclip} label="Attach images" size="sm" onClick={() => fileRef.current?.click()} />
-            {!(side && sendInSide) && (
-              <span ref={sendRef}>
-                <Button variant={primaryVariant} disabled={!canSend} title={canSend || handoff ? undefined : `Type a message to enable ${primaryLabel}`} onClick={() => void submit()} testId={primaryTestId}>
-                  {primaryLabel}
-                </Button>
-                <span id={reasonId} className="sr-only">
-                  {canSend || handoff ? '' : `Type a message to enable ${primaryLabel}`}
-                </span>
-              </span>
-            )}
-          </div>
+        </div>
+        <div className="composer-foot composer-actions">
+          <IconButton icon={Paperclip} label="Attach images" size="sm" onClick={() => fileRef.current?.click()} />
+          {compact && mode}
+          {settings && <div className="composer-foot-settings">{settings}</div>}
+          {!(side && sendInSide) && (trailed ? <div className="composer-trail"><div className="composer-trail-actions">{actions}</div>{sendButton}</div> : sendButton)}
         </div>
       </div>
-      {side?.({ submit: () => void submit(), canSend, busy, reason: canSend ? '' : `Type a message to enable ${primaryLabel}`, reasonId })}
+      {side?.({ submit: () => void submit(), canSend, busy, reason: sendBlocked ?? (canSend ? '' : `Type a message to enable ${primaryLabel}`), reasonId })}
     </div>
   )
 }

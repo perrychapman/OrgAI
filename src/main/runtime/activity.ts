@@ -1,7 +1,8 @@
 import { basename } from 'node:path'
 import { PROPOSAL_TOOLS } from '@shared/setup'
-import type { AgentInstance, AgentState, ConnectionId, RunStatus } from '@shared/types'
-import { BRIDGE_HARNESS_TOOLS, MCP_HARNESS_TOOLS, PERMISSION_HARNESS_TOOLS, RUN_HARNESS_TOOLS, TODO_TOOL, isBuiltinConnectionId } from '@shared/types'
+import type { ActivityKind, AgentInstance, AgentState, ConnectionId, RunStatus } from '@shared/types'
+import { BRIDGE_HARNESS_TOOLS, MCP_HARNESS_TOOLS, PERMISSION_HARNESS_TOOLS, RUN_HARNESS_TOOLS, TODO_TOOL, isActivityKind, isBuiltinConnectionId } from '@shared/types'
+import { toolKindOf } from '@shared/view/activityKind'
 import { PLAN_TOOLS } from './continuation'
 
 /**
@@ -56,6 +57,8 @@ function harnessToolDetail(name: string, input: unknown): string | undefined {
         return 'Reading your to-dos…'
       case 'add':
         return title ? `Adding "${title}" to your to-dos…` : 'Adding to your to-dos…'
+      case 'propose':
+        return title ? `Suggesting "${title}" for your to-dos…` : 'Suggesting a to-do…'
       case 'complete':
         return 'Completing a to-do…'
       case 'reopen':
@@ -79,13 +82,72 @@ function harnessToolDetail(name: string, input: unknown): string | undefined {
   return undefined
 }
 
+// ---------- Activity kinds (F5 A9) ----------
+
+/** Most activity strings whose kind is remembered (oldest dropped first). */
+export const ACTIVITY_KIND_MEMO_MAX = 512
+/** Longest activity string whose kind is remembered. */
+export const ACTIVITY_KIND_MEMO_MAX_CHARS = 300
+const kindByActivity = new Map<string, ActivityKind>()
+
+/**
+ * Records the kind of an activity string this module just wrote, so RunManager can read the same decision back when the
+ * adapter's agent.upsert carries the string (`activityKindFor`). Adapters only pass the string through; they never
+ * choose a kind. Bounded; a string seen again moves to the newest end.
+ */
+function withKind(activity: string, kind: ActivityKind): string {
+  // A string this long is not kept (its agent reads 'other'): the memo holds short lines only.
+  if (activity.length > ACTIVITY_KIND_MEMO_MAX_CHARS) return activity
+  kindByActivity.delete(activity)
+  kindByActivity.set(activity, kind)
+  if (kindByActivity.size > ACTIVITY_KIND_MEMO_MAX) {
+    const oldest = kindByActivity.keys().next().value
+    if (oldest !== undefined) kindByActivity.delete(oldest)
+  }
+  return activity
+}
+
+/**
+ * The kind of an agent's activity, for AgentInstance.activityKind. In order: the previous record's kind while the
+ * activity string is unchanged; the kind recorded when this module wrote the string (describeTool, harnessToolActivity,
+ * skillActivity); 'thinking' when the adapter says the agent is starting or thinking; otherwise the neutral 'other'.
+ * Never parsed from the text.
+ */
+export function activityKindFor(agent: Pick<AgentInstance, 'activity' | 'state'>, previous?: Pick<AgentInstance, 'activity' | 'activityKind'>): ActivityKind {
+  if (previous && previous.activity === agent.activity && isActivityKind(previous.activityKind)) return previous.activityKind
+  const known = kindByActivity.get(agent.activity)
+  if (known) return known
+  if (agent.state === 'thinking' || agent.state === 'starting') return 'thinking'
+  return 'other'
+}
+
+/** Test seam: forget every remembered kind. */
+export function resetActivityKindsForTest(): void {
+  kindByActivity.clear()
+}
+
 /** Label for one of the harness's own tools (bare name). */
 export function harnessToolActivity(name: string): string {
-  return HARNESS_TOOL_ACTIVITY[name] ?? 'Talking to the harness'
+  return withKind(HARNESS_TOOL_ACTIVITY[name] ?? 'Talking to the harness', toolKindOf(name))
 }
 
 export function describeTool(name: string, input: unknown, opts: { harness?: boolean } = {}): string {
-  if (opts.harness) return harnessToolDetail(name, input) ?? harnessToolActivity(name)
+  if (opts.harness) {
+    const detail = harnessToolDetail(name, input)
+    return detail ? withKind(detail, toolKindOf(name)) : harnessToolActivity(name)
+  }
+  return withKind(describeBuiltinTool(name, input), toolKindOf(name))
+}
+
+/**
+ * One provider item that changes several files at once (Codex fileChange): "Writing 3 files" when every change adds a
+ * file, else "Editing 3 files", with the edit kind. One file reads as describeTool('Write' | 'Edit').
+ */
+export function describeFileChanges(count: number, allAdds: boolean): string {
+  return withKind(`${allAdds ? 'Writing' : 'Editing'} ${count} files`, 'edit')
+}
+
+function describeBuiltinTool(name: string, input: unknown): string {
   const i = (input ?? {}) as Record<string, unknown>
   const str = (k: string): string => (typeof i[k] === 'string' ? (i[k] as string) : '')
   const file = (): string => basename(str('file_path') || str('path') || str('notebook_path') || '')
@@ -126,7 +188,7 @@ export function describeTool(name: string, input: unknown, opts: { harness?: boo
 
 /** Activity line while an agent loads a skill (`skill.used`). The name is single-lined and length-capped. */
 export function skillActivity(name: string): string {
-  return `Using skill ${snippet(name, 60) ?? 'a skill'}`
+  return withKind(`Using skill ${snippet(name, 60) ?? 'a skill'}`, 'skill')
 }
 
 /**

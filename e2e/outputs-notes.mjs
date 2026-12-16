@@ -109,7 +109,7 @@ async function startRun() {
 async function openRunOutputsTab() {
   await projectTab(page, 'Live').click()
   await page.locator('[data-testid=run-meta]').waitFor({ timeout: t(15_000) })
-  const railed = page.locator('aside.side-panel[data-collapsed=true]')
+  const railed = page.locator('aside.live-dock[data-collapsed=true]')
   if (await railed.count()) {
     await railed.getByRole('button', { name: /^Show run panel/ }).click()
     await sleep(400)
@@ -119,9 +119,16 @@ async function openRunOutputsTab() {
   if ((await tab.getAttribute('aria-selected')) !== 'true') await tab.click()
   await page.locator('[data-testid=run-outputs-list]').first().waitFor({ timeout: t(8000) })
 }
-// The Files tab is a list; Show opens the output in the output pane beside the chat (outputs-viewer.md 1.2).
-async function show(kind) {
-  await page.locator(`[data-testid=run-output-row][data-kind=${kind}]`).locator('[data-testid=run-output-show]').click()
+// The full Files viewer owns note editing; the live sheet owns mark-up tools.
+async function show(kind, sheet = false) {
+  if (sheet) {
+    await openRunOutputsTab()
+    await page.locator(`[data-testid=run-output-row][data-kind=${kind}]`).locator('[data-testid=run-output-show]').click()
+  } else {
+    await page.locator('[data-testid=tab-outputs]').click()
+    await page.locator('[data-testid=outputs-view-switch]').getByRole('radio', { name: 'List' }).check()
+    await page.locator(`[data-testid=output-row][data-kind=${kind}]`).click()
+  }
   await page.locator(`[data-testid=output-detail][data-kind=${kind}]`).waitFor({ timeout: t(8000) })
   await toTab('preview')
 }
@@ -283,7 +290,8 @@ async function textFlow(label) {
   check(/1 open/.test(clean(await detail().locator('[data-testid=output-notes-count]').innerText())), `${label}: the count line says 1 open`)
   // Rendered view marks through the highlight API (no mark element), and selecting there maps to source.
   await toTab('preview')
-  await detail().locator('[data-testid=output-md-view] label', { hasText: 'Rendered' }).click()
+  // The Read / Source switch (OPEN-QUESTIONS 34: "Read", the board's word, was "Rendered").
+  await detail().locator('[data-testid=output-md-view] label', { hasText: 'Read' }).click()
   await page.locator('[data-testid=output-md-rendered]').waitFor()
   const rendered = detail().locator('[data-testid=output-md-rendered]')
   await rendered.focus()
@@ -385,16 +393,17 @@ async function csvDocFlow(label) {
   await clearNotes()
   await show('docx')
   const body = '[data-testid=output-detail] [data-testid=output-doc] .output-doc-body'
+  const pages = detail().locator('[data-testid=output-doc] .output-doc-pages')
   await page.locator(body).waitFor()
-  await page.locator(body).focus()
+  await pages.focus()
   await page.keyboard.press('ArrowDown')
   check(await until(addEnabled, 3000), `${label}: keyboard selects a document block`)
-  check(!!(await page.locator(body).getAttribute('aria-activedescendant')), `${label}: document active block exposed`)
+  check(!!(await pages.getAttribute('aria-activedescendant')), `${label}: document active block exposed`)
   await page.keyboard.press('Control+Shift+m')
   await composer().waitFor({ state: 'visible' })
   check(/Handbook/.test(clean(await composer().locator('[data-testid=output-note-quote]').innerText())), `${label}: document keyboard selection reaches note anchor`)
   await page.keyboard.press('Escape')
-  await page.locator(body).focus()
+  await pages.focus()
   await page.keyboard.press('Escape')
   check(await selectText(body, 'team handbook'), `${label}: selected words in the document`)
   check(await until(addEnabled, 3000), `${label}: a document selection can be noted`)
@@ -409,14 +418,16 @@ async function csvDocFlow(label) {
 
 async function regionFlow(label) {
   await clearNotes()
-  await show('mermaid')
+  await show('mermaid', true)
   const vp = detail().locator('[data-testid=diagram-viewport]').first()
   await vp.waitFor({ timeout: t(30_000) })
   await sleep(500)
   // In the output pane the mark-up strip replaces the Add note "Mark an area" menu (outputs-viewer.md 4.1).
   const tools = page.locator('[data-testid=output-pane] [data-testid=mark-tools]')
+  const markup = page.locator('[data-testid=output-pane] [data-testid=output-markup]')
+  if ((await markup.getAttribute('aria-pressed')) !== 'true') await markup.click()
   await tools.waitFor({ timeout: t(8000) })
-  check((await tools.getAttribute('role')) === 'toolbar' && (await tools.locator('button[aria-pressed]').count()) === 6, `${label}: the pane's mark-up strip is a toolbar of six tools`)
+  check((await tools.getAttribute('role')) === 'group' && (await tools.locator('button[aria-pressed]').count()) === 6, `${label}: the sheet has a named mark-up group of six tools`)
   check((await tools.locator('[data-testid=mark-tool-select]').getAttribute('aria-pressed')) === 'true', `${label}: the tool starts on Select`)
   check((await detail().locator('[data-testid=output-note-region]').count()) === 0, `${label}: no Add note area menu in the pane`)
   await tools.locator('[data-testid=mark-tool-box]').click()
@@ -466,15 +477,16 @@ async function regionFlow(label) {
   // Esc order: the tool is still on; Esc on the viewport turns it back to Select (the pane stays open).
   await vp.focus()
   await page.keyboard.press('Escape')
-  check(await until(async () => (await tools.locator('[data-testid=mark-tool-select]').getAttribute('aria-pressed')) === 'true'), `${label}: Esc returns to Select`)
+  check(await until(async () => (await markup.getAttribute('aria-pressed')) === 'false'), `${label}: Esc leaves Mark-up while keeping the sheet open`)
   check((await page.locator('[data-testid=output-pane][data-state=open]').count()) === 1, `${label}: the first Esc does not close the pane`)
   check(!(await running(detail())), `${label}: nothing animates in the detail`, await running(detail()))
   // SVG by pointer drag.
   await clearNotes()
-  await show('svg')
+  await show('svg', true)
   const svgVp = detail().locator('[data-testid=diagram-viewport]').first()
   await svgVp.waitFor()
   await sleep(500)
+  if ((await markup.getAttribute('aria-pressed')) !== 'true') await markup.click()
   await page.locator('[data-testid=output-pane] [data-testid=mark-tool-circle]').click()
   // At 1024x640 the drawing can sit below the fold of the pane's scroller: bring it on screen first.
   await svgVp.scrollIntoViewIfNeeded()

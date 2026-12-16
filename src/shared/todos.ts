@@ -1,5 +1,5 @@
 // Pure helpers for the to-do lists (docs/design/todos.md). No dependency but the types and the hidden-character check.
-import type { TodoItem, TodoScope } from './types'
+import type { TodoItem, TodoOrigin, TodoScope } from './types'
 import { TODO_DETAIL_MAX_CHARS, TODO_TITLE_MAX_CHARS } from './types'
 import { hasHidden } from './view/hiddenChars'
 
@@ -60,10 +60,16 @@ export function sortTodos(items: readonly TodoItem[]): TodoItem[] {
   return [...open, ...done]
 }
 
+/** How an item came onto the list: the stored origin, else read from createdBy (items stored before origin existed). */
+export function todoOriginOf(item: Pick<TodoItem, 'origin' | 'createdBy'>): TodoOrigin {
+  return item.origin ?? item.createdBy
+}
+
 /** The draft a session started from an item is prefilled with. The user sends it; nothing sends it for them. */
 export function todoStartPrompt(item: TodoItem): string {
   if (!item.detail) return `To-do: ${item.title}`
-  if (item.createdBy !== 'agent' && item.editedBy !== 'agent') return `To-do: ${item.title}\n\n${item.detail}`
+  const origin = todoOriginOf(item)
+  if (item.createdBy !== 'agent' && item.editedBy !== 'agent' && origin !== 'assistant-draft' && origin !== 'team-suggestion') return `To-do: ${item.title}\n\n${item.detail}`
   // Agent-written detail must not read as the user's own words: fence it as notes. Same look-alike substitution as the
   // harness's fenceDatum (< and > become single angle quotes), but newlines are kept, so no run can close the fence.
   const safe = item.detail.replace(/</g, '‹').replace(/>/g, '›')

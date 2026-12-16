@@ -2,9 +2,11 @@
 // Local unpacked build that keeps exactly two builds: the current one and the previous one.
 //
 //   npm run pack                              rotate, build, pack, record
+//   npm run pack -- --setup                   Windows Setup and portable, rotate after success
 //   node scripts/pack-local.mjs --dry-run     print what it would do, change nothing
 //
-// Layout (all under <repo>/release/, gitignored):
+// --setup writes to the primary checkout's release/<revision>/, including BUILD.txt.
+// Unpacked layout (all under <repo>/release/, gitignored):
 //   release/<unpacked>/                       current build (win-unpacked on Windows)
 //   release/BUILD.txt                         version, commit and time of the current build
 //   release/previous/<unpacked>/ + BUILD.txt  the build before it
@@ -174,14 +176,166 @@ function rotate(p, { dryRun, log, root }) {
   log(`Kept the previous build in ${rel(p.previous)}`)
 }
 
+// Windows builds requested by the user share the main checkout's release folder.
+// A linked worktree can build a clean revision without touching the user's edits.
+function setupRelease(root) {
+  const worktrees = setupGit(root, ['worktree', 'list', '--porcelain', '-z']).split('\0')
+    .filter(line => line.startsWith('worktree ')).map(line => path.resolve(line.slice(9)))
+  if (!worktrees.includes(path.resolve(root)) || !isRealDir(path.join(worktrees[0], '.git'))) {
+    throw new Error('Expected a registered OrgAI worktree')
+  }
+  directoryId(root)
+  directoryId(worktrees[0])
+  return path.join(worktrees[0], 'release')
+}
+
+function setupGit(root, args) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)))
+  return execFileSync('git', args, { cwd: root, env, windowsHide: true, encoding: 'utf8' })
+}
+
+// Check both the path and the directory itself after child processes have run.
+function directoryId(dir) {
+  const st = fs.lstatSync(dir, { bigint: true })
+  if (!st.isDirectory() || path.relative(path.resolve(dir), fs.realpathSync.native(dir)) !== '') {
+    throw new Error(`Refusing redirected folder: ${dir}`)
+  }
+  return `${st.dev}:${st.ino}`
+}
+
+function checkIdentity(dir, id) {
+  if (directoryId(dir) !== id) throw new Error(`Directory changed during build: ${dir}`)
+}
+
+function regularFile(file) {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+  return stat?.isFile() && stat.size > 0
+}
+
+function checkPackage(dir, version) {
+  if (!isRealDir(path.join(dir, 'win-unpacked')) ||
+      !isRealDir(path.join(dir, 'win-unpacked', 'resources')) ||
+      !regularFile(path.join(dir, 'win-unpacked', 'OrgAI.exe')) ||
+      !regularFile(path.join(dir, 'win-unpacked', 'resources', 'app.asar')) ||
+      !regularFile(path.join(dir, `OrgAI-Setup-${version}.exe`))) {
+    throw new Error(`Incomplete Windows package in ${dir}`)
+  }
+}
+
+// Only rotate builds we recorded. Never select unrelated folders by date or by name alone.
+function recordedBuilds(release, log) {
+  const builds = []
+  for (const entry of fs.readdirSync(release, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^[0-9a-f]{7,40}(-\d+)?$/.test(entry.name)) continue
+    const dir = path.join(release, entry.name)
+    const record = path.join(dir, 'BUILD.txt')
+    if (!regularFile(record)) continue
+    const info = fs.readFileSync(record, 'utf8')
+    const match = /^version: ([\w.+-]+)\r?\ncommit: ([0-9a-f]{7,40})\r?\nbuilt: ([\dT:Z.-]+)\r?\nnote: OrgAI local Windows Setup\r?\n?$/.exec(info)
+    if (!match || match[2] !== entry.name.split('-')[0] || !Number.isFinite(Date.parse(match[3]))) continue
+    try {
+      // Setup-only builds made before portable packaging also count toward retention.
+      checkPackage(dir, match[1])
+      builds.push({ dir, time: Date.parse(match[3]), id: directoryId(dir), info, version: match[1] })
+    } catch (error) {
+      log(`Keeping incomplete build untouched: ${error.message}`)
+    }
+  }
+  return builds.sort((a, b) => b.time - a.time || b.dir.localeCompare(a.dir))
+}
+
+function packSetup(root, release, commit, exec, log, dryRun) {
+  if (!/^[0-9a-f]{7,40}$/.test(commit)) throw new Error('Cannot identify the build revision')
+  const version = readVersion(root)
+  if (!/^[\w.+-]+$/.test(version)) throw new Error('Invalid package version')
+  const exists = isRealDir(release)
+  if (dryRun) {
+    log(`Would build Windows Setup and portable with --publish never in ${release}, then retain the newest two recorded builds.`)
+    return
+  }
+  directoryId(path.dirname(release))
+  if (!exists) fs.mkdirSync(release)
+  const releaseId = directoryId(release)
+  const checkRelease = () => checkIdentity(release, releaseId)
+  const lock = path.join(release, '.setup-lock')
+  fs.mkdirSync(lock)
+  const lockId = directoryId(lock)
+  let stage, stageId
+  try {
+    const builds = recordedBuilds(release, log)
+    checkRelease()
+    stage = fs.mkdtempSync(path.join(release, '.setup-'))
+    stageId = directoryId(stage)
+    const run = (pkg, args) => exec(process.execPath, [localBin(root, pkg, pkg), ...args], {
+      cwd: root, stdio: 'inherit', windowsHide: true
+    })
+    run('electron-vite', ['build'])
+    checkRelease()
+    checkIdentity(stage, stageId)
+    run('electron-builder', ['--win', 'nsis', 'portable', '--publish', 'never', `--config.directories.output=${stage}`])
+    checkRelease()
+    checkIdentity(stage, stageId)
+    checkPackage(stage, version)
+    if (!regularFile(path.join(stage, `OrgAI-Portable-${version}.exe`))) throw new Error('Missing portable executable')
+    const builtAt = new Date(Math.max(Date.now(), (builds[0]?.time ?? 0) + 1))
+    const info = formatBuildInfo({ version, commit, builtAt, note: 'OrgAI local Windows Setup' })
+    fs.writeFileSync(path.join(stage, 'BUILD.txt'), info, { flag: 'wx' })
+    let target = path.join(release, commit)
+    for (let n = 2; fs.existsSync(target); n++) target = path.join(release, `${commit}-${n}`)
+    checkRelease()
+    checkIdentity(stage, stageId)
+    fs.renameSync(stage, target)
+    stage = undefined
+    log(`Built ${path.join(target, `OrgAI-Setup-${version}.exe`)}`)
+    const verifyBuild = ({ dir, id, version: previousVersion, info: previousInfo }) => {
+      assertInside(release, dir)
+      checkRelease()
+      checkIdentity(dir, id)
+      const record = path.join(dir, 'BUILD.txt')
+      if (!regularFile(record) || fs.readFileSync(record, 'utf8') !== previousInfo) {
+        throw new Error(`Build record changed: ${record}`)
+      }
+      checkPackage(dir, previousVersion)
+    }
+    const current = { dir: target, id: stageId, info, version }
+    verifyBuild(current)
+    if (builds.length) verifyBuild(builds[0])
+    for (const candidate of builds.slice(1)) {
+      verifyBuild(current)
+      verifyBuild(builds[0])
+      verifyBuild(candidate)
+      checkRelease()
+      checkIdentity(candidate.dir, candidate.id)
+      fs.rmSync(candidate.dir, { recursive: true })
+    }
+  } finally {
+    try {
+      if (stage && stageId) {
+        checkRelease()
+        checkIdentity(stage, stageId)
+        fs.rmSync(stage, { recursive: true })
+      }
+    } finally {
+      checkRelease()
+      checkIdentity(lock, lockId)
+      fs.rmdirSync(lock)
+    }
+  }
+}
+
 /**
  * `options.platform` / `options.env` are for tests (default: this process); `options.exec` replaces execFileSync.
  */
 export function main(argv = process.argv.slice(2), root = ROOT, log = console.log, options = {}) {
   const { platform = process.platform, env = process.env, exec = execFileSync } = options
-  const unknown = argv.filter((a) => a !== '--dry-run')
-  if (unknown.length) throw new Error(`Unknown argument(s): ${unknown.join(' ')}. Only --dry-run is supported.`)
+  const unknown = argv.filter((a) => a !== '--dry-run' && a !== '--setup')
+  if (unknown.length) throw new Error(`Unknown argument(s): ${unknown.join(' ')}. Use --dry-run or --setup.`)
   const dryRun = argv.includes('--dry-run')
+  if (argv.includes('--setup')) {
+    if (platform !== 'win32') throw new Error('--setup requires Windows')
+    const commit = options.commit ?? setupGit(root, ['rev-parse', '--short', 'HEAD']).trim()
+    return packSetup(root, options.release ?? setupRelease(root), commit, exec, log, dryRun)
+  }
   const p = plan(root, platform)
   const rel = (x) => path.relative(root, x)
   if (dryRun) log('Dry run: nothing is changed.')

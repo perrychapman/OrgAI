@@ -44,9 +44,9 @@ git(repo, ['commit', '-q', '-am', 'main: retitle README'])
 log('fixture at', repo)
 
 const { app, page, shot } = await launch({ shotPrefix: 'maint' })
-const rows = page.locator('.maint-row')
-// The panel's own notice: a direct child of the Maintenance section.
-const notice = page.locator('#settings-section-maintenance > .draft-box')
+const rows = page.locator('[data-testid=report-branch]')
+// The pane's own result notice (P15: a Banner above the cards; was #settings-section-maintenance > .draft-box).
+const notice = page.locator('[data-testid=maintenance-notice]')
 
 /** Wait for the maintenance notice to match. */
 async function waitNotice(re, ms = 30_000) {
@@ -73,7 +73,7 @@ try {
   check(!!project, 'project created')
   await projectTab(page, 'Settings').click()
   await page.getByRole('tab', { name: 'Branches', exact: true }).click()
-  await page.waitForSelector('.maint-row', { timeout: t(20_000) })
+  await page.waitForSelector('[data-testid=report-branch]', { timeout: t(20_000) })
   const count = await rows.count()
   check(count === 2, 'maintenance lists two pending branches', String(count))
   const rowA = rows.filter({ hasText: 'worktree-agent-cleanA' })
@@ -89,7 +89,7 @@ try {
   await rowA.getByRole('button', { name: /Merge into main checkout/ }).click()
   const merged = await waitNotice(/Merged worktree-agent-cleanA/)
   check(/Merged worktree-agent-cleanA/.test(merged), 'clean branch merged', merged)
-  await page.waitForFunction(() => document.querySelectorAll('.maint-row').length === 1, null, { timeout: t(15_000) }).catch(() => {})
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid=report-branch]').length === 1, null, { timeout: t(15_000) }).catch(() => {})
   check((await rows.count()) === 1, 'merged branch disappears from the list')
 
   // The conflicting branch is reported and kept.
@@ -111,7 +111,7 @@ try {
   await confirmDialog('Discard branch')
   const discarded = await waitNotice(/Discarded worktree-agent-conflictB/)
   check(/Discarded/.test(discarded), 'conflicting branch discarded', discarded)
-  await page.waitForFunction(() => document.querySelectorAll('.maint-row').length === 0, null, { timeout: t(15_000) }).catch(() => {})
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid=report-branch]').length === 0, null, { timeout: t(15_000) }).catch(() => {})
   check((await rows.count()) === 0, 'no pending branches left')
 
   // "Finished copies on this computer": a count and size, "None", or a stated failure; never a bare 0 or a blank.
@@ -132,7 +132,7 @@ try {
   plantWithCommit('delG')
   plantWithCommit('delM')
   await page.getByRole('button', { name: 'Refresh', exact: true }).first().click()
-  await page.waitForFunction(() => document.querySelectorAll('.maint-row').length === 3, null, { timeout: t(15_000) }).catch(() => {})
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid=report-branch]').length === 3, null, { timeout: t(15_000) }).catch(() => {})
   check((await rows.count()) === 3, 'delete-branch fixture: three report branches listed', String(await rows.count()))
   const rowF = rows.filter({ hasText: 'worktree-agent-delF' })
   const rowG = rows.filter({ hasText: 'worktree-agent-delG' })
@@ -153,7 +153,7 @@ try {
   await page.getByRole('tab', { name: 'Branches', exact: true }).evaluate((el) => el.parentElement?.querySelector('[role=tab]:not([aria-selected=true])')?.click())
   await sleep(500)
   await page.getByRole('tab', { name: 'Branches', exact: true }).click()
-  await page.waitForSelector('.maint-row', { timeout: t(15_000) })
+  await page.waitForSelector('[data-testid=report-branch]', { timeout: t(15_000) })
   const mainSelect = page.getByLabel('Main branch', { exact: true })
   await mainSelect.selectOption('worktree-agent-delM')
   await page.waitForFunction(() => document.querySelectorAll('[data-testid=delete-branch]').length === 2, null, { timeout: t(15_000) }).catch(() => {})
@@ -208,7 +208,7 @@ try {
     await confirmDialog('Discard branch')
     await waitNotice(new RegExp(`Discarded worktree-agent-${id}`))
   }
-  await page.waitForFunction(() => document.querySelectorAll('.maint-row').length === 0, null, { timeout: t(15_000) }).catch(() => {})
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid=report-branch]').length === 0, null, { timeout: t(15_000) }).catch(() => {})
 
   await page.getByRole('button', { name: /Remove OrgAI files from repository/ }).click()
   await confirmDialog('Remove files')

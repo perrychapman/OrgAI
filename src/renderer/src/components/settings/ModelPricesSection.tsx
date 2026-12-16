@@ -327,16 +327,16 @@ export function ModelPricesSection({ overrides, onSave }: { overrides: readonly 
         {rows && rows.length > shown.length && !showAll && (
           <p className="settings-card-note model-prices-more">
             Showing overrides and models you use.{' '}
-            <button type="button" className="link-btn" data-testid="model-prices-show-all" onClick={() => setShowAll(true)}>
+            <Button variant="link" testId="model-prices-show-all" onClick={() => setShowAll(true)}>
               Show all {rows.length} prices
-            </button>
+            </Button>
           </p>
         )}
         {showAll && rows && visiblePriceRows(rows, inUse, false).length < rows.length && (
           <p className="settings-card-note model-prices-more">
-            <button type="button" className="link-btn" onClick={() => setShowAll(false)}>
+            <Button variant="link" onClick={() => setShowAll(false)}>
               Show only overrides and models in use
-            </button>
+            </Button>
           </p>
         )}
       </div>

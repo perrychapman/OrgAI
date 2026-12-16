@@ -6,7 +6,7 @@
 // Scenario 5 ([mock:org-change]): an approved org chart is usable in the same run (roster shown by name, saved, survives reload).
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { TMP, check, cleanup, createProject, endSession, finish, launch, log, makeFixtureRepo, projectTab, setThemeAndWait, setWindowSize, showFinishedAgents, sleep, t } from './lib.mjs'
+import { clickLayoutToggle, TMP, check, cleanup, createProject, endSession, finish, launch, log, makeFixtureRepo, projectTab, setThemeAndWait, setWindowSize, showFinishedAgents, sleep, t } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
 const scriptFile = path.join(fs.mkdtempSync(path.join(TMP, 'orgai-e2e-proposals-script-')), 'script.json')
@@ -43,13 +43,16 @@ const geometry = () =>
       const b = el.getBoundingClientRect()
       return { t: b.top, b: b.bottom, l: b.left, r: b.right, h: b.height }
     }
-    const tray = document.querySelector('section.frame-tray')
-    const stage = document.querySelector('.frame-stage')
-    const frame = document.querySelector('.canvas-frame')
+    const tray = document.querySelector('[data-testid=decisions]')
+    const stage = document.querySelector('.live-stage')
+    const frame = document.querySelector('.live-canvas')
     const card = tray?.querySelector('.decision-card.kind-proposal')
     const body = card?.querySelector('.decision-body')
     const server = card?.querySelector('[data-testid=mcp-proposal-server]')
-    const trayBox = box(tray)
+    // P12: the decisions scroll inside the conversation; only the part of them inside that scroller is on screen.
+    const clip = tray?.closest('.live-stream')?.getBoundingClientRect()
+    const rawTray = box(tray)
+    const trayBox = rawTray && clip ? { ...rawTray, t: Math.max(rawTray.t, clip.top), b: Math.min(rawTray.b, clip.bottom) } : rawTray
     // Nothing in the stage may reach over the tray: absolute or fixed elements, counted whenever the stage is visible,
     // by the part that shows inside the stage.
     let overlap = 0
@@ -59,6 +62,9 @@ const geometry = () =>
       for (const el of stage.querySelectorAll('*')) {
         const pos = getComputedStyle(el).position
         if (pos !== 'fixed' && pos !== 'absolute') continue
+        // P12: in the conversation layout the decisions sit inside the stage; their own boxes and an empty output-pane
+        // layer (pointer-events none) do not count.
+        if (el.contains(tray) || tray.contains(el) || (el.classList.contains('live-stage-overlay') && [...el.children].every((c) => c.getBoundingClientRect().height === 0))) continue
         const b = el.getBoundingClientRect()
         if (b.width <= 0 || b.height <= 0) continue
         const top = Math.max(b.top, sb.top)
@@ -126,7 +132,7 @@ try {
   })
   await projectTab(page, 'Live').click()
   await page.evaluate((id) => window.orgai.mcp.startAssist({ projectId: id, scope: 'project', instruction: 'Tighten access' }), pid)
-  const card = page.locator('section.frame-tray .decision-card.kind-proposal')
+  const card = page.locator('[data-testid=decisions] .decision-card.kind-proposal')
   await page.locator('.run-tablist [role="tab"]', { hasText: 'R1' }).click()
   await card.waitFor({ timeout: t(30_000) })
   await sleep(500)
@@ -166,8 +172,9 @@ try {
     g = await geometry()
     const tag = `at 1024x640 ${theme}`
     check(g.expanded === 'true' && !!g.body, `Details expands the body ${tag}`, JSON.stringify(g.body))
-    check(!!g.stage && g.stage.h < 2, `the stage collapses to nothing while a proposal is open ${tag}`, JSON.stringify(g.stage))
-    check(!!g.stage && !!g.tray && g.stage.b <= g.tray.t + 0.5 && g.overlap === 0, `nothing in the stage overlaps the tray ${tag}`, JSON.stringify({ stage: g.stage, tray: g.tray }))
+    // P12 (Live.md N7): the proposal sits in the conversation (the stage in this layout) at its full reading width.
+    check(!!g.tray && g.tray.r - g.tray.l > 300, `the open proposal takes the conversation's width ${tag}`, JSON.stringify(g.tray))
+    check(g.overlap === 0, `nothing overlaps the decision ${tag}`, JSON.stringify({ stage: g.stage, tray: g.tray }))
     check(!!g.body && g.body.h >= 200, `the card body is at least 200 px tall ${tag}`, `${g.body?.h}`)
     check(insideTray(g), `the first server is fully visible inside the tray ${tag}`, JSON.stringify({ server: g.server, tray: g.tray, vh: g.vh }))
     check(g.composerHint === 'none' || g.composerHint === null, `the composer folds its hint ${tag}`, String(g.composerHint))
@@ -189,49 +196,30 @@ try {
   await sleep(700)
   g = await geometry()
   check(!!g.stage && g.stage.h > 40 && g.expanded === 'false', 'collapsing Details restores the stage', JSON.stringify(g.stage))
-  const stageChild = await page.evaluate(() => document.querySelector('.frame-stage > *')?.getBoundingClientRect().height ?? -1)
+  const stageChild = await page.evaluate(() => document.querySelector('.live-stage > *')?.getBoundingClientRect().height ?? -1)
   check(stageChild > 40, 'the stage content is back at a usable height', String(stageChild))
 
-  // A single-agent run opens in the conversation layout; switch to the graph layout and expand again: same result.
-  const layout0 = await page.locator('.run-body').getAttribute('data-layout')
+  // A single-agent run opens in the conversation layout; switch to the graph layout and expand again: the card opens in the
+  // side panel's conversation (P12, Live.md N7) and the canvas beside it stays usable.
+  const layout0 = await page.locator('.live-split').getAttribute('data-layout')
   await page.locator('[data-testid=run-layout-toggle]').click()
   await sleep(500)
   await details().click()
   await sleep(600)
   g = await geometry()
-  const layout1 = await page.locator('.run-body').getAttribute('data-layout')
-  check(layout0 !== layout1 && g.expanded === 'true' && !!g.body && g.body.h >= 200 && !!g.stage && g.stage.h < 2, `the ${layout1} layout gives the expanded card the frame too (was ${layout0})`, JSON.stringify({ body: g.body, stage: g.stage }))
+  const layout1 = await page.locator('.live-split').getAttribute('data-layout')
+  check(layout0 !== layout1 && g.expanded === 'true' && !!g.body && g.body.h >= 200 && !!g.stage && g.stage.h > 200 && !!g.tray && g.tray.l >= g.stage.r - 0.5, `the ${layout1} layout opens the card in the side panel beside a usable canvas (was ${layout0})`, JSON.stringify({ body: g.body, stage: g.stage, tray: g.tray }))
   await shot('mcp-expanded-graph-layout-1024')
-  check(g.stageVisibility === 'hidden', 'the collapsed stage is visibility: hidden', String(g.stageVisibility))
-  check(
-    (await page.locator('[aria-label="Zoom in"]:visible, [aria-label="Fit to view"]:visible, [data-testid=canvas-legend-trigger]:visible, .run-body [data-testid=canvas-style-button]:visible').count()) === 0,
-    'zoom, fit, canvas style and legend controls are out of reach while the stage is collapsed'
-  )
-  await details().focus()
-  const tabbed = []
-  for (let i = 0; i < 14; i++) {
-    await page.keyboard.press('Tab')
-    tabbed.push(await page.evaluate(() => !!document.activeElement?.closest('.frame-stage')))
-  }
-  check(!tabbed.some(Boolean), 'Tab from Details never lands inside the collapsed stage', tabbed.join(','))
   await details().click()
-  await page.locator('[data-testid=run-layout-toggle]').click()
+  await clickLayoutToggle(page)
   await sleep(400)
 
-  // 1600x1000: the tray stays within about 60% of the frame and the summary is in the body.
+  // 1600x1000: the expanded card bounds its own body, and the summary is in the body.
   await setSize(1600, 1000)
   if ((await page.locator('.decision-card.kind-proposal').getAttribute('data-expanded')) !== 'true' && (await details().isVisible().catch(() => false))) await details().click()
   await sleep(500)
   g = await geometry()
-  // The OS may clamp the window to the screen (a small CI display: macos-15 gave a 1024x684 work area and a 520 px
-  // frame, which is compact mode where the card fills the tray by design). The 60% rule is for a tall frame, so
-  // measure what we got and skip with the reason logged when the frame is too short (compact exits at 544 px).
-  if (g.frame && g.frame.h < 700) {
-    const got = await app.evaluate(({ BrowserWindow, screen }) => ({ content: BrowserWindow.getAllWindows()[0].getContentSize(), workArea: screen.getPrimaryDisplay().workAreaSize }))
-    log(`SKIP tray share check at 1600x1000: the window got a ${Math.round(g.frame.r - g.frame.l)}x${Math.round(g.frame.h)} frame (content ${got.content.join('x')}, screen work area ${got.workArea.width}x${got.workArea.height}); the rule needs a frame of 700 px or more`)
-  } else {
-    check(!!g.tray && !!g.frame && g.tray.h <= g.frame.h * 0.62, 'at 1600x1000 the tray takes at most about 60% of the frame', JSON.stringify({ tray: g.tray?.h, frame: g.frame?.h }))
-  }
+  check(!!g.body && g.body.h <= 560, 'at 1600x1000 the expanded body is bounded (its own scroller)', JSON.stringify(g.body))
   check((await page.locator('[data-testid=proposal-summary]').count()) === 1, 'at 1600x1000 the body shows the proposal summary')
   await shot('mcp-1600')
   await setSize(1024, 640)
@@ -321,10 +309,10 @@ try {
   await sleep(700)
   g = await geometry()
   check(!!g.body && g.body.h >= 200, 'with the stepper the body is still at least 200 px', `${g.body?.h}`)
-  check((await page.locator('.decision-stepper').isVisible()) && !!g.stage && g.stage.h < 2, 'the stepper still shows while the stage is collapsed')
+  check(await page.locator('.decision-stepper').isVisible(), 'the stepper still shows with the proposal open')
   const firstChild = await page.evaluate(() => {
     const body = document.querySelector('.decision-card.kind-proposal .decision-body')
-    const tray = document.querySelector('section.frame-tray')
+    const tray = document.querySelector('[data-testid=decisions]')
     const first = body?.firstElementChild?.getBoundingClientRect()
     const t = tray?.getBoundingClientRect()
     return first && t ? { ok: first.top >= t.top - 0.5 && first.bottom <= t.bottom + 0.5, first: [first.top, first.bottom], tray: [t.top, t.bottom] } : null
@@ -407,7 +395,7 @@ try {
   await page.keyboard.press('Escape').catch(() => {})
   const arrivalLine = ((await page.locator('[data-testid=tray-announce]').innerText().catch(() => '')) || '').trim()
   check(/^New decision: MCP servers/.test(arrivalLine), 'the tray announces the arrival with one short polite line', arrivalLine)
-  check((await page.locator('section.frame-tray').getAttribute('aria-live')) === null, 'the tray itself is not a live region')
+  check((await page.locator('[data-testid=decisions]').getAttribute('aria-live')) === null, 'the tray itself is not a live region')
   const effect1 = ((await page.locator('[data-testid=proposal-effect]').first().innerText().catch(() => '')) || '').trim()
   check(/^Takes effect/.test(effect1), 'the MCP card states when it takes effect', effect1)
   const secrets = await page.locator('[data-testid=mcp-proposal-secret]').count()
@@ -538,7 +526,7 @@ try {
     await setSize(w, h)
     for (const theme of ['dark', 'light']) {
       await setTheme(theme)
-      await checkLong('section.frame-tray .decision-card.kind-proposal', `in the Live tray at ${w}x${h} ${theme}`)
+      await checkLong('[data-testid=decisions] .decision-card.kind-proposal', `in the Live tray at ${w}x${h} ${theme}`)
       await shot(`long-org-live-${w}-${theme}`)
     }
   }
@@ -556,7 +544,7 @@ try {
   await archDlg.waitFor({ timeout: t(10_000) })
   await archDlg.getByLabel('What should change').fill('Grow the team')
   await archDlg.locator('[data-testid=org-change-start]').click()
-  const setupCard = 'section.frame-tray .decision-card.kind-proposal'
+  const setupCard = '[data-testid=decisions] .decision-card.kind-proposal'
   await page.locator(setupCard).first().waitFor({ timeout: t(30_000) })
   await sleep(600)
   for (const [w, h] of [[1024, 640], [1600, 1000]]) {
@@ -583,7 +571,9 @@ try {
   await ta.waitFor({ timeout: t(10_000) })
   await ta.fill('Staff up [mock:org-change]')
   // Scenario 4's org change session left setup unfinished, so the page offers "Start without setup" (not the primary Send).
-  await page.locator('.composer .composer-row .btn').click()
+  // Setup is unfinished here, so New run shows the box alone and its one button reads "Start without setup" (the line with
+  // new-run-start only exists once setup is done). Selected by its name, which is what the user sees.
+  await page.getByRole('button', { name: 'Start without setup', exact: true }).click()
   const rosterCard = page.locator('.decision-card.kind-proposal')
   await rosterCard.waitFor({ timeout: t(30_000) })
   // The tester folds into a "done" group 6 s after it ended and the node is read after it finished: turn the fold off, so the
@@ -616,13 +606,13 @@ try {
 
   // The Team tab shows the role saved.
   await projectTab(page, 'Team').click()
-  await page.locator('.editor [data-testid=team-panel-tabs]').waitFor({ state: 'visible', timeout: t(10_000) })
+  await page.locator('.team-page [data-testid=team-panel-tabs]').waitFor({ state: 'visible', timeout: t(10_000) })
   await page.locator('.react-flow__node', { hasText: 'Roster Tester' }).first().waitFor({ timeout: t(10_000) })
   check(true, 'the Team tab shows the Roster Tester role saved')
 
   // After a reload the finished run still names the agent.
   await page.reload()
-  await page.locator('.sidebar').waitFor({ timeout: t(20_000) })
+  await page.locator('#sidebar').waitFor({ timeout: t(20_000) })
   await sleep(1000)
   // The app reopens on the dashboard; the ended run is a "Pick up where you left off" row.
   const runRow = page.locator(`[data-testid=dash-resume-row][data-run="${rosterRunId}"] [data-testid=dash-resume-main]`)

@@ -6,6 +6,7 @@ import { isValidMcpServerName } from '@shared/defaults'
 import { Badge } from '../ui/Badge'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
+import { Chip } from '../ui/Chip'
 import { CopyButton } from '../ui/CopyButton'
 import { Dialog } from '../ui/Dialog'
 import { Icon } from '../ui/Icon'
@@ -262,10 +263,9 @@ function ResultRow({
       {vars.length > 0 && (
         <span className="mcp-chips">
           {vars.map((v) => (
-            <span key={v.name} className="mcp-chip mono">
-              {v.isSecret && <Icon icon={Key} size="xs" label="Secret" />}
-              {v.name}
-            </span>
+            <Chip key={v.name} as="span" className="mono" icon={v.isSecret ? Key : undefined} title={v.isSecret ? 'Secret' : undefined}>
+              {v.isSecret ? <><span className="sr-only">Secret: </span>{v.name}</> : v.name}
+            </Chip>
           ))}
         </span>
       )}

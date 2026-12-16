@@ -25,13 +25,13 @@
 html[data-resizing] .app {
   transition: none;
 }
-.app[data-sidebar-motion] .sidebar {
+.app[data-sidebar-motion] #sidebar.ui-side {
   overflow: hidden;
 }
-.app[data-sidebar-motion] .sidebar > :not(.resize-handle) {
+.app[data-sidebar-motion] #sidebar.ui-side > :not(.resize-handle) {
   min-width: var(--sidebar-w);
 }
-.app[data-sidebar-motion='expanding'] .sidebar :is(.sidebar-label, .nav-text, .nav-client-header, .nav-client-label, .brand-lockup-word, .account-label) {
+.app[data-sidebar-motion='expanding'] #sidebar.ui-side :is(.ui-nav-label, .ui-nav-name, .ui-nav-text, .ui-nav-client-header, .ui-jump-text, .ui-kbd, .brand-lockup-word, .account-label) {
   animation: motion-fade var(--dur-fade) var(--ease-out) var(--dur-fast) backwards;
 }
 
@@ -52,51 +52,217 @@ html[data-resizing] .app {
   flex-direction: column;
 }
 
-/* The sidebar is a glass panel over the ambient ground: --glass fill, --glass-blur, a --glass-line edge. */
-.sidebar {
+.main {
+  container-type: inline-size;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.main:focus {
+  outline: none;
+}
+
+/* The document never scrolls: only the view panes do, so a scrollIntoView can not push the topbar away. */
+html,
+#root {
+  overflow: hidden;
+}
+
+/* ---------- Brand lockup (BrandLockup.tsx; moved from kit/frame.css): mark, live-text wordmark, tags, collapse button ---------- */
+.brand-lockup {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--control-md);
+  padding: 2px var(--space-2);
+  min-width: 0;
+}
+.brand-lockup-mark {
+  display: block;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-md);
+}
+:root[data-theme='light'] .brand-lockup-mark {
+  box-shadow: 0 0 0 1px var(--border-subtle);
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme='system'] .brand-lockup-mark {
+    box-shadow: 0 0 0 1px var(--border-subtle);
+  }
+}
+/* The wordmark keeps its width; the tags (MOCK, Dev: dev and mock builds only, not designed) are what gives way. Both
+   together need about 95 px and get 87 at 232 px, so they stack on two lines and the row grows to about 46 px in such a
+   build, instead of clipping the second tag. A release build has neither tag and keeps the designed row. */
+.brand-lockup-word {
+  flex: 0 0 auto;
+  color: var(--text-primary);
+  font-family: var(--font-display);
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+.brand-lockup-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--space-1);
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.brand-lockup-trail {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  flex: none;
+}
+.brand-lockup.collapsed {
+  justify-content: center;
+  padding: 0;
+}
+button.brand-lockup-expand {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0h);
+  padding: var(--space-1);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+button.brand-lockup-expand:hover {
+  background: var(--tile, var(--surface-2));
+  color: var(--text-primary);
+}
+button.brand-lockup-expand:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.brand-lockup span[role='img'] {
+  position: relative;
+  display: inline-grid;
+}
+/* Mock mode in the rail: the MOCK badge does not fit, so a dot on the mark carries it (tooltip on the button). */
+.brand-lockup-dot {
+  position: absolute;
+  top: var(--space-0h);
+  left: calc(var(--space-1) + 18px);
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: var(--radius-full);
+  background: var(--warning);
+  box-shadow: 0 0 0 2px var(--surface-1);
+}
+/* Dev build: the full sidebar shows an info Badge; the rail shows a 14 px "D" pip on the mark's lower corner. */
+.brand-lockup-devtag {
+  display: inline-flex;
+  flex: none;
+}
+.brand-lockup-pip {
+  position: absolute;
+  bottom: var(--space-0h);
+  left: calc(var(--space-1) + 16px);
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-full);
+  /* An accent / on-accent pair: readable in both themes. */
+  background: var(--accent);
+  color: var(--text-on-accent);
+  font-size: calc(var(--text-caption) * 0.75);
+  line-height: 1;
+  font-weight: var(--weight-semibold);
+  box-shadow: 0 0 0 2px var(--surface-1);
+}
+
+/* ---------- App-wide banners (AppBanners.tsx): offline, sign in, update ready. In flow, never over content. ---------- */
+.app-banners {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-6) 0;
+}
+/* Nothing to say: no wrapper padding either. */
+.app-banners:empty {
+  display: none;
+}
+/* One line where it fits: words left, the action right (the same shape as the navigate banner). */
+.app-banners .banner {
+  align-items: center;
+  padding: var(--space-2) var(--space-3);
+}
+.app-banners .banner-main {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+}
+.app-banners .banner-title {
+  flex: none;
+}
+.app-banners .banner-body {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.app-banners .banner-actions {
+  margin: 0 0 0 auto;
+}
+@media (max-width: 760px) {
+  .app-banners {
+    padding: var(--space-2) 14px 0;
+  }
+}
+
+/* ===== F6 REGION B1 (sidebar, owned by the sidebar engineer) ===== */
+/*
+ * The sidebar (components/Sidebar.tsx): glass over the ambient ground, one flex column. The two project groups scroll on
+ * their own (.ui-side-groups) so the app nav and the account row stay in view. Names: ui- classes; state from ARIA
+ * ([aria-current], [aria-expanded]). At 1180 px or less (or by choice) data-collapsed="true" draws the 56 px rail.
+ */
+.ui-side {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 0;
+  min-width: 0;
+  padding: var(--space-3) var(--space-2);
   background: var(--glass, var(--surface-1));
   -webkit-backdrop-filter: var(--glass-blur, none);
   backdrop-filter: var(--glass-blur, none);
   border-right: 1px solid var(--glass-line, var(--border-default));
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  min-width: 0;
+  color: var(--text-secondary);
 }
-.sidebar:focus {
+.ui-side:focus {
   outline: none;
 }
-
-.sidebar-section {
-  padding: var(--space-1) var(--space-2);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0h);
-}
-
-.sidebar-label {
-  font-size: var(--text-small);
-  line-height: var(--text-small-lh);
-  color: var(--text-tertiary);
-  font-weight: var(--weight-semibold);
-  padding: var(--space-3) var(--space-4) var(--space-1);
+/* While a project row is dragged (lib/sidebarDrag.ts): no text selection, the whole sidebar shows the grab cursor. */
+.ui-side[data-dragging='true'],
+.ui-side[data-dragging='true'] * {
+  cursor: grabbing;
+  user-select: none;
 }
 
 /* "Search or jump to  Ctrl K": a field-looking button that opens the command palette. */
-.sidebar-search {
-  padding: var(--space-1) var(--space-2);
-}
-.sidebar-search-btn {
+.ui-jump {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   width: 100%;
   height: var(--control-md);
+  flex: none;
   padding: 0 var(--space-2);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--glass-line, var(--border-subtle));
   border-radius: var(--radius-md);
-  background: var(--field-bg);
+  background: transparent;
   color: var(--text-tertiary);
   font: inherit;
   font-size: var(--text-small);
@@ -106,90 +272,142 @@ html[data-resizing] .app {
     border-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out);
 }
-.sidebar-search-btn:hover {
+.ui-jump:hover {
   border-color: var(--border-strong);
   color: var(--text-primary);
 }
-.sidebar-search-btn:focus-visible {
+.ui-jump:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
-.sidebar-search-btn .nav-text {
-  /* .nav-text is a flex column elsewhere; text-overflow only works on a block, so the narrowest sidebar ends in an ellipsis. */
-  display: block;
-  white-space: nowrap;
+.ui-jump > svg {
+  flex: none;
+}
+.ui-jump-text {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.sidebar-search-kbd {
+.ui-kbd {
   flex: none;
-  padding: 0 var(--space-1h);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  font-family: inherit;
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
+  padding: 0 5px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
   color: var(--text-tertiary);
 }
-.sidebar[data-collapsed='true'] .sidebar-search {
-  display: flex;
-  justify-content: center;
-  padding: var(--space-1) var(--space-1h);
-}
-.sidebar[data-collapsed='true'] .sidebar-search-btn {
-  justify-content: center;
-  padding: 0;
-}
 
-/* "Projects" heading with its + button. */
-.sidebar-heading {
+/* One group of rows: a label (optional), then the rows. */
+.ui-nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0h);
+  min-width: 0;
+}
+.ui-nav-label {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding-right: var(--space-2);
+  gap: var(--space-1);
+  min-height: 24px;
+  padding: 0 var(--space-2);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  font-weight: var(--weight-semibold);
+  color: var(--text-tertiary);
 }
-.sidebar-heading-text {
+.ui-nav-label-text {
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.sidebar[data-collapsed='true'] .sidebar-heading {
-  justify-content: center;
-  padding: var(--space-1) 0;
+.ui-nav-label .icon-btn {
+  margin-right: calc(-1 * var(--space-1));
 }
 
-.nav-item {
+/* A row: 32 px, icon or dot, name, count. The active place carries aria-current. */
+.ui-nav-item,
+.update-notice-open {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  width: 100%;
   min-height: var(--control-md);
   padding: 0 var(--space-2);
+  border: 0;
   border-radius: var(--radius-md);
-  border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
-  cursor: pointer;
   text-align: left;
-  width: 100%;
+  white-space: nowrap;
+  cursor: pointer;
   transition:
     background-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out);
 }
-.nav-item:hover {
-  background: var(--glass, var(--surface-2));
+.ui-nav-item > svg {
+  flex: none;
+}
+.ui-nav-item:hover,
+.update-notice-open:hover {
+  background: var(--tile);
   color: var(--text-primary);
 }
-.nav-item.active {
-  background: var(--field-bg);
+.ui-nav-item[aria-current] {
+  background: color-mix(in oklab, var(--text-primary) 9%, transparent);
   color: var(--text-primary);
   font-weight: var(--weight-semibold);
 }
+.ui-nav-item:focus-visible,
+.ui-account-btn:focus-visible,
+.needs-item:focus-visible,
+.ui-sub:focus-visible,
+.ui-nav-toggle:focus-visible,
+.ui-nav-client-header:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.ui-nav-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-nav-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.ui-nav-counts {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  font-weight: var(--weight-regular);
+  color: var(--text-tertiary);
+}
+.ui-nav-kind {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-tertiary);
+}
 /* The mark of Chat and the helpers; their status dot rides on its corner. */
-.nav-icon {
+.ui-nav-icon {
   position: relative;
   display: inline-flex;
   flex: none;
 }
-.nav-icon > .dot {
+.ui-nav-icon > .ui-dot {
   position: absolute;
   top: -3px;
   right: -3px;
@@ -197,115 +415,127 @@ html[data-resizing] .app {
   height: 7px;
   box-shadow: 0 0 0 2px var(--surface-1);
 }
-/* Inbox: the row navigates, the bell beside it lists what waits. */
-.nav-split {
+/* A project row's dot leads, with the board's 4 px of air either side. */
+.ui-nav-project-btn > .ui-dot {
+  margin: 0 var(--space-1);
+}
+
+/* Inbox: the row navigates, the bell beside it lists what waits. One compact row: the only orange is the bell and count. */
+.ui-nav-split {
   display: flex;
   align-items: center;
   gap: var(--space-0h);
 }
-.nav-split > .nav-item:first-child {
+.ui-nav-split > .ui-nav-item:first-child {
   flex: 1;
   min-width: 0;
 }
-.nav-split .nav-item.needs-row {
+.ui-nav-split > .popover-wrap {
+  flex: none;
+}
+.ui-nav-split .ui-nav-item.needs-row {
   flex: none;
   width: var(--control-md);
   justify-content: center;
   padding: 0;
   color: var(--warning-text);
 }
-.nav-split .needs-count {
+.ui-nav-split .needs-count {
   align-self: center;
 }
-.nav-item:focus-visible,
-.account-row:focus-visible,
-.needs-item:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
-}
-.nav-item .dot {
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-full);
-  background: var(--text-tertiary);
-  flex: none;
-}
-/* A live run is cyan and pulses (--working); something that needs you is amber; the rest is quiet. */
-.nav-item .dot.is-running {
-  background: var(--working, var(--success));
-  box-shadow: var(--glow-working, var(--halo-dot-live));
-  animation: breathe var(--dur-pulse) var(--ease-in-out) infinite;
-}
-.nav-item .dot.warn {
-  background: var(--warning);
-  box-shadow: var(--halo-dot-warning);
-}
-.nav-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  flex: 1;
-}
-.nav-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.nav-kind {
-  display: inline-flex;
-  flex: none;
-  color: var(--text-tertiary);
-}
-.nav-counts {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.ui-nav-rail-count {
   font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-  color: var(--text-tertiary);
-}
-/* One compact "Needs you · n" row: the only orange in the sidebar is its icon and count. */
-.nav-item.needs-row {
-  color: var(--text-primary);
-}
-.nav-item.needs-row > .needs-bell {
   color: var(--warning-text);
 }
-.nav-rail-count {
-  display: none;
-}
 
-.sidebar-projects {
-  flex: 1;
+/* The two project groups: their own scroller, only down (a wide row is clipped and ellipsised, never a sideways bar). */
+.ui-side-groups {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-3);
   min-height: 0;
-  /* Only down: a row that is wider than the list is clipped and ellipsised, never a sideways scrollbar (the rail showed one). */
   overflow-x: hidden;
   overflow-y: auto;
+  scrollbar-width: thin;
 }
-.sidebar-empty {
-  padding: var(--space-1h) var(--space-3);
-  color: var(--text-faint);
+.ui-nav-rows {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0h);
 }
-/* A project row: disclosure chevron, the row button, then (when expanded) its open runs. */
-.nav-row {
+.ui-nav-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-0h);
+  padding: 0 var(--space-2);
+}
+.ui-nav-empty-text {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  color: var(--text-tertiary);
+}
+.ui-nav-divider {
+  flex: none;
+  width: var(--space-5);
+  margin: var(--space-1) auto;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* A project: its row, then its open sessions. The wrapper is what drag moves (motion.css .motion-reorder-item). */
+.ui-nav-project {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-md);
+}
+.ui-nav-row {
   display: flex;
   align-items: center;
   gap: var(--space-0h);
 }
-.nav-row .nav-item {
+.ui-nav-row .ui-nav-item {
   flex: 1;
   min-width: 0;
 }
-/* The open-runs disclosure trails the row (the dot leads, like the board). */
-.nav-chevron {
+/* Decorative grip: shows on hover; the keyboard way is Alt+Up and Alt+Down. */
+.ui-grip {
+  position: absolute;
+  left: 1px;
+  top: 50%;
+  width: 6px;
+  height: 14px;
+  transform: translateY(-50%);
+  background: radial-gradient(circle, currentColor 1px, transparent 1.3px) 0 0 / 3px 4px;
+  color: var(--text-tertiary);
+  visibility: hidden;
+  cursor: grab;
+  pointer-events: none;
+}
+.ui-nav-project-btn:hover > .ui-grip,
+.ui-nav-project[data-dragging='true'] .ui-grip {
+  visibility: visible;
+}
+/* The drop line: 2 px, where the dragged row lands (motion.css .motion-reorder-line scales it in). */
+.ui-dropline {
+  position: absolute;
+  left: var(--space-1h);
+  right: var(--space-1h);
+  top: 0;
+  margin-top: -1px;
+  z-index: 3;
+  pointer-events: none;
+}
+/* The open-sessions disclosure trails the row. */
+.ui-nav-toggle {
+  display: inline-grid;
   flex: none;
-  /* 24 px wide, the minimum pointer target (it was 20). */
+  place-items: center;
   width: max(var(--space-6), 24px);
   height: var(--control-sm);
-}
-.nav-chevron {
-  display: inline-grid;
-  place-items: center;
   padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
@@ -313,59 +543,68 @@ html[data-resizing] .app {
   color: var(--text-tertiary);
   cursor: pointer;
 }
-.nav-chevron:hover {
-  background: var(--surface-2);
+.ui-nav-toggle:hover {
+  background: var(--tile);
   color: var(--text-primary);
 }
-.nav-chevron:focus-visible,
-.nav-run:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: calc(-1 * var(--space-0h));
-}
-.nav-runs {
-  list-style: none;
-  margin: 0 0 var(--space-1) var(--space-6);
-  padding: 0;
+
+/* Sessions: one quiet line under their project, R15 · Run name. Not drawn in the rail. */
+.ui-subs {
   display: flex;
   flex-direction: column;
-  gap: var(--space-0h);
+  margin: 0 0 var(--space-1);
+  padding: 0;
+  list-style: none;
 }
-.nav-run {
+.ui-sub {
   display: flex;
   align-items: center;
   gap: var(--space-1h);
-  width: 100%;
+  width: calc(100% - 14px);
   min-width: 0;
-  min-height: var(--control-sm);
-  padding: 0 var(--space-2);
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
+  min-height: 26px;
+  margin-left: 14px;
+  padding: 0 var(--space-2) 0 10px;
+  border: 0;
+  border-left: 1px solid var(--glass-line, var(--border-subtle));
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
   font: inherit;
   font-size: var(--text-small);
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     background-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out);
 }
-.nav-run:hover {
-  background: var(--surface-2);
+.ui-sub:hover {
+  background: var(--tile);
   color: var(--text-primary);
 }
-.nav-run.active {
-  background: var(--surface-3);
+.ui-sub[aria-current] {
+  background: color-mix(in oklab, var(--text-primary) 7%, transparent);
   color: var(--text-primary);
+  font-weight: var(--weight-semibold);
 }
-.nav-run-title {
+.ui-sub .run-dot {
+  margin: 0 var(--space-0h);
+}
+.ui-sub-tag {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.ui-sub-title {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* Needs-you popover list. */
+/* Needs-you popover list (not on the board: kept as it was). */
 .needs-popover {
   width: min(22rem, calc(100vw - 16px));
 }
@@ -412,27 +651,41 @@ html[data-resizing] .app {
   line-height: var(--text-caption-lh);
   color: var(--text-secondary);
 }
+.ui-nav-item.needs-row > .needs-bell {
+  color: var(--warning-text);
+}
 
-/* Footer nav (Usage, Schedules, Settings) then the plan-limit row: caption and figures over a thin bar. */
-.sidebar-foot-nav {
-  margin-top: auto;
-}
-.update-notice-slot ~ .sidebar-foot-nav {
-  margin-top: 0;
-}
-.sidebar-footer {
+/* The "+" menu of the rail (one button for both kinds). */
+.ui-nav-add-items {
   display: flex;
+  flex-direction: column;
+  gap: var(--space-0h);
+  min-width: 180px;
+  padding: var(--space-1);
+}
+.ui-nav-add-items .btn {
+  justify-content: flex-start;
+}
+
+/* App nav (Usage, Schedules, Settings), then the account row. */
+.ui-side-foot {
+  flex: none;
+}
+.ui-account {
+  container: sidebar-footer / inline-size;
+  display: flex;
+  flex: none;
   align-items: center;
-  padding: var(--space-1) var(--space-2) var(--space-2);
-  border-top: 1px solid var(--border-subtle);
+  padding: var(--space-2) var(--space-1) 0;
+  border-top: 1px solid var(--glass-line, var(--border-subtle));
   font-size: var(--text-small);
   color: var(--text-secondary);
 }
-.sidebar-footer .popover-wrap {
+.ui-account .popover-wrap {
   flex: 1;
   min-width: 0;
 }
-.account-row {
+.ui-account-btn {
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -442,7 +695,7 @@ html[data-resizing] .app {
   min-width: 0;
   min-height: var(--control-lg);
   padding: var(--space-1h) var(--space-2);
-  border: 1px solid transparent;
+  border: 0;
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-secondary);
@@ -454,17 +707,17 @@ html[data-resizing] .app {
     background-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out);
 }
-.account-row:hover {
-  background: var(--glass, var(--surface-2));
+.ui-account-btn:hover {
+  background: var(--tile);
   color: var(--text-primary);
 }
-.account-top {
+.ui-account-top {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
 }
-.account-caption {
+.ui-account-caption {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -474,27 +727,11 @@ html[data-resizing] .app {
   font-size: var(--text-caption);
 }
 /* The thin bar spans the row (usage.css gives it a 4 px height and a gradient fill). */
-.account-row > .usage-mini {
+.ui-account-btn > .usage-mini {
   flex: none;
   width: 100%;
   max-width: none;
   min-width: 0;
-}
-.account-row .dot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: var(--radius-full);
-  background: var(--text-tertiary);
-}
-.account-row .dot.ok {
-  background: var(--success);
-}
-.account-row .dot.warn {
-  background: var(--warning);
-}
-.account-row .dot.danger {
-  background: var(--danger);
 }
 .account-label {
   min-width: 0;
@@ -502,18 +739,6 @@ html[data-resizing] .app {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.account-pct {
-  flex: none;
-  margin-left: auto;
-  font-family: var(--font-mono);
-  font-size: var(--text-caption);
-  color: var(--text-tertiary);
-}
-.account-pct + .usage-mini {
-  flex: 0 0 var(--space-6);
-  min-width: 0;
-}
-/* Account popover. */
 .account-popover {
   width: min(20rem, calc(100vw - 16px));
 }
@@ -533,40 +758,51 @@ html[data-resizing] .app {
   line-height: var(--text-caption-lh);
 }
 
-/* ---------- Rail (56 px): mark, icons, initials chips ---------- */
-.sidebar[data-collapsed='true'] .sidebar-section {
-  align-items: center;
-  padding: var(--space-1) var(--space-1h);
+/* Update notice (components/updates/UpdateNotice.tsx): its row looks like a nav item; the slot sits above the app nav. */
+.ui-side .update-notice-open {
+  color: var(--accent-text);
 }
-.sidebar[data-collapsed='true'] .nav-item {
+
+/* ---------- Rail (56 px): icons, initials marks, no labels, counts, kbd hint or sessions ---------- */
+.ui-side[data-collapsed='true'] {
+  padding-inline: var(--space-1h);
+}
+.ui-side[data-collapsed='true'] .ui-nav-item {
   justify-content: center;
   padding: 0;
-  width: 100%;
 }
-.sidebar[data-collapsed='true'] .nav-item.needs-row {
+.ui-side[data-collapsed='true'] .ui-jump {
+  justify-content: center;
+  padding: 0;
+}
+.ui-side[data-collapsed='true'] .ui-nav-item.needs-row {
   gap: var(--space-1);
 }
-.sidebar[data-collapsed='true'] .nav-rail-count {
-  display: inline;
-  font-size: var(--text-caption);
-  color: var(--warning-text);
-}
-.sidebar[data-collapsed='true'] .nav-row {
-  width: 100%;
-}
-.sidebar[data-collapsed='true'] .nav-split {
+.ui-side[data-collapsed='true'] .ui-nav-split {
   flex-direction: column;
   width: 100%;
 }
-.sidebar[data-collapsed='true'] .nav-split .nav-item.needs-row {
+.ui-side[data-collapsed='true'] .ui-nav-split .ui-nav-item.needs-row {
   width: 100%;
 }
-/* The bell button lives in the Popover's wrapper; the wrapper is the one that must fill the rail, else the button is 16 px wide. */
-.sidebar[data-collapsed='true'] .nav-split > .popover-wrap {
-  width: 100%;
+/* The bell button lives in the Popover's wrapper; the wrapper is the one that must fill the rail. */
+.ui-side[data-collapsed='true'] .ui-nav-split > .popover-wrap {
   display: flex;
+  width: 100%;
 }
-.nav-initials {
+/* The rail's list scrolls to whole rows: its height is cut to the last whole row (lib/useWholeRows) and the scroll snaps to row starts. */
+.ui-side[data-collapsed='true'] .ui-side-groups {
+  scroll-snap-type: y proximity;
+}
+.ui-side[data-collapsed='true'] .ui-side-groups :is(.ui-nav-item, .ui-nav-rail-add) {
+  scroll-snap-align: start;
+}
+.ui-nav-rail-add {
+  display: flex;
+  flex: none;
+  justify-content: center;
+}
+.ui-nav-initials {
   position: relative;
   display: inline-grid;
   place-items: center;
@@ -578,34 +814,30 @@ html[data-resizing] .app {
   font-size: var(--text-caption);
   font-weight: var(--weight-semibold);
 }
-.nav-initials .dot {
+.ui-nav-initials > .ui-dot {
   position: absolute;
   top: -2px;
   right: -2px;
   box-shadow: 0 0 0 2px var(--surface-1);
 }
-.sidebar[data-collapsed='true'] .nav-item.active .nav-initials {
+.ui-side[data-collapsed='true'] .ui-nav-item[aria-current] .ui-nav-initials {
   box-shadow: 0 0 0 2px var(--focus-ring);
 }
-.sidebar[data-collapsed='true'] .sidebar-footer {
-  flex-direction: column;
-  height: auto;
-  padding: var(--space-2) var(--space-1h);
-  gap: var(--space-1);
+.ui-side[data-collapsed='true'] .ui-account {
+  padding: var(--space-2) 0 0;
 }
-.sidebar[data-collapsed='true'] .sidebar-footer .popover-wrap {
+.ui-side[data-collapsed='true'] .ui-account .popover-wrap {
   flex: none;
   width: 100%;
 }
-.sidebar[data-collapsed='true'] .account-row {
+.ui-side[data-collapsed='true'] .ui-account-btn {
   align-items: center;
-  justify-content: center;
   padding: 0;
 }
-.sidebar[data-collapsed='true'] .account-top {
+.ui-side[data-collapsed='true'] .ui-account-top {
   justify-content: center;
 }
-.sidebar[data-collapsed='true'] :is(.account-label, .account-caption) {
+.ui-side[data-collapsed='true'] :is(.account-label, .ui-account-caption) {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -613,118 +845,77 @@ html[data-resizing] .app {
   overflow: hidden;
   clip-path: inset(50%);
 }
-
-.pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border-default);
-  background: var(--surface-2);
-  font-size: var(--text-caption);
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-.pill .dot {
-  width: 7px;
-  height: 7px;
-  border-radius: var(--radius-full);
-  background: var(--text-tertiary);
-}
-.pill.ok .dot {
-  background: var(--success);
-}
-.pill.warn .dot {
-  background: var(--warning);
-}
-.pill.danger .dot {
-  background: var(--danger);
-}
-.pill.is-running .dot {
-  background: var(--success);
-  animation: breathe var(--dur-pulse) var(--ease-in-out) infinite;
-}
-.pill.idle .dot {
-  background: var(--info);
-}
-.pill.paused .dot {
-  background: var(--warning);
-}
-@media (prefers-reduced-motion: reduce) {
-  .pill.live .dot,
-  .pill.is-running .dot,
-  .nav-item .dot.is-running {
-    animation: none;
-  }
-}
-:root[data-reduce-motion='on'] .pill.live .dot,
-:root[data-reduce-motion='on'] .pill.is-running .dot,
-:root[data-reduce-motion='on'] .nav-item .dot.is-running {
-  animation: none;
-}
-
-.main {
-  container-type: inline-size;
-  min-width: 0;
-  min-height: 0;
+.ui-side[data-collapsed='true'] .update-notice-slot {
   display: flex;
-  flex-direction: column;
+  justify-content: center;
+  padding-block: var(--space-1);
 }
+.ui-side[data-collapsed='true'] .update-notice-slot:not(:has(.icon-btn)) {
+  padding: 0;
+}
+.ui-side[data-collapsed='true'] .update-notice-slot .icon-btn {
+  color: var(--accent-text);
+}
+/* ===== END F6 REGION B1 ===== */
 
-.main:focus {
-  outline: none;
+/* ===== F6 REGION C1 (top bar, owned by the top bar engineer) ===== */
+/*
+ * The project top bar is F2's <TopBar> (.ui-top, kit/frame.css): Back / Forward, the h1, a slot (kind chip, folder, tabs)
+ * and an end slot. App wraps it in .shell-top so the legacy `main .topbar h1` focus lookups still find the heading;
+ * the wrapper draws nothing (display: contents), so .ui-top stays the one sticky box.
+ */
+.shell-top {
+  display: contents;
 }
-
-/* Base topbar, also used by App settings, Projects, the transcript panel and the editor. */
-.topbar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--glass-line, var(--border-default));
-  background: var(--glass, var(--surface-1));
-  -webkit-backdrop-filter: var(--glass-blur, none);
-  backdrop-filter: var(--glass-blur, none);
-  min-height: var(--topbar-h);
-}
-.topbar h1 {
-  font-size: var(--text-title-sm);
-  margin: 0;
-  font-weight: var(--weight-semibold);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-.topbar .pill {
-  white-space: nowrap;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  flex-shrink: 1;
-}
-.topbar .pill.is-running,
-.topbar .pill.ok,
-.topbar .pill.danger {
-  flex-shrink: 0;
-}
-.topbar .spacer {
-  flex: 1;
-}
-
-/* The project topbar: 48 px, name, folder, underline tabs, then at most two items on the right. */
-.topbar.project-topbar {
-  height: var(--topbar-h);
-  padding: 0 var(--space-4);
-  gap: var(--space-4);
-}
-.project-topbar h1 {
-  /* The name keeps up to 220 px and gives way after the folder and chip, but never below 64 px: the tabs and the
-     Settings button must stay on screen. The full name is the title. */
+/* The name keeps up to 220 px and gives way first (the chip, folder and tabs never shrink), but never below 64 px. The
+   full name is its title (App sets it). */
+.shell-top .ui-top h1 {
   flex: 0 1 auto;
   min-width: var(--name-min, 64px);
   max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.shell-top .ui-top-slot {
+  flex: 0 0 auto;
+}
+.shell-top .tabs-list {
+  flex: 0 0 auto;
+  height: auto;
+  align-self: stretch;
+}
+/* Kind chip: "Code project" or "Engagement · <client>" (the --eng coral). The client is the user's own text. */
+.shell-kind {
+  display: inline-flex;
+  flex: none;
+  min-width: 0;
+  max-width: 260px;
+}
+.shell-kind .ui-chip {
+  max-width: 100%;
+}
+.shell-kind .ui-chip-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.shell-kind .project-client {
+  max-width: 160px;
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  font-weight: var(--weight-medium);
+}
+.shell-kind .project-client::before {
+  content: '· ';
+}
+.shell-kind[data-kind='engagement'] .ui-chip {
+  border-color: var(--eng-line, var(--border-strong));
+  background: var(--eng-soft, transparent);
+  color: var(--eng, var(--text-secondary));
 }
 .project-folder {
   display: inline-flex;
@@ -743,91 +934,11 @@ html[data-resizing] .app {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Kind chip: "Code project" (outlined) or "Engagement · <client>" (the --eng coral). */
-.kind-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1h);
-  flex: 0 1 auto;
-  min-width: var(--space-6);
-  max-width: 260px;
-  position: relative;
-  overflow: hidden;
-  height: var(--space-6);
-  padding: 0 var(--space-2);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-full);
-  color: var(--text-secondary);
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-  font-weight: var(--weight-semibold);
-  white-space: nowrap;
-}
-.kind-chip > svg {
-  flex: none;
-}
-/* "Code project" is a fixed word: it keeps its width (the name and the folder give way first) and never clips mid-letter. */
-.kind-chip[data-kind='code'] {
-  flex: none;
-}
-.kind-chip[data-kind='engagement'] {
-  border-color: var(--eng-line, var(--border-strong));
-  background: var(--eng-soft, transparent);
-  color: var(--eng, var(--text-secondary));
-}
-.kind-chip .project-client {
-  max-width: none;
-  color: inherit;
-  font-weight: var(--weight-medium);
-}
-.kind-chip .project-client::before {
-  content: '· ';
-}
-.kind-chip-word {
-  flex: none;
-}
-/* Narrow pane: the chip is its icon; the full "Engagement · client" text is its title and stays in the accessibility tree. */
-@container (max-width: 900px) {
-  .kind-chip {
-    flex: none;
-    justify-content: center;
-    padding: 0;
-    width: var(--space-6);
-  }
-  .kind-chip-word,
-  .kind-chip .project-client {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-}
-/* The Settings tab is the keyboard way; this button is the plain-words shortcut and gives up its words first. */
-.topbar-settings {
-  flex: none;
-}
-@container (max-width: 1100px) {
-  .topbar-settings-text {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-}
-.topbar-tabs {
-  flex: 0 0 auto;
-  height: calc(var(--topbar-h) - 1px);
-  margin-left: var(--space-2);
-}
+/* "Needs you · N" (and the folder-trust pointer, which shares the class): the badge is the look, the button is the 24 px target. */
 .topbar-needs {
   flex: none;
   display: inline-flex;
   align-items: center;
-  /* The badge is 21 px tall; the button is the 24 px target around it. */
   min-height: var(--control-sm);
   padding: 0;
   border: 0;
@@ -839,21 +950,49 @@ html[data-resizing] .app {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
-/* The folder name hides when the pane is narrow; the save indicator keeps its width and loses its words instead. */
+/* Narrow pane: the folder name goes, the save indicator keeps its width and loses its words, and the client text is the chip's title. */
 @container (max-width: 1100px) {
   .project-folder {
     display: none;
   }
-}
-@container (max-width: 1100px) {
-  .project-topbar .save-indicator.is-saved .save-text,
-  .project-topbar .save-indicator.is-saving .save-text {
+  .shell-top .save-indicator.is-saved .save-text,
+  .shell-top .save-indicator.is-saving .save-text {
     position: absolute;
     width: 1px;
     height: 1px;
     margin: -1px;
     overflow: hidden;
     clip-path: inset(50%);
+  }
+}
+@container (max-width: 900px) {
+  /* Visually hidden, not removed: the client stays in the accessibility tree and in the chip's title. */
+  .shell-kind {
+    position: relative;
+  }
+  .shell-kind .project-client {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+.shell-top .save-indicator {
+  flex: 0 0 auto;
+  min-width: var(--space-5);
+  position: relative;
+}
+/* Under 760 px the bar is tighter and its tabs scroll inside it instead of pushing the end items off. */
+@media (max-width: 760px) {
+  .shell-top .ui-top-slot {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .shell-top .tabs-list {
+    flex: 0 1 auto;
+    min-width: 0;
   }
 }
 
@@ -868,7 +1007,7 @@ html[data-resizing] .app {
   bottom: 0;
   width: 1px;
   height: 2px;
-  background: var(--gradient-ui);
+  background: var(--accent-hover);
   transform-origin: 0 0;
   transform: translateX(var(--tab-x, 0px)) scaleX(var(--tab-w, 0));
   pointer-events: none;
@@ -891,42 +1030,70 @@ html[data-resizing] .app {
   align-self: flex-start;
   transform-origin: left center;
 }
-
-.tabs {
-  display: inline-flex;
-  background: var(--surface-2);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  padding: 3px;
-  gap: 2px;
-  flex-shrink: 0;
+/* The project page header (App.tsx `.topbar.shell-top`): its status pill, spacer and Saved indicator. */
+.topbar .pill {
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 1;
 }
-.tabs button {
-  border: 0;
-  background: transparent;
-  color: var(--text-secondary);
-  padding: 5px 12px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
+.topbar .pill.is-running,
+.topbar .pill.ok,
+.topbar .pill.danger {
+  flex-shrink: 0;
 }
-.tabs button.active {
-  background: var(--surface-3);
-  color: var(--text-primary);
-  box-shadow: var(--inset-border-strong);
+.topbar .spacer {
+  flex: 1;
 }
-
 .topbar .save-indicator {
   flex: 0 0 auto;
   min-width: 0;
   position: relative;
 }
-.project-topbar .save-indicator {
-  min-width: var(--space-5);
-}
 
-/* Engagement client: sidebar group headers and the topbar client text. */
-.nav-client-header {
+/* Interim Back / Forward over the left edge of a legacy header (App.tsx InterimHistory). The anchor has no height: it
+   sits in the flow where the page's header starts, after any banner. Two 28 px buttons and a 2 px gap are 58 px. */
+.shell-hist-anchor {
+  position: relative;
+  flex: none;
+  height: 0;
+  /* Above F2's sticky .ui-top (z-index 4) on a page that already draws it. */
+  z-index: 6;
+}
+.shell-hist {
+  position: absolute;
+  top: 0;
+  left: var(--space-6);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--topbar-h);
+}
+/* A page that already draws F2's <TopBar> without useNavButtons() (App settings until P13 adds it) gets the same room. */
+
+.main-route[data-legacy-top] .ui-top {
+  padding-left: calc(var(--space-6) + 58px + var(--space-3));
+}
+@media (max-width: 760px) {
+  .shell-hist {
+    left: 14px;
+  }
+  
+  .main-route[data-legacy-top] .ui-top {
+    padding-left: calc(14px + 58px + var(--space-2));
+  }
+}
+/* ===== END F6 REGION C1 ===== */
+
+/* ===== F6 REGION B2 (sidebar client groups, owned by the sidebar engineer) ===== */
+/* Client sub-groups inside Engagements (two or more clients): a collapsible header, then the rows. */
+.ui-nav-client {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ui-nav-client-header {
   all: unset;
   box-sizing: border-box;
   display: flex;
@@ -934,7 +1101,7 @@ html[data-resizing] .app {
   gap: var(--space-1);
   width: 100%;
   min-height: var(--control-sm);
-  padding: 0 var(--space-3);
+  padding: 0 var(--space-2);
   cursor: pointer;
   font-size: var(--text-caption);
   line-height: var(--text-caption-lh);
@@ -942,51 +1109,42 @@ html[data-resizing] .app {
   color: var(--text-tertiary);
   border-radius: var(--radius-sm);
 }
-.nav-client-header:hover {
-  background: var(--surface-2);
+.ui-nav-client-header:hover {
+  background: var(--tile);
   color: var(--text-primary);
 }
-.nav-client-header:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -2px;
-}
-.nav-client-header > svg {
+.ui-nav-client-header > svg {
   flex: none;
 }
 /* One chevron that turns (Down open, Right closed); the rows stay mounted inside .motion-collapse. */
-.nav-client-header > svg:first-child {
+.ui-nav-client-header > svg:first-child {
   transition: rotate var(--dur-fast) var(--ease-out);
 }
-.nav-client-header[aria-expanded='false'] > svg:first-child {
+.ui-nav-client-header[aria-expanded='false'] > svg:first-child {
   rotate: -90deg;
 }
-.nav-client-count {
+.ui-nav-client-count {
   flex: none;
   white-space: pre;
 }
-.nav-client-fill {
+.ui-nav-client-fill {
   flex: 1;
 }
-.nav-client-name {
+.ui-nav-client-name {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.nav-client-label {
-  padding: var(--space-1) var(--space-3) 0;
-  font-size: var(--text-caption);
-  line-height: var(--text-caption-lh);
-  font-weight: var(--weight-semibold);
-  color: var(--text-tertiary);
+/* In the rail the clients are told apart by a thin divider only (no labels). */
+.ui-nav-client-rail {
+  display: flex;
+  flex-direction: column;
 }
-.nav-client-divider {
-  width: var(--space-5);
-  margin: var(--space-1) auto;
-  border: 0;
-  border-top: 1px solid var(--border-subtle);
-}
+/* ===== END F6 REGION B2 ===== */
+
+/* ===== F6 REGION C2 (top bar client text, owned by the top bar engineer) ===== */
 .project-client {
   flex: 0 1 auto;
   min-width: 0;
@@ -998,9 +1156,4 @@ html[data-resizing] .app {
   line-height: var(--text-caption-lh);
   color: var(--text-tertiary);
 }
-
-/* The document never scrolls: only the view panes do, so a scrollIntoView can not push the topbar away. */
-html,
-#root {
-  overflow: hidden;
-}
+/* ===== END F6 REGION C2 ===== */

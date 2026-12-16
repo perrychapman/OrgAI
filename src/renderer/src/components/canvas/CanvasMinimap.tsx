@@ -1,12 +1,12 @@
 import type { ReactElement } from 'react'
 import { useEffect, useState } from 'react'
 import { MiniMap, useOptionsStore, type Node } from '@xyflow/react'
-import { minimapSize, useCanvasOptions } from '../../lib/canvas'
+import { minimapChosen, minimapSize, minimapWanted, useCanvasOptions } from '../../lib/canvas'
 import { useCssVar } from '../../lib/useCssVar'
 
 /**
  * The minimap every canvas mounts inside <ReactFlow> (docs/design/canvas-themes.md section 6): shown only when the
- * setting is on and the stage (`.frame-stage`, or the settings sample's `.canvas-preview`) is big enough
+ * setting is on and the stage (`.live-stage`, or the settings sample's `.canvas-preview`) is big enough
  * (`minimapSize`), bottom-left, token colours, the selected node in the focus-ring colour.
  */
 export function CanvasMinimap({ ariaLabel }: { ariaLabel: string }): ReactElement | null {
@@ -45,7 +45,7 @@ export function CanvasMinimap({ ariaLabel }: { ariaLabel: string }): ReactElemen
   }
 
   useEffect(() => {
-    const el = domNode?.closest<HTMLElement>('.frame-stage, .canvas-preview') ?? domNode
+    const el = domNode?.closest<HTMLElement>('.live-stage, .canvas-preview') ?? domNode
     if (!el) return undefined
     const read = (): void => {
       const w = el.clientWidth
@@ -59,7 +59,7 @@ export function CanvasMinimap({ ariaLabel }: { ariaLabel: string }): ReactElemen
     return () => ro.disconnect()
   }, [domNode])
 
-  if (!minimap || !stage) return null
+  if (!minimapWanted(minimap, minimapChosen()) || !stage) return null
   const size = minimapSize(stage.w, stage.h)
   if (!size) return null
   return (

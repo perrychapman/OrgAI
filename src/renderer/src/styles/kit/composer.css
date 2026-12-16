@@ -1,0 +1,327 @@
+/* Composer parts (FOUNDATIONS 2.3): chat box and ask bar look, selector banner, notice row (Banner), Saved note, resizer, progress steps. */
+
+/* Banner */
+.banner {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--glass-line);
+  background: var(--glass-strong);
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  color: var(--text-secondary);
+}
+.banner.tone-info {
+  background: var(--info-soft);
+  border-color: var(--info-border);
+}
+.banner.tone-success {
+  background: var(--success-soft);
+  border-color: var(--success-border);
+}
+.banner.tone-warning {
+  background: var(--warning-soft);
+  border-color: var(--warning-border);
+}
+.banner.tone-danger {
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+}
+.banner-icon {
+  display: inline-flex;
+  padding-top: var(--space-0h);
+  flex: none;
+}
+.banner.tone-info .banner-icon {
+  color: var(--info-text);
+}
+.banner.tone-success .banner-icon {
+  color: var(--success-text);
+}
+.banner.tone-warning .banner-icon {
+  color: var(--warning-text);
+}
+.banner.tone-danger .banner-icon {
+  color: var(--danger-text);
+}
+.banner-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.banner-title {
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.banner-body {
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+/* Notice row (`variant="notice"`): one quiet line, 32 px, for a fact the page keeps showing (not an alert). */
+.banner.is-notice {
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: 0 var(--space-2) 0 var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--glass);
+  border-color: var(--glass-line);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+}
+.banner.is-notice .banner-icon {
+  padding-top: 0;
+}
+.banner.is-notice .banner-main {
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+}
+.banner.is-notice .banner-title {
+  font-size: inherit;
+  line-height: inherit;
+}
+.banner.is-notice .banner-body {
+  color: var(--text-secondary);
+}
+.banner.is-notice .banner-actions {
+  margin-top: 0;
+  margin-left: auto;
+}
+
+/* Banner presence: a height reveal on arrival, fade plus fold on a leave. Content stays visible, so a role=alert still speaks. */
+@keyframes banner-reveal {
+  from {
+    block-size: 0;
+    opacity: 0;
+    transform: translateY(var(--motion-distance-sm));
+  }
+}
+.banner-presence[data-arrive='true'] {
+  overflow: clip;
+  overflow-clip-margin: 4px;
+  animation: banner-reveal var(--dur-base) var(--ease-out) backwards;
+}
+
+/* ---------- Saved note (SaveIndicator.tsx classes): 12 px, success when saved, the icon is the component's ---------- */
+.save-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1h);
+  min-width: 0;
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.save-indicator.is-saved {
+  color: var(--success-text);
+}
+.save-indicator.is-error {
+  color: var(--danger-text);
+}
+.save-indicator.is-saving svg {
+  animation: spin 0.9s linear infinite;
+}
+.save-indicator > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1h);
+}
+@media (prefers-reduced-motion: reduce) {
+  .save-indicator.is-saving svg {
+    animation: none;
+  }
+}
+
+/* ---------- Resizer (ResizeHandle.tsx): a 16 px column on a panel edge; a 4 x 36 grip, a hairline that draws in ----------
+   The grip is ::before and grows with transform; the line is ::after and scales in over --dur-base. Outputs pane
+   overrides ::before at its own selector (output-pane.css). */
+/* Until the run view's 16 px gutter exists (P12), the hit column is 8 px. On an end edge (the sidebar) it straddles the
+   edge, 4 px each side, so it no longer covers the project list's scrollbar; on a start edge (the side panel, beside the
+   canvas) it stays inside its own column, because a handle never overlaps the canvas. */
+.resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
+  border-radius: var(--radius-xs);
+  outline: none;
+}
+.resize-handle[data-edge='end'] {
+  right: -4px;
+}
+.resize-handle[data-edge='start'] {
+  left: 0;
+}
+.resize-handle::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: calc(50% - 2px);
+  width: 4px;
+  height: 36px;
+  margin-top: -18px;
+  border-radius: 2px;
+  background: var(--border-strong);
+  transition:
+    transform var(--dur-base) var(--ease-out),
+    background-color var(--dur-fast) linear;
+}
+.resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 50%;
+  width: 1px;
+  margin-left: -0.5px;
+  background: var(--accent-hover);
+  transform: scaleY(0);
+  transition: transform var(--dur-base) var(--ease-out);
+}
+.resize-handle:hover::before,
+.resize-handle:focus-visible::before,
+html[data-resizing] .resize-handle::before {
+  transform: scaleY(2);
+  background: var(--accent-hover);
+}
+.resize-handle:hover::after,
+html[data-resizing] .resize-handle::after {
+  transform: scaleY(1);
+}
+.resize-handle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .resize-handle::before,
+  .resize-handle::after {
+    transition: none;
+  }
+}
+:root[data-reduce-motion='on'] .resize-handle::before,
+:root[data-reduce-motion='on'] .resize-handle::after {
+  transition: none;
+}
+
+/* ---------- Chat box look (.ui-composer, for the Composer in F7) ---------- */
+.ui-composer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--glass-strong);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
+}
+.ui-composer textarea {
+  border: 0;
+  background: none;
+  resize: none;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 22px;
+  min-height: 44px;
+  outline: none;
+  padding: var(--space-0h) var(--space-1);
+}
+.ui-composer textarea::placeholder {
+  color: var(--text-tertiary);
+}
+.ui-composer:focus-within {
+  border-color: var(--accent-hover);
+}
+
+/* ---------- Ask bar (AskBar.tsx): the box takes the focus ring, the field inside has none (rule 3.3) ---------- */
+.ui-askbox {
+  border: 1px solid var(--glass-line);
+  border-radius: var(--radius-lg);
+  background: var(--glass);
+  padding: var(--space-1) var(--space-3);
+}
+.ui-askbox:focus-within {
+  border-color: var(--accent-hover);
+}
+/* Keyboard focus also draws the one ring on the box (rule 3.1), never on the field inside: a 1 px colour change alone is
+   too faint a focus cue. */
+.ui-askbox:has(.ui-askbar-input:focus-visible),
+.ui-composer:has(textarea:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.ui-askbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.ui-askbar > svg {
+  flex: none;
+  color: var(--accent-text);
+}
+.ui-askbar-input {
+  flex: 1 1 160px;
+  min-width: 0;
+  width: auto;
+  height: 32px;
+  padding: 0 var(--space-1);
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: var(--text-body);
+  line-height: var(--text-body-lh);
+}
+/* Standalone prompts grow in their surrounding page or panel. The shared Composer
+   animates its own measured height, and document/configuration editors stay resizable. */
+textarea.ui-askbar-input,
+:is(.sched-ask, .todos-ask-box) textarea,
+textarea.agent-focus-textarea,
+:is(.decision-card, .architect-fields, .revise-field, .output-note-form) textarea.textarea,
+textarea#mcp-assist-text {
+  field-sizing: content;
+  min-width: 0;
+  height: auto;
+  max-height: none;
+  resize: none;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  scrollbar-width: none;
+}
+textarea.ui-askbar-input {
+  min-height: 32px;
+  padding-block: var(--space-1h);
+}
+textarea.agent-focus-textarea {
+  min-height: calc(2lh + var(--space-1));
+}
+.ui-askbar-input::placeholder {
+  color: var(--text-tertiary);
+}
+.ui-askbar-input:focus,
+.ui-askbar-input:focus-visible {
+  outline: none;
+}
+.ui-askbar-input:disabled {
+  color: var(--text-disabled);
+}

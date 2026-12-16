@@ -1,5 +1,7 @@
 # Run view polish pass
 
+> Screen note (app redesign, built 2026-12): the run view was rebuilt (a session strip, a context line with the run's cost against its limit, a side panel with tabs, one stream of every agent). Where this document names controls, panes or layout of that screen, `docs/agent-notes/renderer.md` "App redesign (built 2026-12)" and `docs/design/app-design-system/impl/P12.md` say what is built; the behaviour rules here still hold.
+
 Looked at on the mock adapter (token-free), built app, 1024x640 and 1600x1000, dark and light, with a 2-agent work run, a
 40-agent `[mock:factory-floor]` run, a provider-error hold, a long project name and run title, Markdown tables, RTL text,
 emoji, long unbroken words and URLs, wide code blocks, Chat, the Tools helper start page, the New run page and the one-agent

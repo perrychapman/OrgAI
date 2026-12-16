@@ -9,7 +9,7 @@ import {
   moveSection,
   movedText,
   normalizeLayout,
-  placeSections,
+  sectionSpans,
   pruneLayoutPins,
   readLayout,
   resetLayout,
@@ -32,7 +32,7 @@ describe('normalizeLayout', () => {
   })
   it('drops unknown ids, duplicates and non-strings, and inserts missing ids before their first present default successor', () => {
     const l = normalizeLayout({ v: 2, order: ['upnext', 'nope', 3, 'upnext', 'week'], hidden: ['week', 'week', 'x', null], pinned: [] })
-    expect(l.order).toEqual(['pickup', 'upnext', 'week', 'projects', 'engagements', 'commits', 'todos'])
+    expect(l.order).toEqual(['commits', 'pickup', 'todos', 'upnext', 'week', 'projects'])
     expect(l.hidden).toEqual(['week'])
   })
   it('keeps pins in order, drops duplicates, empties and non-strings, and stops at the limit', () => {
@@ -55,7 +55,7 @@ describe('version-1 migration', () => {
   it('maps resume to Pick up, today to Up next and To-dos, drops working and keeps the rest in order', () => {
     const l = normalizeLayout({ v: 1, order: ['projects', 'week', 'today', 'resume', 'working', 'engagements'], hidden: ['today', 'working'], pinned: ['p'] })
     expect(l.v).toBe(2)
-    expect(l.order).toEqual(['projects', 'week', 'upnext', 'todos', 'pickup', 'engagements', 'commits'])
+    expect(l.order).toEqual(['projects', 'week', 'upnext', 'todos', 'pickup', 'commits'])
     expect(l.hidden).toEqual(['upnext', 'todos'])
     expect(l.pinned).toEqual(['p'])
     expect(l.focus).toBe('spend')
@@ -71,9 +71,9 @@ describe('version-1 migration', () => {
 describe('moves, hiding, focus and reset', () => {
   it('moves one place and is a no-op at the ends', () => {
     const l = base()
-    expect(moveSection(l, 'pickup', 'up').order).toEqual(['pickup', 'week', 'upnext', 'projects', 'engagements', 'commits', 'todos'])
+    expect(moveSection(l, 'pickup', 'up').order).toEqual(['week', 'pickup', 'commits', 'todos', 'upnext', 'projects'])
     expect(moveSection(l, 'week', 'up')).toBe(l)
-    expect(moveSection(l, 'todos', 'down')).toBe(l)
+    expect(moveSection(l, 'projects', 'down')).toBe(l)
   })
   it('hides and shows', () => {
     const l = setHidden(base(), 'upnext', true)
@@ -105,7 +105,7 @@ describe('moves, hiding, focus and reset', () => {
     expect(isDefaultArrangement(r)).toBe(true)
   })
   it('announces moves and ends', () => {
-    expect(movedText(moveSection(base(), 'pickup', 'up'), 'pickup', 'up')).toBe('Pick up moved up. Position 1 of 7.')
+    expect(movedText(moveSection(base(), 'pickup', 'up'), 'pickup', 'up')).toBe('Pick up moved up. Position 2 of 6.')
     expect(atEndText('week', 'up')).toBe('Your week is already first.')
     expect(atEndText('todos', 'down')).toBe('To-dos is already last.')
   })
@@ -131,22 +131,31 @@ describe('pins', () => {
   })
 })
 
-describe('placeSections', () => {
-  it('is all full in one track', () => {
-    expect(placeSections(['pickup', 'upnext'], false)).toEqual([
-      { id: 'pickup', span: 'full' },
-      { id: 'upnext', span: 'full' }
-    ])
+describe('sectionSpans', () => {
+  it('pairs the activity grid with Commits, puts the three lists on one row and Projects across', () => {
+    expect(sectionSpans([...DASH_SECTIONS])).toEqual({ week: 6, commits: 6, pickup: 4, todos: 4, upnext: 4, projects: 12 })
   })
-  it('pairs Pick up with Up next and keeps Your week and Projects across', () => {
-    expect(placeSections([...DASH_SECTIONS], true).map((p) => p.span)).toEqual(['full', 'half', 'half', 'full', 'half', 'half', 'full'])
+  it('two list cards share a row; one takes it all', () => {
+    expect(sectionSpans(['pickup', 'upnext', 'projects'])).toEqual({ pickup: 6, upnext: 6, projects: 12 })
+    expect(sectionSpans(['todos', 'projects', 'pickup'])).toEqual({ todos: 12, projects: 12, pickup: 12 })
   })
-  it('a hidden partner leaves the other half full', () => {
-    expect(placeSections(['pickup', 'week', 'projects'], true)).toEqual([
-      { id: 'pickup', span: 'full' },
-      { id: 'week', span: 'full' },
-      { id: 'projects', span: 'full' }
-    ])
+  it('Commits away from Your week, or Your week alone, takes the row', () => {
+    expect(sectionSpans(['commits', 'week'])).toEqual({ commits: 12, week: 12 })
+    expect(sectionSpans(['week', 'pickup', 'commits'])).toEqual({ week: 12, pickup: 12, commits: 12 })
+  })
+})
+
+describe('the redesign drops Engagements', () => {
+  it('a saved layout with the engagements id still loads without it, keeping the rest of its order, hidden list and pins', () => {
+    const l = normalizeLayout({ v: 2, order: ['projects', 'engagements', 'week', 'pickup', 'upnext', 'commits', 'todos'], hidden: ['engagements', 'todos'], pinned: ['p'] })
+    expect(l.order).toEqual(['projects', 'week', 'pickup', 'upnext', 'commits', 'todos'])
+    expect(l.hidden).toEqual(['todos'])
+    expect(l.pinned).toEqual(['p'])
+  })
+  it('the previous default order becomes the new default', () => {
+    const l = normalizeLayout({ v: 2, order: ['week', 'pickup', 'upnext', 'projects', 'engagements', 'commits', 'todos'], hidden: [] })
+    expect(l.order).toEqual([...DASH_SECTIONS])
+    expect(isDefaultArrangement(l)).toBe(true)
   })
 })
 

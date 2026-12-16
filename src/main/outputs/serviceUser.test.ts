@@ -232,7 +232,7 @@ describe('notes', () => {
     expect(svc.noteRemove('p1', a.id, n2.id).map((n) => n.id)).toEqual([n1.id])
     expect(svc.get('p1', a.id)?.openNoteCount).toBe(0)
   })
-  it('refuses hidden characters, a missing version, hostile anchors, pdf and other kinds, and the cap', async () => {
+  it('refuses hidden characters, missing versions, hostile anchors, whole-PDF notes, other kinds, and the cap', async () => {
     const a = (await svc.produce(scope, md('Doc'), src)).output
     const add = (over = {}) => svc.noteAdd('p1', { outputId: a.id, version: 1, anchor: { type: 'whole' }, text: 'x', ...over })
     expect(() => add({ text: 'a‮b' })).toThrow(/hidden/)
@@ -242,7 +242,7 @@ describe('notes', () => {
     writeFileSync(join(project, 'a.bin'), 'x')
     const p = (await svc.register(scope, { path: 'a.pdf', title: 'P' }, src)).output
     const o = (await svc.register(scope, { path: 'a.bin', title: 'O' }, src)).output
-    expect(() => svc.noteAdd('p1', { outputId: p.id, version: 1, anchor: { type: 'whole' }, text: 'x' })).toThrow(/not available/)
+    expect(() => svc.noteAdd('p1', { outputId: p.id, version: 1, anchor: { type: 'whole' }, text: 'x' })).toThrow(/region or ink on a page/)
     expect(() => svc.noteAdd('p1', { outputId: o.id, version: 1, anchor: { type: 'whole' }, text: 'x' })).toThrow(/not available/)
     expect(() => svc.noteUpdate('p1', { outputId: a.id, noteId: 'note_ffffffffffffffff', text: 'x' })).toThrow(/not on this output/)
     writeNotes(data, 'p1', a.id, Array.from({ length: OUTPUT_NOTES_MAX }, () => ({ id: newNoteId(), outputId: a.id, version: 1, anchor: { type: 'whole' as const }, text: 't', status: 'open' as const, createdAt: 1 })))

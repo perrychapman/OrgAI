@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Effort, McpServerSpec, ModelTier, Project, Role, RunPlan } from '@shared/types'
 import { isEffort } from '@shared/types'
@@ -16,6 +16,7 @@ const sdk = vi.hoisted(() => {
     setMcpCalls: Record<string, unknown>[] = []
     setModel = vi.fn(async (_model: string) => {})
     setPermissionMode = vi.fn(async (_mode: string) => {})
+    applyFlagSettings = vi.fn(async (_settings: Record<string, unknown>) => {})
     inputClosed = false
     private out: Msg[] = []
     private waiters: { resolve: (r: IteratorResult<Msg>) => void; reject: (e: Error) => void }[] = []
@@ -96,15 +97,25 @@ vi.mock('@anthropic-ai/claude-agent-sdk', async (importOriginal) => {
 })
 
 import { ClaudeSession, MCP_RESTART_DELAY_MS, MCP_RESTART_MIN_BUDGET_USD, mcpAttachedNotice, safeMcpToolNames, mcpRestartBlocker, mcpToolRule, HarnessCallerTracker,everydayReplacement, isDeepOrTopModel, mapSupportedModels, authFailureDetail, authFailureFrom, agentMcpServerNames, buildAgents, buildCompletionOptions, buildEnv, claudeAllowsBypass, claudePermissionMode, claudeSavedRules, claudeSettingSources, cliProjectSettings, cliShellAskReason, CLI_SETTINGS_MAX_BYTES, CLI_SETTINGS_UNREADABLE_REASON, toSdkSessionUpdates, quickSafeDecision, restrictedSafeSuggestions, userMcpServerNames, buildConfigWriteDenial, probeQueryOptions, collectSecrets, completionEnv, linkAbortSignal, redactSecrets, toClaudeMcpServers, toClaudeMcpServersForArgv, toClaudePlugins, usesProxy } from './claude'
-import { PermissionModeRefusal } from './permissionModeRefusal'
+import { EFFORT_WAITS_FOR_NEXT_MESSAGE, EffortChangeRefusal, PermissionModeRefusal } from './permissionModeRefusal'
 import { DEFAULT_MAX_CONCURRENT_SUBAGENTS, compareEffort, compareTier, effortOptionsFor, settingTier } from '@shared/defaults'
 import { resolveStaffing } from './staffing'
 import { fakeCtx, mcpSpec, orgChart, project, role, runSummary } from './testHelpers'
 import { ROOT_AGENT_ID, type ResolvedMcpServer, type RuntimeContext } from './types'
 import { addRules } from './permissionRules'
 import { refreshRoleGrants } from './runManager'
-import { REFERENCE_COPY_HINT, allowScopePersist, claudeAdditionalDirectories } from './claude'
-import { CLAUDE_SDK_DEFAULT_EFFORT, definitionEffort, reportEffort, sessionEffort } from './claude'
+import { REFERENCE_COPY_HINT, allowScopePersist, claudeAdditionalDirectories, grantableSuggestions, permissionModeAnswer } from './claude'
+
+/** The 8.3 short spelling of an existing folder on win32, or null when the volume makes none (or on error). */
+function shortNameOf(dir: string): string | null {
+  try {
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(New-Object -ComObject Scripting.FileSystemObject).GetFolder('${dir.replace(/'/g, "''")}').ShortPath`], { encoding: 'utf8' }).trim()
+    return /~\d/.test(out) ? out : null
+  } catch {
+    return null
+  }
+}
+import { CARD_DIRS_MAX, CLAUDE_SDK_DEFAULT_EFFORT, definitionEffort, reportEffort, sessionEffort } from './claude'
 import { buildRolePrompt } from './prompts'
 import { ALLOWED_ONCE_TEXT, DENIED_CALL_CARD_CAP, ONCE_ALLOWANCE_MS } from './deniedCalls'
 import type { RunEvent, RunSummary } from '@shared/types'
@@ -788,6 +799,8 @@ describe('Claude runtime resolution in runs and probes (cli-standalone 6.1)', ()
       const session = new ClaudeSession(fakeCtx({ project: project({ path: dir }), autoContinue: false }))
       await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
       expect(sdk.queries[0]!.options.pathToClaudeCodeExecutable).toBe(bin)
+      // MCP servers reach the CLI over stdin, never its command line (SDK 0.3.339 default, pinned explicitly).
+      expect(sdk.queries[0]!.options.mcpServersDelivery).toBe('initialize')
       await session.stop()
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -895,6 +908,406 @@ describe('ClaudeSession MCP mid-run attach (fake query)', () => {
     pending = 1
     await expect(session.switchModel({ model: 'sonnet' })).rejects.toThrow('decision cards')
     expect(q.setModel).not.toHaveBeenCalled()
+  })
+
+  type EffortInternals = {
+    buildOptions(): Promise<{ effort?: string; agents?: Record<string, { effort?: string }> }>
+    onceAllowances: { grant: (a: string, t: string, f: string) => void; size: number }
+    sessionRules: Set<string>
+  }
+  const idleAfterTurn = async (session: ClaudeSession, q: Fake) => {
+    q.emit(init)
+    q.emit(result)
+    await vi.waitFor(() => expect(session.settlement()).toMatchObject({ rootIdle: true, quiescent: true }))
+  }
+
+  it('setEffort (F5 A2, review M1) rebuilds the idle query once: same session resumed, Options.effort, explicit report efforts, nothing sent', async () => {
+    // A fixed project with no root effort: the engineer's definition starts with no effort (it would inherit the session's).
+    const { ctx, session } = start([], {}, { staffing: 'fixed' })
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+    const q1 = sdk.queries[0]!
+    expect(q1.options.effort).toBeUndefined()
+    expect(q1.options.agents.engineer.effort).toBeUndefined()
+    await idleAfterTurn(session, q1)
+    const inputs = q1.inputs.length
+    const transcriptCount = ctx.events.filter((e) => e.type === 'transcript').length
+    const internals = session as unknown as EffortInternals
+    internals.onceAllowances.grant('root', 'Bash', 'fp')
+    internals.sessionRules.add('WebFetch(domain:example.com)')
+    await session.setEffort('max')
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+    const q2 = sdk.queries[1]!
+    // Exactly one rebuild, resuming the same session with the new root effort.
+    expect(q2.options.resume).toBe('sess-1')
+    expect(q2.options.effort).toBe('max')
+    expect(q2.options.agent).toBe(q1.options.agent)
+    // Every report definition carries an explicit effort; the fixed engineer without one gets the SDK default (L4).
+    for (const [slug, def] of Object.entries(q2.options.agents as Record<string, { effort?: string }>)) {
+      if (slug === q2.options.agent) continue
+      expect(def.effort, slug).toBeDefined()
+    }
+    expect(q2.options.agents.engineer.effort).toBe(CLAUDE_SDK_DEFAULT_EFFORT)
+    // No flag settings layer, no model change, nothing sent: the old query only had its input closed.
+    expect(q1.applyFlagSettings).not.toHaveBeenCalled()
+    expect(q2.applyFlagSettings).not.toHaveBeenCalled()
+    expect(q1.setModel).not.toHaveBeenCalled()
+    expect(q1.inputClosed).toBe(true)
+    expect(q1.inputs).toHaveLength(inputs)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(q2.inputs).toHaveLength(0)
+    expect(ctx.events.filter((e) => e.type === 'transcript')).toHaveLength(transcriptCount)
+    expect(ctx.events.some((e) => e.type === 'run.effort')).toBe(false)
+    expect(sdk.queries).toHaveLength(2)
+    // Kept across the rebuild: the hook's session rules and an allow-once answer; the chart's root role is RunManager's.
+    expect(internals.sessionRules.has('WebFetch(domain:example.com)')).toBe(true)
+    expect(internals.onceAllowances.size).toBe(1)
+    expect(ctx.roles.find((r) => r.reportsTo === null)?.effort).toBeUndefined()
+    // The rebuilt query has not started a turn (no init): a second change waits for the next message, with no rebuild.
+    await expect(session.setEffort('low')).rejects.toThrow(EFFORT_WAITS_FOR_NEXT_MESSAGE)
+    expect(sdk.queries).toHaveLength(2)
+    // After its first turn it can change again; later builds keep the live level.
+    await idleAfterTurn(session, q2)
+    await session.setEffort('low')
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(3))
+    expect(sdk.queries[2]!.options).toMatchObject({ resume: 'sess-1', effort: 'low' })
+    expect((await internals.buildOptions()).effort).toBe('low')
+    await session.stop()
+    await expect(session.setEffort('high')).rejects.toThrow('not live')
+    expect(sdk.queries).toHaveLength(3)
+  })
+
+  it('setEffort refuses before init, a busy root, pending cards, a live report and a bridged child without a rebuild', async () => {
+    let pending = 0
+    const { ctx, session } = start([], { pendingInteractions: () => pending })
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+    const q = sdk.queries[0]!
+    await expect(session.setEffort('high')).rejects.toThrow('not live')
+    q.emit(init)
+    await vi.waitFor(() => expect(session.settlement().rootIdle).toBe(false))
+    await expect(session.setEffort('high')).rejects.toThrow('idle')
+    q.emit(result)
+    await vi.waitFor(() => expect(session.settlement().rootIdle).toBe(true))
+    pending = 1
+    await expect(session.setEffort('high')).rejects.toThrow('decision cards')
+    pending = 0
+    // A report still working (the root's turn has ended).
+    q.emit({ type: 'system', subtype: 'task_started', task_id: 'a-1', task_type: 'local_agent', subagent_type: 'engineer', tool_use_id: 'tu-a1', description: 'work', session_id: 'sess-1', uuid: 'u-a1' })
+    await vi.waitFor(() => expect(ctx.events.some((e) => e.type === 'agent.upsert' && e.agent.id === 'a-1' && e.agent.state !== 'done')).toBe(true))
+    expect(session.settlement().rootIdle).toBe(true)
+    await expect(session.setEffort('high')).rejects.toThrow('idle')
+    await expect(session.setEffort('bogus' as Effort)).rejects.toThrow('does not take')
+    expect(q.applyFlagSettings).not.toHaveBeenCalled()
+    expect(q.inputClosed).toBe(false)
+    expect(sdk.queries).toHaveLength(1)
+    expect((await (session as unknown as EffortInternals).buildOptions()).effort).toBeUndefined()
+
+    const child = start([], { bridgedChild: { agentId: 'b1', parentAgentId: ROOT_AGENT_ID, roleId: 'r-eng' } }).session
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+    const cq = sdk.queries[1]!
+    await idleAfterTurn(child, cq)
+    await expect(child.setEffort('high')).rejects.toThrow('Only the run root')
+    expect(cq.inputClosed).toBe(false)
+    expect(sdk.queries).toHaveLength(2)
+  })
+
+  it('a failing rebuild (options cannot be built) changes nothing and throws; the old query keeps running', async () => {
+    const { session } = start([])
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+    const q1 = sdk.queries[0]!
+    await idleAfterTurn(session, q1)
+    const before = session.settlement()
+    // No Claude runtime any more: buildOptions throws before anything is built.
+    vi.stubEnv('ORGAI_CLAUDE_PATH', join(tmpdir(), 'orgai-definitely-not-claude'))
+    try {
+      await expect(session.setEffort('max')).rejects.toThrow('could not be prepared with the new effort')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    expect(sdk.queries).toHaveLength(1)
+    expect(q1.inputClosed).toBe(false)
+    expect(q1.applyFlagSettings).not.toHaveBeenCalled()
+    expect(session.settlement()).toEqual(before)
+    // The effort did not move: the next build has none, and a later change works.
+    expect((await (session as unknown as EffortInternals).buildOptions()).effort).toBeUndefined()
+    await session.setEffort('max')
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+    expect(sdk.queries[1]!.options.effort).toBe('max')
+  })
+
+  it('a change that lands while the rebuild is being prepared (a card opens) abandons it with nothing changed', async () => {
+    let pending = 0
+    let gate: Promise<void> | undefined
+    const { session } = start([], {
+      pendingInteractions: () => pending,
+      resolvedMcpServers: async () => {
+        if (gate) await gate
+        return []
+      }
+    })
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+    const q1 = sdk.queries[0]!
+    await idleAfterTurn(session, q1)
+    const before = session.settlement()
+    let release!: () => void
+    gate = new Promise((r) => (release = r))
+    const change = session.setEffort('high')
+    // While the options are built the session counts as restarting.
+    await vi.waitFor(() => expect(session.settlement().quiescent).toBe(false))
+    pending = 1
+    release()
+    await expect(change).rejects.toThrow('decision cards')
+    gate = undefined
+    pending = 0
+    expect(sdk.queries).toHaveLength(1)
+    expect(q1.inputClosed).toBe(false)
+    expect(session.settlement()).toEqual(before)
+    expect((await (session as unknown as EffortInternals).buildOptions()).effort).toBeUndefined()
+  })
+
+  it("a card's session folder grant reaches the rebuilt query again (additionalDirectories); a removed folder does not", async () => {
+    const outside = realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-card-dir-')))
+    const gone = realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-card-gone-')))
+    let revoked: string[] = []
+    try {
+      const { session } = start([], { revokedDirectories: () => revoked })
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+      const q1 = sdk.queries[0]!
+      expect(q1.options.additionalDirectories ?? []).not.toContain(outside)
+      await idleAfterTurn(session, q1)
+      type Scoped = {
+        suggestOptions(t: string): unknown
+        allowWithScope(d: unknown, s: unknown[], i: Record<string, unknown>, t: string, o: unknown): { updatedPermissions?: { type: string; directories?: string[] }[] }
+      }
+      const s = session as unknown as Scoped
+      for (const dir of [outside, gone]) {
+        const out = s.allowWithScope({ behavior: 'allow', scope: 'session' }, [{ type: 'addDirectories', directories: [dir], destination: 'session' }], {}, 'Read', s.suggestOptions('Read'))
+        expect(out.updatedPermissions).toContainEqual(expect.objectContaining({ type: 'addDirectories', directories: [dir] }))
+      }
+      revoked = [gone]
+      await session.setEffort('high')
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+      const dirs = sdk.queries[1]!.options.additionalDirectories as string[]
+      expect(dirs).toContain(outside)
+      expect(dirs).not.toContain(gone)
+    } finally {
+      rmSync(outside, { recursive: true, force: true })
+      rmSync(gone, { recursive: true, force: true })
+    }
+  })
+
+  type CardDirInternals = { cardDirs: string[]; carriedCardDirs(): string[]; noteCardDir(d: string): void; buildOptions(): Promise<{ additionalDirectories?: string[] }> }
+
+  it('card folder grants are carried into a rebuilt query on an unrestricted run, never on a trust-restricted one (review L-1)', async () => {
+    const outside = realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-card-l1-')))
+    try {
+      const quick = { folder: mkdtempSync(join(tmpdir(), 'orgai-card-l1-quick-')), team: 'single' as const, allowEdits: false, gitRepo: false }
+      const cases = [
+        { name: 'work', over: {} as Partial<RuntimeContext>, carried: true },
+        { name: 'Chat (quick)', over: { run: runSummary({ projectId: 'quick', quick }) }, carried: false },
+        { name: 'build session', over: { run: runSummary({ kind: 'mcp-assist', buildWorkspace: quick.folder }) }, carried: false }
+      ]
+      for (const c of cases) {
+        const { session } = start([], c.over)
+        const s = session as unknown as CardDirInternals
+        s.noteCardDir(outside)
+        expect(s.carriedCardDirs(), c.name).toEqual(c.carried ? [outside] : [])
+        const dirs = (await s.buildOptions()).additionalDirectories ?? []
+        expect(dirs.includes(outside), c.name).toBe(c.carried)
+        await session.stop()
+      }
+    } finally {
+      rmSync(outside, { recursive: true, force: true })
+    }
+  })
+
+  it(`keeps at most CARD_DIRS_MAX (${CARD_DIRS_MAX}) card folders, the newest; a folder granted again becomes the newest (review L-4)`, async () => {
+    const { session } = start([])
+    const s = session as unknown as CardDirInternals
+    const dir = (i: number) => join(tmpdir(), `orgai-card-l4-${i}`)
+    for (let i = 0; i < CARD_DIRS_MAX + 10; i++) s.noteCardDir(dir(i))
+    expect(s.cardDirs).toHaveLength(CARD_DIRS_MAX)
+    expect(s.cardDirs[0]).toBe(dir(10))
+    expect(s.cardDirs.at(-1)).toBe(dir(CARD_DIRS_MAX + 9))
+    // Granted again: moved to the end, no duplicate; the oldest is the next one to go.
+    s.noteCardDir(dir(10))
+    expect(s.cardDirs).toHaveLength(CARD_DIRS_MAX)
+    expect(s.cardDirs.at(-1)).toBe(dir(10))
+    expect(s.cardDirs.filter((d) => d === dir(10))).toHaveLength(1)
+    s.noteCardDir(dir(1000))
+    expect(s.cardDirs).not.toContain(dir(11))
+    expect(s.cardDirs).toContain(dir(10))
+  })
+
+  describe('after a live effort change, until the next message (review M-1)', () => {
+    type Window = { effortRebuildWaiting: boolean; nextQuery?: unknown; liveMode?: string }
+
+    it('the rebuilt query has started: a narrowing reaches it; a wider mode, a model switch and a second effort change get the fixed sentence', async () => {
+      const { session } = start([])
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+      await idleAfterTurn(session, sdk.queries[0]!)
+      await session.setEffort('high')
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+      const q2 = sdk.queries[1]!
+      await vi.waitFor(() => expect((session as unknown as Window).nextQuery).toBeUndefined())
+      expect((session as unknown as Window).effortRebuildWaiting).toBe(true)
+      // A second effort change: typed, so RunManager shows the sentence; no rebuild.
+      const second = await session.setEffort('low').catch((e: unknown) => e)
+      expect(second).toBeInstanceOf(EffortChangeRefusal)
+      expect((second as Error).message).toBe(EFFORT_WAITS_FOR_NEXT_MESSAGE)
+      // A model switch: the adapter's message is RunManager's reason.
+      await expect(session.switchModel({ model: 'sonnet' })).rejects.toThrow(EFFORT_WAITS_FOR_NEXT_MESSAGE)
+      expect(q2.setModel).not.toHaveBeenCalled()
+      // A mode that asks less (default -> acceptEdits): never taken silently.
+      const wider = await session.setPermissionMode('acceptEdits').catch((e: unknown) => e)
+      expect(wider).toBeInstanceOf(PermissionModeRefusal)
+      expect((wider as Error).message).toBe(EFFORT_WAITS_FOR_NEXT_MESSAGE)
+      expect(q2.setPermissionMode).not.toHaveBeenCalled()
+      // A mode that asks more takes effect on the waiting query.
+      await expect(session.setPermissionMode('plan')).resolves.toBe(true)
+      expect(q2.setPermissionMode).toHaveBeenCalledWith('plan')
+      expect((session as unknown as Window).liveMode).toBe('plan')
+      expect(sdk.queries).toHaveLength(2)
+      // The next message's init ends the window: changes are judged as usual again.
+      await idleAfterTurn(session, q2)
+      expect((session as unknown as Window).effortRebuildWaiting).toBe(false)
+      await expect(session.switchModel({ model: 'sonnet' })).resolves.toBeUndefined()
+      await expect(session.setPermissionMode('acceptEdits')).resolves.toBe(true)
+      await session.setEffort('low')
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(3))
+    })
+
+    it('the rebuilt query is committed but not started: a narrowing becomes its start mode; a wider one is refused; the old query is not asked', async () => {
+      const { session } = start([])
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+      const q1 = sdk.queries[0]!
+      await idleAfterTurn(session, q1)
+      // The old query does not exit on its own when its input closes: the rebuilt query waits in nextQuery.
+      sdk.autoEnd = false
+      await session.setEffort('high')
+      await vi.waitFor(() => expect(q1.inputClosed).toBe(true))
+      expect((session as unknown as Window).nextQuery).toBeDefined()
+      expect(sdk.queries).toHaveLength(1)
+      await expect(session.setPermissionMode('acceptEdits')).rejects.toThrow(EFFORT_WAITS_FOR_NEXT_MESSAGE)
+      await expect(session.setEffort('low')).rejects.toBeInstanceOf(EffortChangeRefusal)
+      await expect(session.switchModel({ model: 'sonnet' })).rejects.toThrow(EFFORT_WAITS_FOR_NEXT_MESSAGE)
+      await expect(session.setPermissionMode('dontAsk')).resolves.toBe(true)
+      expect(q1.setPermissionMode).not.toHaveBeenCalled()
+      q1.end()
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+      const q2 = sdk.queries[1]!
+      expect(q2.options).toMatchObject({ resume: 'sess-1', effort: 'high', permissionMode: 'dontAsk' })
+      expect(q2.setPermissionMode).not.toHaveBeenCalled()
+      // Still waiting for the next message: a further narrowing goes to the started query, a widening back is refused.
+      await expect(session.setPermissionMode('default')).rejects.toThrow(EFFORT_WAITS_FOR_NEXT_MESSAGE)
+      await expect(session.setPermissionMode('plan')).resolves.toBe(true)
+      expect(q2.setPermissionMode).toHaveBeenCalledWith('plan')
+    })
+
+    const STARTING = 'The session is starting or restarting. Try again in a moment.'
+    /** A session whose option builds can be held (buildOptions awaits resolvedMcpServers), idle after one turn. */
+    const gated = async (over: Partial<RuntimeContext> = {}) => {
+      let gate: Promise<void> | undefined
+      let release = (): void => {}
+      const { ctx, session } = start([], {
+        resolvedMcpServers: async () => {
+          if (gate) await gate
+          return []
+        },
+        ...over
+      })
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+      await idleAfterTurn(session, sdk.queries[0]!)
+      const hold = () => {
+        gate = new Promise((r) => (release = () => { gate = undefined; r() }))
+      }
+      return { ctx, session, hold, release: () => release() }
+    }
+    const logged = (ctx: { events: RunEvent[] }, text: string) => ctx.events.some((e) => e.type === 'log' && e.message.includes(text))
+
+    it('A2 review M1: a rebuilt query that died before its init is never asked while its recovery is built; the change is refused', async () => {
+      const { ctx, session, hold, release } = await gated()
+      await session.setEffort('high')
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+      const q2 = sdk.queries[1]!
+      await vi.waitFor(() => expect((session as unknown as Window).nextQuery).toBeUndefined())
+      // The recovery's build is held: the session sits in the gap where this.q is the dead query.
+      hold()
+      q2.fail(new Error('spawn failed'))
+      await vi.waitFor(() => expect(logged(ctx, 'The resumed session failed to start')).toBe(true))
+      expect((session as unknown as Window).nextQuery).toBeUndefined()
+      // A narrowing, which the effort window would otherwise send to the started query: refused, the dead query not asked.
+      const narrow = await session.setPermissionMode('plan').catch((e: unknown) => e)
+      expect(narrow).toBeInstanceOf(PermissionModeRefusal)
+      expect((narrow as Error).message).toBe(STARTING)
+      // A model switch and an effort change never reach it either.
+      await expect(session.switchModel({ model: 'sonnet' })).rejects.toThrow()
+      await expect(session.setEffort('low')).rejects.toThrow()
+      expect(q2.setPermissionMode).not.toHaveBeenCalled()
+      expect(q2.setModel).not.toHaveBeenCalled()
+      release()
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(3))
+      // The recovered query starts in the run's own mode with the new effort.
+      expect(sdk.queries[2]!.options).toMatchObject({ resume: 'sess-1', effort: 'high', permissionMode: 'default' })
+    })
+
+    it('A2 review M1: a change in flight when the started query dies before its init is not reported as applied', async () => {
+      const { ctx, session, hold, release } = await gated()
+      await session.setEffort('high')
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+      const q2 = sdk.queries[1]!
+      await vi.waitFor(() => expect((session as unknown as Window).nextQuery).toBeUndefined())
+      let answer!: () => void
+      q2.setPermissionMode.mockImplementationOnce(() => new Promise<void>((r) => (answer = r)))
+      const change = session.setPermissionMode('plan')
+      await vi.waitFor(() => expect(q2.setPermissionMode).toHaveBeenCalledWith('plan'))
+      // The query dies while the change is in flight; its recovery is still being built when the answer comes.
+      hold()
+      q2.fail(new Error('spawn failed'))
+      await vi.waitFor(() => expect(logged(ctx, 'The resumed session failed to start')).toBe(true))
+      answer()
+      const out = await change.catch((e: unknown) => e)
+      expect(out).toBeInstanceOf(PermissionModeRefusal)
+      expect((out as Error).message).toBe(STARTING)
+      release()
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(3))
+    })
+
+    it("a card's accept-edits grant is part of the comparison: setPermissionMode('acceptEdits') in the window is refused", async () => {
+      const { session } = await gated()
+      await session.setEffort('high')
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+      const q2 = sdk.queries[1]!
+      await vi.waitFor(() => expect((session as unknown as Window).nextQuery).toBeUndefined())
+      type Scoped = {
+        suggestOptions(t: string): unknown
+        allowWithScope(d: unknown, s: unknown[], i: Record<string, unknown>, t: string, o: unknown): unknown
+        acceptEditsGranted: boolean
+      }
+      const s = session as unknown as Scoped
+      s.allowWithScope({ behavior: 'allow', scope: 'session' }, [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }], {}, 'Edit', s.suggestOptions('Edit'))
+      expect(s.acceptEditsGranted).toBe(true)
+      const out = await session.setPermissionMode('acceptEdits').catch((e: unknown) => e)
+      expect(out).toBeInstanceOf(PermissionModeRefusal)
+      expect((out as Error).message).toBe(EFFORT_WAITS_FOR_NEXT_MESSAGE)
+      expect(q2.setPermissionMode).not.toHaveBeenCalled()
+      // Nothing changed: the grant is still counted.
+      expect(s.acceptEditsGranted).toBe(true)
+    })
+
+    it('a narrowing taken before the rebuilt query failed to start is what the retry starts with, at the new effort', async () => {
+      const { ctx, session } = await gated()
+      await session.setEffort('high')
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+      const q2 = sdk.queries[1]!
+      await vi.waitFor(() => expect((session as unknown as Window).nextQuery).toBeUndefined())
+      // RunManager narrows ctx.project before it asks the session (review L3), then the started query takes the change.
+      ctx.project = { ...ctx.project, permissionMode: 'plan' }
+      await expect(session.setPermissionMode('plan')).resolves.toBe(true)
+      expect(q2.setPermissionMode).toHaveBeenCalledWith('plan')
+      q2.fail(new Error('spawn failed'))
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(3))
+      expect(sdk.queries[2]!.options).toMatchObject({ resume: 'sess-1', effort: 'high', permissionMode: 'plan' })
+    })
   })
   const preToolUse = (q: Fake) => q.options.hooks.PreToolUse[0].hooks[0] as (i: unknown, id: string, o: unknown) => Promise<HookOut>
   const call = (tool: string, agent?: { id: string; type: string }) => ({
@@ -1862,7 +2275,9 @@ describe('ClaudeSession permission fatigue (fake query)', () => {
     const { ctx, dir } = start({ allowDirectories, acceptEditsForProject })
     vi.mocked(ctx.requestPermission).mockResolvedValue({ behavior: 'allow', scope: 'project' })
     const q = await firstQuery()
-    const sibling = join(dir, '..', 'sibling-notes')
+    // A real folder (review N1: only an existing, real-spelled folder is granted).
+    const sibling = join(dir, '..', `${basename(dir)}-sibling-notes`)
+    mkdirSync(sibling, { recursive: true })
     const out = await canUseTool(q)('Edit', { file_path: join(sibling, 'README.md') }, {
       signal: new AbortController().signal,
       suggestions: [
@@ -1938,6 +2353,247 @@ describe('ClaudeSession permission fatigue (fake query)', () => {
     const out = await canUseTool(q)('Bash', { command }, { signal: signal() })
     expect(out.updatedPermissions).toBeUndefined()
     expect(await bash(q, command)).toEqual({})
+  })
+
+  describe('live allowed folders (a folder granted mid-run, claudeLiveFolders.ts)', () => {
+    const shared = () => realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-claude-live-')))
+    const decisionOf = async (q: Fake, tool: string, input: Record<string, unknown>) => (await hook(q, tool, input)).hookSpecificOutput?.permissionDecision
+    function startMode(mode: Project['permissionMode'], over: Partial<RuntimeContext> = {}) {
+      const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-claude-fatigue-')))
+      const ctx = fakeCtx({ project: project({ path: dir, permissionMode: mode }), autoContinue: false, ...over })
+      const session = new ClaudeSession(ctx)
+      sessions.push(session)
+      return { ctx, session, dir }
+    }
+
+    it('a folder added after start frees Read, Grep and Glob with a path, and a cd; outside still goes to the CLI', async () => {
+      const s = shared()
+      const other = shared()
+      const dirs: string[] = []
+      const { ctx } = start({ allowedDirectories: () => dirs, allowedRules: () => ['Bash(npm test:*)'] })
+      const q = await firstQuery()
+      expect(q.options.additionalDirectories).toBeUndefined()
+      // Before the grant: nothing frees it (the CLI asks).
+      expect(await hook(q, 'Read', { file_path: join(s, 'notes.md') })).toEqual({})
+      dirs.push(s)
+      expect(await decisionOf(q, 'Read', { file_path: join(s, 'notes.md') })).toBe('allow')
+      expect(await decisionOf(q, 'Read', { file_path: join(s, 'deep', 'plan.md') })).toBe('allow')
+      expect(await decisionOf(q, 'Grep', { pattern: 'TODO', path: s })).toBe('allow')
+      expect(await decisionOf(q, 'Glob', { pattern: '**/*.md', path: s })).toBe('allow')
+      expect((await bash(q, `cd ${s}`)).hookSpecificOutput?.permissionDecision).toBe('allow')
+      expect((await bash(q, `cd ${join(s, 'sub')} && npm test`)).hookSpecificOutput?.permissionDecision).toBe('allow')
+      // Outside it, a Glob that climbs out, a Grep with no path (the cwd) and a dot segment: not freed here.
+      expect(await hook(q, 'Read', { file_path: join(other, 'notes.md') })).toEqual({})
+      expect(await hook(q, 'Glob', { pattern: '../**', path: s })).toEqual({})
+      expect(await hook(q, 'Grep', { pattern: 'TODO' })).toEqual({})
+      expect(await hook(q, 'Read', { file_path: `${s}/../${basename(s)}/notes.md` })).toEqual({})
+      expect(await bash(q, `cd ${other} && npm test`)).toEqual({})
+      // canUseTool's backstop: a read under the folder needs no card; one outside still asks.
+      vi.mocked(ctx.requestPermission).mockResolvedValue({ behavior: 'deny', message: 'no' })
+      expect((await canUseTool(q)('Read', { file_path: join(s, 'notes.md') }, { signal: signal() })).behavior).toBe('allow')
+      expect(ctx.requestPermission).not.toHaveBeenCalled()
+      expect((await canUseTool(q)('Read', { file_path: join(other, 'notes.md') }, { signal: signal() })).behavior).toBe('deny')
+      expect(ctx.requestPermission).toHaveBeenCalledTimes(1)
+    })
+
+    it('edits follow the mode: asked in default and plan, free in acceptEdits; protected names and segments still ask', async () => {
+      const s = shared()
+      const dirs: string[] = []
+      const def = start({ allowedDirectories: () => dirs })
+      const q1 = await firstQuery()
+      dirs.push(s)
+      expect(await hook(q1, 'Edit', { file_path: join(s, 'sub', 'todo.md'), old_string: 'a', new_string: 'b' })).toEqual({})
+      vi.mocked(def.ctx.requestPermission).mockResolvedValue({ behavior: 'deny', message: 'no' })
+      expect((await canUseTool(q1)('Edit', { file_path: join(s, 'sub', 'todo.md'), old_string: 'a', new_string: 'b' }, { signal: signal() })).behavior).toBe('deny')
+      await sessions.pop()!.stop()
+      sdk.queries.length = 0
+
+      const planDirs: string[] = []
+      const plan = startMode('plan', { allowedDirectories: () => planDirs })
+      const q2 = await firstQuery()
+      planDirs.push(s)
+      expect(await hook(q2, 'Write', { file_path: join(s, 'x.md'), content: 'x' })).toEqual({})
+      // Reads stay free in plan mode, as in the project.
+      expect(await decisionOf(q2, 'Read', { file_path: join(s, 'x.md') })).toBe('allow')
+      await plan.session.stop()
+      sessions.pop()
+      sdk.queries.length = 0
+
+      const later: string[] = []
+      startMode('acceptEdits', { allowedDirectories: () => later })
+      const q3 = await firstQuery()
+      later.push(s)
+      expect(await decisionOf(q3, 'Edit', { file_path: join(s, 'sub', 'todo.md'), old_string: 'a', new_string: 'b' })).toBe('allow')
+      expect(await decisionOf(q3, 'Write', { file_path: join(s, 'new.md'), content: 'x' })).toBe('allow')
+      for (const file_path of [join(s, '.git', 'config'), join(s, '.claude', 'settings.json'), join(s, 'CLAUDE.md'), join(s, '.agents', 'x.md')]) {
+        expect(await hook(q3, 'Write', { file_path, content: 'x' }), file_path).toEqual({})
+      }
+      // A live switch to Ask first ('default'): the root's edits under the folder go back to the CLI (it asks).
+      q3.emit({ type: 'system', subtype: 'init', session_id: 'sess-live', model: 'm', claude_code_version: 'test', tools: [], mcp_servers: [] })
+      await vi.waitFor(() => expect(q3.inputs.length).toBeGreaterThan(0))
+      await sessions[sessions.length - 1]!.setPermissionMode('default')
+      expect(await hook(q3, 'Edit', { file_path: join(s, 'sub', 'todo.md'), old_string: 'a', new_string: 'b' })).toEqual({})
+      expect(await decisionOf(q3, 'Read', { file_path: join(s, 'sub', 'todo.md') })).toBe('allow')
+    })
+
+    it('a junction or symlink out of the folder, a reference folder and a protected folder inside it are never freed', async () => {
+      const s = shared()
+      const out = shared()
+      writeFileSync(join(out, 'secret.md'), 'x')
+      symlinkSync(out, join(s, 'link'), 'junction')
+      const ref = join(s, 'ref')
+      const data = join(s, 'data')
+      mkdirSync(ref)
+      mkdirSync(data)
+      const dirs: string[] = []
+      startMode('acceptEdits', { allowedDirectories: () => dirs, referenceDirectories: () => [ref], protectedDirectories: () => [data] })
+      const q = await firstQuery()
+      dirs.push(s)
+      expect(await hook(q, 'Read', { file_path: join(s, 'link', 'secret.md') })).toEqual({})
+      expect(await hook(q, 'Grep', { pattern: 'x', path: join(s, 'link') })).toEqual({})
+      expect(await hook(q, 'Read', { file_path: join(ref, 'brief.md') })).toEqual({})
+      expect(await hook(q, 'Read', { file_path: join(data, 'state.json') })).toEqual({})
+      // A Grep over the folder itself would search the reference and data folders inside it: not freed.
+      expect(await hook(q, 'Grep', { pattern: 'x', path: s })).toEqual({})
+      // An edit under the reference folder is refused by its gate, which runs first.
+      expect((await hook(q, 'Edit', { file_path: join(ref, 'brief.md'), old_string: 'a', new_string: 'b' })).hookSpecificOutput?.permissionDecision).toBe('deny')
+      expect(await decisionOf(q, 'Read', { file_path: join(s, 'plain.md') })).toBe('allow')
+    })
+
+    it('frees nothing when the folder list cannot be read, for a folder the query started with, or on a trust-restricted run', async () => {
+      const s = shared()
+      let boom = false
+      const dirs: string[] = []
+      start({ allowedDirectories: () => { if (boom) throw new Error('boom'); return dirs } })
+      const q1 = await firstQuery()
+      dirs.push(s)
+      expect(await decisionOf(q1, 'Read', { file_path: join(s, 'a.md') })).toBe('allow')
+      boom = true
+      expect(await hook(q1, 'Read', { file_path: join(s, 'a.md') })).toEqual({})
+      await sessions.pop()!.stop()
+      sdk.queries.length = 0
+
+      // Already one of the CLI's working folders (additionalDirectories): left to the CLI.
+      start({ allowedDirectories: () => [s] })
+      const q2 = await firstQuery()
+      expect(q2.options.additionalDirectories).toEqual([s])
+      expect(await hook(q2, 'Read', { file_path: join(s, 'a.md') })).toEqual({})
+      await sessions.pop()!.stop()
+      sdk.queries.length = 0
+
+      const folder = shared()
+      const later: string[] = []
+      start({ run: runSummary({ projectId: 'quick', quick: { folder, team: 'single', allowEdits: false, gitRepo: false } }), allowedDirectories: () => later })
+      const q3 = await firstQuery()
+      later.push(s)
+      expect(await hook(q3, 'Read', { file_path: join(s, 'a.md') })).toEqual({})
+    })
+  })
+
+  describe('removed allowed folders (RuntimeContext.revokedDirectories, review M2)', () => {
+    const shared = () => realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-claude-revoked-')))
+    const decisionOf = async (q: Fake, tool: string, input: Record<string, unknown>) => (await hook(q, tool, input)).hookSpecificOutput?.permissionDecision
+    const edit = (file_path: string) => ({ file_path, old_string: 'a', new_string: 'b' })
+    const hookFull = async (q: Fake, tool: string, input: Record<string, unknown>, extra: Record<string, unknown>): Promise<HookOut> =>
+      (q.options.hooks.PreToolUse[0].hooks[0] as (i: unknown, id: string, o: unknown) => Promise<HookOut>)(
+        { hook_event_name: 'PreToolUse', session_id: 's', transcript_path: '', cwd: '/repo', tool_name: tool, tool_input: input, tool_use_id: `tu-${Math.random()}`, ...extra },
+        'x',
+        {}
+      )
+
+    it('a start-time additionalDirectories folder the user then removes: Read, Glob, Grep and edits under it are asked; added back, left to the CLI again', async () => {
+      const s = shared()
+      const allowed = [s]
+      const revoked: string[] = []
+      // A saved bare Read rule allows every Read: the removed-folder ask must come before it.
+      const { ctx } = start({ allowedDirectories: () => allowed, revokedDirectories: () => revoked, allowedRules: () => ['Read'] })
+      const q = await firstQuery()
+      expect(q.options.additionalDirectories).toEqual([s])
+      expect(await decisionOf(q, 'Read', { file_path: join(s, 'notes.md') })).toBe('allow')
+      expect(await hook(q, 'Edit', edit(join(s, 'todo.md')))).toEqual({})
+      // Removed while the query runs (RunManager drops it and lists it as revoked).
+      allowed.length = 0
+      revoked.push(s)
+      const out = await hook(q, 'Read', { file_path: join(s, 'notes.md') })
+      expect(out.hookSpecificOutput?.permissionDecision).toBe('ask')
+      expect(out.hookSpecificOutput?.permissionDecisionReason).toBe(`OrgAI: ${s} was removed from the allowed folders, so this needs your approval.`)
+      expect(await decisionOf(q, 'Glob', { pattern: '**/*.md', path: s })).toBe('ask')
+      expect(await decisionOf(q, 'Glob', { pattern: `${s}/**/*.md` })).toBe('ask')
+      expect(await decisionOf(q, 'Grep', { pattern: 'x', path: join(s, 'sub') })).toBe('ask')
+      for (const tool of ['Edit', 'MultiEdit']) expect(await decisionOf(q, tool, edit(join(s, 'sub', 'todo.md'))), tool).toBe('ask')
+      expect(await decisionOf(q, 'Write', { file_path: join(s, 'x.md'), content: 'x' })).toBe('ask')
+      expect(await decisionOf(q, 'NotebookEdit', { notebook_path: join(s, 'n.ipynb'), new_source: 'x' })).toBe('ask')
+      // A relative path resolved against the agent's cwd (the hook's input.cwd).
+      const rel = await hookFull(q, 'Read', { file_path: 'notes.md' }, { cwd: s })
+      expect(rel.hookSpecificOutput?.permissionDecision).toBe('ask')
+      // canUseTool's backstop gives it a card (never an automatic allow).
+      vi.mocked(ctx.requestPermission).mockResolvedValue({ behavior: 'deny', message: 'no' })
+      expect((await canUseTool(q)('Read', { file_path: join(s, 'notes.md') }, { signal: signal() })).behavior).toBe('deny')
+      expect(ctx.requestPermission).toHaveBeenCalledTimes(1)
+      // Added back (RunManager takes it off the list): the CLI's own working folder again.
+      revoked.length = 0
+      allowed.push(s)
+      expect(await decisionOf(q, 'Read', { file_path: join(s, 'notes.md') })).toBe('allow')
+      expect(await hook(q, 'Edit', edit(join(s, 'todo.md')))).toEqual({})
+    })
+
+    it('a card-added session directory the user then removes is asked again', async () => {
+      const s = shared()
+      const revoked: string[] = []
+      const { ctx } = start({ allowedDirectories: () => [], revokedDirectories: () => revoked })
+      const q = await firstQuery()
+      vi.mocked(ctx.requestPermission).mockResolvedValue({ behavior: 'allow', scope: 'session' })
+      const granted = await canUseTool(q)('Read', { file_path: join(s, 'notes.md') }, { signal: signal(), suggestions: [{ type: 'addDirectories', directories: [s], destination: 'session' }] })
+      expect(granted).toMatchObject({ behavior: 'allow', updatedPermissions: [{ type: 'addDirectories', directories: [s], destination: 'session' }] })
+      // The CLI now holds s; the hook leaves it to the CLI.
+      expect(await hook(q, 'Read', { file_path: join(s, 'plan.md') })).toEqual({})
+      revoked.push(s)
+      expect(await decisionOf(q, 'Read', { file_path: join(s, 'plan.md') })).toBe('ask')
+      expect(await decisionOf(q, 'Edit', edit(join(s, 'todo.md')))).toBe('ask')
+    })
+
+    it('a path also inside the project, a still-allowed folder or (for reads) a reference folder is not asked by this rule', async () => {
+      const outer = shared()
+      const inner = join(outer, 'inner')
+      const ref = join(outer, 'ref')
+      mkdirSync(inner)
+      mkdirSync(ref)
+      const other = shared()
+      const { dir } = start({ allowedDirectories: () => [inner], referenceDirectories: () => [ref], revokedDirectories: () => [outer, other] })
+      const q = await firstQuery()
+      expect(await decisionOf(q, 'Read', { file_path: join(outer, 'a.md') })).toBe('ask')
+      expect(await decisionOf(q, 'Read', { file_path: join(inner, 'a.md') })).not.toBe('ask')
+      expect(await decisionOf(q, 'Edit', edit(join(inner, 'a.md')))).not.toBe('ask')
+      expect(await decisionOf(q, 'Read', { file_path: join(ref, 'a.md') })).not.toBe('ask')
+      expect(await decisionOf(q, 'Read', { file_path: join(dir, 'src', 'a.ts') })).not.toBe('ask')
+      expect(await decisionOf(q, 'Edit', edit(join(dir, 'src', 'a.ts')))).not.toBe('ask')
+      expect(await decisionOf(q, 'Grep', { pattern: 'x' })).not.toBe('ask')
+      // Shell calls are not this rule's (the CLI's own working folders; see revokedFolderAsk).
+      expect(await bash(q, 'ls')).toEqual({})
+    })
+
+    it('bypassPermissions: no ask from this rule; a revokedDirectories that throws asks outside the project only', async () => {
+      const s = shared()
+      startMode('bypassPermissions', { revokedDirectories: () => [s] })
+      const q1 = await firstQuery()
+      expect(await decisionOf(q1, 'Read', { file_path: join(s, 'a.md') })).not.toBe('ask')
+      expect(await decisionOf(q1, 'Edit', edit(join(s, 'a.md')))).not.toBe('ask')
+      await sessions.pop()!.stop()
+      sdk.queries.length = 0
+
+      const { dir } = start({ revokedDirectories: () => { throw new Error('boom') } })
+      const q2 = await firstQuery()
+      expect(await decisionOf(q2, 'Read', { file_path: join(s, 'a.md') })).toBe('ask')
+      expect(await decisionOf(q2, 'Read', { file_path: join(dir, 'a.md') })).not.toBe('ask')
+    })
+
+    function startMode(mode: Project['permissionMode'], over: Partial<RuntimeContext> = {}) {
+      const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-claude-revoked-p-')))
+      const ctx = fakeCtx({ project: project({ path: dir, permissionMode: mode }), autoContinue: false, ...over })
+      const session = new ClaudeSession(ctx)
+      sessions.push(session)
+      return { ctx, session, dir }
+    }
   })
 
   it('a project-scope grant logs Saved only for new rules', async () => {
@@ -2045,7 +2701,9 @@ describe('ClaudeSession permission fatigue (fake query)', () => {
     const { ctx, dir } = start({ run: runSummary({ projectId: 'quick', quick: { folder: '/f', team: 'single', allowEdits: true, gitRepo: false } }) })
     vi.mocked(ctx.requestPermission).mockResolvedValue({ behavior: 'allow', scope: 'session' })
     const q = await firstQuery()
-    const sibling = join(dir, '..', 'sibling-notes')
+    // A real folder (review N1: only an existing, real-spelled folder is granted).
+    const sibling = join(dir, '..', `${basename(dir)}-sibling-notes`)
+    mkdirSync(sibling, { recursive: true })
     const out = await canUseTool(q)('Edit', { file_path: join(sibling, 'README.md') }, {
       signal: signal(),
       suggestions: [
@@ -2056,6 +2714,75 @@ describe('ClaudeSession permission fatigue (fake query)', () => {
     const card = vi.mocked(ctx.requestPermission).mock.calls[0]![0]
     expect(card.suggestions?.some((s) => s.type === 'setMode')).toBe(false)
     expect(out.updatedPermissions).toEqual([{ type: 'addDirectories', directories: [sibling], destination: 'session' }])
+  })
+
+  describe('folder offer review N1: only grantable folders reach addDirectories or the project', () => {
+    const tmpBase = () => realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-claude-n1-')))
+    // Ask for "Allow for <scope>" on an Edit card whose suggestion names `folder`; returns the result and the ctx.
+    async function allowFolder(folder: string, file: string, scope: 'session' | 'project') {
+      const allowDirectories = vi.fn((d: string[]) => d)
+      const { ctx } = start({ allowDirectories })
+      vi.mocked(ctx.requestPermission).mockResolvedValue({ behavior: 'allow', scope })
+      const q = await firstQuery()
+      const out = await canUseTool(q)('Edit', { file_path: file }, {
+        signal: signal(),
+        suggestions: [{ type: 'addDirectories', directories: [folder], destination: 'session' }]
+      })
+      return { out, ctx, allowDirectories }
+    }
+    const noFolder = (out: Record<string, unknown>) =>
+      expect(((out.updatedPermissions as { type: string }[] | undefined) ?? []).some((u) => u.type === 'addDirectories')).toBe(false)
+
+    it.skipIf(process.platform !== 'win32')('a trailing-dot spelling of Documents\\PowerShell is never granted for the session', async () => {
+      const base = tmpBase()
+      mkdirSync(join(base, 'Documents', 'PowerShell'), { recursive: true })
+      const folder = `${base}\\Documents.\\PowerShell`
+      const { out, ctx } = await allowFolder(folder, `${folder}\\Microsoft.PowerShell_profile.ps1`, 'session')
+      expect(ctx.requestPermission).toHaveBeenCalledTimes(1)
+      expect(out.behavior).toBe('allow')
+      noFolder(out)
+    })
+
+    it.skipIf(process.platform !== 'win32')('an 8.3 spelling of Documents\\PowerShell is never granted for the session', async () => {
+      const base = tmpBase()
+      mkdirSync(join(base, 'Documents', 'PowerShell'), { recursive: true })
+      const folder = shortNameOf(join(base, 'Documents', 'PowerShell')) ?? `${base}\\DOCUME~1\\POWERS~1`
+      expect(folder).toMatch(/~\d/)
+      const { out } = await allowFolder(folder, `${folder}\\Microsoft.PowerShell_profile.ps1`, 'session')
+      expect(out.behavior).toBe('allow')
+      noFolder(out)
+    })
+
+    it('a junction to a folder holding PowerShell is granted neither for the session nor saved for the project', async () => {
+      const base = tmpBase()
+      const target = join(base, 'docs')
+      mkdirSync(join(target, 'PowerShell'), { recursive: true })
+      const link = join(base, 'innocent')
+      symlinkSync(target, link, 'junction')
+      for (const scope of ['session', 'project'] as const) {
+        const { out, ctx, allowDirectories } = await allowFolder(link, join(link, 'x.ps1'), scope)
+        expect(ctx.requestPermission, scope).toHaveBeenCalledTimes(1)
+        expect(out.behavior, scope).toBe('allow')
+        noFolder(out)
+        expect(allowDirectories, scope).not.toHaveBeenCalled()
+        await sessions.pop()!.stop()
+        sdk.queries.length = 0
+      }
+    })
+
+    it('a plain real temp folder is still granted for the session (no regression)', async () => {
+      const folder = tmpBase()
+      const { out } = await allowFolder(folder, join(folder, 'notes.md'), 'session')
+      expect(out.updatedPermissions).toEqual([{ type: 'addDirectories', directories: [folder], destination: 'session' }])
+    })
+
+    it('grantableSuggestions drops every folder when the card options are missing, keeps other suggestions', () => {
+      const folder = tmpBase()
+      const rules = { type: 'addRules' as const, rules: [{ toolName: 'Read' }], behavior: 'allow' as const, destination: 'session' as const }
+      const dirs = { type: 'addDirectories' as const, directories: [folder, join(folder, 'missing')], destination: 'session' as const }
+      expect(grantableSuggestions([rules, dirs], null)).toEqual({ kept: [rules], left: 2 })
+      expect(grantableSuggestions([rules, dirs], {})).toEqual({ kept: [rules, { ...dirs, directories: [folder] }], left: 1 })
+    })
   })
 
   it('a quick run never persists folders or the mode, even when the hooks are present', async () => {
@@ -2724,6 +3451,84 @@ describe('run staffing at spawn (orchestration-efficiency 4.3)', () => {
     expect(await rowOf(concrete, 't3')).toMatchObject({ tier: 'fast', model: 'claude-haiku-4-5' })
   })
 
+  it("F5 A2: a live root effort change never reaches a report spawned after it (fixed and automatic roles, with and without a root effort at start)", async () => {
+    const chartWith = (rootEffort?: Effort) => [
+      role({ id: 'r-lead', slug: 'lead', name: 'Lead', model: 'opus', tier: 'deep', canSpawn: true, spawnable: ['r-eng', 'r-rev', 'r-help'], ...(rootEffort ? { effort: rootEffort } : {}) }),
+      role({ id: 'r-eng', slug: 'engineer', name: 'Engineer', model: 'opus', tier: 'deep', effort: 'high', reportsTo: 'r-lead', staffing: { mode: 'fixed' } }),
+      role({ id: 'r-rev', slug: 'reviewer', name: 'Reviewer', model: 'sonnet', tier: 'everyday', reportsTo: 'r-lead', staffing: { mode: 'fixed' } }),
+      role({ id: 'r-help', slug: 'helper', name: 'Helper', model: 'sonnet', tier: 'everyday', reportsTo: 'r-lead' })
+    ]
+    const live = async (rootEffort?: Effort) => {
+      const had = sdk.queries.length
+      const made = session({ roles: chartWith(rootEffort) })
+      const sess = made.s as unknown as ClaudeSession
+      await vi.waitFor(() => expect(sdk.queries.length).toBeGreaterThan(had))
+      const q = sdk.queries[sdk.queries.length - 1]!
+      q.emit({ type: 'system', subtype: 'init', session_id: 'sess-1', model: 'm', claude_code_version: 'test', tools: [], mcp_servers: [] })
+      q.emit({ type: 'result', subtype: 'success', total_cost_usd: 0, modelUsage: {}, result: 'ok', is_error: false, usage: {} })
+      await vi.waitFor(() => expect(sess.settlement()).toMatchObject({ rootIdle: true, quiescent: true }))
+      return { ...made, sess, q }
+    }
+    const slugs = ['reviewer', 'helper', 'engineer'] as const
+    /** What each spawn runs at: the effort written on the call, else its definition's (undefined = it inherits the session's). */
+    const spawnAll = async (made: Awaited<ReturnType<typeof live>>, tag: string) => {
+      const out: Record<string, unknown> = {}
+      for (const slug of slugs) out[slug] = (await made.sent(`${tag}-${slug}`, { subagent_type: slug, name: `${slug}-${tag}` })).effort ?? made.q.options.agents[slug].effort
+      return out
+    }
+    const rowEffort = async (made: Awaited<ReturnType<typeof live>>, key: string, slug: string) => {
+      const had = made.ctx.getStaffing()?.assignments.length ?? 0
+      made.started(key, `a-${key}`, slug)
+      await vi.waitFor(() => expect(made.ctx.getStaffing()?.assignments.length).toBe(had + 1))
+      return made.ctx.getStaffing()!.assignments.at(-1)!.effort
+    }
+
+    // No root effort at start: the fixed reviewer's definition has no effort, so it would inherit the session's level.
+    const control = await live()
+    expect(control.q.options.effort).toBeUndefined()
+    expect(control.q.options.agents.reviewer.effort).toBeUndefined()
+    const unchanged = await spawnAll(control, 'c')
+    expect(unchanged).toEqual({ reviewer: undefined, helper: CLAUDE_SDK_DEFAULT_EFFORT, engineer: 'high' })
+    /** setEffort rebuilds the query: the spawns that follow run under the rebuilt query's definitions. */
+    const change = async (made: Awaited<ReturnType<typeof live>>, effort: Effort) => {
+      const had = sdk.queries.length
+      await made.sess.setEffort(effort)
+      await vi.waitFor(() => expect(sdk.queries.length).toBe(had + 1))
+      const q = sdk.queries[sdk.queries.length - 1]!
+      expect(q.options).toMatchObject({ resume: 'sess-1', effort })
+      expect(made.q.applyFlagSettings).not.toHaveBeenCalled()
+      return { ...made, q }
+    }
+    const changed = await change(await live(), 'max')
+    // Every report definition pins its effort; the fixed reviewer without one carries the default (L4), never 'max'.
+    expect({ reviewer: changed.q.options.agents.reviewer.effort, helper: changed.q.options.agents.helper.effort, engineer: changed.q.options.agents.engineer.effort }).toEqual({
+      reviewer: CLAUDE_SDK_DEFAULT_EFFORT,
+      helper: CLAUDE_SDK_DEFAULT_EFFORT,
+      engineer: 'high'
+    })
+    // After the change the reviewer runs at the default it ran at before; the others are exactly as before.
+    expect(await spawnAll(changed, 'x')).toEqual({ ...unchanged, reviewer: CLAUDE_SDK_DEFAULT_EFFORT })
+    expect(await rowEffort(changed, 'x-reviewer', 'reviewer')).toBe(CLAUDE_SDK_DEFAULT_EFFORT)
+    expect(await rowEffort(changed, 'x-helper', 'helper')).toBe(CLAUDE_SDK_DEFAULT_EFFORT)
+    expect(await rowEffort(changed, 'x-engineer', 'engineer')).toBe('high')
+    // A later build (restart, resume) agrees: Options.effort is the new level, the definitions pin the reports'.
+    const rebuilt = await (changed.s as unknown as { buildOptions(): Promise<{ effort?: string; agents: Record<string, { effort?: string }> }> }).buildOptions()
+    expect(rebuilt.effort).toBe('max')
+    expect({ reviewer: rebuilt.agents.reviewer!.effort, helper: rebuilt.agents.helper!.effort, engineer: rebuilt.agents.engineer!.effort }).toEqual({ reviewer: CLAUDE_SDK_DEFAULT_EFFORT, helper: CLAUDE_SDK_DEFAULT_EFFORT, engineer: 'high' })
+    // Staffing still decides an automatic report: a plan pick on the helper is written as before the change.
+    const picked = await changed.sent('x-pick', { subagent_type: 'helper', name: 'helper-pick', effort: 'low' })
+    expect(picked.effort).toBe('low')
+
+    // A root effort at start: every definition already pins its effort, so the rebuilt definitions are the same.
+    const pinnedControl = await live('low')
+    expect(pinnedControl.q.options.effort).toBe('low')
+    const pinned = await spawnAll(pinnedControl, 'p')
+    const pinnedChanged = await change(await live('low'), 'max')
+    for (const slug of slugs) expect(pinnedChanged.q.options.agents[slug].effort, slug).toBe(pinnedControl.q.options.agents[slug].effort)
+    expect(await spawnAll(pinnedChanged, 'y')).toEqual(pinned)
+    expect(await rowEffort(pinnedChanged, 'y-reviewer', 'reviewer')).toBe(CLAUDE_SDK_DEFAULT_EFFORT)
+  })
+
   it('a role whose model alias names a higher tier than role.tier is sized and guarded by the alias it runs on (review P5)', async () => {
     const roles = [
       role({ id: 'r-lead', slug: 'lead', name: 'Lead', model: 'opus', tier: 'deep', canSpawn: true, spawnable: ['r-eng'] }),
@@ -3151,6 +3956,79 @@ describe('ClaudeSession live permission mode (fake query)', () => {
   type Internals = { ensureAgent(id: string, init?: Record<string, unknown>): { state: string } }
   const spawnReport = (s: ClaudeSession, id: string) => (s as unknown as Internals).ensureAgent(id, { roleSlug: 'general-purpose', state: 'thinking' })
 
+  describe('SDK 0.3.339: the CLI answer to a mode change (review M2)', () => {
+    type ModeState = { liveMode?: string; modesInForce(): string[]; agentModes(id: string): string[] }
+    const state = (s: ClaudeSession) => s as unknown as ModeState
+    const warns = (ctx: Awaited<ReturnType<typeof live>>['ctx']): string[] =>
+      ctx.events.filter((e) => e.type === 'log' && (e as { level: string }).level === 'warn').map((e) => (e as { message: string }).message)
+    const answerNext = (q: (typeof sdk.queries)[number], answer: unknown) => q.setPermissionMode.mockImplementationOnce((async () => answer) as never)
+
+    it('an answer naming the requested mode applies it and logs nothing', async () => {
+      const { ctx, session, q } = await live()
+      answerNext(q, { mode: 'acceptEdits' })
+      await expect(session.setPermissionMode('acceptEdits')).resolves.toBe(true)
+      expect(state(session).liveMode).toBe('acceptEdits')
+      expect(warns(ctx).filter((m) => /permission mode/.test(m))).toEqual([])
+    })
+
+    it('a narrower mode in effect is tracked (liveMode, modesInForce, agentModes) and logged, not refused', async () => {
+      const { ctx, session, q } = await live()
+      answerNext(q, { mode: 'default' })
+      await expect(session.setPermissionMode('acceptEdits')).resolves.toBe(true)
+      expect(state(session).liveMode).toBe('default')
+      expect(state(session).agentModes('root')).not.toContain('acceptEdits')
+      expect(warns(ctx)).toContain('The CLI reports permission mode default in effect after OrgAI asked for acceptEdits; OrgAI now tracks default.')
+      // dontAsk asked, plan answered: plan narrows from any mode.
+      answerNext(q, { mode: 'plan' })
+      await expect(session.setPermissionMode('dontAsk')).resolves.toBe(true)
+      expect(state(session).liveMode).toBe('plan')
+      expect(state(session).modesInForce()).toContain('plan')
+    })
+
+    it('a wider mode in effect is tracked and refused, so RunManager does not show the requested mode as applied', async () => {
+      const { ctx, session, q } = await live()
+      const once = (session as unknown as { onceAllowances: { grant: (a: string, t: string, f: string) => void; size: number } }).onceAllowances
+      once.grant('root', 'Bash', 'fp')
+      answerNext(q, { mode: 'acceptEdits' })
+      const err = await session.setPermissionMode('plan').catch((e: Error) => e)
+      expect(err).toBeInstanceOf(PermissionModeRefusal)
+      expect((err as Error).message).toMatch(/^The session kept Accept edits mode/)
+      expect(state(session).liveMode).toBe('acceptEdits')
+      expect(state(session).modesInForce()).toContain('acceptEdits')
+      expect(state(session).agentModes('root')).toContain('acceptEdits')
+      // The CLI's mode changed anyway: an allow-once answer from before does not carry over.
+      expect(once.size).toBe(0)
+      expect(warns(ctx)).toContain('The CLI reports permission mode acceptEdits in effect after OrgAI asked for plan; OrgAI now tracks acceptEdits.')
+      // Not comparable (dontAsk answered for plan) counts as wider.
+      answerNext(q, { mode: 'dontAsk' })
+      await expect(session.setPermissionMode('plan')).rejects.toThrow("The session kept Don't ask mode")
+      expect(state(session).liveMode).toBe('dontAsk')
+    })
+
+    it('an unknown or missing answer keeps the requested mode with a warning', async () => {
+      const { ctx, session, q } = await live()
+      answerNext(q, { mode: 'yolo\n<b>' })
+      await expect(session.setPermissionMode('acceptEdits')).resolves.toBe(true)
+      expect(state(session).liveMode).toBe('acceptEdits')
+      expect(warns(ctx)).toContain('The CLI reports an unknown permission mode (yolob) after OrgAI asked for acceptEdits; OrgAI assumes acceptEdits.')
+      // Older CLIs answer with nothing.
+      answerNext(q, undefined)
+      await expect(session.setPermissionMode('plan')).resolves.toBe(true)
+      expect(state(session).liveMode).toBe('plan')
+      expect(warns(ctx)).toContain('The CLI did not say which permission mode is in effect; OrgAI assumes plan, the mode it asked for.')
+    })
+  })
+
+  it('permissionModeAnswer classifies the CLI answer with the shared narrowing order', () => {
+    expect(permissionModeAnswer({ mode: 'plan' }, 'plan')).toEqual({ inEffect: 'plan', outcome: 'same' })
+    expect(permissionModeAnswer({ mode: 'default' }, 'auto')).toEqual({ inEffect: 'default', outcome: 'narrower' })
+    expect(permissionModeAnswer({ mode: 'bypassPermissions' }, 'auto')).toEqual({ inEffect: 'bypassPermissions', outcome: 'wider' })
+    expect(permissionModeAnswer({ mode: 'dontAsk' }, 'plan')).toEqual({ inEffect: 'dontAsk', outcome: 'wider' })
+    expect(permissionModeAnswer({ mode: 42 }, 'plan')).toEqual({ inEffect: 'plan', outcome: 'unknown', raw: '42' })
+    expect(permissionModeAnswer(undefined, 'plan')).toEqual({ inEffect: 'plan', outcome: 'missing' })
+    expect(permissionModeAnswer({}, 'plan')).toEqual({ inEffect: 'plan', outcome: 'missing' })
+  })
+
   it('applies the requested mode to the root query, derived from the argument (ctx.project still holds the old mode)', async () => {
     const { ctx, session, q } = await live()
     expect(ctx.project.permissionMode).toBe('default')
@@ -3447,6 +4325,22 @@ describe('ClaudeSession live permission mode (fake query)', () => {
       expect((session as unknown as Wired).acceptEditsGranted).toBe(true)
       spawnReport(session, 'agent-h')
       await expect(session.setPermissionMode('default')).resolves.toEqual({ applied: true, reportsUnchanged: 1 })
+    })
+
+    it('the re-issue answer is checked too: a wider mode in effect is tracked, refused and keeps the grant flag (review M2)', async () => {
+      const { ctx, session, q } = await live({}, { permissionMode: 'acceptEdits' })
+      sessionGrant(ctx)
+      ctx.project = { ...ctx.project, permissionMode: 'default' }
+      const held = holdNextModeChange(q)
+      const narrowing = session.setPermissionMode('default')
+      await vi.waitFor(() => expect(q.setPermissionMode).toHaveBeenCalledWith('default'))
+      await editCall(q, ctx.project.path)
+      q.setPermissionMode.mockImplementationOnce((async () => ({ mode: 'acceptEdits' })) as never)
+      held.release()
+      await expect(narrowing).rejects.toBeInstanceOf(PermissionModeRefusal)
+      expect(q.setPermissionMode).toHaveBeenCalledTimes(2)
+      expect((session as unknown as { liveMode?: string }).liveMode).toBe('acceptEdits')
+      expect((session as unknown as Wired).acceptEditsGranted).toBe(true)
     })
   })
 

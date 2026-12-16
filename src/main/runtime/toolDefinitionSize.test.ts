@@ -83,10 +83,23 @@ import { claudeToolSizes, codexToolSizes, measureCase, sumChars, type MeasureSlu
  *   writing report     unchanged
  * Bounds rose to the next 50 above the new figure.
  */
+/*
+ * Formatting-preserving edits, templates and the styles view (documentAccess.ts readTemplateForAgent, documentStyles.ts): +400 chars
+ * on both adapters for the root and the single assistant, +100 for a report that only reads:
+ *   edit_document   +180 (set_style, copy_format, append_rows plain, replace_text scope, set_paragraph_style, "keeping its formatting")
+ *   produce_output  +120 (`template` string and its one-clause description, `layoutName` on a deck slide)
+ *   read_document   +100 (`view` enum and one clause)
+ *   team root          Claude 21,966 -> 22,366   Codex 24,252 -> 24,652
+ *   single assistant   Claude 13,731 -> 14,131   Codex 14,318 -> 14,718
+ *   writing report     Claude    895 ->    995   Codex  1,380 ->  1,480 (read_document only)
+ * The fields earn their place because an edit that drops a cell's style, and a new file that ignores the user's template,
+ * are the two ways an agent's Office output looks wrong next to the user's own files; the ops cannot be guessed. Bounds
+ * rose to the next 50 above the new figure; the edit_document bound to 1,100 (it measures 1,059 / 1,065).
+ */
 const BUDGET: Record<string, { claude: number; codex: number }> = {
-  orchestrator: { claude: 22_000, codex: 24_300 },
-  implementer: { claude: 900, codex: 1_400 },
-  single: { claude: 13_750, codex: 14_350 }
+  orchestrator: { claude: 22_400, codex: 24_700 },
+  implementer: { claude: 1_000, codex: 1_500 },
+  single: { claude: 14_150, codex: 14_750 }
 }
 
 const CASES: { label: string; slug: MeasureSlug; opts: { isolation: boolean; arch: boolean } }[] = [
@@ -127,9 +140,9 @@ describe('harness tool definition budget (default chart)', () => {
 
   it('edit_document stays small and reaches only the root of a code project and the single assistant', () => {
     const one = (slug: MeasureSlug, opts = { isolation: true, arch: true }) => codexToolSizes(measureCase(slug, opts)).find((t) => t.name === 'edit_document')
-    expect(one('orchestrator')?.chars).toBeLessThanOrEqual(950)
-    expect(one('single', { isolation: false, arch: true })?.chars).toBeLessThanOrEqual(950)
-    expect(claudeToolSizes(measureCase('orchestrator', { isolation: true, arch: true })).find((t) => t.name === 'mcp__orgai__edit_document')?.chars).toBeLessThanOrEqual(950)
+    expect(one('orchestrator')?.chars).toBeLessThanOrEqual(1_100)
+    expect(one('single', { isolation: false, arch: true })?.chars).toBeLessThanOrEqual(1_100)
+    expect(claudeToolSizes(measureCase('orchestrator', { isolation: true, arch: true })).find((t) => t.name === 'mcp__orgai__edit_document')?.chars).toBeLessThanOrEqual(1_100)
     expect(one('implementer')).toBeUndefined()
   })
 

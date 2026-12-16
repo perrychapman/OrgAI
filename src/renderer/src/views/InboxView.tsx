@@ -1,12 +1,18 @@
-import type { FocusEvent as ReactFocusEvent, KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Inbox as InboxIcon } from 'lucide-react'
-import { useAppStore } from '../store/useAppStore'
+import { useViewMotion } from '../lib/useViewMotion'
+import type { FocusEvent as ReactFocusEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactElement } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Bell, ChevronLeft, ChevronRight, ExternalLink } from 'lucide-react'
+import { isVirtualProjectId } from '@shared/types'
+import { newRunDraftKey, isDraftEmpty, useAppStore } from '../store/useAppStore'
 import { decisionFocus } from '../components/DecisionCard'
 import { keys } from '../lib/keysHeld'
+import { useNavButtons } from '../lib/useNavHistory'
 import { Button } from '../components/ui/Button'
 import { EmptyState } from '../components/ui/EmptyState'
-import InboxHeader from '../components/inbox/InboxHeader'
+import { Icon } from '../components/ui/Icon'
+import { iconButtonClass } from '../components/ui/IconButton'
+import { TopBar } from '../components/ui/TopBar'
+import InboxContext from '../components/inbox/InboxContext'
 import InboxList from '../components/inbox/InboxList'
 import InboxDetail from '../components/inbox/InboxDetail'
 import { useInboxData } from '../components/inbox/useInboxData'
@@ -17,14 +23,19 @@ import {
   NO_FILTERS,
   afterAnswerText,
   applyFilters,
+  effectiveFilter,
   filterCounts,
   guardArrive,
   guardPress,
   guardRelease,
   guardReset,
   guardSwallows,
-  nextSelection,
+  hiddenWaitingCount,
+  hiddenWaitingText,
+  matchesQuery,
+  nextAfterAnswer,
   projectOptions,
+  replyPressAllowed,
   selectionText,
   stepSelection,
   type InboxFilters,
@@ -46,41 +57,55 @@ function dialogOpen(): boolean {
   return !!document.querySelector('[role="dialog"][aria-modal="true"],[role="alertdialog"],dialog[open]')
 }
 
-/** Moves focus to the one action of the shown item: the card's primary button, else its first field or button. */
+/** Moves focus to the one action of the shown message: its marked main action, the reply bar's primary button, else its first field or button. */
 function focusMainAction(root: HTMLElement | null): boolean {
   const q = (sel: string): HTMLElement | null => root?.querySelector<HTMLElement>(sel) ?? null
   const el =
     q('.inbox-main') ??
-    q('.decision-footer .btn.primary:not([disabled]):not([aria-disabled="true"])') ??
-    q('.decision-body input:not([disabled]), .decision-body textarea:not([disabled]), .decision-body summary, .decision-body button:not([disabled])') ??
-    q('.decision-footer button:not([disabled])')
+    q('.msg-reply .btn.primary:not([disabled]):not([aria-disabled="true"])') ??
+    q('.msg-body input:not([disabled]), .msg-body textarea:not([disabled]), .msg-body summary, .msg-body button:not([disabled])') ??
+    q('.msg-reply button:not([disabled])')
   el?.focus()
   return !!el
 }
 
+/** The reply bar a click lands in, if any (the answer buttons of the open message). */
+function inReplyBar(t: EventTarget | null): boolean {
+  return t instanceof Element && !!t.closest('.msg-reply')
+}
+
 /**
- * Inbox (docs/design/ui-overhaul/project/Inbox.dc.html): every decision waiting on the user across projects, with the
- * runs that finished since the user last looked. The list is the single source of the "waiting" number: the sidebar badge,
- * the Needs-you popover and this page count the same decisions. The selected decision is the run view's own card, so an
- * answer is made where the user sees everything the card says.
+ * Needs you (id and file names keep "inbox"; the rename is SPEC section 9 item 9), a message
+ * client (docs/design/app-design-system/pages/Inbox.md): every decision waiting on the user across projects, the runs that
+ * finished since the user last looked, and recently answered decisions. The list is the single source of the
+ * "waiting" number: the sidebar badge, the Needs-you popover and this page count the same decisions. The open message of a
+ * waiting decision is the run view's own card drawn as a message, so an answer is made where the user sees everything the
+ * card says and goes through the same calls.
  *
  * The key guarantee: no decision is answered by a key event that began before the card's action had focus. Enter on a row
- * only moves focus (fresh press, never a repeat); from then on Enter / Space are swallowed in the detail pane until the
+ * only moves focus (fresh press, never a repeat); from then on Enter / Space are swallowed in the message pane until the
  * key that was down at that moment is released (and for a short dwell after that Enter), and a repeating keydown never
- * presses a card button. After an answer focus goes to the next ROW, never to a card's action. A deliberate press on the
- * focused action still answers it; that is a visible, separate key press, not an automatic one.
+ * presses a reply button. After an answer focus goes to the next ROW, never to a card's action. The pointer has the same
+ * guarantee: a press that began before the open message appeared, the second click of a double click, and a press in the
+ * moment after a message replaced the answered one by itself never answer (`replyPressAllowed`); a row press on a list
+ * that just changed order selects nothing (`rowPressAllowed`).
  */
 export default function InboxView(): ReactElement {
   const now = useNow(30_000)
-  const { waiting, finished, workingTeams, markRead, markAllRead } = useInboxData(now)
+  const { waiting, finished, answered, answeredEntries, previews, hues, workingTeams, markRead, markAllRead } = useInboxData(now)
+  const nav = useNavButtons()
   const setView = useAppStore((s) => s.setView)
   const jumpToDecision = useAppStore((s) => s.jumpToDecision)
   const focusRun = useAppStore((s) => s.focusRun)
   const [filters, setFilters] = useState<InboxFilters>(NO_FILTERS)
+  const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<string | null>(null)
   const [live, setLive] = useState('')
+  // Finished runs the user opened here: read (they leave the "to read" count) but kept in the list until the page closes,
+  // so opening a message never pulls it from under the pointer (OPEN-QUESTIONS 22).
+  const [keptRead, setKeptRead] = useState<InboxItem[]>([])
   const rootRef = useRef<HTMLDivElement>(null)
-  const detailRef = useRef<HTMLDivElement>(null)
+  const detailRef = useRef<HTMLElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const guard = useRef(FRESH_GUARD)
 
@@ -93,53 +118,76 @@ export default function InboxView(): ReactElement {
   }, [])
   useEffect(() => () => cancelAnimationFrame(liveFrame.current), [])
 
-  const all = useMemo(() => [...waiting, ...finished], [waiting, finished])
+  const finishedAll = useMemo(() => {
+    const ids = new Set(finished.map((f) => f.id))
+    return [...finished, ...keptRead.filter((k) => !ids.has(k.id))].sort((a, b) => b.at - a.at)
+  }, [finished, keptRead])
+  const readIds = useMemo(() => new Set(keptRead.map((k) => k.id)), [keptRead])
+  const all = useMemo(() => [...waiting, ...finishedAll, ...answered], [waiting, finishedAll, answered])
   // A project filter whose project has nothing left falls back to every project.
   const projects = useMemo(() => projectOptions(all), [all])
   const project = filters.project !== 'all' && !projects.some((p) => p.id === filters.project) ? 'all' : filters.project
   const counts = useMemo(() => filterCounts(all, project), [all, project])
-  const filter = filters.filter !== 'all' && !counts.kinds.some((k) => k.filter === filters.filter) ? 'all' : filters.filter
+  const filter = effectiveFilter(filters.filter, counts)
+  const viewMotion = useViewMotion(JSON.stringify([filters.filter, filters.project]))
   const effective = useMemo<InboxFilters>(() => ({ filter, project }), [filter, project])
-  const shownWaiting = useMemo(() => applyFilters(waiting, effective), [waiting, effective])
-  const shownFinished = useMemo(() => applyFilters(finished, effective), [finished, effective])
-  const order = useMemo(() => [...shownWaiting, ...shownFinished], [shownWaiting, shownFinished])
+  const order = useMemo(() => applyFilters(all, effective).filter((it) => matchesQuery(it, previews.get(it.id) ?? '', query)), [all, effective, previews, query])
   const ids = useMemo(() => order.map((i) => i.id), [order])
   const idsKey = ids.join('\u0000')
+  const waitingIds = useMemo(() => new Set(waiting.map((w) => w.id)), [waiting])
+  const hidden = useMemo(() => hiddenWaitingCount(waiting, new Set(ids)), [waiting, ids])
 
-  // The selection follows the list: kept while present, else the item that followed it (answering lands on the next one).
-  // Adjusted while rendering, so no frame ever shows a detail for an item that left.
+  // The selection follows the list: kept while present, else the next waiting item (answering lands on the next decision),
+  // else the item that followed it. Adjusted while rendering, so no frame ever shows a message for an item that left.
   const [seenIds, setSeenIds] = useState<{ key: string; ids: string[] } | null>(null)
+  const auto = useRef(false)
+  const movedAt = useRef(0)
   if (seenIds === null || seenIds.key !== idsKey) {
-    const next = nextSelection(seenIds?.ids ?? [], selected, ids)
+    const next = nextAfterAnswer(seenIds?.ids ?? [], selected, ids, waitingIds)
+    // The order changed under the pointer: a row press right now may land on a row the user did not aim at.
+    if (seenIds !== null) movedAt.current = Date.now()
     setSeenIds({ key: idsKey, ids })
     if (next !== selected) {
-      // The list moved the selection by itself (an answer, a chip): the next card must not take focus on its own.
+      // The list moved the selection by itself (an answer, a filter): the next card must not take focus on its own, and
+      // its reply bar waits a moment before a press counts.
       if (next !== null) decisionFocus.suppress = true
+      auto.current = true
       setSelected(next)
     }
   }
   const item = order.find((i) => i.id === selected) ?? null
   const index = item ? order.indexOf(item) : -1
 
-  // What the page said last, to tell an answered item (gone from the data) from one only a chip hides.
+  // When the open message appeared, and whether the user picked it, for the pointer guard on its reply bar.
+  const shown = useRef({ at: 0, auto: false })
+  useLayoutEffect(() => {
+    shown.current = { at: Date.now(), auto: auto.current }
+    auto.current = false
+  }, [item?.id])
+
+  // What the page said last, to tell an answered item (gone from the data) from one only a filter hides.
   const last = useRef<{ selected: string | null; group: string | null; allIds: Set<string>; focusInside: boolean }>({ selected: null, group: null, allIds: new Set(), focusInside: false })
   useEffect(() => {
     const prev = last.current
     const stillThere = new Set(all.map((i) => i.id))
-    const answered = prev.selected !== null && prev.allIds.has(prev.selected) && !stillThere.has(prev.selected)
-    if (answered) {
-      announce(afterAnswerText(item, index, order.length, waiting.length, prev.group === 'finished' ? 'Cleared' : 'Answered'))
+    const gone = prev.selected !== null && prev.allIds.has(prev.selected) && !stillThere.has(prev.selected)
+    if (gone) {
+      announce(prev.group === 'answered'
+        ? 'This request has left your history.'
+        : afterAnswerText(item, index, order.length, waiting.length, prev.group === 'finished' ? 'Cleared' : 'Answered'))
+    }
+    if (gone || (prev.focusInside && document.activeElement === document.body && prev.allIds.size > stillThere.size)) {
       // The answered card took focus with it: land on the next ROW, never on a card's action (a key still held from the
       // answer, or a second press, must not reach the next request).
       if (prev.focusInside) {
         const nextId = item?.id
         requestAnimationFrame(() => {
           const a = document.activeElement
-          if (a && a !== document.body && rootRef.current?.contains(a)) return
+          if (a && a !== document.body) return
           const rows = listRef.current?.querySelectorAll<HTMLElement>('[data-testid=inbox-row]')
           const row = rows ? [...rows].find((r) => r.getAttribute('data-id') === nextId) : undefined
           if (row) row.focus()
-          else document.querySelector<HTMLElement>('[data-testid=inbox-answer-order], .inbox-title')?.focus()
+          else rootRef.current?.querySelector<HTMLElement>('[data-testid=inbox-filter]')?.focus()
         })
       }
     }
@@ -182,6 +230,9 @@ export default function InboxView(): ReactElement {
   // key-up of the opening key, not on a timer, so a deliberate Enter always works once the keys are up.
   const openerHeld = useRef(false)
   useEffect(() => {
+    // The page title is the focus target when the list is empty (and after an answer with nothing left): focusable by
+    // script only. F2's TopBar draws a plain h1; the shell adds tabindex only after Back / Forward.
+    rootRef.current?.querySelector('.ui-top h1')?.setAttribute('tabindex', '-1')
     let release: (() => void) | undefined
     // A key released in another window never sends a keyup here (the tracker clears on blur and then never calls back).
     const onBlur = (): void => {
@@ -201,7 +252,7 @@ export default function InboxView(): ReactElement {
         })
       }
       if (row) row.focus()
-      else rootRef.current?.querySelector<HTMLElement>('.inbox-title')?.focus()
+      else rootRef.current?.querySelector<HTMLElement>('.ui-top h1')?.focus()
     })
     return () => {
       cancelAnimationFrame(frame)
@@ -209,13 +260,25 @@ export default function InboxView(): ReactElement {
       release?.()
     }
   }, [])
+
+  // Opening an unread finished message marks it read (board m4); it stays listed, quiet, until the page closes.
+  const openedRead = useCallback(
+    (it: InboxItem | undefined): void => {
+      if (!it || it.group !== 'finished' || !it.runId || readIds.has(it.id)) return
+      setKeptRead((k) => [...k.filter((x) => x.id !== it.id), it])
+      markRead(it.runId)
+    },
+    [markRead, readIds]
+  )
+
   const choose = useCallback(
     (id: string | null): void => {
       if (!id) return
       if (id !== selected) decisionFocus.suppress = true
       setSelected(id)
+      openedRead(order.find((i) => i.id === id))
     },
-    [selected]
+    [selected, order, openedRead]
   )
 
   // The row is already in the list (J / K / Esc only name rows that are drawn), so focus moves now. Waiting for the next
@@ -248,7 +311,7 @@ export default function InboxView(): ReactElement {
       const to = stepSelection(ids, selected, delta)
       if (!to || to === selected) return
       choose(to)
-      // In the list the focused row is read out by itself; elsewhere (a chip, the page) the live region says where the selection went.
+      // In the list the focused row is read out by itself; elsewhere (the pane bar, the page) the live region says where the selection went.
       if (listRef.current?.contains(document.activeElement)) focusRow(to)
       else {
         const at = ids.indexOf(to)
@@ -261,13 +324,16 @@ export default function InboxView(): ReactElement {
 
   // "Answer in order": the oldest waiting item, shown, with focus on its main action.
   const answerInOrder = useCallback((): void => {
-    const target = shownWaiting[0] ?? waiting[0]
+    const target = waiting.find((w) => ids.includes(w.id)) ?? waiting[0]
     if (!target) return
-    if (!shownWaiting[0]) setFilters(NO_FILTERS)
+    if (!ids.includes(target.id)) {
+      setFilters(NO_FILTERS)
+      setQuery('')
+    }
     setSelected(target.id)
     // Two frames: the card mounts (and takes focus itself unless it is already shown), then focus is set either way.
     requestAnimationFrame(() => requestAnimationFrame(() => focusMainAction(detailRef.current)))
-  }, [shownWaiting, waiting])
+  }, [waiting, ids])
 
   // Which guarded keys are down (capture phase, before anything else sees them), and a lost keyup when the window blurs.
   useEffect(() => {
@@ -289,7 +355,7 @@ export default function InboxView(): ReactElement {
       window.removeEventListener('blur', blur)
     }
   }, [])
-  // Focus came into the detail pane from outside it: whatever key is down right now began earlier and may not press anything.
+  // Focus came into the message pane from outside it: whatever key is down right now began earlier and may not press anything.
   const onDetailFocus = useCallback((e: ReactFocusEvent<HTMLElement>): void => {
     if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return
     guard.current = guardArrive(guard.current, Date.now())
@@ -299,6 +365,21 @@ export default function InboxView(): ReactElement {
     // Plain Enter in a multi-line field is a new line, not a press.
     if (e.target instanceof HTMLTextAreaElement && !e.ctrlKey && !e.metaKey) return
     if (guardSwallows(guard.current, e.key, e.repeat, Date.now())) {
+      e.preventDefault()
+      e.stopPropagation()
+    }
+  }, [])
+  // The pointer guard on the reply bar: a press that began before this message was shown, a double click's second click,
+  // or a press just after the message replaced the answered one by itself, answers nothing.
+  const pointerDownAt = useRef<number | null>(null)
+  const onDetailPointerDown = useCallback((): void => {
+    pointerDownAt.current = Date.now()
+  }, [])
+  const onDetailClick = useCallback((e: ReactMouseEvent<HTMLElement>): void => {
+    // A keyboard activation (detail 0) is the key guard's business.
+    if (e.detail === 0 || !inReplyBar(e.target)) return
+    const ok = replyPressAllowed({ downAt: pointerDownAt.current, shownAt: shown.current.at, now: Date.now(), auto: shown.current.auto, detail: e.detail })
+    if (!ok) {
       e.preventDefault()
       e.stopPropagation()
     }
@@ -350,7 +431,7 @@ export default function InboxView(): ReactElement {
           guard.current = guardArrive(guard.current, Date.now(), ENTER_DWELL_MS)
         }
       } else if (k === 'Escape' && inDetail) {
-        // Back to the list. Esc never answers: a decline is always a visible button in the card.
+        // Back to the list. Esc never answers: a decline is always a visible button in the reply bar.
         const id = keyState.current.item?.id
         if (id && !e.repeat) {
           e.preventDefault()
@@ -364,11 +445,13 @@ export default function InboxView(): ReactElement {
 
   const openRun = useCallback(
     (it: InboxItem): void => {
-      if (it.kind === 'team') return
-      if (it.group === 'finished' && it.runId) {
+      if (it.kind === 'team' || !it.runId) return
+      if (it.group === 'finished') {
         markRead(it.runId)
         void focusRun(it.projectId, it.runId)
-      } else if (it.runId) {
+      } else if (it.group === 'answered') {
+        void focusRun(it.projectId, it.runId)
+      } else {
         void jumpToDecision(it.projectId, it.runId, it.kind === 'plan' ? undefined : it.key)
       }
     },
@@ -376,68 +459,161 @@ export default function InboxView(): ReactElement {
   )
   const clear = useCallback(
     (it: InboxItem): void => {
-      if (it.runId) markRead(it.runId)
+      if (!it.runId) return
+      markRead(it.runId)
+      setKeptRead((k) => k.filter((x) => x.id !== it.id))
     },
     [markRead]
   )
+  // "Open the files": the run with its Files side tab (the run's outputs).
+  const openFiles = useCallback(
+    (it: InboxItem): void => {
+      if (!it.runId) return
+      const runId = it.runId
+      markRead(runId)
+      void focusRun(it.projectId, runId).then(() => useAppStore.getState().openRunOutput(runId))
+    },
+    [markRead, focusRun]
+  )
+  // "Try again": opens New run on the same project with the failed run's task in the box (only when that box is empty).
+  // It never starts a run: starting spends, so the user reads it and presses Start.
+  const retryPrompt = useAppStore((s) => {
+    if (item?.kind !== 'failed' || !item.runId || isVirtualProjectId(item.projectId) || !s.projects.some((p) => p.id === item.projectId)) return null
+    const summary = s.runs[item.runId]?.summary ?? Object.values(s.historyByProject).flat().find((h) => h.id === item.runId)
+    return summary?.prompt?.trim() ? summary.prompt : null
+  })
+  const tryAgain = useCallback(
+    (it: InboxItem): void => {
+      if (!it.runId || retryPrompt === null) return
+      const st = useAppStore.getState()
+      markRead(it.runId)
+      if (st.selectedProjectId !== it.projectId) st.selectProject(it.projectId)
+      const key = newRunDraftKey(it.projectId)
+      if (isDraftEmpty(useAppStore.getState().composerDrafts[key])) useAppStore.getState().setComposerDraft(key, { text: retryPrompt, images: [] })
+      useAppStore.getState().openDraft()
+    },
+    [markRead, retryPrompt]
+  )
 
-  const nothing = waiting.length === 0 && finished.length === 0
-  const nothingShown = order.length === 0 && !nothing
-  const upNext = index >= 0 ? (order[index + 1] ?? null) : null
+  const showEmptyPage = all.length === 0
+  const listEmpty = order.length === 0
+  const answeredEntry = item?.group === 'answered' ? answeredEntries.find((e) => e.item.id === item.id) : undefined
+  const scope = `${effective.filter}|${effective.project}|${query.trim()}`
+  const atFirst = index <= 0
+  const atLast = index < 0 || index >= order.length - 1
 
   return (
-    <div className="inbox-view" data-testid="inbox-view" ref={rootRef}>
-      <div className="inbox-page">
-        <InboxHeader
-          waitingCount={waiting.length}
-          finishedCount={finished.length}
-          counts={counts}
-          projects={projects}
-          filters={effective}
-          canAnswer={waiting.length > 0}
-          onFilters={setFilters}
-          onAnswerInOrder={answerInOrder}
-        />
-        {nothing ? (
-          <div className="inbox-empty" data-testid="inbox-empty">
-            <EmptyState
-              icon={InboxIcon}
-              title="Nothing is waiting on you"
-              description={workingTeams === 0 ? 'No team has a run going. Anything they need from you appears here.' : `${workingTeams} ${workingTeams === 1 ? 'team has' : 'teams have'} a run going. Anything they need from you appears here.`}
-              actions={
-                <Button variant="secondary" testId="inbox-see-running" onClick={() => setView('projects')}>
-                  See what is running
-                </Button>
-              }
-            />
-          </div>
-        ) : (
-          <div className="inbox-body">
-            <div ref={listRef} className="inbox-list-wrap">
-              <InboxList
-                waiting={shownWaiting}
-                finished={shownFinished}
-                saysNothingWaiting={effective.filter === 'all'}
-                selectedId={selected}
-                now={now}
-                onSelect={(id) => choose(id)}
-                onMarkAllRead={markAllRead}
+    <div className="inbox-root" data-testid="inbox-view" ref={rootRef}>
+      <TopBar title="Needs you" back={nav.back} forward={nav.forward} />
+      <div className="inbox-scroll">
+        <div className="ui-page is-full inbox-frame">
+          <InboxContext
+            waitingCount={waiting.length}
+            finishedCount={finished.length}
+            counts={counts}
+            projects={projects}
+            filters={effective}
+            query={query}
+            canMarkRead={finished.length > 0}
+            onFilters={setFilters}
+            onQuery={setQuery}
+            onAnswerInOrder={answerInOrder}
+            onMarkAllRead={() => {
+              markAllRead()
+              setKeptRead([])
+            }}
+          />
+          {hidden > 0 && !showEmptyPage && (
+            <p className="inbox-hidden" data-testid="inbox-hidden-waiting" role="status">
+              {hiddenWaitingText(hidden)}{' '}
+              <Button
+                variant="link"
+                size="sm"
+                testId="inbox-show-all"
+                onClick={() => {
+                  setFilters(NO_FILTERS)
+                  setQuery('')
+                }}
+              >
+                Show everything
+              </Button>
+            </p>
+          )}
+          {showEmptyPage ? (
+            <div className="inbox-nothing" data-testid="inbox-empty">
+              <EmptyState
+                icon={Bell}
+                title="Nothing is waiting on you"
+                description={workingTeams === 0 ? 'No team has a run going. Anything they need from you appears here.' : `${workingTeams} ${workingTeams === 1 ? 'team has' : 'teams have'} a run going. Anything they need from you appears here.`}
+                actions={
+                  <Button variant="secondary" testId="inbox-see-running" onClick={() => setView('projects')}>
+                    See what is running
+                  </Button>
+                }
               />
-              {nothingShown && <p className="inbox-section-empty">Nothing matches these filters.</p>}
             </div>
-            <section className="inbox-detail-pane" aria-label="Selected item" ref={detailRef} onFocus={onDetailFocus} onKeyDownCapture={onDetailKeyDown} data-testid="inbox-detail-pane">
-              {item ? (
-                <div key={item.id} className="inbox-detail-motion motion-view">
-                  <InboxDetail item={item} upNext={upNext} now={now} onOpenRun={openRun} onClear={clear} />
+          ) : (
+            <div className="inbox-layout">
+              <section className="ui-card inbox-dock" aria-label="Messages">
+                <div data-view-motion={viewMotion} className="inbox-dock-scroll" ref={listRef}>
+                  <InboxList items={order} previews={previews} hues={hues} readIds={readIds} selectedId={selected} now={now} scope={scope} movedAt={movedAt.current} onSelect={(id) => choose(id)} />
+                  {listEmpty && <p className="inbox-none">{waiting.length === 0 && filter === 'all' && !query.trim() ? 'Nothing is waiting on you.' : 'Nothing matches these filters.'}</p>}
                 </div>
-              ) : (
-                <p className="inbox-section-empty">Pick an item to see it here.</p>
-              )}
-            </section>
+                <p className="inbox-hint" data-testid="inbox-keys">
+                  <span>
+                    <kbd className="kbd-hint">J</kbd> <kbd className="kbd-hint">K</kbd> move
+                  </span>
+                  <span>
+                    <kbd className="kbd-hint">Enter</kbd> go to the main action
+                  </span>
+                  <span>
+                    <kbd className="kbd-hint">Esc</kbd> back to the list
+                  </span>
+                </p>
+              </section>
+              <section
+                className="ui-card inbox-dock inbox-read"
+                aria-label="Message"
+                ref={detailRef}
+                onFocus={onDetailFocus}
+                onKeyDownCapture={onDetailKeyDown}
+                onPointerDownCapture={onDetailPointerDown}
+                onClickCapture={onDetailClick}
+                data-testid="inbox-detail-pane"
+              >
+                <div className="inbox-pv-bar">
+                  {/* aria-disabled, not disabled: at an end focus stays on the button. A native disabled button drops focus
+                      to the body, where Enter means "go to the main action", so paging with Enter would land on Allow once. */}
+                  <button type="button" className={iconButtonClass('sm')} aria-label="Previous message" title="Previous message (K)" aria-disabled={atFirst ? 'true' : undefined} data-testid="inbox-prev" onClick={() => !atFirst && move(-1)}>
+                    <Icon icon={ChevronLeft} size="sm" />
+                  </button>
+                  <button type="button" className={iconButtonClass('sm')} aria-label="Next message" title="Next message (J)" aria-disabled={atLast ? 'true' : undefined} data-testid="inbox-next" onClick={() => !atLast && move(1)}>
+                    <Icon icon={ChevronRight} size="sm" />
+                  </button>
+                  <span className="inbox-pos" data-testid="inbox-position">
+                    {index >= 0 ? `${index + 1} of ${order.length}` : `0 of ${order.length}`}
+                  </span>
+                  <span className="msg-spacer" />
+                  {item && item.kind !== 'team' && item.runId && (
+                    <Button variant="link" size="sm" testId="inbox-open-run" onClick={() => openRun(item)}>
+                      <Icon icon={ExternalLink} size="xs" />
+                      Open the run
+                    </Button>
+                  )}
+                </div>
+                {item ? (
+                  <div key={item.id} className="inbox-mailpane motion-view">
+                    <InboxDetail item={item} hue={hues.get(item.id)} answered={answeredEntry} onOpenRun={openRun} onClear={clear} onOpenFiles={openFiles} onTryAgain={retryPrompt !== null ? tryAgain : undefined} />
+                  </div>
+                ) : (
+                  <p className="inbox-none">Pick an item to see it here.</p>
+                )}
+              </section>
+            </div>
+          )}
+          <div className="sr-only" role="status" aria-live="polite" data-testid="inbox-live">
+            {live}
           </div>
-        )}
-        <div className="sr-only" role="status" aria-live="polite" data-testid="inbox-live">
-          {live}
         </div>
       </div>
     </div>

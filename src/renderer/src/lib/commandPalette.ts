@@ -92,10 +92,10 @@ export function buildPaletteItems(input: PaletteInput): PaletteItem[] {
   out.push({ id: 'view:projects', label: 'Home', group: 'Go to', keywords: ['dashboard', 'start'], target: { type: 'view', view: 'projects' }, icon: 'home' })
   out.push({
     id: 'view:inbox',
-    label: 'Inbox',
-    hint: input.waiting > 0 ? `${input.waiting} waiting on you` : undefined,
+    label: 'Needs you',
+    hint: input.waiting > 0 ? `${input.waiting} waiting` : undefined,
     group: 'Go to',
-    keywords: ['decisions', 'needs you', 'waiting', 'approvals'],
+    keywords: ['inbox', 'decisions', 'waiting', 'approvals'],
     target: { type: 'view', view: 'inbox' },
     attention: input.waiting > 0,
     icon: 'inbox'

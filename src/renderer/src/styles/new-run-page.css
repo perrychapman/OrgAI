@@ -1,0 +1,173 @@
+/* ---------- New run (P11, docs/design/app-design-system/pages/NewRun.md) ----------
+   Layout only: the look comes from the kit (Page, PageContext, the message box's banner form, Selector, SettingsBar, Card,
+   Row, Avatar, Disclosure, Button). One column (`.ui-page.is-mid`): context row, the task box with the run settings banner as
+   its foot, the line under the box with the one Start, then the cards. The page scrolls as one. */
+
+/* The run view's draft region (.new-run, run-tabs.css) is the scroller; the Page frame draws the padding and the width. */
+.new-run.nr-root {
+  display: block;
+  padding: 0;
+}
+
+/* The cards under the line sit in a wrapper only for the stray-click guard; the Page gutter still spaces them. */
+.nr-below {
+  display: contents;
+}
+
+.nr-task {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* The message box with the line under it: the composer element holds the line (`side`, so Start is the box's own send) and
+   draws no box itself; its field is the box (message-box.css draws its one focus highlight). */
+.nr-task > .composer.composer--with-side {
+  display: contents;
+}
+.nr-task > .composer--with-side > .composer-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-3);
+  background: var(--glass-strong);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xl);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+/* The board's box is the field and the banner: the "New run" label and the key hint stay for assistive tech (the field is
+   described by them) and the visible key hint sits on the line beside Start. */
+.nr-task > .composer--with-side .composer-mode {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* Four rows of task text before the box grows. */
+.nr-task .composer-row textarea {
+  min-height: calc(var(--space-6) * 4);
+}
+
+/* Banner: the Spending limit's amount field opens beside its selector; Reset ends the row. */
+.nr-limit-field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.nr-limit-unit {
+  color: var(--text-secondary);
+  font-weight: var(--weight-semibold);
+}
+.nr-limit-field .input {
+  width: calc(var(--space-16) * 1.5);
+  min-height: 30px;
+  padding-block: 0;
+}
+.nr-reset {
+  margin-inline-start: auto;
+}
+
+/* ---------- Under the box: who works on it, the estimate, Save as a schedule, the key hint and Start ---------- */
+.nr-under {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1h);
+  min-width: 0;
+}
+.nr-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  min-width: 0;
+}
+.nr-avatars {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-1);
+}
+.nr-sum {
+  flex: 1 1 260px;
+  min-width: 0;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  line-height: var(--text-small-lh);
+  overflow-wrap: anywhere;
+}
+.nr-fig {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.nr-estimate[data-state='unknown'] .nr-fig,
+.nr-estimate[data-state='loading'] .nr-fig {
+  color: var(--text-secondary);
+}
+.nr-end {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-inline-start: auto;
+}
+.nr-notes,
+.nr-limit-error {
+  margin: 0;
+}
+.nr-mode {
+  display: inline-flex;
+  flex: none;
+}
+
+/* "Who works on it": the orchestrator and one row per group, each a checkbox. */
+.nr-who {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1h);
+}
+.nr-who-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.nr-who-row .checkbox {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.nr-who-row .checkbox-label,
+.nr-who-row .checkbox-desc {
+  overflow-wrap: anywhere;
+}
+.nr-who-row .checkbox.is-disabled {
+  color: var(--text-primary);
+}
+.nr-who-n {
+  color: var(--text-tertiary);
+  font-weight: var(--weight-regular);
+}
+
+/* Narrow (760 px): the end of the line takes its own row, Start last; controls grow to 44 px. */
+@media (max-width: 760px) {
+  .nr-end {
+    flex-basis: 100%;
+  }
+  .nr-end .btn,
+  .nr-reset .btn {
+    min-height: 44px;
+  }
+  .nr-limit-field .input {
+    min-height: 44px;
+  }
+}

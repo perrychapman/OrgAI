@@ -72,6 +72,8 @@ const waitText = async (sel, re, timeout = 10_000) => {
   return false
 }
 const focusedId = () => page.evaluate(() => document.activeElement?.id ?? '')
+// The Updates card's own heading (the card's h2; Settings.md P6.3 keeps a focusable heading on the card).
+const onUpdatesHeading = () => page.evaluate(() => !!document.activeElement?.matches('#appsettings-section-updates .ui-card-h > h2') && document.activeElement?.textContent?.trim() === 'Updates')
 const opened = () => app.evaluate(() => globalThis.__orgaiOpened ?? [])
 /** Open App settings > About by the gear and the pane tab. */
 async function openAbout() {
@@ -82,7 +84,7 @@ async function openAbout() {
 const noOverflow = () =>
   page.evaluate(() => {
     const block = document.querySelector('[data-testid=updates-block]')
-    const scroller = block?.closest('.settings-col') ?? document.documentElement
+    const scroller = block?.closest('.settings-scroll') ?? document.documentElement
     return !!block && block.scrollWidth <= block.clientWidth + 1 && scroller.scrollWidth <= scroller.clientWidth + 1
   })
 
@@ -103,8 +105,8 @@ try {
     // Help > Check for Updates…: main checks, the renderer lands on About > Updates.
     await menu('check-for-updates')
     await page.locator('[data-testid=updates-block]').waitFor({ timeout: 10_000 })
-    await page.waitForFunction(() => document.activeElement?.id === 'appsettings-updates-title', null, { timeout: 4000 }).catch(() => {})
-    check((await focusedId()) === 'appsettings-updates-title', 'Check for Updates… focuses the Updates heading', await focusedId())
+    await page.waitForFunction(() => document.activeElement?.matches('#appsettings-section-updates .ui-card-h > h2'), null, { timeout: 4000 }).catch(() => {})
+    check(await onUpdatesHeading(), 'Check for Updates… focuses the Updates heading', await focusedId())
     check(await waitText('[data-testid=updates-status]', /Version 99\.0\.0 is available\./), 'the menu check finds 99.0.0', await status())
     check((await action()) === 'Download update', 'the primary action is Download update', await action())
     check(await visible('[data-testid=updates-release-page]'), 'the release page is offered beside it')
@@ -159,8 +161,8 @@ try {
     check((await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80) ?? '')) === before, 'the notice does not move focus')
     await page.locator('[data-testid=update-notice-open]').click()
     await page.locator('[data-testid=updates-block]').waitFor()
-    await page.waitForFunction(() => document.activeElement?.id === 'appsettings-updates-title', null, { timeout: 4000 }).catch(() => {})
-    check((await focusedId()) === 'appsettings-updates-title', 'the notice opens About with the Updates heading focused')
+    await page.waitForFunction(() => document.activeElement?.matches('#appsettings-section-updates .ui-card-h > h2'), null, { timeout: 4000 }).catch(() => {})
+    check(await onUpdatesHeading(), 'the notice opens About with the Updates heading focused')
 
     // Toggle off, persisted (the next launch checks it is still off).
     const sw = page.locator('[data-testid=auto-update-check-switch]')

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { joinAnnouncement } from './CanvasFrame'
+import { joinAnnouncement } from './frameAnnounce'
 
 describe('joinAnnouncement', () => {
   it('says a line alone when the previous one is old', () => {

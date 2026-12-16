@@ -1,36 +1,40 @@
-import type { ReactElement } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
-import { Archive, ArchiveRestore, MoreHorizontal, Plus, Trash2 } from 'lucide-react'
+import { Archive, ArchiveRestore, Network, Plus, Trash2 } from 'lucide-react'
 import type { KnowledgeGraph, KnowledgeNode } from '@shared/types'
 import { normalizeKnowledgeKey } from '@shared/knowledge'
 import { keyWords, relatedRows } from '../../lib/knowledge'
+import { linkMeta, linkName } from '../../lib/knowledgeBoard'
 import { relationCandidates, relationsInUse } from '../../lib/knowledgeList'
 import { focusLaterUnlessMoved } from '../../lib/laterFocus'
-import { Badge } from '../ui/Badge'
-import { Button } from '../ui/Button'
-import { useConfirm } from '../ui/ConfirmDialog'
 import { cleanIpcError } from '../../lib/ipcError'
-import { Icon } from '../ui/Icon'
+import { Button } from '../ui/Button'
+import { Chip } from '../ui/Chip'
+import { useConfirm } from '../ui/ConfirmDialog'
+import { ContextMenu, MenuButton, useContextMenu, type MenuEntry } from '../ui/ContextMenu'
 import { Input } from '../ui/Input'
-import { Popover } from '../ui/Popover'
 import { SegmentedControl } from '../ui/SegmentedControl'
+import { KindMark } from './KindMark'
 import type { KnowledgeWrites } from './knowledgeWrites'
-import { onMenuKey } from './menuKeys'
 
 type Direction = 'out' | 'in'
 
 /**
- * The Related section of the detail pane (docs/design/knowledge.md section 3): one row per relation from
- * `relatedRows` with the neighbour as a link that selects it, a per-row More actions menu (Retire / Restore, Remove
- * after a confirm) and the inline "Add a relation" form (item search with a listbox, relation text with a datalist,
- * direction, Save / Cancel).
+ * "Linked to" in the details card (pages/Knowledge.md section 3): one kit row per recorded relation from `relatedRows`
+ * (kind mark, the other item as a button that opens it, "relation · Kind" read from this item's side, the chip
+ * "Recorded", and a More actions menu with Retire / Restore and Remove after a confirm), then the inferred rows
+ * (`inferred`, KnowledgePossible: always the chip "Inferred", never "Recorded"). The head holds the count, "Show in graph"
+ * and "Add a relation" (the inline form: item search with a listbox, relation text with suggestions, direction).
  */
 export function KnowledgeRelated({
   node,
   graph,
   showRetired,
   writes,
+  inferred,
+  inferredCount,
   onSelect,
+  onShowInGraph,
   onError,
   announce
 }: {
@@ -38,7 +42,13 @@ export function KnowledgeRelated({
   graph: KnowledgeGraph
   showRetired: boolean
   writes: KnowledgeWrites
+  /** The inferred rows (KnowledgePossible), drawn under the recorded ones. */
+  inferred?: ReactNode
+  /** How many inferred rows there are, for the head's count. */
+  inferredCount: number
   onSelect: (id: string) => void
+  /** Switch to the graph with this item selected; absent in the Graph view (it is already there). */
+  onShowInGraph?: () => void
   onError: (message: string) => void
   announce: (text: string) => void
 }): ReactElement {
@@ -58,90 +68,102 @@ export function KnowledgeRelated({
       onError(cleanIpcError(e))
     }
   }
+  const menu = useContextMenu<string>()
+  const menuItems = (edgeId: string): MenuEntry[] => {
+    const r = rows.find((x) => x.edge.id === edgeId)
+    if (!r) return []
+    return [
+      {
+        id: 'retire',
+        label: r.edge.retired ? 'Restore' : 'Retire',
+        icon: r.edge.retired ? ArchiveRestore : Archive,
+        testId: 'knowledge-relation-retire',
+        onSelect: () => {
+          const retired = !r.edge.retired
+          void run(() => writes.saveEdge({ edgeId: r.edge.id, from: r.edge.from, to: r.edge.to, relation: r.edge.relation, retired }), retired ? 'Retired the relation.' : 'Restored the relation.')
+        }
+      },
+      {
+        id: 'remove',
+        label: 'Remove',
+        icon: Trash2,
+        destructive: true,
+        testId: 'knowledge-relation-remove',
+        onSelect: () => {
+          void (async () => {
+            if (!(await confirm({ title: 'Remove this relation?', body: 'Agents and you can no longer see it.', confirmLabel: 'Remove', danger: true }))) return
+            await run(() => writes.removeEdge(r.edge.id), 'Removed the relation.')
+            focusAdd()
+          })()
+        }
+      }
+    ]
+  }
+  const count = rows.filter((r) => !r.edge.retired).length + inferredCount
   return (
-    <section ref={sectionRef} className="knowledge-section" aria-labelledby={`${uid}-h`} data-testid="knowledge-related">
-      <h3 id={`${uid}-h`} className="knowledge-section-title">
-        Related <span className="knowledge-group-n">{rows.filter((r) => !r.edge.retired).length}</span>
-      </h3>
-      {rows.length === 0 && !adding && <p className="panel-note">No relations yet.</p>}
-      <ul className="knowledge-relation-list">
-        {rows.map((r) => {
-          const other = r.other
-          const link = other ? (
-            <button type="button" className="link-btn knowledge-relation-link" data-testid="knowledge-relation-link" data-target={other.id} onClick={() => onSelect(other.id)}>
-              {other.name}
-            </button>
-          ) : (
-            <span>(removed)</span>
-          )
-          return (
-            <li key={r.edge.id} className="knowledge-relation" data-testid="knowledge-relation" data-id={r.edge.id} data-retired={r.edge.retired ? 'true' : 'false'}>
-              <div className="knowledge-relation-main">
-                <span className="knowledge-relation-text">
-                  {r.outgoing ? (
-                    <>
-                      {keyWords(r.edge.relation)} {link}
-                    </>
-                  ) : (
-                    <>
-                      {link} {keyWords(r.edge.relation)}
-                    </>
-                  )}
+    <section ref={sectionRef} className="ui-sect knowledge-sect" aria-labelledby={`${uid}-h`} data-testid="knowledge-related">
+      <div className="ui-line">
+        <h3 id={`${uid}-h`} className="ui-sect-h">
+          Linked to
+        </h3>
+        <span className="ui-count" data-testid="knowledge-related-count">
+          {count}
+        </span>
+        <span className="knowledge-sect-act">
+          {onShowInGraph && (
+            <Button size="sm" variant="ghost" icon={Network} testId="knowledge-show-in-graph" onClick={onShowInGraph}>
+              Show in graph
+            </Button>
+          )}
+          {!adding && (
+            <Button size="sm" variant="ghost" icon={Plus} testId="knowledge-relation-add" onClick={() => setAdding(true)}>
+              Add a relation
+            </Button>
+          )}
+        </span>
+      </div>
+      {count === 0 && !adding && <p className="knowledge-quiet">No links yet.</p>}
+      {rows.length > 0 && (
+        <ul className="ui-list is-flush knowledge-links" aria-label="Recorded links">
+          {rows.map((r) => {
+            const other = r.other
+            const meta = `${linkMeta(r)}${r.edge.note ? ` · ${r.edge.note}` : ''}`
+            const name = other?.name ?? '(removed)'
+            return (
+              <li key={r.edge.id} className="ui-row knowledge-relation" data-testid="knowledge-relation" data-id={r.edge.id} data-retired={r.edge.retired ? 'true' : 'false'}>
+                <span className="ui-row-lead">
+                  <KindMark kind={other?.kind ?? 'item'} />
                 </span>
-                {r.edge.retired && <Badge tone="neutral">Retired</Badge>}
-                <Popover
-                  trigger={<Icon icon={MoreHorizontal} size="sm" />}
-                  triggerClassName="icon-btn size-sm"
-                  triggerLabel={`More actions for ${r.text}`}
-                  triggerTitle="More actions"
-                  triggerTestId="knowledge-relation-more"
-                  label={`Actions for ${r.text}`}
-                  role="menu"
-                  placement="bottom-end"
-                >
-                  {({ close }) => (
-                    <div className="knowledge-menu" role="presentation" onKeyDown={onMenuKey}>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="knowledge-menuitem"
-                        data-testid="knowledge-relation-retire"
-                        onClick={() => {
-                          close()
-                          const retired = !r.edge.retired
-                          void run(() => writes.saveEdge({ edgeId: r.edge.id, from: r.edge.from, to: r.edge.to, relation: r.edge.relation, retired }), retired ? 'Retired the relation.' : 'Restored the relation.')
-                        }}
-                      >
-                        <Icon icon={r.edge.retired ? ArchiveRestore : Archive} size="sm" />
-                        {r.edge.retired ? 'Restore' : 'Retire'}
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="knowledge-menuitem danger"
-                        data-testid="knowledge-relation-remove"
-                        onClick={() => {
-                          close()
-                          void (async () => {
-                            if (!(await confirm({ title: 'Remove this relation?', body: 'Agents and you can no longer see it.', confirmLabel: 'Remove', danger: true }))) return
-                            await run(() => writes.removeEdge(r.edge.id), 'Removed the relation.')
-                            focusAdd()
-                          })()
-                        }}
-                      >
-                        <Icon icon={Trash2} size="sm" />
-                        Remove
-                      </button>
-                    </div>
+                <span className="ui-row-main">
+                  {other ? (
+                    <button type="button" className="ui-row-title knowledge-row-link" data-testid="knowledge-relation-link" data-target={other.id} title={name} aria-label={linkName(name, r.edge.retired ? `${meta}, retired` : meta, 'Recorded')} onClick={() => onSelect(other.id)}>
+                      {name}
+                    </button>
+                  ) : (
+                    <span className="ui-row-title">{name}</span>
                   )}
-                </Popover>
-              </div>
-              {r.edge.note && <span className="knowledge-relation-note">{r.edge.note}</span>}
-            </li>
-          )
-        })}
-      </ul>
-      {adding ? (
+                  <span className="ui-row-meta knowledge-relation-text" title={meta}>
+                    {meta}
+                  </span>
+                </span>
+                <span className="ui-row-end">
+                  {r.edge.retired && (
+                    <Chip as="span" tone="neutral">
+                      Retired
+                    </Chip>
+                  )}
+                  <Chip as="span" tone="neutral" data-testid="knowledge-link-how">
+                    Recorded
+                  </Chip>
+                  <MenuButton control={menu} target={r.edge.id} label={`More actions for ${r.text}`} testId="knowledge-relation-more" fallbackFocus={() => sectionRef.current?.querySelector<HTMLElement>('[data-testid=knowledge-relation-add]') ?? null} />
+                </span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {inferred}
+      {adding && (
         <AddRelationForm
           node={node}
           graph={graph}
@@ -152,13 +174,16 @@ export function KnowledgeRelated({
             focusAdd()
           }}
         />
-      ) : (
-        <div className="knowledge-section-actions">
-          <Button size="sm" icon={Plus} testId="knowledge-relation-add" onClick={() => setAdding(true)}>
-            Add a relation
-          </Button>
-        </div>
       )}
+      <ContextMenu
+        control={menu}
+        label={(edgeId) => {
+          const r = rows.find((x) => x.edge.id === edgeId)
+          return r ? `Actions for ${r.text}` : 'Actions for the relation'
+        }}
+        items={menuItems}
+        testId="knowledge-relation-menu"
+      />
       {dialog}
     </section>
   )
@@ -217,7 +242,7 @@ function AddRelationForm({ node, graph, writes, onDone }: { node: KnowledgeNode;
   const optId = (n: KnowledgeNode): string => `${uid}-opt-${n.id}`
   return (
     <form
-      className="knowledge-relation-form"
+      className="knowledge-form"
       data-testid="knowledge-relation-form"
       aria-label="Add a relation"
       onSubmit={(e) => {
@@ -232,7 +257,7 @@ function AddRelationForm({ node, graph, writes, onDone }: { node: KnowledgeNode;
         }
       }}
     >
-      <div className="field">
+      <div className="field knowledge-field">
         <label htmlFor={`${uid}-item`}>Item</label>
         <Input
           id={`${uid}-item`}
@@ -294,7 +319,7 @@ function AddRelationForm({ node, graph, writes, onDone }: { node: KnowledgeNode;
           </span>
         )}
       </div>
-      <div className="field">
+      <div className="field knowledge-field">
         <label htmlFor={`${uid}-rel`}>Relation</label>
         <Input
           id={`${uid}-rel`}
@@ -324,7 +349,7 @@ function AddRelationForm({ node, graph, writes, onDone }: { node: KnowledgeNode;
           </span>
         )}
       </div>
-      <div className="field" data-testid="knowledge-relation-direction">
+      <div className="field knowledge-field" data-testid="knowledge-relation-direction">
         <span className="field-label">Direction</span>
         <SegmentedControl<Direction>
           label="Direction"
@@ -336,7 +361,7 @@ function AddRelationForm({ node, graph, writes, onDone }: { node: KnowledgeNode;
           onChange={setDirection}
         />
       </div>
-      <div className="knowledge-section-actions">
+      <div className="ui-line">
         <Button type="submit" variant="primary" size="sm" loading={saving} testId="knowledge-relation-save">
           Save
         </Button>

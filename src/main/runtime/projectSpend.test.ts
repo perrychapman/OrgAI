@@ -38,6 +38,13 @@ describe('projectSpend', () => {
     expect(s.maxDailyUsd).toBe(5)
     expect(s.maxMonthlyUsd).toBeUndefined()
   })
+  it('adds priced drafts (extras) to the spend of the period they answered in, not to the run count', () => {
+    const b = periodBounds(now)
+    const extras = [{ at: now, usd: 0.25 }, { at: b.dayFrom - 1, usd: 0.5 }, { at: b.monthFrom - 1, usd: 4 }, { at: now, usd: Number.NaN }, { at: now, usd: -1 }]
+    const s = projectSpend(p, [r(now, 1)], now, extras)
+    expect(s.day).toMatchObject({ spentUsd: 1.25, runs: 1 })
+    expect(s.month).toMatchObject({ spentUsd: 1.75, runs: 1 })
+  })
   it('counts a run that began before midnight and ended today toward today (and the month)', () => {
     const b = periodBounds(now)
     const across = { ...r(b.dayFrom - 3_600_000, 3), endedAt: b.dayFrom + 3_600_000 }

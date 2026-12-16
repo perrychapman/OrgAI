@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react'
 import type { CSSProperties } from 'react'
 import { useEffect, useMemo, useState } from 'react'
-import { BellRing, Briefcase, Code, Folder, Settings } from 'lucide-react'
+import { BellRing, ChevronLeft, ChevronRight, Folder } from 'lucide-react'
 import { isVirtualProjectId } from '@shared/types'
 import { projectKindOf } from '@shared/defaults'
 import { activeRun, openNewChat, selectedProject, useAppStore, useProjectSummaries, useRunIndexes } from './store/useAppStore'
@@ -18,6 +18,7 @@ import { SaveIndicator } from './components/layout/SaveIndicator'
 import './styles/run-tabs.css'
 import './styles/assistants.css'
 import LiveRunView from './views/LiveRunView'
+import ChatView from './views/ChatView'
 import AppSettingsView from './views/AppSettingsView'
 import UsageView from './views/UsageView'
 import SchedulesView from './views/SchedulesView'
@@ -32,7 +33,9 @@ import AppNavigateBanner from './components/AppNavigateBanner'
 import AppBanners from './components/layout/AppBanners'
 import CommandPalette from './components/layout/CommandPalette'
 import { Badge } from './components/ui/Badge'
-import { Button } from './components/ui/Button'
+import { Chip } from './components/ui/Chip'
+import { iconButtonClass } from './components/ui/IconButton'
+import { TopBar } from './components/ui/TopBar'
 import { Icon } from './components/ui/Icon'
 import { Tabs, type TabItem } from './components/ui/Tabs'
 import { chainOf, needsYou } from './lib/runChains'
@@ -48,6 +51,7 @@ import { MAIN_MIN_PX, SIDEBAR_W, clampWidth, maxWidthFor, usePersistedWidth } fr
 import { toggleSidebar, useSidebarCollapsed } from './lib/useSidebarCollapsed'
 import { useBellCue } from './lib/useBellCue'
 import { useAttentionSound } from './lib/useAttentionSound'
+import { useDrawsOwnHistory, useNavAnnouncement, useNavButtonProps, useNavKeys, type NavButtons } from './lib/useNavHistory'
 
 type SectionView = 'home' | 'run' | 'history' | 'outputs' | 'knowledge' | 'todos' | 'team' | 'settings'
 const SECTION_VIEWS: readonly string[] = ['home', 'run', 'history', 'outputs', 'knowledge', 'todos', 'team', 'settings']
@@ -81,6 +85,11 @@ export default function App(): ReactElement {
   const summaries = useProjectSummaries()
   const { collapsed, motion: sidebarMotion } = useSidebarCollapsed()
   useRunTabShortcuts()
+  // Back / forward: Alt+Left, Alt+Right, Cmd+[ and Cmd+] on a Mac, the mouse side buttons; one in-memory history per window.
+  useNavKeys()
+  const navButtons = useNavButtonProps()
+  const drawsOwnHistory = useDrawsOwnHistory()
+  const navAnnouncement = useNavAnnouncement()
   // Drag-resizable sidebar: saved width (px) or the 232 px default, clamped so the main area keeps room.
   const [savedSidebarW, setSavedSidebarW] = usePersistedWidth('orgai.sidebarW')
   const [winW, setWinW] = useState(() => window.innerWidth)
@@ -159,7 +168,7 @@ export default function App(): ReactElement {
     if (view === 'appSettings') document.title = 'App settings · OrgAI'
     else if (view === 'usage') document.title = 'Usage · OrgAI'
     else if (view === 'schedules') document.title = 'Schedules · OrgAI'
-    else if (view === 'inbox') document.title = 'Inbox · OrgAI'
+    else if (view === 'inbox') document.title = 'Needs you · OrgAI'
     else if (!where || view === 'projects') document.title = 'OrgAI'
     else if (run && view === 'run') document.title = `${where} · ${runTag(runIndex)}: ${displayRunName(first)} · OrgAI`
     else document.title = `${where} · OrgAI`
@@ -208,6 +217,9 @@ export default function App(): ReactElement {
   )
   // The content area rises in when the user moves between app-level places or into or out of a project (not on first
   // paint); a tab change inside one project keeps the shorter view crossfade below.
+  // App-level pages still draw their own legacy header: until a page draws F2's TopBar (useNavButtons) the shell lays the
+  // history buttons over its left edge.
+  const interimHistory = !onProject && !drawsOwnHistory
   const routeKey = onProject ? 'project' : view === 'projects' || !project ? 'projects' : view
   const [seenRoute, setSeenRoute] = useState<{ key: string; rise: boolean }>({ key: routeKey, rise: false })
   if (seenRoute.key !== routeKey) setSeenRoute({ key: routeKey, rise: true })
@@ -238,8 +250,9 @@ export default function App(): ReactElement {
 
       <main className="main" id="main-content" tabIndex={-1} data-kind={engagement ? 'engagement' : undefined}>
         <ErrorBoundary resetKey={`${view}:${selectedId}:${run?.summary.id ?? ''}`} onReset={() => setView('projects')}>
-          <div className={`main-route${seenRoute.rise ? ' motion-view' : ''}`} key={routeKey}>
+          <div className={`main-route${seenRoute.rise ? ' motion-view' : ''}`} key={routeKey} data-legacy-top={interimHistory ? '' : undefined}>
           {!onProject && <AppBanners />}
+          {interimHistory && <InterimHistory back={navButtons.back} forward={navButtons.forward} />}
           {view === 'appSettings' ? (
             <AppSettingsView />
           ) : view === 'usage' ? (
@@ -250,62 +263,64 @@ export default function App(): ReactElement {
             <InboxView />
           ) : view === 'projects' || !project ? (
             <DashboardView />
+          ) : isVirtual && activeSection === 'run' ? (
+            // Chat and the helpers (P4): one screen with its own top bar, no project tabs (views/ChatView.tsx).
+            <>
+              <AppBanners />
+              <AppNavigateBanner />
+              <ChatView key={project.id} project={project} />
+            </>
           ) : (
             <>
-              <div className="topbar project-topbar">
-                {/* --name-min: the 64 px floor only for a name long enough to need it; "A" must not sit in a 64 px box. */}
-                <h1 title={isVirtual ? undefined : project.name} style={{ ['--name-min' as string]: `${Math.min(64, project.name.length * 11)}px` }}>
-                  {selectedId && isVirtualProjectId(selectedId) ? assistantLabel(selectedId) : project.name}
-                </h1>
-                {!isVirtual && (
-                  <span className="kind-chip" data-testid="project-kind-chip" data-kind={engagement ? 'engagement' : 'code'} title={engagement ? `Engagement${project.client?.trim() ? ` · ${project.client.trim()}` : ''}` : 'Code project'}>
-                    <Icon icon={engagement ? Briefcase : Code} size="xs" />
-                    <span className="kind-chip-word">{engagement ? 'Engagement' : 'Code project'}</span>
-                    <ProjectClient project={project} />
-                  </span>
-                )}
-                {showFolder && (
-                  <span className="project-folder" data-testid="project-folder" title={project.path}>
-                    <Icon icon={Folder} size="xs" />
-                    <span className="project-folder-name">{folder}</span>
-                  </span>
-                )}
-                <Tabs
-                  tabs={sections}
-                  value={activeSection}
-                  onChange={(id) => setView(id as SectionView)}
-                  label="Project sections"
-                  idPrefix="project"
-                  controls={false}
-                  className="topbar-tabs"
-                />
-                <div className="spacer" />
-                {!isVirtual && <FolderTrustPointer project={project} view={view} />}
-                {view !== 'run' && !(view === 'team' && waitingHere.count === 0) && waitingHere.count + teamHere > 0 && (
-                  <button
-                    type="button"
-                    className={`topbar-needs${bellCue.ring ? ' motion-ring' : ''}`}
-                    data-ping={bellCue.ping ? '' : undefined}
-                    onAnimationEnd={(e) => {
-                      if (e.target === e.currentTarget) bellCue.onPingEnd()
-                    }}
-                    data-testid="topbar-needs-you"
-                    title="Jump to the decision"
-                    onClick={() => (waitingHere.first ? void jumpToDecision(project.id, waitingHere.first) : openTeamFilesDecision(project.id))}
-                  >
-                    <Badge tone="attention" icon={BellRing}>
-                      Needs you · {waitingHere.count + teamHere}
-                    </Badge>
-                  </button>
-                )}
-                <SaveIndicator />
-                {!isVirtual && (
-                  <span className="topbar-settings">
-                    <Button size="sm" icon={Settings} testId="project-settings-button" title={engagement ? 'Engagement settings' : 'Project settings'} onClick={() => setView('settings')}>
-                      <span className="topbar-settings-text">{engagement ? 'Engagement settings' : 'Project settings'}</span>
-                    </Button>
-                  </span>
-                )}
+              {/* The wrapper keeps the legacy `main .topbar h1` focus lookups working; `display: contents` (shell.css C1) leaves
+                  F2's TopBar (`.ui-top`, sticky) as the one box. --name-min: the 64 px floor only for a name long enough to need it. */}
+              <div className="topbar shell-top" style={{ ['--name-min' as string]: `${Math.min(64, project.name.length * 11)}px` }}>
+                <TopBar
+                  title={selectedId && isVirtualProjectId(selectedId) ? assistantLabel(selectedId) : project.name}
+                  titleTip={isVirtual ? undefined : project.name}
+                  back={navButtons.back}
+                  forward={navButtons.forward}
+                  end={
+                    <>
+                      {!isVirtual && <FolderTrustPointer project={project} view={view} />}
+                      {view !== 'run' && !(view === 'team' && waitingHere.count === 0) && waitingHere.count + teamHere > 0 && (
+                        <button
+                          type="button"
+                          className={`topbar-needs${bellCue.ring ? ' motion-ring' : ''}`}
+                          data-ping={bellCue.ping ? '' : undefined}
+                          onAnimationEnd={(e) => {
+                            if (e.target === e.currentTarget) bellCue.onPingEnd()
+                          }}
+                          data-testid="topbar-needs-you"
+                          title="Jump to the decision"
+                          onClick={() => (waitingHere.first ? void jumpToDecision(project.id, waitingHere.first) : openTeamFilesDecision(project.id))}
+                        >
+                          <Badge tone="needs" icon={BellRing}>
+                            Needs you · {waitingHere.count + teamHere}
+                          </Badge>
+                        </button>
+                      )}
+                      {/* The Settings tab draws its own save indicator (the settings frame); every other tab keeps this one. */}
+                      {view !== 'settings' && <SaveIndicator />}
+                    </>
+                  }
+                >
+                  {!isVirtual && (
+                    <span className="shell-kind" data-testid="project-kind-chip" data-kind={engagement ? 'engagement' : 'code'} title={engagement ? `Engagement${project.client?.trim() ? ` · ${project.client.trim()}` : ''}` : 'Code project'}>
+                      <Chip as="span">
+                        {engagement ? 'Engagement' : 'Code project'}
+                        <ProjectClient project={project} />
+                      </Chip>
+                    </span>
+                  )}
+                  {showFolder && (
+                    <span className="project-folder" data-testid="project-folder" title={project.path}>
+                      <Icon icon={Folder} size="xs" />
+                      <span className="project-folder-name">{folder}</span>
+                    </span>
+                  )}
+                  <Tabs tabs={sections} value={activeSection} onChange={(id) => setView(id as SectionView)} label="Project sections" idPrefix="project" controls={false} variant="top" />
+                </TopBar>
               </div>
               <AppBanners />
               <AppNavigateBanner />
@@ -335,6 +350,31 @@ export default function App(): ReactElement {
       </main>
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} tabs={paletteTabs} activeView={activeSection} />
       <AppMenuLayer />
+      {/* One polite line per Back / Forward move: "Back to Usage." (always mounted so the first move is spoken). */}
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="nav-announce">
+        {navAnnouncement}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Interim Back / Forward for the app-level pages that still draw their own legacy header (Home, Usage, Schedules, App
+ * settings, Inbox). It sits over the left of that header (shell.css C1) and goes away when a page draws F2's `<TopBar>`
+ * with `useNavButtons()`.
+ */
+function InterimHistory({ back, forward }: NavButtons): ReactElement {
+  return (
+    // A zero-height anchor in the flow where the page's own header starts (after any banner); the group floats over its left edge.
+    <div className="shell-hist-anchor">
+    <div className="shell-hist" role="group" aria-label="History">
+      <button type="button" className={iconButtonClass('sm')} aria-label="Back" title={back.title} aria-keyshortcuts={back.keys} disabled={back.disabled} onClick={back.onClick} data-testid="nav-back">
+        <Icon icon={ChevronLeft} size="sm" />
+      </button>
+      <button type="button" className={iconButtonClass('sm')} aria-label="Forward" title={forward.title} aria-keyshortcuts={forward.keys} disabled={forward.disabled} onClick={forward.onClick} data-testid="nav-forward">
+        <Icon icon={ChevronRight} size="sm" />
+      </button>
+    </div>
     </div>
   )
 }

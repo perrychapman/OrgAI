@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { OutputPreview } from '@shared/types'
 import { OUTPUT_VERSIONS_MAX } from '@shared/types'
 import type { OutputsServiceApi, OutputScope } from './api'
+import { pdfFixture } from './pdfTestFixture'
 import { createOutputsService } from './service'
 
 const previewHook = vi.hoisted(() => ({ fn: undefined as undefined | ((...a: unknown[]) => Promise<unknown>) }))
@@ -32,6 +33,48 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }))
 
 const md = (title: string, over = {}) => ({ kind: 'markdown' as const, title, content: `# ${title}`, ...over })
+
+it('previews current and historical PDFs and persists page-local marks', async () => {
+  const first = pdfFixture()
+  const next = pdfFixture('Updated')
+  const path = join(project, 'report.pdf')
+  writeFileSync(path, first)
+  const { output } = await svc.register(scope, { path, title: 'Report' }, src)
+  const outputId = output.id
+  writeFileSync(path, next)
+  expect(await svc.preview(scope, outputId, 1)).toMatchObject({ kind: 'none', reason: expect.stringContaining('version has changed') })
+  await svc.register(scope, { path, title: 'Report' }, src)
+  expect(await svc.preview(scope, outputId)).toEqual({ kind: 'pdf', base64: next.toString('base64') })
+  expect(await svc.preview(scope, outputId, 1)).toEqual({ kind: 'pdf', base64: first.toString('base64') })
+  writeFileSync(join(data, 'projects', 'p1', 'outputs', outputId, 'v1.pdf'), next)
+  expect(await svc.preview(scope, outputId, 1)).toMatchObject({ kind: 'none' })
+
+  const region = { type: 'region', page: 2, shape: 'box', x: 0.75, y: 0, w: 0.25000001, h: 1 } as const
+  expect(svc.noteAdd('p1', { outputId, version: 2, anchor: region, text: '' }).anchor).toEqual({ ...region, w: 0.25 })
+  const ink = { type: 'ink', tool: 'pen', page: 1, strokes: [[[-1, 1.2], [0.123456, 0.765432]]] } satisfies import('@shared/types').OutputNoteAnchor
+  svc.noteAdd('p1', { outputId, version: 2, anchor: ink, text: '' })
+  expect(createOutputsService(data).notes('p1', outputId).map((note) => note.anchor)).toEqual(expect.arrayContaining([
+    { ...region, w: 0.25 },
+    { ...ink, strokes: [[[0, 1], [0.1235, 0.7654]]] }
+  ]))
+  for (const anchor of [{ ...region, page: undefined }, { ...region, page: 501 }, { ...ink, slide: 1 }, { type: 'whole' } as const]) {
+    expect(() => svc.noteAdd('p1', { outputId, version: 2, anchor, text: 'hello' })).toThrow()
+  }
+  const markdown = await svc.produce(scope, md('Markdown'), src)
+  expect(() => svc.noteAdd('p1', { outputId: markdown.output.id, version: 1, anchor: region, text: '' })).toThrow()
+})
+
+it('refuses PDF preview before probing a previously allowed location that is now out of scope', async () => {
+  const allowed = join(root, 'allowed')
+  mkdirSync(allowed)
+  const path = join(allowed, 'report.pdf')
+  writeFileSync(path, pdfFixture())
+  const { output } = await svc.register({ ...scope, allowedDirectories: [allowed] }, { path, title: 'Report' }, src)
+  const outside = { kind: 'none', reason: 'That file is outside the project folder and its allowed folders.' }
+  expect(await svc.preview(scope, output.id)).toEqual(outside)
+  unlinkSync(path)
+  expect(await svc.preview(scope, output.id)).toEqual(outside)
+})
 
 describe('produce', () => {
   it('writes the file, indexes it and lists it', async () => {
