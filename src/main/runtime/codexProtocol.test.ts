@@ -10,6 +10,7 @@ import {
   codexToolName,
   dynamicToolSpec,
   harnessToolName,
+  isSandboxRetryApproval,
   jsonSchemaOf,
   matchesBashRule,
   mcpToolPrefix,
@@ -163,6 +164,17 @@ describe('matchesBashRule (saved allow rules)', () => {
 })
 
 describe('approval and tool call parsing', () => {
+  it('preserves the sandbox-retry callback ID alongside the original command item', () => {
+    const command = { threadId: 't', itemId: 'i', kind: 'command', command: 'ls' }
+    const approvalId = 'sandbox-retry:7961556d-800f-4793-8b58-b1f760fe0ed0'
+    const retry = parseCommandApproval({ ...command, approvalId })
+    expect(retry).toEqual({ ...command, approvalId })
+    expect(isSandboxRetryApproval(retry!)).toBe(true)
+    for (const otherId of [undefined, null, 1, 'execve-approval', 'stdin-approval']) {
+      expect(isSandboxRetryApproval(parseCommandApproval({ ...command, approvalId: otherId })!)).toBe(false)
+    }
+  })
+
   it('parses command, file and permission approvals defensively', () => {
     expect(parseCommandApproval({ threadId: 't', itemId: 'i', command: 'ls', cwd: '/r', reason: 'net', extra: 1 })).toEqual({ threadId: 't', itemId: 'i', command: 'ls', cwd: '/r', reason: 'net' })
     expect(parseCommandApproval({ threadId: 't' })).toBeNull()

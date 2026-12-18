@@ -1,4 +1,5 @@
 import { ordinal } from '@shared/view/compactionText'
+import { showHidden } from '@shared/view/hiddenChars'
 import type { AgentInstance, AgentMessage, Effort, ImageAttachment, McpServerSpec, PermissionMode, Role, RunEvent, TranscriptBlock, WorktreeInfo } from '@shared/types'
 import { canNarrowPermissionMode } from './runOverrides'
 import { EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, OUTPUT_TOOLS, READ_DOCUMENT_TOOL, SKILL_HARNESS_TOOLS, isBuiltinConnectionId, isModelTier } from '@shared/types'
@@ -20,6 +21,7 @@ import {
   matchesBashRule,
   mcpToolPrefix,
   parseCommandApproval,
+  isSandboxRetryApproval,
   commandApprovalNeedsPerson,
   parseFileApproval,
   parsePermissionsApproval,
@@ -2351,30 +2353,40 @@ class CodexSession implements RuntimeSession {
   }
 
   /**
-   * A card for one call. `referenceFolder` (a command touching a reference folder, or null when the list could not be
-   * read): no suggestions, the folder on the request, and an allow grants this call only (never a rule or a scope).
+   * Reference-folder calls (including unreadable lists) and sandbox retries get no suggestions or grants.
    */
-  private async ask(agentId: string, toolName: 'Bash' | 'Edit', input: Record<string, unknown>, cwd?: string, referenceFolder?: string | null) {
-    const summary = describePermission(toolName, input)
+  private async ask(
+    agentId: string,
+    toolName: 'Bash' | 'Edit',
+    input: Record<string, unknown>,
+    cwd?: string,
+    opts?: { referenceFolder?: string | null; sandboxRetry?: boolean }
+  ) {
+    const { referenceFolder, sandboxRetry } = opts ?? {}
+    const summary = sandboxRetry
+      ? 'This command hit a sandbox restriction. Retrying uses broader permissions and may run the command outside the sandbox.'
+      : describePermission(toolName, input)
     this.setState(agentId, 'waiting', `Needs approval: ${summary}`)
     const restricted = isTrustRestrictedRun(this.ctx.run)
-    const touching = referenceFolder !== undefined
-    // Unreadable folder lists (null) ask like a touching call: no suggestions, and an allow accepts this call only.
-    const callOpts = touching ? undefined : (this.matchOpts(cwd) ?? undefined)
+    const onceOnly = referenceFolder !== undefined || sandboxRetry
+    // Unreadable folder lists (null) also ask with no suggestions or grants.
+    const callOpts = onceOnly ? undefined : (this.matchOpts(cwd) ?? undefined)
     const chosen = callOpts ? chooseSuggestions(toolName, input, undefined, false, callOpts) : []
     // A restricted run never turns on accept-edits: its folder is not the user's project.
     const suggestions = restricted ? chosen.filter((s) => s.type !== 'setMode') : chosen
     // A Chat (quick) run's covered edit also offers "Allow for session" (quick/sessionEdits.ts). Card only: applyAllowScope
     // below gets `suggestions` without it, so it never sets sessionAcceptEdits or an acceptForSession answer.
-    const card = touching
+    const card = onceOnly
       ? { suggestions, ruleLabels: suggestionLabels(suggestions) }
       : quickEditCard(this.ctx.run, toolName, input, this.integrator.worktreeOf(agentId)?.path ?? this.ctx.project.path, suggestions)
     try {
       const decision = await this.ctx.requestPermission({
         agentId,
-        toolName,
+        // The desktop hides the summary on Bash cards. Put the permission change in the title as well.
+        toolName: sandboxRetry ? 'Codex with broader permissions' : toolName,
         input,
-        summary,
+        // The generic tool preview is clipped. Also show the full escaped command in the retry summary.
+        summary: sandboxRetry ? `${summary} Command: ${showHidden(JSON.stringify(input.command) ?? '')}` : summary,
         ...(card.suggestions.length ? { suggestions: card.suggestions, ruleLabels: card.ruleLabels } : {}),
         ...(referenceFolder ? { referenceFolder } : {})
       })
@@ -2446,11 +2458,19 @@ class CodexSession implements RuntimeSession {
       return { decision: 'decline' }
     }
     const input = { command: req.command, ...(req.cwd ? { cwd: req.cwd } : {}), ...(req.reason ? { reason: req.reason } : {}) }
+    if (isSandboxRetryApproval(req)) {
+      if (!req.command.trim()) return { decision: 'decline' }
+      // The earlier attempt may have matched a rule (or had its own approval). This callback needs a fresh decision.
+      const touch = this.referenceTouchOfCommand(req.command, req.cwd)
+      const { decision } = await this.ask(agentId, 'Bash', input, req.cwd, { sandboxRetry: true, referenceFolder: touch?.folder })
+      const allowedOnce = decision.behavior === 'allow' && (decision.scope === undefined || decision.scope === 'once')
+      return { decision: allowedOnce ? 'accept' : 'decline' }
+    }
     // A managed command checkpoint (0.167.0 "humanCommand", or a kind this adapter does not know): after the deny gates
     // above, always a card with no suggestions, and an allow accepts this call only (no rule, no acceptForSession).
     if (commandApprovalNeedsPerson(req)) {
       this.log('info', `Codex asks for a one-time human approval (${req.kind}) of a command by ${this.agents.get(agentId)?.name ?? agentId}.`)
-      const { decision } = await this.ask(agentId, 'Bash', input, req.cwd, null)
+      const { decision } = await this.ask(agentId, 'Bash', input, req.cwd, { referenceFolder: null })
       return { decision: decision.behavior === 'allow' ? 'accept' : 'decline' }
     }
     // Reference folders (H1): a command that runs inside one (req.cwd) or names a path at, under or above one is never
@@ -2459,7 +2479,7 @@ class CodexSession implements RuntimeSession {
     const touch = this.referenceTouchOfCommand(req.command, req.cwd)
     if (touch) {
       this.log('info', `Asking about a command by ${this.agents.get(agentId)?.name ?? agentId}: ${touch.folder ? referenceCommandMessage(touch.folder, touch.how ?? 'names') : 'the reference folders could not be read'}`)
-      const { decision } = await this.ask(agentId, 'Bash', input, req.cwd, touch.folder)
+      const { decision } = await this.ask(agentId, 'Bash', input, req.cwd, { referenceFolder: touch.folder })
       return { decision: decision.behavior === 'allow' ? 'accept' : 'decline' }
     }
     // Saved rules plus anything granted while the run is live (request_permission_rules, the rules panel).
@@ -2467,20 +2487,20 @@ class CodexSession implements RuntimeSession {
     const opts = this.matchOpts(req.cwd)
     if (!opts) {
       // The folder lists could not be read (review L1): asked like an unreadable reference list, this command only.
-      const { decision } = await this.ask(agentId, 'Bash', input, req.cwd, null)
+      const { decision } = await this.ask(agentId, 'Bash', input, req.cwd, { referenceFolder: null })
       return { decision: decision.behavior === 'allow' ? 'accept' : 'decline' }
     }
     if (req.command && matchesBashRule(req.command, rules, opts)) return { decision: 'accept' }
-    const { decision, granted } = await this.ask(agentId, 'Bash', input, req.cwd)
-    if (decision.behavior === 'deny') return { decision: 'decline' }
-    return { decision: this.sessionDecision(granted) }
+    const { decision } = await this.ask(agentId, 'Bash', input, req.cwd)
+    // Codex caches acceptForSession by command and sandbox permissions. An earlier explicitly escalated command
+    // could populate the same cache key as a later retry. Keep grants in OrgAI so the retry still reaches this gate.
+    return { decision: decision.behavior === 'allow' ? 'accept' : 'decline' }
   }
 
   /**
-   * The approval answer for an allowed card. 'acceptForSession' only when the run has no reference folders (read live;
-   * an unreadable list counts as having some): Codex would otherwise reuse its cached approval for a later call whose
-   * cwd or paths sit inside a reference folder, without asking OrgAI (review M4). With reference folders the grant is
-   * kept only in this session's own rules (sessionRules, matched by OrgAI per call after the reference check).
+   * A file-change card can return 'acceptForSession' when the live reference-folder list is empty. Otherwise, Codex
+   * could reuse a cached approval for a later call in a reference folder (review M4). OrgAI checks its own rules after
+   * the reference check on each call.
    */
   private sessionDecision(granted: boolean): 'accept' | 'acceptForSession' {
     return granted && !this.hasReferenceFolders() ? 'acceptForSession' : 'accept'

@@ -210,6 +210,8 @@ export function parseNotification(method: string, params: unknown): CodexNotific
 export interface CommandApproval {
   threadId: string
   itemId: string
+  /** Callback ID. Codex 0.179 prefixes sandbox retries with "sandbox-retry:" and keeps the original itemId. */
+  approvalId?: string
   command: string
   cwd?: string
   reason?: string
@@ -225,14 +227,21 @@ export function parseCommandApproval(params: unknown): CommandApproval | null {
   const itemId = str(params.itemId)
   if (!threadId || !itemId) return null
   const kind = str(params.kind)
+  const approvalId = str(params.approvalId)
   return {
     threadId,
     itemId,
+    ...(approvalId ? { approvalId } : {}),
     command: str(params.command) ?? '',
     ...(str(params.cwd) ? { cwd: str(params.cwd) } : {}),
     ...(str(params.reason) ? { reason: str(params.reason) } : {}),
     ...(kind ? { kind } : {})
   }
+}
+
+/** Other callbacks, including execve and writeStdin, can also have approval IDs. */
+export function isSandboxRetryApproval(req: Pick<CommandApproval, 'approvalId'>): boolean {
+  return req.approvalId?.startsWith('sandbox-retry:') ?? false
 }
 
 /**
