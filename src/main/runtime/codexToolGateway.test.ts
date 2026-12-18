@@ -58,8 +58,7 @@ describe('Codex Responses provider identities', () => {
   })
 })
 
-// Issue #76: a 200 SSE stream carrying `error` / `response.failed` through a loopback fake upstream.
-describe('Codex gateway in-stream error events', () => {
+describe('Codex gateway error replies', () => {
   const gateways: ClaudeToolGateway[] = []
   const servers: Server[] = []
   afterEach(() => {
@@ -89,11 +88,14 @@ describe('Codex gateway in-stream error events', () => {
     const body = events.map(event => `event: ${(event as { type: string }).type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
     if (drop) { response.write(body); setTimeout(() => response.socket?.destroy(), 30) } else response.end(body)
   }
+  const post = (base: string) => fetch(base + '/responses', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'm', input: [] })
+  })
   /** Posts to /responses and returns what the Codex side read (a reset ends the read, it does not throw). */
   async function read(base: string): Promise<{ body: string; events: Record<string, unknown>[] }> {
     let body = ''
     try {
-      const result = await fetch(base + '/responses', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'm', input: [] }) })
+      const result = await post(base)
       const reader = result.body!.getReader()
       const decoder = new TextDecoder()
       for (;;) { const { done, value } = await reader.read(); if (done) break; body += decoder.decode(value, { stream: true }) }
@@ -103,6 +105,50 @@ describe('Codex gateway in-stream error events', () => {
   }
   const settle = () => new Promise(resolve => setTimeout(resolve, 60))
 
+  const spendLimit = { type: 'usage_limit_reached', code: 'spend_limit_reached' }
+
+  it('relays the exact HTTP 429 spend-limit pair with fixed text and reports only the status', async () => {
+    const { base, failures, lines, set } = await rig()
+    set(response => response.writeHead(429, HOSTILE, {
+      'content-type': 'application/json', 'request-id': HOSTILE, 'retry-after': '17'
+    }).end(JSON.stringify({
+      message: HOSTILE, error: { ...spendLimit, message: HOSTILE, plan_type: HOSTILE, resets_in_seconds: 17 }
+    })))
+    const result = await post(base)
+    expect(result.status).toBe(429)
+    expect(result.statusText).not.toContain(HOSTILE)
+    expect(result.headers.get('request-id')).toBeNull()
+    expect(result.headers.get('retry-after')).toBeNull()
+    expect(await result.json()).toEqual({
+      type: 'error', error: { ...spendLimit, message: 'The proxy reached its spending limit.' }
+    })
+    expect(failures.map(({ elapsedMs: _elapsed, ...info }) => info)).toEqual([
+      { phase: 'upstream-status', reason: 'upstream-http-error', route: 'responses', status: 429 }
+    ])
+    expect(lines).toEqual([expect.stringMatching(/^Proxy gateway failure in the proxy's reply \(upstream-http-error, HTTP 429\) on responses after \d+ ms\.$/)])
+  })
+
+  it.each([
+    { name: 'different status', status: 400, body: JSON.stringify({ error: spendLimit }) },
+    { name: 'missing code', status: 429, body: JSON.stringify({ error: { type: spendLimit.type } }) },
+    { name: 'missing type', status: 429, body: JSON.stringify({ error: { code: spendLimit.code } }) },
+    { name: 'lookalike type', status: 429, body: JSON.stringify({ error: { ...spendLimit, type: 'Usage_limit_reached' } }) },
+    { name: 'lookalike code', status: 429, body: JSON.stringify({ error: { ...spendLimit, code: 'spend_limit_reached ' } }) },
+    { name: 'SSE-style code', status: 429, body: JSON.stringify({ error: { ...spendLimit, code: 'gateway_spend_limit_exceeded' } }) },
+    { name: 'top-level pair', status: 429, body: JSON.stringify(spendLimit) },
+    { name: 'invalid JSON', status: 429, body: '{"error":' },
+    { name: 'oversized body', status: 429, body: JSON.stringify({ error: spendLimit, pad: 'x'.repeat(64 * 1024) }) }
+  ])('uses the generic HTTP failure for $name', async ({ status, body }) => {
+    const { base, set } = await rig()
+    set(response => response.writeHead(status, { 'content-type': 'application/json' }).end(body))
+    const result = await post(base)
+    expect(result.status).toBe(status)
+    expect(await result.json()).toEqual({
+      type: 'error', error: { type: 'api_error', message: `Provider request failed (HTTP ${status}).` }
+    })
+  })
+
+  // Issue #76: a 200 SSE stream carrying `error` / `response.failed` through a loopback fake upstream.
   it('relays an allowlisted response.failed code with the fixed message and reports it once with that upstreamCode', async () => {
     const { base, failures, lines, set } = await rig()
     for (const code of ['context_length_exceeded', 'rate_limit_exceeded', 'project_spend_limit_exceeded']) {

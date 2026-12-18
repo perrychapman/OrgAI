@@ -784,6 +784,7 @@ describe('upstream error types and pre-header statuses', () => {
     const cases: { status: number; body: string; type: string; headers?: Record<string, string> }[] = [
       { status: 529, body: JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'configured-token' } }), type: 'overloaded_error' },
       { status: 429, body: JSON.stringify({ error: { type: 'rate_limit_error', message: 'slow down configured-token' } }), type: 'rate_limit_error', headers: { 'retry-after': '17' } },
+      { status: 429, body: JSON.stringify({ error: { type: 'usage_limit_reached', code: 'spend_limit_reached' } }), type: 'api_error', headers: { 'retry-after': '17' } },
       { status: 401, body: JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'bad key configured-token' } }), type: 'authentication_error' },
       { status: 503, body: JSON.stringify({ error: { type: 'service_unavailable_configured-token' } }), type: 'api_error', headers: { 'retry-after': '5' } },
       { status: 524, body: '<!DOCTYPE html><html><title>proxy.internal | 524: A timeout occurred</title><body>configured-token</body></html>', type: 'api_error' },
@@ -800,7 +801,7 @@ describe('upstream error types and pre-header statuses', () => {
       expect(text).not.toContain('configured-token')
       expect(text).not.toContain('proxy.internal')
     }
-    expect(fixed(failures).map(f => f.status)).toEqual([529, 429, 401, 503, 524, 500])
+    expect(fixed(failures).map(f => f.status)).toEqual(cases.map(c => c.status))
   })
 
   it('maps each pre-header failure to its own status, type and fixed message', async () => {

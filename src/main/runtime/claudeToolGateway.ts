@@ -87,7 +87,7 @@ export const RELAYED_ERROR_TYPES: ReadonlySet<string> = new Set([
 export function relayedErrorType(value: unknown): string {
   return allowlisted(RELAYED_ERROR_TYPES, record(value) && record(value.error) ? value.error.type : undefined) ?? 'api_error'
 }
-/** Bytes of a non-2xx upstream body read to find its error type; a longer body is not parsed. */
+/** Bytes of a non-2xx upstream body read to classify the error; a longer body is not parsed. */
 const ERROR_BODY_LIMIT = 64 * 1024
 
 /** A classified gateway failure; its message is fixed text. */
@@ -391,9 +391,13 @@ export interface ClaudeToolGateway {
   close(): void
 }
 
+type GatewayHttpError = { type: string; message: string; code?: string }
+
 export interface ProviderGatewayProtocol {
   route: RegExp
   request(body: Json): { body: Json; decode(value: unknown): unknown }
+  /** A provider-specific HTTP error with fixed fields. The gateway omits upstream headers for this reply. */
+  httpError?(status: number, value: unknown): GatewayHttpError | undefined
   /**
    * Final SSE frame for a stream that fails after its first event, so the client reads an API error rather than a
    * dropped connection. Fixed text only. Without it the connection is destroyed (the client sees a reset).
@@ -520,20 +524,29 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
       const ok = status >= 200 && status < 300
       const contentType = result.headers['content-type']
       const type = typeof contentType === 'string' ? contentType : 'application/json'
-      response.statusCode = status
-      response.setHeader('content-type', ok ? type : 'application/json')
-      for (const name of ['request-id', 'retry-after']) {
-        const value = result.headers[name]
-        if (typeof value === 'string' && value) response.setHeader(name, value)
-      }
+      let providerError: GatewayHttpError | undefined
+      let errorType = 'api_error'
       if (!ok) {
-        // Only the error type is read from the body (bounded; a non-JSON page such as a CDN's 524 gives api_error).
-        let errorType = 'api_error'
-        try { errorType = relayedErrorType(JSON.parse(await boundedBody(decodedBody(result), ERROR_BODY_LIMIT, 'response-too-large'))) } catch { /* fixed type */ }
+        try {
+          const body: unknown = JSON.parse(await boundedBody(decodedBody(result), ERROR_BODY_LIMIT, 'response-too-large'))
+          providerError = protocol.httpError?.(status, body)
+          if (!providerError) errorType = relayedErrorType(body)
+        } catch { /* keep the fixed fallback for unreadable or oversized bodies */ }
         result.destroy()
         if (clientGone) { response.destroy(); return }
+      }
+      response.statusCode = status
+      response.setHeader('content-type', ok ? type : 'application/json')
+      if (!providerError) {
+        for (const name of ['request-id', 'retry-after']) {
+          const value = result.headers[name]
+          if (typeof value === 'string' && value) response.setHeader(name, value)
+        }
+      }
+      if (!ok) {
         report({ phase, reason: 'upstream-http-error', status })
-        response.end(JSON.stringify({ type: 'error', error: { type: errorType, message: `Provider request failed (HTTP ${status}).` } }))
+        const error = providerError ?? { type: errorType, message: `Provider request failed (HTTP ${status}).` }
+        response.end(JSON.stringify({ type: 'error', error }))
         return
       }
       phase = 'stream'

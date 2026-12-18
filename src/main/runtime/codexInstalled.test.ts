@@ -2,23 +2,37 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import { expect, it } from 'vitest'
 import { CodexAppServer } from './codexAppServer'
-import { CODEX_PINNED_VERSION, codexVersion } from './codexBinary'
+import { CODEX_PINNED_VERSION, codexPlatformPackage, codexVersion } from './codexBinary'
+import { parseTurnError } from './codexProtocol'
 import { LOG_ONLY_RESPONSES_ERROR_CODES, REPORTED_RESPONSES_ERROR_CODES, startCodexToolGateway } from './codexToolGateway'
 
+const runInstalled = process.env.ORGAI_TEST_INSTALLED_CODEX === '1'
+  && (process.platform === 'win32' || process.platform === 'darwin')
+
 async function installedBinary() {
+  const { platform, arch } = process
+  const target = codexPlatformPackage(platform, arch)
+  if (!target) throw new Error(`No installed Codex package is supported for ${platform}-${arch}.`)
+
   const require = createRequire(import.meta.url)
-  const path = join(require.resolve('@openai/codex-win32-x64/package.json'), '..', 'vendor', 'x86_64-pc-windows-msvc', 'bin', 'codex.exe')
+  const wrapper = require.resolve('@openai/codex/package.json')
+  expect(require(wrapper).version).toBe(CODEX_PINNED_VERSION)
+  // Resolve the optional dependency from the pinned wrapper so both nested and hoisted npm layouts work.
+  const requireNative = createRequire(wrapper)
+  const manifest = requireNative.resolve(`${target.pkg}/package.json`)
+  expect(requireNative(manifest).version).toBe(`${CODEX_PINNED_VERSION}-${platform}-${arch}`)
+  const path = join(dirname(manifest), 'vendor', target.triple, 'bin', platform === 'win32' ? 'codex.exe' : 'codex')
   const binary = { path }
   expect(await codexVersion(binary), 'Install the reviewed Codex package before running the offline installed tests.').toBe(CODEX_PINNED_VERSION)
   return binary
 }
 
 /** Explicit offline installed-binary check: all model and MCP traffic terminates at this loopback fake server. */
-it.skipIf(process.env.ORGAI_TEST_INSTALLED_CODEX !== '1' || process.platform !== 'win32').each([false, true])('installed Codex MCP wire identity and exact unknown model id (gateway=%s)', async (useGateway) => {
+it.skipIf(!runInstalled).each([false, true])('installed Codex MCP wire identity and exact unknown model id (gateway=%s)', async (useGateway) => {
   const binary = await installedBinary()
   const home = mkdtempSync(join(tmpdir(), 'orgai-codex-installed-'))
   const bare = 'mcp__iga_lumos_write_entitlement_deprovisioning_workflow_set'
@@ -116,10 +130,11 @@ it.skipIf(process.env.ORGAI_TEST_INSTALLED_CODEX !== '1' || process.platform !==
 // Log-only codes reach Codex as api_error (review M1), so they are retried like it and never become usageLimitExceeded.
 const RETRIED: ReadonlySet<string> = new Set(['rate_limit_exceeded', 'slow_down', 'api_error', ...LOG_ONLY_RESPONSES_ERROR_CODES])
 /**
- * Issue #76, offline: how the installed Codex treats a 200 stream that fails, relayed through the gateway. All traffic
- * ends at a loopback fake. `stream_max_retries=1` keeps a retried failure to two requests.
+ * Offline: Codex classifies an HTTP spend-limit failure and the issue #76 SSE errors through the gateway.
+ * All traffic ends at a loopback fake. `stream_max_retries=1` keeps a retried SSE failure to two requests.
  */
-it.skipIf(process.env.ORGAI_TEST_INSTALLED_CODEX !== '1' || process.platform !== 'win32').each([
+it.skipIf(!runInstalled).each([
+  { event: 'HTTP 429', code: 'spend_limit_reached', requests: 1 },
   ...[...REPORTED_RESPONSES_ERROR_CODES].map(code => ({ event: 'response.failed', code, requests: RETRIED.has(code) ? 2 : 1 })),
   { event: 'error', code: 'insufficient_quota', requests: 2 },
   { event: 'error', code: 'context_length_exceeded', requests: 1 },
@@ -129,14 +144,21 @@ it.skipIf(process.env.ORGAI_TEST_INSTALLED_CODEX !== '1' || process.platform !==
   { event: 'response.failed', code: 'gateway_spend_limit_exceeded', requests: 2 },
   { event: 'error', code: 'gateway_spend_limit_exceeded', requests: 2 },
   { event: 'error', code: 'not_a_known_code', requests: 2 }
-])('installed Codex behind the gateway: in-stream $event $code makes $requests request(s)', async ({ event, code, requests }) => {
+])('installed Codex behind the gateway: $event $code makes $requests request(s)', async ({ event, code, requests }) => {
   const binary = await installedBinary()
   const home = mkdtempSync(join(tmpdir(), 'orgai-codex-installed-'))
+  const httpSpendLimit = event === 'HTTP 429'
   let count = 0
   const http = createServer(async (request, response) => {
     for await (const _chunk of request) { /* drain */ }
     if (!request.url?.includes('/responses')) { response.writeHead(404).end(); return }
     count++
+    if (httpSpendLimit) {
+      response.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({
+        error: { type: 'usage_limit_reached', code, message: 'upstream text', resets_in_seconds: 17 }
+      }))
+      return
+    }
     response.writeHead(200, { 'content-type': 'text/event-stream' })
     const failure = event === 'error' ? { type: 'error', code, message: 'upstream text' } : { type: 'response.failed', response: { status: 'failed', error: { code, message: 'upstream text' } } }
     response.end([{ type: 'response.created', response: { id: 'resp-1', status: 'in_progress', output: [] } }, failure].map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''))
@@ -163,7 +185,12 @@ it.skipIf(process.env.ORGAI_TEST_INSTALLED_CODEX !== '1' || process.platform !==
     expect(turn.status).toBe('failed')
     expect(count).toBe(requests)
     expect(JSON.stringify(turn.error ?? {})).not.toContain('upstream text')
-    expect(reports[0]).toEqual({ reason: 'upstream-error-event', ...(REPORTED_RESPONSES_ERROR_CODES.has(code) ? { upstreamCode: code } : {}) })
+    if (httpSpendLimit) {
+      expect(parseTurnError(turn.error)?.info).toBe('gatewaySpendLimitExceeded')
+      expect(reports).toEqual([{ reason: 'upstream-http-error' }])
+    } else {
+      expect(reports[0]).toEqual({ reason: 'upstream-error-event', ...(REPORTED_RESPONSES_ERROR_CODES.has(code) ? { upstreamCode: code } : {}) })
+    }
     if (LOG_ONLY_RESPONSES_ERROR_CODES.has(code) || code === 'gateway_spend_limit_exceeded') {
       expect(JSON.stringify(turn.error ?? {})).not.toContain('usageLimitExceeded')
     }

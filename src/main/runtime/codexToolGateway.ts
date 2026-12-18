@@ -3,6 +3,13 @@ import { allowlisted, ProviderToolNames, startProviderToolGateway, type ClaudeTo
 type Json = Record<string, unknown>
 const record = (v: unknown): v is Json => !!v && typeof v === 'object' && !Array.isArray(v)
 
+/** Codex 0.179.0 maps this exact HTTP error to a lasting gatewaySpendLimitExceeded failure. */
+function responsesHttpError(status: number, value: unknown) {
+  if (status !== 429 || !record(value) || !record(value.error)) return undefined
+  if (value.error.type !== 'usage_limit_reached' || value.error.code !== 'spend_limit_reached') return undefined
+  return { type: 'usage_limit_reached', code: 'spend_limit_reached', message: 'The proxy reached its spending limit.' }
+}
+
 /**
  * Responses error codes relayed to Codex as they are; any other code becomes `api_error`. Only codes whose effect in
  * the installed Codex (0.172.0, openai/codex tag rust-v0.172.0: codex-api `sse/responses_error.rs`, `error.rs`
@@ -148,6 +155,7 @@ export function startCodexToolGateway(base: string, apiKey: string, options: Pro
   return startProviderToolGateway(base, { token: apiKey }, {
     route: /^responses(?:\/compact)?(?:\?[^#]*)?$/,
     request: body => tools.request(body),
+    httpError: responsesHttpError,
     errorEvent: responsesErrorEvent
   }, options)
 }
