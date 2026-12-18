@@ -3189,6 +3189,24 @@ describe('cross-run messaging', () => {
       await m.stopAll()
     })
 
+    it('rechecks a usage hold just before a parked peer is submitted', async () => {
+      const { m, adapter, a, b } = await two()
+      const session: RuntimeSession = adapter.bySession.get(b.id)!
+      const original = session.receive!.bind(session)
+      session.receive = async (msg, checkDelivery) => {
+        adapter.ctxs.get(b.id)!.rateLimited({})
+        checkDelivery!()
+        await original(msg)
+      }
+      expect(await adapter.ctxs.get(a.id)!.messageRun!(b.id, 'parked')).toEqual({ result: 'queued' })
+      expect(adapter.bySession.get(b.id)!.peerMessages).toEqual([])
+      session.receive = original
+      await m.send(b.id, 'resume')
+      await vi.waitFor(() => expect(adapter.bySession.get(b.id)!.peerMessages.map(p => p.text)).toEqual(['parked']))
+      expect(inFor(b.id)).toHaveLength(1)
+      await m.stopAll()
+    })
+
     it('holds messages after a usage-limit report until the user sends again', async () => {
       const { m, adapter, a, b } = await two()
       const ctx = adapter.ctxs.get(a.id)!
@@ -3215,6 +3233,22 @@ describe('cross-run messaging', () => {
         session.receive = (msg) => (msg.text === stuck ? new Promise<void>(() => undefined) : original(msg))
       }
       const warnsFor = (id: string) => events.filter(isType('log', (e) => e.runId === id && e.level === 'warn')).map((e) => e.message)
+
+      it('invalidates a parked delivery when its sender times out', async () => {
+        const { m, adapter, a, b } = await two()
+        let check!: () => void
+        const session: RuntimeSession = adapter.bySession.get(b.id)!
+        session.receive = (_, gate) => {
+          check = gate!
+          return new Promise<void>(() => {})
+        }
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        const first = adapter.ctxs.get(a.id)!.messageRun!(b.id, 'parked')
+        await vi.advanceTimersByTimeAsync(RUN_MESSAGE_RECEIVE_TIMEOUT_MS + 1)
+        expect(await first).toMatchObject({ result: 'refused', refusal: 'timeout' })
+        expect(check).toThrow('Peer delivery is no longer active')
+        await m.stopAll()
+      })
 
       it("never holds up the user's send, and the timeout moves the inbox on", async () => {
         const { m, adapter, a, b } = await two()

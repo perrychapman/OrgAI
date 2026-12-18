@@ -34,6 +34,7 @@ interface Fake {
   adapter: RuntimeAdapter
   ctxs: RuntimeContext[]
   stops: number
+  onInterrupt?: () => void
   /** The adapter's sessions end when stopped. */
   settlement: SessionSettlement
   /** What the root does right after init (default: nothing). */
@@ -62,7 +63,7 @@ function fake(id: 'claude' | 'codex', model: string, onStart?: Fake['onStart']):
       f.onStart?.(ctx)
       return {
         send: async () => {},
-        interrupt: async () => {},
+        interrupt: async () => { f.onInterrupt?.() },
         stop: async () => {
           f.stops++
           ctx.emit({ type: 'run.status', runId: ctx.run.id, status: 'finished' })
@@ -518,7 +519,11 @@ describe('RunManager bridged reports', () => {
     await tick()
     const spawn = claude.ctxs[0]!.bridge!.spawn({ role: 'engineer', brief: 'task' })
     await tick()
-    await m.interrupt(run.id)
+    const interrupted = vi.fn()
+    claude.onInterrupt = interrupted
+    const stopping = m.interrupt(run.id)
+    expect(interrupted).toHaveBeenCalledOnce()
+    await stopping
     expect(await spawn).toMatchObject({ ok: false, text: 'Stopped: the user interrupted the run' })
     const again = claude.ctxs[0]!.bridge!.spawn({ role: 'engineer', brief: 'task two' })
     await tick()

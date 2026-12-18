@@ -5781,14 +5781,28 @@ export class RunManager {
     }
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<'timeout'>((resolve) => {
-      timer = setTimeout(() => resolve('timeout'), RUN_MESSAGE_RECEIVE_TIMEOUT_MS)
+      timer = setTimeout(() => {
+        m.timedOut = true
+        resolve('timeout')
+      }, RUN_MESSAGE_RECEIVE_TIMEOUT_MS)
     })
+    let blocked = false
+    const checkDelivery = (): void => {
+      if (m.timedOut || this.runs.get(to.id) !== target || target.session !== session ||
+          target.finalizing || target.userStopped || target.spendStopped || !isOpenStatus(to.status)) {
+        throw new Error('Peer delivery is no longer active.')
+      }
+      if (target.holdRevision !== revision || this.deliveryBlocked(target) !== null) {
+        blocked = true
+        throw new PeerDeliveryHeld()
+      }
+    }
     try {
-      const receiving = session.receive({ fromRunId: m.fromRunId, fromProjectName: m.fromProjectName, fromPrompt: m.fromPrompt, text: m.text })
+      checkDelivery()
+      const receiving = session.receive({ fromRunId: m.fromRunId, fromProjectName: m.fromProjectName, fromPrompt: m.fromPrompt, text: m.text }, checkDelivery)
       // A receive that settles after the timeout must not surface as an unhandled rejection.
       receiving.catch(() => undefined)
       if ((await Promise.race([receiving.then(() => 'ok' as const), timeout])) === 'timeout') {
-        m.timedOut = true
         const secs = Math.round(RUN_MESSAGE_RECEIVE_TIMEOUT_MS / 1000)
         sender?.emit({ type: 'log', runId: m.fromRunId, level: 'warn', message: `Run ${to.id} did not accept the message within ${secs}s; it may be busy.` })
         target.emit({ type: 'log', runId: to.id, level: 'warn', message: `Taking the message from run ${m.fromRunId} did not finish within ${secs}s; moving on.` })
@@ -5796,7 +5810,7 @@ export class RunManager {
       }
       return true
     } catch (e) {
-      if (e instanceof PeerDeliveryHeld && target.holdRevision !== revision && this.runs.get(to.id) === target &&
+      if (e instanceof PeerDeliveryHeld && !m.timedOut && (blocked || target.holdRevision !== revision) && this.runs.get(to.id) === target &&
           !target.userStopped && !target.finalizing && isOpenStatus(to.status)) return 'held'
       const message = (e as Error).message
       sender?.emit({ type: 'log', runId: m.fromRunId, level: 'warn', message: `Run ${to.id} could not receive the message: ${message}` })
@@ -7596,9 +7610,8 @@ export class RunManager {
       active.held = true
       active.holdRevision++
     }
-    // A bridged report works for the delegating agent, not for the user's next message: an interrupt ends it.
-    await active?.bridge?.stopAll('the user interrupted the run')
-    await active?.session?.interrupt()
+    // Invalidate queued sends synchronously, before waiting for any bridged child to stop.
+    await Promise.all([active?.session?.interrupt(), active?.bridge?.stopAll('the user interrupted the run')])
   }
 
   async stop(runId: string): Promise<void> {
