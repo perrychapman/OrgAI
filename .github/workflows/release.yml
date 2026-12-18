@@ -406,7 +406,7 @@ jobs:
           # The Windows leg gets the same checks (semver, plain-name .exe urls, sha512) and is copied unchanged.
           node scripts/merge-latest-mac.mjs --windows dist/orgai-windows/latest.yml dist/update/latest.yml
           ls -l dist/update
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # softprops/action-gh-release v3.0.5
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # softprops/action-gh-release v3.0.6
         with:
           tag_name: ${{ needs.meta.outputs.tag }}
           draft: true
