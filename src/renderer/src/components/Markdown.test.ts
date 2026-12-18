@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { safeUrl, spoofHost } from './Markdown'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { Markdown, safeUrl, spoofHost } from './Markdown'
 
 describe('safeUrl', () => {
   it('allows http and https', () => {
@@ -25,5 +27,18 @@ describe('spoofHost', () => {
     expect(spoofHost('https://al.com/x', 'paypal.com')).toBe('al.com')
     expect(spoofHost('https://bank.com/x', 'bank.com.evil.test')).toBe('bank.com')
     expect(spoofHost('https://bank.com@evil.test/x', 'https://bank.com')).toBe('evil.test')
+  })
+})
+
+describe('Markdown code blocks', () => {
+  const block = 'Run this:\n\n```sh\nnpm test\n```\n'
+  it('renders a fenced block without copyCode', () => {
+    const html = renderToStaticMarkup(createElement(Markdown, { text: block }))
+    expect(html).toContain('<pre><code class="language-sh">npm test')
+    expect(html).not.toContain('transcript-code')
+  })
+  it('wraps a fenced block with a copy button when copyCode is set', () => {
+    const html = renderToStaticMarkup(createElement(Markdown, { text: block, copyCode: true }))
+    expect(html).toContain('transcript-code')
   })
 })

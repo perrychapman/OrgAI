@@ -79,7 +79,8 @@ function MarkdownView({ text, mediaProject, copyCode }: { text: string; mediaPro
           return path ?? ''
         }}
         components={{
-          pre: copyCode ? TranscriptCode : undefined,
+          // hast-util-to-jsx-runtime uses any own key, even one set to undefined, so only add `pre` when it is wanted.
+          ...(copyCode ? { pre: TranscriptCode } : {}),
           a: ({ href, children }) =>
             href ? (
               <a href={href} title={href} target="_blank" rel="noreferrer noopener">
