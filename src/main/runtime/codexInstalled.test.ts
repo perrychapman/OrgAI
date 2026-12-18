@@ -106,7 +106,10 @@ it.skipIf(!runInstalled).each([false, true])('installed Codex MCP wire identity 
       expect(namespace).toBeUndefined()
       const calledTool = await Promise.race([toolCalled, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Native tool call timed out: ' + stderr.join('\n'))), 10000).unref())])
       expect(calledTool).toMatchObject({ name: bare, arguments: { key: 'value' } })
-      const history = await replay
+      const history = await Promise.race([
+        replay,
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Tool call replay timed out: ' + stderr.join('\n'))), 5000).unref())
+      ])
       const call = history.input.find((item: any) => item.type === 'function_call')
       expect(call).toMatchObject({ name: body.tools.find((tool: any) => tool.description === bare).name, call_id: 'call-1' })
       expect(call.namespace).toBeUndefined()

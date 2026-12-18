@@ -125,7 +125,7 @@ describe('Codex gateway error replies', () => {
     expect(failures.map(({ elapsedMs: _elapsed, ...info }) => info)).toEqual([
       { phase: 'upstream-status', reason: 'upstream-http-error', route: 'responses', status: 429 }
     ])
-    expect(lines).toEqual([expect.stringMatching(/^Proxy gateway failure in the proxy's reply \(upstream-http-error, HTTP 429\) on responses after \d+ ms\.$/)])
+    expect(lines).toEqual([expect.stringMatching(/^Proxy gateway failure in the proxy's reply \(upstream-http-error, HTTP 429\) on responses after \d+ ms\. The agent sees this request fail with a provider error\.$/)])
   })
 
   it.each([
