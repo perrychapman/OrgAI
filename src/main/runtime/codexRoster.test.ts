@@ -258,6 +258,43 @@ describe('Codex live roster (configChanged roles)', () => {
     }
   })
 
+  it.each(['held', 'timed out'] as const)('rejects a peer delivery that becomes %s during restart', async (reason) => {
+    let release!: () => void
+    const resume = new Promise<void>((resolve) => (release = resolve))
+    const { servers, apply } = await start({}, (method) => {
+      if (method === 'thread/resume') return resume
+    })
+    const old = servers[0]
+    const held = reason === 'held'
+    if (held) {
+      await configChanged({ roles: apply(withQa()) })
+    } else {
+      await session!.hostConfigChanged!({ mcp: { upserted: [], removed: [] } })
+    }
+    old.push('turn/completed', turnDone('th-1', 'tu-1'))
+    try {
+      await vi.waitFor(() => expect(servers[1]?.of('thread/resume')).toHaveLength(1))
+      const next = servers[1]
+      const refusal = held ? new PeerDeliveryHeld() : new Error('Peer delivery timed out')
+      let blocked = false
+      const checkDelivery = vi.fn(() => {
+        if (blocked) throw refusal
+      })
+      const rejected = expect(session!.receive!(peer, checkDelivery)).rejects.toBe(refusal)
+      expect(checkDelivery).not.toHaveBeenCalled()
+      blocked = true
+      release()
+      await rejected
+      expect(checkDelivery).toHaveBeenCalledTimes(1)
+      expect(next.of('turn/steer')).toHaveLength(0)
+      // The roster tool's notice starts a turn of its own. A host restart has no turn to steer.
+      expect(next.turnStarts('th-1')).toHaveLength(held ? 1 : 0)
+      if (held) expect(next.turnStarts('th-1')[0].params.input[0].text).toContain('org chart change is in place')
+    } finally {
+      release()
+    }
+  })
+
   it('rejects stale FIFO work and does not mark an attempted peer steer safe to requeue', async () => {
     let failSteer!: (error: Error) => void
     const steer = new Promise<void>((_resolve, reject) => (failSteer = reject))

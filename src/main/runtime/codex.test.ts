@@ -25,7 +25,7 @@ import { NATIVE_RULE_NOTE } from './codexAgents'
 import { clearNativeCatalogMemory, isNativeCatalogRejected, type NativeCatalogInput, type NativeCatalogResult } from './codexNativeCatalog'
 import { acquireCodexStartLock, codexStartLockKey, codexStartLockState, type CodexAppServerOptions } from './codexAppServer'
 import { fakeCtx, project, role, runSummary } from './testHelpers'
-import { ROOT_AGENT_ID, type DelegationGate, type RunConnection, type RuntimeContext, type RuntimeSession } from './types'
+import { PeerDeliveryHeld, ROOT_AGENT_ID, type DelegationGate, type RunConnection, type RuntimeContext, type RuntimeSession } from './types'
 import { PermissionModeRefusal } from './permissionModeRefusal'
 import { buildRolePrompt, LIST_AGENTS_TOOL, MESSAGE_TOOL, todosText } from './prompts'
 import { RESUME_TEXT } from './runManager'
@@ -435,6 +435,46 @@ describe('CodexAdapter session', () => {
         expect(next.turnStarts('th-2')).toHaveLength(0)
       } finally {
         release()
+      }
+    })
+
+    it('sends the retirement receipt before a user message parked during restart launch preparation', async () => {
+      let preparing = false
+      let pauseLaunch = false
+      let releaseLaunch!: () => void
+      const launch = new Promise<void>((resolve) => (releaseLaunch = resolve))
+      const { s, servers } = await start(undefined, {
+        resolvedMcpServers: async () => {
+          if (pauseLaunch) {
+            preparing = true
+            await launch
+          }
+          return []
+        }
+      })
+      const spawned = await spawn(s)
+      expect(spawned.success).toBe(true)
+      const [{ agentId }] = receipts(spawned.contentItems[0].text)
+      pauseLaunch = true
+      await (session as any).addMcpServer({ name: 'new-server' })
+      s.push('turn/completed', turnDone('th-2', 'tu-2', 'interrupted'))
+      s.push('turn/completed', turnDone('th-1', 'tu-1'))
+      try {
+        await vi.waitFor(() => expect(preparing).toBe(true))
+        expect(s.closed).toBe(false)
+        const followUp = session!.send('Follow-up parked before retirement')
+        releaseLaunch()
+        await followUp
+        const next = servers[1]!
+        const input = next.requests.filter(({ method }) => method === 'turn/start' || method === 'turn/steer')
+          .map(({ params }) => String(params.input[0].text))
+        const retirement = input.findIndex((text) => receipts(text).some((r) => r.agentId === agentId && r.status === 'failed'))
+        const user = input.findIndex((text) => text.includes('Follow-up parked before retirement'))
+        expect(retirement).toBeGreaterThanOrEqual(0)
+        expect(retirement).toBeLessThan(user)
+        expect(sentReceipts(next)).toEqual([expect.objectContaining({ agentId, status: 'failed' })])
+      } finally {
+        releaseLaunch()
       }
     })
 
@@ -1693,6 +1733,33 @@ describe('CodexAdapter session', () => {
     await vi.waitFor(() => expect(s.of('turn/steer')).toHaveLength(1))
     expect(JSON.stringify(s.of('turn/steer')[0].params)).toContain('Ping from afar')
     expect(ctx.events.filter((e) => e.type === 'transcript' && e.entry.block.kind === 'system')).toHaveLength(before)
+  })
+
+  it('rejects an attempted peer delivery as an ordinary error when its fallback is held', async () => {
+    const { adapter, servers } = setup()
+    session = await adapter.start(ctxFor())
+    const s = servers[0]
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+    let failSteer!: (error: Error) => void
+    s.overrides['turn/steer'] = () => new Promise<void>((_resolve, reject) => (failSteer = reject))
+    let hold = false
+    const checkDelivery = vi.fn(() => {
+      if (hold) throw new PeerDeliveryHeld()
+    })
+    const delivery = session.receive!({ fromRunId: 'run-9', fromProjectName: 'Other', fromPrompt: 'Do other', text: 'Guarded peer follow-up' }, checkDelivery)
+    const rejected = expect(delivery).rejects.toThrow(/interrupted/i)
+    try {
+      await vi.waitFor(() => expect(s.of('turn/steer')).toHaveLength(1))
+      expect(checkDelivery).toHaveBeenCalledTimes(1)
+      hold = true
+      failSteer(new Error('activeTurnNotSteerable'))
+      await rejected
+      await expect(delivery).rejects.not.toBeInstanceOf(PeerDeliveryHeld)
+      expect(checkDelivery).toHaveBeenCalledTimes(2)
+      expect(s.turnStarts('th-1')).toHaveLength(1)
+    } finally {
+      failSteer?.(new Error('Test ended'))
+    }
   })
 
   it('refuses spawns the org chart forbids', async () => {
