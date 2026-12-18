@@ -1318,7 +1318,8 @@ class CodexSession implements RuntimeSession {
   private sendToThread(threadId: string, text: string, images?: ImageAttachment[], extra: Record<string, unknown> = {}, authorize?: () => void): Promise<void> {
     const info = this.threads.get(threadId)
     const isolated = info?.isolatedTools ? info : undefined
-    const unavailable = () => isolated && (this.ending || this.restarting || this.threads.get(threadId) !== isolated || isolated.server !== this.server)
+    const unavailable = () => isolated && (this.userStopped.has(isolated.agentId) || this.ending || this.restarting ||
+      this.threads.get(threadId) !== isolated || isolated.server !== this.server)
     return this.serialized(threadId, async () => {
       if (unavailable()) throw new Error('The isolated report thread is no longer available.')
       const input = userInput(text, images)
@@ -2259,6 +2260,9 @@ class CodexSession implements RuntimeSession {
       this.net.finish(agentId)
       return Promise.reject(new Error(`${agentId} has no thread`))
     }
+    if (this.threads.get(threadId)?.isolatedTools && this.userStopped.has(agentId)) {
+      return Promise.reject(new Error('The isolated report thread is no longer available.'))
+    }
     // The report runs again: a lead waiting in 'waiting-children' (or whose merge has not reached git yet) is active again
     // before this message can start its turn. A copy already merged, removed or being merged is never woken: a new turn
     // there would run against another checkout.
@@ -2333,7 +2337,7 @@ class CodexSession implements RuntimeSession {
       const namespace = (params as { namespace?: unknown }).namespace
       const roleId = this.startRoles.get(agentId)?.id
       const role = this.ctx.roles.find((r) => r.id === roleId)
-      if (this.ending || this.restarting || info.server !== this.server || this.threads.get(call.threadId) !== info ||
+      if (this.userStopped.has(agentId) || this.ending || this.restarting || info.server !== this.server || this.threads.get(call.threadId) !== info ||
           namespace != null || !isolatedTools.includes(call.tool) ||
           !role || !networkToolNames(role, { setupLike: this.setupLike, isolated: true }).includes(call.tool)) {
         return toolResponse('This tool is unavailable to the isolated report.', false)
@@ -3145,7 +3149,13 @@ class CodexSession implements RuntimeSession {
       const brief = req.isolated ? req.brief : withSpawnKnowledge(req.brief, spawnKnowledge(this.ctx, req.brief, req.id, (m) => this.log('warn', m)))
       // Context pack: the lead's paths resolve against its own working folder; the block stays out of the transcript entry.
       const pack = this.contextPackFor(req.files, parentWt?.path ?? this.ctx.project.path, cwd)
-      await this.sendToThread(started.threadId, withContextPack(childFirstMessage(parentLabel, brief), pack), undefined, effort, authorize)
+      try {
+        await this.sendToThread(started.threadId, withContextPack(childFirstMessage(parentLabel, brief), pack), undefined, effort, authorize)
+      } catch (e) {
+        // Stop already settled the published report. Keep its agent and return the spawn receipt for its stopped handback.
+        if (req.isolated && !this.agentThread.has(req.id) && this.agents.get(req.id)?.activity === STOPPED_ACTIVITY) return pack
+        throw e
+      }
       onStarted()
       return pack
     } catch (e) {
@@ -3189,6 +3199,8 @@ class CodexSession implements RuntimeSession {
     const info = this.threads.get(threadId)
     if (!info?.isolatedTools) return false
     this.detachIsolatedThread(threadId, agentId)
+    // A Stop before the first turn is acknowledged also releases the pending staffing decision.
+    this.staffing.cancel(agentId)
     this.unsubscribeIsolatedThread(info.server, threadId)
     return true
   }

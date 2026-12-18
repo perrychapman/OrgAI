@@ -388,6 +388,84 @@ describe('CodexAdapter session', () => {
       expect(sentReceipts(servers[1]!)).toEqual([])
     })
 
+    it('blocks isolated tools and fresh or queued input while Stop is pending', async () => {
+      const { s, ctx } = await start()
+      const spawned = await spawn(s)
+      expect(spawned.success).toBe(true)
+      const [{ agentId, handle }] = receipts(spawned.contentItems[0].text)
+      const messages = (message: string) => call(s, 'th-1', 'message_agent', { to: handle, message })
+      let failSteer!: (error: Error) => void
+      s.overrides['turn/steer'] = ({ threadId, expectedTurnId }) => threadId === 'th-2'
+        ? new Promise((_resolve, reject) => { failSteer = reject })
+        : { turnId: expectedTurnId }
+      const inFlight = messages('Already steering')
+      await vi.waitFor(() => expect(s.of('turn/steer')).toHaveLength(1))
+      const queued = messages('Queued review input')
+      await vi.waitFor(() => expect(ctx.events.some((event) => event.type === 'transcript' && event.entry.agentId === agentId &&
+        event.entry.block.kind === 'system' && event.entry.block.text.includes('Queued review input'))).toBe(true))
+
+      let acknowledgeStop!: () => void
+      s.overrides['turn/interrupt'] = () => new Promise((resolve) => { acknowledgeStop = () => resolve({}) })
+      const stopping = session!.stopAgent!(agentId)
+      expect(s.of('turn/interrupt')).toHaveLength(1)
+      expect(await call(s, 'th-2', 'message_agent', { to: 'main', message: 'After Stop' })).toMatchObject({ success: false })
+      const fresh = messages('Fresh review input')
+      failSteer(new Error('Turn is interrupting'))
+      for (const message of [inFlight, queued, fresh]) expect(await message).toMatchObject({ success: false })
+      expect(ctx.events.some((event) => event.type === 'transcript' && event.entry.agentId === agentId &&
+        event.entry.block.kind === 'system' && event.entry.block.text.includes('Fresh review input'))).toBe(false)
+      expect(s.of('turn/steer')).toEqual([expect.objectContaining({ params: expect.objectContaining({ threadId: 'th-2' }) })])
+      expect(s.turnStarts('th-2')).toHaveLength(1)
+
+      acknowledgeStop()
+      expect(await stopping).toBe(true)
+      s.push('turn/completed', turnDone('th-2', 'tu-2', 'interrupted'))
+    })
+
+    it.each([false, true])('keeps the spawn and stopped receipts when the first turn/start response is late (turn known: %s)', async (turnKnown) => {
+      const noteSpawn = vi.fn<DelegationGate['noteSpawn']>()
+      const ended = vi.fn<DelegationGate['ended']>()
+      const delegation: DelegationGate = {
+        noteSpawn,
+        completion: () => ({ action: 'wait' }),
+        ended,
+        resumed: vi.fn(),
+        delivered: vi.fn(),
+        receiptText: () => undefined,
+        nativeStrike: () => 0
+      }
+      const { s, ctx } = await start(undefined, { delegation })
+      let acknowledgeTurn!: () => void
+      const turn = { id: 'tu-report', status: 'inProgress', items: [], error: null }
+      s.overrides['turn/start'] = () => new Promise((resolve) => { acknowledgeTurn = () => resolve({ turn }) })
+      const pending = spawn(s)
+      await vi.waitFor(() => expect(s.turnStarts('th-2')).toHaveLength(1))
+      const [agentId] = noteSpawn.mock.calls[0]!
+      if (turnKnown) s.push('turn/started', { threadId: 'th-2', turn })
+
+      expect(await session!.stopAgent!(agentId)).toBe(true)
+      expect(s.of('turn/interrupt')).toHaveLength(turnKnown ? 1 : 0)
+      if (turnKnown) s.push('turn/completed', turnDone('th-2', turn.id, 'interrupted'))
+      acknowledgeTurn()
+      const spawned = await pending
+      const handle = 'reviewer-1'
+      expect(spawned.success).toBe(true)
+      expect(receipts(spawned.contentItems[0].text)).toEqual([
+        { version: 1, kind: 'spawn_report', status: 'spawned', agentId, handle, isolated: true, bridged: false }
+      ])
+      expect(ended.mock.calls).toEqual([[agentId]])
+      expect(s.of('thread/unsubscribe')).toEqual([{ method: 'thread/unsubscribe', params: { threadId: 'th-2' } }])
+      const updates = ctx.events.flatMap((event) => event.type === 'agent.upsert' && event.agent.id === agentId ? [event.agent] : [])
+      expect(updates.at(-1)).toMatchObject({ handle, state: 'done', activity: 'Stopped by you' })
+      expect(ctx.events.some((event) => event.type === 'agent.remove' && event.agentId === agentId)).toBe(false)
+      expect(sentReceipts(s)).toEqual([])
+      await session!.send('Continue the review')
+      await session!.send('One more message')
+      expect(sentReceipts(s)).toEqual([
+        { version: 1, kind: 'report', status: 'stopped', agentId, handle, resultChars: 0, truncated: false }
+      ])
+    })
+
     it('defers a local stop receipt until the user speaks and never revives the retired report', async () => {
       const { s } = await start()
       const spawned = await spawn(s)
