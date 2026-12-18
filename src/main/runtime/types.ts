@@ -156,6 +156,13 @@ export interface SelfKnowledgeHooks {
 /** Harness id of the root orchestrator's AgentInstance, shared by every adapter. */
 export const ROOT_AGENT_ID = 'root'
 
+/** A hold cancelled a peer send before submission. Only this failure is safe to requeue. */
+export class PeerDeliveryHeld extends Error {
+  constructor() {
+    super('Peer delivery was interrupted before submission.')
+  }
+}
+
 /**
  * Setup-like runs ('setup', 'mcp-assist' and 'skill-assist') run a built-in role instead of the project's org
  * chart, get their own harness tool set, are never nudged by the ContinuationDriver, never get cross-run messaging
