@@ -106,9 +106,14 @@ export function sameOrder(a: SidebarOrder, b: SidebarOrder): boolean {
  * saved order, vanished ones dropped. Writing this when it differs from the saved order keeps a later save of a project
  * (which changes the incoming order) from reshuffling the list.
  */
-export function resolveOrder(saved: SidebarOrder, incoming: { code: readonly string[]; engagement: readonly string[] }): SidebarOrder {
+export function resolveOrder(saved: SidebarOrder, incoming: { code: readonly string[]; engagement: readonly string[]; clients?: readonly string[] }): SidebarOrder {
   const group = (ids: readonly string[], savedIds: readonly string[]): string[] => orderProjects(ids.map((id) => ({ id })), savedIds).map((x) => x.id)
-  return { ...saved, code: group(incoming.code, saved.code), engagement: group(incoming.engagement, saved.engagement) }
+  const next = { ...saved, code: group(incoming.code, saved.code), engagement: group(incoming.engagement, saved.engagement) }
+  if (next.clients && incoming.clients) {
+    const live = new Set(incoming.clients)
+    next.clients = next.clients.filter((key) => live.has(key))
+  }
+  return next
 }
 
 /** "Moved Quarry up. Position 2 of 4 in Code projects." (position is 1-based). */

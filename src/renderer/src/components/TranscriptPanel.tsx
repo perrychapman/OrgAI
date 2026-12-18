@@ -727,7 +727,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
           {!newer && partial && agent && (
             <div className="entry text streaming stream-item is-say">
               {prevWho !== `${runId}/${agent.id}` && <WhoHead who={whoOf?.(runId, agent.id) ?? { name: agent.name, mark: initials(agent.name), color: 'var(--accent)' }} />}
-              <Markdown copyCode text={partial} />
+              <Markdown text={partial} />
             </div>
           )}
         </div>

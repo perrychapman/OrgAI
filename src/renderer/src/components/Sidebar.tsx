@@ -235,12 +235,16 @@ export default function Sidebar({
   const grouping = useMemo(() => groupProjects([...codeAll, ...engagementAll], order.clients), [codeAll, engagementAll, order.clients])
 
   // Write the order that is on screen once, and again when a project appears or goes, so a later save of a project
-  // (which changes the store's order) never reshuffles the rows. Nothing is written for an empty list (not loaded yet).
+  // (which changes the store's order) never reshuffles the rows. Skip only the initial placeholder, so deleting the last row clears saved company names.
   useEffect(() => {
-    if (projects.length === 0) return
-    const next = resolveOrder(orderRef.current, { code: projects.filter((p) => projectKindOf(p) !== 'engagement').map((p) => p.id), engagement: projects.filter((p) => projectKindOf(p) === 'engagement').map((p) => p.id) })
+    if (projects === useAppStore.getInitialState().projects) return
+    const next = resolveOrder(orderRef.current, {
+      code: grouping.code.map((p) => p.id),
+      engagement: grouping.engagement.items.map((p) => p.id),
+      clients: grouping.engagement.groups.map((g) => g.key)
+    })
     if (!sameOrder(next, orderRef.current)) saveOrder(next)
-  }, [projects, saveOrder])
+  }, [projects, grouping, saveOrder])
 
   // The selected project's row must stay reachable: opening it (or a project added to a collapsed client) expands its group.
   // Keyed on the selection and its group only, so a later save of any project never re-opens a group the user collapsed.
@@ -345,7 +349,10 @@ export default function Sidebar({
     }
     projectQueue.forget(id)
     announceMenu(notice)
-    requestAnimationFrame(() => document.querySelector<HTMLElement>('#sidebar [data-testid=nav-project], #sidebar [data-testid=nav-new-project]')?.focus())
+    requestAnimationFrame(() => {
+      const next = Array.from(document.querySelectorAll<HTMLElement>('#sidebar [data-testid=nav-project]')).find((row) => row.checkVisibility({ visibilityProperty: true }))
+      ;(next ?? document.querySelector<HTMLElement>('#sidebar [data-testid=nav-home]'))?.focus()
+    })
   }
   const runMenu = useContextMenu<{ projectId: string; runId: string }>()
   const openRunRow = (projectId: string, runId: string): void => {
