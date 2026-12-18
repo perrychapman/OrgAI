@@ -15,16 +15,8 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { npmInvocation } from './build-npm-package.mjs'
 
-/** Owner decisions 2026-11-17 and 2026-12-08. Exactly these two advisories; nothing else may be added without a new owner decision. */
+/** The owner approved unzipper on 2026-12-08 and retired the picomatch exemption on 2026-12-18. */
 export const EXEMPT = [
-  {
-    id: 'GHSA-fc5q-39xc-vjpf',
-    package: 'picomatch',
-    reason:
-      'picomatch ReDoS (single-branch repeated extglobs): no patched release exists (4.0.7 is the latest); reachable only through dev and build dependencies (npm audit --omit=dev reports 0 vulnerabilities)',
-    added: '2026-11-17',
-    review: '2026-12-17'
-  },
   {
     id: 'GHSA-2756-j7rr-9464',
     package: 'unzipper',
