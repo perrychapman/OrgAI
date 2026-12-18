@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentInstance, RunEvent } from '@shared/types'
+import type { AgentInstance, RunEvent, ToolName } from '@shared/types'
 import { EDIT_DOCUMENT_TOOL, OUTPUT_TOOLS, READ_DOCUMENT_TOOL } from '@shared/types'
 import { CodexAdapter, codexFolderTrust, codexModelFor, codexWritableRoots, type CodexServerLike } from './codex'
 import { isGrantableDirectory } from './allowedDirectories'
@@ -25,9 +25,9 @@ import { NATIVE_RULE_NOTE } from './codexAgents'
 import { clearNativeCatalogMemory, isNativeCatalogRejected, type NativeCatalogInput, type NativeCatalogResult } from './codexNativeCatalog'
 import { acquireCodexStartLock, codexStartLockKey, codexStartLockState, type CodexAppServerOptions } from './codexAppServer'
 import { fakeCtx, project, role, runSummary } from './testHelpers'
-import { ROOT_AGENT_ID, type RunConnection, type RuntimeContext, type RuntimeSession } from './types'
+import { ROOT_AGENT_ID, type DelegationGate, type RunConnection, type RuntimeContext, type RuntimeSession } from './types'
 import { PermissionModeRefusal } from './permissionModeRefusal'
-import { buildRolePrompt, todosText } from './prompts'
+import { buildRolePrompt, LIST_AGENTS_TOOL, MESSAGE_TOOL, todosText } from './prompts'
 import { RESUME_TEXT } from './runManager'
 import { harnessToolsFor } from './harnessTools'
 import { withRepoLock } from './worktrees'
@@ -79,7 +79,8 @@ class FakeServer implements CodexServerLike {
       case 'thread/start': {
         const id = `th-${++this.threadCount}`
         this.threads.push(id)
-        return { thread: { id }, model: 'gpt-test', cwd: (params as { cwd?: string })?.cwd } as T
+        const start = params as { cwd?: string; isolatedDynamicTools?: boolean }
+        return { thread: { id }, model: 'gpt-test', cwd: start.cwd, ...(start.isolatedDynamicTools ? { isolatedDynamicTools: true } : {}) } as T
       }
       case 'thread/resume':
         return { thread: { id: (params as { threadId: string }).threadId }, model: 'gpt-test' } as T
@@ -161,6 +162,165 @@ describe('CodexAdapter session', () => {
   })
 
   const ctxFor = (over: Partial<RuntimeContext> = {}) => fakeCtx({ project: project({ path: dir, isolateWriters: false }), continuationDelayMs: 5, ...over })
+
+  describe('isolated Codex reports', () => {
+    const brief = 'Review this explicit evidence'
+    const evidence = 'Evidence from the named file'
+    const call = (s: FakeServer, threadId: string, tool: string, args: unknown = {}, namespace: string | null = null) =>
+      s.ask('item/tool/call', { threadId, turnId: 'tu-1', callId: 'isolated-call', namespace, tool, arguments: args })
+    const spawn = (s: FakeServer) => call(s, 'th-1', 'spawn_report', { role: 'reviewer', brief, files: ['evidence.txt'], isolated: true })
+
+    async function start(tools: ToolName[] = ['Read', MESSAGE_TOOL, LIST_AGENTS_TOOL], context: Partial<RuntimeContext> = {}) {
+      writeFileSync(join(dir, 'evidence.txt'), evidence)
+      const proj = project({ path: dir, isolateWriters: false, maxConcurrentSubagents: 1 })
+      const reviewer = proj.roles.find((r) => r.slug === 'reviewer')!
+      reviewer.tools = tools
+      const ctx = ctxFor({ project: proj, autoContinue: false, ...context })
+      const { adapter, servers } = setup()
+      session = await adapter.start(ctx)
+      await vi.waitFor(() => expect(servers[0]?.turnStarts('th-1')).toHaveLength(1))
+      return { ctx, reviewer, s: servers[0]!, servers }
+    }
+
+    it('sends only role instructions, brief and explicit evidence after the isolated startup is acknowledged', async () => {
+      const knowledgeContext = vi.fn(() => 'INJECTED KNOWLEDGE')
+      const { s, reviewer } = await start(undefined, { knowledgeContext, knowledgeBrief: () => 'KNOWLEDGE INDEX' })
+      let acknowledge!: () => void
+      s.overrides['thread/start'] = () => new Promise((resolve) => {
+        acknowledge = () => resolve({ thread: { id: 'th-2' }, model: 'gpt-specialist', isolatedDynamicTools: true })
+      })
+      const pending = spawn(s)
+      await vi.waitFor(() => expect(s.of('thread/start')).toHaveLength(2))
+      const params = s.of('thread/start')[1]!.params
+      expect(params).toMatchObject({
+        isolatedDynamicTools: true, ephemeral: true, environments: [], approvalPolicy: 'never', sandbox: 'read-only',
+        baseInstructions: expect.any(String), developerInstructions: reviewer.prompt
+      })
+      expect(params.dynamicTools.map(({ type, name }: { type: string; name: string }) => [type, name])).toEqual([
+        ['function', 'message_agent'], ['function', 'list_team']
+      ])
+      expect(JSON.stringify(params)).not.toContain(brief)
+      expect(JSON.stringify(params)).not.toContain(evidence)
+      expect(s.turnStarts('th-2')).toHaveLength(0)
+      acknowledge()
+      expect(await pending).toMatchObject({ success: true })
+      const input = s.turnStarts('th-2')[0]!.params.input[0].text
+      expect(input).toContain(brief)
+      expect(input).toContain(evidence)
+      expect(input).not.toContain('INJECTED KNOWLEDGE')
+      expect(knowledgeContext.mock.calls).toHaveLength(1)
+      expect(await call(s, 'th-2', 'message_agent', { to: 'main', message: 'Evidence reviewed' })).toMatchObject({ success: true })
+    })
+
+    it.each(['missing echo', 'false echo', 'unknown field', 'duplicate thread'])('refuses %s without sending evidence or keeping a spawn slot', async (failure) => {
+      const { ctx, s } = await start()
+      s.overrides['thread/start'] = () => {
+        if (failure === 'unknown field') throw new CodexRpcError('thread/start', { code: -32602, message: 'unknown field isolatedDynamicTools' })
+        if (failure === 'duplicate thread') return { thread: { id: 'th-1' }, isolatedDynamicTools: true }
+        return { thread: { id: 'unconfirmed' }, ...(failure === 'false echo' ? { isolatedDynamicTools: false } : {}) }
+      }
+      expect(await spawn(s)).toMatchObject({ success: false })
+      expect(s.of('thread/start')).toHaveLength(2)
+      expect(s.of('turn/start')).toHaveLength(1)
+      expect(s.of('turn/steer')).toHaveLength(0)
+      expect(ctx.events.some((event) => event.type === 'agent.upsert' && event.agent.handle?.startsWith('reviewer-'))).toBe(false)
+      expect(await call(s, 'unconfirmed', 'list_team')).toMatchObject({ success: false })
+      delete s.overrides['thread/start']
+      expect(await spawn(s)).toMatchObject({ success: true })
+    })
+
+    it('denies other tools and approval requests and applies live grant revocation without widening the sandbox', async () => {
+      const { s, ctx, reviewer } = await start(['Read', LIST_AGENTS_TOOL])
+      expect(await spawn(s)).toMatchObject({ success: true })
+      const asks = { threadId: 'th-2', turnId: 'tu-2', itemId: 'item' }
+      s.push('turn/completed', turnDone('th-1', 'tu-1'))
+      await vi.waitFor(() => expect(session!.settlement!().rootIdle).toBe(true))
+      await session!.setPermissionMode!('bypassPermissions')
+
+      expect(await call(s, 'th-2', 'list_team')).toMatchObject({ success: true })
+      expect(await call(s, 'th-2', 'list_team', {}, 'foreign')).toMatchObject({ success: false })
+      expect(await call(s, 'th-2', 'message_agent', { to: 'main', message: 'Should be denied' })).toMatchObject({ success: false })
+      expect(await call(s, 'th-2', 'spawn_report', { role: 'engineer', brief })).toMatchObject({ success: false })
+      expect(await call(s, 'th-2', 'knowledge_recall', { query: brief })).toMatchObject({ success: false })
+      expect(await s.ask('item/commandExecution/requestApproval', { ...asks, command: 'git status', cwd: dir })).toEqual({ decision: 'decline' })
+      expect(await s.ask('item/fileChange/requestApproval', asks)).toEqual({ decision: 'decline' })
+      expect(await s.ask('item/permissions/requestApproval', { ...asks, permissions: { network: { enabled: true } } })).toEqual({ permissions: {}, scope: 'turn' })
+      expect(await s.ask('item/tool/requestUserInput', { ...asks, questions: [{ id: 'q', question: 'May I?' }] })).toEqual({ answers: {} })
+      expect(ctx.requestPermission).not.toHaveBeenCalled()
+      expect(ctx.requestQuestion).not.toHaveBeenCalled()
+      reviewer.tools = ['Read', MESSAGE_TOOL]
+      expect(await call(s, 'th-2', 'list_team')).toMatchObject({ success: false })
+      expect(await call(s, 'th-2', 'message_agent', { to: 'main', message: 'New grant' })).toMatchObject({ success: false })
+
+      s.push('turn/completed', turnDone('th-2', 'tu-2', 'interrupted'))
+      expect(await call(s, 'th-1', 'message_agent', { to: 'reviewer-1', message: 'Second round' })).toMatchObject({ success: true })
+      const turn = s.turnStarts('th-2')[1]!.params
+      expect(turn).not.toHaveProperty('approvalPolicy')
+      expect(turn).not.toHaveProperty('sandboxPolicy')
+    })
+
+    it('retires isolated threads during an MCP restart while resuming the ordinary root by identity', async () => {
+      const { s, servers } = await start()
+      expect(await spawn(s)).toMatchObject({ success: true })
+      await (session as any).addMcpServer({ name: 'new-server' })
+      s.push('turn/completed', turnDone('th-2', 'tu-2', 'interrupted'))
+      s.push('turn/completed', turnDone('th-1', 'tu-1'))
+      await vi.waitFor(() => expect(servers[1]?.turnStarts('th-1')).toHaveLength(1))
+      const next = servers[1]!
+      expect(next.of('thread/resume').map(({ params }) => params)).toEqual([expect.objectContaining({ threadId: 'th-1', excludeTurns: true })])
+      expect(next.of('thread/start')).toHaveLength(0)
+      expect(await call(next, 'th-2', 'list_team')).toMatchObject({ success: false })
+      expect(await call(next, 'th-1', 'message_agent', { to: 'reviewer-1', message: 'After restart' })).toMatchObject({ success: false })
+      expect(next.turnStarts('th-2')).toHaveLength(0)
+    })
+  })
+
+  it('keeps the gate receipt and report text when a delegation failure hands back a failed report', async () => {
+    const delegation: DelegationGate = {
+      noteSpawn: vi.fn(),
+      completion: vi.fn(() => ({ action: 'fail' as const, missing: 'the required report was missing' })),
+      ended: vi.fn(),
+      resumed: vi.fn(),
+      delivered: vi.fn(),
+      receiptText: () => 'Gate receipt',
+      nativeStrike: () => 0
+    }
+    const { adapter, servers } = setup()
+    session = await adapter.start(ctxFor({ delegation, autoContinue: false }))
+    const s = servers[0]!
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+    const spawn = await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-1', callId: 'spawn', namespace: null, tool: 'spawn_report', arguments: { role: 'reviewer', brief: 'Review it' } })
+    expect(spawn.success).toBe(true)
+    s.push('item/completed', agentMessage('th-2', 'final', 'Evidence collected before the gate failed'))
+    s.push('turn/completed', turnDone('th-2', 'tu-2'))
+    await vi.waitFor(() => expect(delegation.delivered).toHaveBeenCalledTimes(1))
+    const delivery = s.of('turn/steer')[0]!.params.input[0].text as string
+    expect(delivery).toContain('Gate receipt')
+    expect(delivery).toContain('It skipped required reports')
+    expect(delivery).toContain('Evidence collected before the gate failed')
+    expect(delivery.split('\n').at(-1)).toContain('"kind":"report","status":"failed"')
+  })
+
+  it('appends a bridged report receipt outside the redacted data fence', async () => {
+    const { adapter, servers } = setup()
+    const ctx = ctxFor({
+      autoContinue: false,
+      bridge: {
+        roles: () => [{ roleId: 'r-rev', slug: 'reviewer', name: 'Reviewer', connection: 'anthropic', connectionName: 'Anthropic', adapter: 'claude' }],
+        spawn: async () => ({ agentId: 'bridge-id', handle: 'reviewer-1', ok: false, text: 'Evidence from bridge sk-should-be-redacted' })
+      }
+    })
+    session = await adapter.start(ctx)
+    const s = servers[0]!
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+    expect(await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-1', callId: 'spawn-bridge', namespace: null, tool: 'spawn_report', arguments: { role: 'reviewer', brief: 'Review it' } })).toMatchObject({ success: true })
+    await vi.waitFor(() => expect(s.of('turn/steer')).toHaveLength(1))
+    const delivery = s.of('turn/steer')[0]!.params.input[0].text as string
+    expect(delivery).toContain('Evidence from bridge [redacted]')
+    expect(delivery).not.toContain('sk-should-be-redacted')
+    expect(delivery).toMatch(/>>>\n\nOrgAI: .*"kind":"bridged_report","status":"failed","agentId":"bridge-id"\}/)
+  })
+
   it('scrubs gateway credentials from native events and public RPC errors, and closes the proxy listener', async () => {
     const { adapter, servers } = setup()
     const ctx = ctxFor({ connection: { connection: 'litellm', adapter: 'codex', codexAuth: 'apiKey', apiKey: 'fake-key', openaiBaseUrl: 'http://proxy/v1' }, autoContinue: false })
@@ -2438,10 +2598,27 @@ describe('CodexAdapter session', () => {
     const err = { message: 'usage limit', codexErrorInfo: 'usageLimitExceeded' }
     s.push('error', { threadId: 'th-1', turnId: 'tu-1', willRetry: false, error: err })
     await vi.waitFor(() => expect(ctx.rateLimited).toHaveBeenCalledWith({ until: 1_900_000_000_000, window: 'codex' }))
+    expect(s.of('account/rateLimits/read')[0]!.params).toEqual({ threadId: 'th-1' })
     s.push('turn/completed', { threadId: 'th-1', turn: { id: 'tu-1', status: 'failed', items: [], error: err } })
     await session.finished
     expect(s.closed).toBe(true)
     expect(lastAgent(ctx, 'root').state).toBe('done')
+  })
+
+  it('looks up the triggering report provider and ignores rate limits from foreign threads', async () => {
+    const { adapter, servers } = setup()
+    const ctx = ctxFor({ autoContinue: false })
+    session = await adapter.start(ctx)
+    const s = servers[0]!
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+    expect(await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-1', callId: 'spawn', namespace: null, tool: 'spawn_report', arguments: { role: 'reviewer', brief: 'Review it' } })).toMatchObject({ success: true })
+    const update = { turnId: 'tu-2', willRetry: false, error: { message: 'usage limit', codexErrorInfo: 'usageLimitExceeded' } }
+    s.push('error', { ...update, threadId: 'foreign' })
+    expect(s.of('account/rateLimits/read')).toHaveLength(0)
+    s.overrides['account/rateLimits/read'] = () => { throw new Error('No limits returned from this provider') }
+    s.push('error', { ...update, threadId: 'th-2' })
+    await vi.waitFor(() => expect(ctx.rateLimited).toHaveBeenCalledWith({ window: 'codex' }))
+    expect(s.of('account/rateLimits/read').map(({ params }) => params)).toEqual([{ threadId: 'th-2' }])
   })
 
   it('interrupts every running turn and holds the continuation', async () => {
@@ -2506,8 +2683,10 @@ describe('CodexAdapter session', () => {
     session = await a.adapter.start(ctx)
     const s = a.servers[0]
     await vi.waitFor(() => expect(s.turnStarts('th-old')).toHaveLength(1))
-    expect(s.of('thread/resume')[0].params).toMatchObject({ threadId: 'th-old', approvalsReviewer: 'user' })
+    expect(s.of('thread/resume')[0].params).toMatchObject({ threadId: 'th-old', approvalsReviewer: 'user', excludeTurns: true })
     expect(s.of('thread/resume')[0].params).not.toHaveProperty('dynamicTools')
+    expect(s.of('thread/read')).toHaveLength(0)
+    expect(s.of('thread/turns/list')).toHaveLength(0)
     expect(ctx.events).toContainEqual({ type: 'run.status', runId: 'run-1', status: 'running', sessionId: 'th-old' })
     await session.stop()
 
@@ -2530,6 +2709,22 @@ describe('CodexAdapter session', () => {
     expect(b.servers[0].of('thread/resume').map(({ params }) => params.approvalsReviewer)).toEqual(['user'])
     expect(b.servers[0].of('thread/start')[0].params.approvalsReviewer).toBe('user')
     expect(ctx2.events).toContainEqual({ type: 'run.status', runId: 'run-1', status: 'running', sessionId: 'th-1' })
+  })
+
+  it('keeps the continuation off an unexpected thread returned by resume', async () => {
+    const { adapter, servers } = setup({}, {
+      createServer: (options) => {
+        const s = new FakeServer(options)
+        servers.push(s)
+        s.overrides['thread/resume'] = () => ({ thread: { id: 'wrong-thread', turns: [] }, model: 'gpt-test' })
+        return s
+      }
+    })
+    session = await adapter.start(ctxFor({ resumeSessionId: 'th-old', prompt: 'Private continuation' }))
+    const s = servers[0]!
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+    expect(s.of('thread/resume')[0]!.params).toMatchObject({ threadId: 'th-old', excludeTurns: true })
+    expect(s.turnStarts('wrong-thread')).toHaveLength(0)
   })
 
   it.each(['thread/start', 'thread/resume'])('retries %s with explicit user routing when the auto reviewer is rejected', async (method) => {
