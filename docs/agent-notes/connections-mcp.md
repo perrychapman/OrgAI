@@ -383,8 +383,44 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
   `error` with that one-line message, writes a harness system row whose detail is the scrubbed raw text, and
   `complete()` throws it. `[mock:auth-fail]` drives the mock the same way. The live failure shape is unverified
   (from the 0.3.312 typings and the user's report).
-- Codex (`@openai/codex` 0.174.0 pinned since 2026-12-11; facts below were checked on 0.166.0 unless they name 0.167.0,
-  0.169.0, 0.172.0 or 0.174.0):
+- **Codex upgrade procedure** (last reviewed on 2026-12-18, 0.174.0 to 0.179.0)
+  1. Check `npm view @openai/codex dist-tags.latest` and the [official releases](https://github.com/openai/codex/releases).
+     Install each exact version in its own empty scratch directory with `npm install --prefix <dir> --ignore-scripts @openai/codex@<version>`.
+     Use `node <dir>/node_modules/@openai/codex/bin/codex.js --version` to confirm the executable.
+  2. With each launcher run `app-server generate-json-schema --out <stable>`, then repeat with `--experimental`,
+     and run `app-server generate-ts --experimental --out <ts>`. Use fresh output directories and
+     `git diff --no-index <old> <new>` for each pair. Check required fields, methods, defaults and server requests
+     against codexProtocol, codexAppServer, codexEvents, codex, codexAccount and codexUsage.
+     Read both Rust tags under codex-rs, especially app-server-protocol, protocol/src/error.rs and
+     codex-api/src/{api_bridge,error,sse/responses,sse/responses_error}.rs. Prove retry and redaction behavior with
+     offline fixtures before adding gateway codes. Check approval routing, reference folders and trust on resume.
+  3. Update the exact dependency and lock including all six native aliases. Review the diff for unrelated npm edits.
+     Only after compatibility review update CODEX_PINNED_VERSION in codexBinary.ts and its boundary tests.
+     Keep this independent check so Dependabot cannot silently authorize another protocol. Update these notes and the stack entry.
+  4. Run `npm ci`, `npm run typecheck` and `npm test -- --maxWorkers=1` with both `ORGAI_CODEX_INTEGRATION=1`
+     and `ORGAI_TEST_INSTALLED_CODEX=1` set for Vitest. Confirm the installed cases execute on supported hosts.
+     Run `node scripts/probe-codex-trust.mjs` and check every untrusted override keeps repo config, hooks and MCP disabled,
+     including full access. Check the trusted positive control. Run `node --test --test-concurrency=1 scripts/build-npm-package.test.mjs scripts/verify-npm.test.mjs scripts/verify-pack.test.mjs`.
+  5. Run `npm run build`, then the mock scripts under e2e (connections, multi-provider, model-switch and usage via
+     `node e2e/<name>.mjs`). Obtain independent security review. After pushing green dev, dispatch CI on that SHA's branch
+     for Windows and macOS checks and packaging. The push smoke job alone cannot verify either desktop.
+     Obtain explicit consent before any live provider smoke.
+  - **Protocol findings.** Both stable schemas have 110 client methods and 10 server requests. Experimental client
+    methods grew from 191 to 196 with environment attach, metadata listing, image reads, unique directory creation
+    and account session add. Both schemas add thread/sample/textDelta. No methods disappeared. New optional fields
+    include dynamic function outputSchema, isolatedDynamicTools, useSearchMcp and rate-limit threadId. History listing
+    uses new list-specific item and turn types with deferred content. OrgAI does not consume these listing APIs.
+    The deprecated personality styles and ignored multiAgentMode are unnecessary for OrgAI's own effort and staffing.
+    No new permission or tool capability is enabled by this upgrade.
+  - **Security and errors.** [0.176.0](https://github.com/openai/codex/releases/tag/rust-v0.176.0) describes
+    user approval defaults, while generated ApprovalsReviewer documentation allows automatic review for eligible
+    sessions. Keep reviewer selection explicit. [0.178.0](https://github.com/openai/codex/releases/tag/rust-v0.178.0)
+    protects overlapping workspace metadata and improves MCP cleanup. [0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0)
+    separates unsandboxed retry approval and fixes read-only symlink handling and MCP recovery.
+    The [HTTP bridge](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/codex-api/src/api_bridge.rs)
+    maps spend_limit_reached under usage_limit_reached to gatewaySpendLimitExceeded. The SSE parser has no matching
+    gateway_spend_limit_exceeded entry. Keep unknown upstream text out of proxy replies.
+  - Historical checks follow. Each describes the named release.
   - Move to 0.174.0 (Dependabot PR #78, 2026-12-11; crosses 0.173.x). `CODEX_PINNED_VERSION` / `CODEX_SUPPORTED_RANGE`
     are now 0.174.0 / 0.174.x (`codexBinary.ts`); 0.172.x and the never-tested 0.173.x are refused like any other
     untested version, except through `ORGAI_CODEX_PATH` (a warning). How it was checked, all token-free (no login, no

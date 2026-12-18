@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CODEX_PINNED_VERSION } from '../runtime/codexBinary'
 import { adapterForProject, newProject } from '@shared/defaults'
 import type { ConnectionEvent, Project, ProxyConnection } from '@shared/types'
 import { project, role } from '../runtime/testHelpers'
@@ -443,7 +444,7 @@ describe('openai ChatGPT login', () => {
   }
 
   it('the probe checks the Codex runtime for every auth kind: missing or unsupported is an error, never a disconnect (cli-standalone 6.2)', async () => {
-    const refused = { ok: false as const, reason: 'Codex 0.173.0 is not supported; install @openai/codex@0.174.0' }
+    const refused = { ok: false as const, reason: `Codex 0.173.0 is not supported; install @openai/codex@${CODEX_PINNED_VERSION}` }
     const { factory } = codexSetup()
     const ctx = setup({ codexFactory: factory, codexRuntime: async () => refused })
     expect(await ctx.service.test('openai')).toMatchObject({ state: 'error', detail: refused.reason })

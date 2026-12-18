@@ -370,6 +370,17 @@ test('main: a package that brings Codex must have this platform\'s binary, at th
   } finally {
     fs.rmSync(wrong.root, { recursive: true, force: true })
   }
+  // A substring match would accept both a different major and a prerelease.
+  for (const codexVersion of ['10.174.0', '0.174.0-alpha.1']) {
+    const fake = fakeRoot({ shrinkwrap: false, codex: true })
+    try {
+      const r = await runMain(fake, { codexVersion }, { handshake })
+      assert.notEqual(r.code, 0, r.out)
+      assert.ok(r.out.includes(`is codex-cli ${codexVersion}, the package pins 0.174.0`), r.out)
+    } finally {
+      fs.rmSync(fake.root, { recursive: true, force: true })
+    }
+  }
   // The dependency is declared but this platform's binary did not install: the install check and the Codex check both fail.
   const missing = fakeRoot({ shrinkwrap: false, codex: true })
   try {

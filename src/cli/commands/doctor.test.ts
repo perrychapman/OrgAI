@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { CODEX_PINNED_VERSION } from '../../main/runtime/codexBinary'
 import { fakeContext } from '../testing/fakeContext'
 import { EXIT } from '../types'
 import { DAEMON_JSON_MAX_BYTES, PACKAGED_LAUNCHER_MARK, doctorProbes, installCheck, runDoctor, shimCheck } from './doctor'
@@ -28,7 +29,7 @@ beforeEach(() => {
   // Never look for or run a real claude / codex (runtimeChecks.test.ts covers the group).
   runtimeCheckProbes.claude = () => ({ ok: true, path: '/fake/claude', source: 'sdk' })
   runtimeCheckProbes.codexLookup = () => ({ binary: { path: '/fake/codex', source: 'package' } })
-  runtimeCheckProbes.codexCheck = async (binary) => ({ ok: true, binary, version: '0.174.0' })
+  runtimeCheckProbes.codexCheck = async (binary) => ({ ok: true, binary, version: CODEX_PINNED_VERSION })
 })
 afterEach(() => {
   Object.assign(doctorProbes, realProbes)

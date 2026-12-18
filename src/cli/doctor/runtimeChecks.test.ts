@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { claudeRuntimeMissingMessage } from '../../main/runtime/claudeBinary'
-import { CODEX_NOT_INSTALLED_MESSAGE, lookupCodexBinary } from '../../main/runtime/codexBinary'
+import { CODEX_NOT_INSTALLED_MESSAGE, CODEX_PINNED_VERSION, lookupCodexBinary } from '../../main/runtime/codexBinary'
 import { ELF, FakeLookupFs } from '../../main/runtime/fakeLookupFs'
 import { FakeHostClient, fakeContext } from '../testing/fakeContext'
 import { RUNTIME_VIEW_NOTE, runtimeCheckProbes, runtimeChecks } from './runtimeChecks'
@@ -19,10 +19,10 @@ describe('doctor runtime checks (cli-standalone 6.1, 6.2)', () => {
   it('names the Claude runtime and its source, and Codex with its version and source', async () => {
     const fs = new FakeLookupFs({ '/usr/local/bin/codex': ELF })
     runtimeCheckProbes.codexLookup = () => lookupCodexBinary({ env: { PATH: '/usr/local/bin' }, platform: 'linux', arch: 'x64', fs, resolveModule: () => undefined, bundleDir: '/b' })
-    runtimeCheckProbes.codexCheck = async (binary) => ({ ok: true, binary, version: '0.174.0' })
+    runtimeCheckProbes.codexCheck = async (binary) => ({ ok: true, binary, version: CODEX_PINNED_VERSION })
     expect(await run()).toEqual([
       { id: 'claude-runtime', status: 'ok', detail: v("/n/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude (from the Agent SDK's native package)") },
-      { id: 'codex-runtime', status: 'ok', detail: v('Codex 0.174.0 at /usr/local/bin/codex (from PATH)') }
+      { id: 'codex-runtime', status: 'ok', detail: v(`Codex ${CODEX_PINNED_VERSION} at /usr/local/bin/codex (from PATH)`) }
     ])
   })
 
@@ -45,11 +45,11 @@ describe('doctor runtime checks (cli-standalone 6.1, 6.2)', () => {
   it('a Codex OrgAI refuses or only warns about is a warning, with where it came from', async () => {
     const binary = { path: '/x/vendor/bin/codex', source: 'path' as const, via: '/usr/local/bin/codex' }
     runtimeCheckProbes.codexLookup = () => ({ binary })
-    runtimeCheckProbes.codexCheck = async () => ({ ok: false, binary, version: '0.173.0', reason: 'Codex 0.173.0 is not supported; install @openai/codex@0.174.0' })
+    runtimeCheckProbes.codexCheck = async () => ({ ok: false, binary, version: '0.173.0', reason: `Codex 0.173.0 is not supported; install @openai/codex@${CODEX_PINNED_VERSION}` })
     expect((await run())[1]).toEqual({
       id: 'codex-runtime',
       status: 'warn',
-      detail: v('/x/vendor/bin/codex (from PATH, through /usr/local/bin/codex): Codex 0.173.0 is not supported; install @openai/codex@0.174.0')
+      detail: v(`/x/vendor/bin/codex (from PATH, through /usr/local/bin/codex): Codex 0.173.0 is not supported; install @openai/codex@${CODEX_PINNED_VERSION}`)
     })
     runtimeCheckProbes.codexLookup = () => ({ problem: 'ORGAI_CODEX_PATH must be an absolute path (it is codex).' })
     expect((await run())[1]).toEqual({ id: 'codex-runtime', status: 'warn', detail: v('ORGAI_CODEX_PATH must be an absolute path (it is codex).') })

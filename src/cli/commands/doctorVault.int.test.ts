@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { privateTempDir } from '../../main/testSupport/privateTempDir'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { CODEX_PINNED_VERSION } from '../../main/runtime/codexBinary'
 import { writeProductMarker } from '../../main/store/productMarker'
 import { openSecretStore } from '../../main/store/secrets'
 import { noCipher } from '../../main/store/vaultTesting'
@@ -34,7 +35,7 @@ beforeEach(() => {
   doctorProbes.homeDir = () => root
   runtimeCheckProbes.claude = () => ({ ok: true, path: '/fake/claude', source: 'sdk' })
   runtimeCheckProbes.codexLookup = () => ({ binary: { path: '/fake/codex', source: 'package' } })
-  runtimeCheckProbes.codexCheck = async (binary) => ({ ok: true, binary, version: '0.174.0' })
+  runtimeCheckProbes.codexCheck = async (binary) => ({ ok: true, binary, version: CODEX_PINNED_VERSION })
 })
 afterEach(() => {
   Object.assign(doctorProbes, realProbes)

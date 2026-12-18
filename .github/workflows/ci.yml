@@ -131,6 +131,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+        env:
+          # Real app-server with a temporary home. Model and MCP traffic use loopback fixtures only.
+          ORGAI_CODEX_INTEGRATION: '1'
+          ORGAI_TEST_INSTALLED_CODEX: '1'
       - run: npm run build
       # The CLI vault integration test needs out/cli, so `npm test` above skips it; run it again on the build, where a
       # missing bundle fails instead of skipping. POSIX only: it skips itself on Windows.

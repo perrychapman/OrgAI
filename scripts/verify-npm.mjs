@@ -823,7 +823,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       const ver = await run({ ...(viaCmd ? launchCommand(platform, codex, ['--version'], env) : { command: codex, args: ['--version'] }), cwd: work, env: codexEnv, timeoutMs: CHECK_TIMEOUT_MS })
       const hs = ver.code === 0 ? await handshake({ ...(viaCmd ? launchCommand(platform, codex, ['app-server'], env) : { command: codex, args: ['app-server'] }), cwd: work, env: codexEnv }) : { ok: false, detail: 'skipped' }
       // The bundled binary must be the version the package pins.
-      const pinned = !codexDep || ver.stdout.includes(codexDep)
+      const pinned = !codexDep || ver.stdout.trim() === `codex-cli ${codexDep}`
       const ok = ver.code === 0 && hs.ok && pinned
       const where = codexDep ? `bundled ${path.relative(layout.packageDir, codex)}` : codex
       report('(7) codex', ok ? 'ok' : 'fail', ok ? `${where}: ${ver.stdout.trim()}; ${hs.detail}` : `${where}: ${ver.code !== 0 ? showRun(ver) : !pinned ? `is ${ver.stdout.trim()}, the package pins ${codexDep}` : hs.detail}`)
