@@ -102,6 +102,15 @@ describe('on-demand report cleanup', () => {
     expect(await preview()).not.toContain(wt.branch)
     git(root, 'config --unset extensions.worktreeConfig')
     expect(await preview()).toContain(wt.branch)
+    for (const bit of ['assume-unchanged', 'skip-worktree']) {
+      git(wt.path, 'update-index --' + bit + ' src/app.js')
+      expect(await preview()).not.toContain(wt.branch)
+      git(wt.path, 'update-index --no-' + bit + ' src/app.js')
+    }
+    const admin = git(wt.path, 'rev-parse --absolute-git-dir')
+    symlinkSync(join(root, 'src'), join(admin, 'outside'), 'junction')
+    expect(await preview()).not.toContain(wt.branch)
+    rmSync(join(admin, 'outside'))
     // Git for Windows marks this file hidden. Rename the fixture link before replacing it.
     renameSync(join(wt.path, '.git'), join(root, 'original-link'))
     put(wt.path, '.git', 'gitdir: ' + join(root, '.git'))

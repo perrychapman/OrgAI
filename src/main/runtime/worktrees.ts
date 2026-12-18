@@ -541,6 +541,7 @@ function collectLinks(dir: string, strict = false): { links: string[] } | { refu
         if (++seen > LINK_SCAN_MAX_ENTRIES) return { refusal: `it holds more than ${LINK_SCAN_MAX_ENTRIES} entries, too many to check for links before removing it` }
         const full = join(cur, e.name)
         if (strict && cur !== dir && e.name.toLowerCase() === '.git') return { refusal: 'nested repository' }
+        if (strict && !e.isDirectory() && (!e.isFile() || lstatSync(full).nlink !== 1)) return { refusal: 'linked or special file' }
         if (e.isSymbolicLink()) links.push(full)
         else if (e.isDirectory()) stack.push(full)
       }
@@ -549,6 +550,12 @@ function collectLinks(dir: string, strict = false): { links: string[] } | { refu
     return { refusal: `its links could not be checked (${errnoCode(e)})` }
   }
   return { links }
+}
+
+/** Strict cleanup covers the Git administration directory as well as the checked-out files. */
+export function safeCleanupTree(path: string): boolean {
+  const scan = collectLinks(path, true)
+  return 'links' in scan && !scan.links.length
 }
 
 /**
@@ -917,22 +924,13 @@ export async function removeWorktree(root: string, path: string, opts: RemoveOpt
     if (!st || !entry || entry.branch !== branch || !hasGitEntry(path)) return fail('unlisted')
     if (entry.locked !== undefined) return fail('locked')
     if (before.some(other => pathKey(other.path).startsWith(key + '/'))) return fail('location')
-    const safe = (folder: string): boolean => {
-      const scan = collectLinks(folder, true)
-      return 'links' in scan && !scan.links.length
-    }
-    if (!safe(path) || !await clean(path)) return fail('links')
+    if (!safeCleanupTree(path) || !await clean(path)) return fail('links')
     const aside = await moveCopyAside(root, path, [], { neutral: true })
     if ('failure' in aside) return fail(aside.failure)
-    let removed = false
-    try {
-      if (!await clean(aside.path) || !safe(aside.path)) return fail('links')
-      const result = await gitGuarded(root, ['worktree', 'remove', '--', aside.path], { neutral: true, timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS })
-      removed = result.ok && !existsSync(aside.path)
-      return removed ? { removed: true } : fail('still-registered')
-    } finally {
-      if (!removed && existsSync(aside.path)) await restoreCopy(root, aside.path, path, [], { neutral: true })
-    }
+    // A failed recheck can mean the Git metadata itself changed. Do not let another move rewrite it.
+    if (!await clean(aside.path) || !safeCleanupTree(aside.path)) return fail('links', 'Inspect the aside worktree after a failed safety check.')
+    const result = await gitGuarded(root, ['worktree', 'remove', '--', aside.path], { neutral: true, timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS })
+    return result.ok && !existsSync(aside.path) ? { removed: true } : fail('still-registered', 'Inspect the aside worktree. Git could not complete removal.')
   }
   // 3. The lock.
   let unlock = false

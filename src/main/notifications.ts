@@ -1,6 +1,6 @@
 import { app, BrowserWindow, Notification } from 'electron'
 import type { AppSettings, FocusRunTarget, RunEvent, RunKind, RunPlan } from '@shared/types'
-import { DEFAULT_MAX_AUTO_CONTINUES, IPC, QUICK_PROJECT_ID } from '@shared/types'
+import { DEFAULT_MAX_AUTO_CONTINUES, IPC, QUICK_PROJECT_ID, RUN_HARNESS_TOOLS } from '@shared/types'
 import { pickFocusWindow } from './windowScope'
 import { APP_USER_MODEL_ID } from './appIdentity'
 
@@ -230,6 +230,8 @@ export class Notifier {
       : 'Run'
     switch (event.type) {
       case 'permission.request':
+        if (event.request.toolName === RUN_HARNESS_TOOLS.close) return 'Review a request to end another session.'
+        if (event.request.toolName === RUN_HARNESS_TOOLS.cleanup) return 'Review a request to remove stale report branches.'
         return `${this.agentName(event.runId, event.request.agentId)} needs approval: ${event.request.summary}`.slice(0, 240)
       case 'proposal.request': {
         const what =

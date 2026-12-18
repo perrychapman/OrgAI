@@ -4,9 +4,14 @@ import { isValidBranchName, REPORT_BRANCH_PREFIX } from './branchNames'
 import { pathKey } from './repoLock'
 import type { Project } from '@shared/types'
 import {
-  agentCopyLocationRefusal, COPY_STATUS_ARGS, defaultBranchNames, gitGuarded, hasPlainGitDir, listWorktreeEntries,
-  MERGED_COPY_MIN_IDLE_MS, sameBranchName, unfinishedGitStateRefusal, withRepoLock, readOnlyGitEnv, removeWorktree
+  agentCopyLocationRefusal, COPY_STATUS_ARGS, defaultBranchNames, gitGuarded as guarded, GIT_NULL_FILE, hasPlainGitDir, listWorktreeEntries,
+  MERGED_COPY_MIN_IDLE_MS, sameBranchName, unfinishedGitStateRefusal, withRepoLock, readOnlyGitEnv, removeWorktree, safeCleanupTree
 } from './worktrees'
+
+// Replacement objects and legacy grafts are independent ways to forge a merge relationship.
+function gitGuarded(root: string, args: string[], opts: Parameters<typeof guarded>[2] = {}) {
+  return guarded(root, args, { ...opts, env: { ...opts.env, GIT_GRAFT_FILE: GIT_NULL_FILE } })
+}
 
 interface Candidate {
   branch: string
@@ -19,10 +24,15 @@ async function cleanCopy(root: string, copy: string, branch: string, tip: string
   try {
     const link = join(copy, '.git')
     const file = lstatSync(link)
-    if (!file.isFile() || file.size > 4096) return false
+    if (!file.isFile() || file.nlink !== 1 || file.size > 4096) return false
     const dir = /^gitdir: (.+)$/.exec(readFileSync(link, 'utf8').trim())?.[1]
     const parent = join(root, '.git', 'worktrees')
     if (!dir || !isAbsolute(dir) || resolve(dirname(dir)) !== parent || realpathSync.native(dir) !== resolve(dir)) return false
+    if (!safeCleanupTree(dir)) return false
+    for (const name of ['commondir', 'gitdir', 'HEAD', 'index']) {
+      const stat = lstatSync(join(dir, name))
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > (name === 'index' ? 32 * 1024 * 1024 : 4096)) return false
+    }
     if (readFileSync(join(dir, 'commondir'), 'utf8').trim() !== '../..' ||
         pathKey(readFileSync(join(dir, 'gitdir'), 'utf8').trim()) !== pathKey(link) ||
         readFileSync(join(dir, 'HEAD'), 'utf8').trim() !== 'ref: refs/heads/' + branch ||
@@ -32,8 +42,11 @@ async function cleanCopy(root: string, copy: string, branch: string, tip: string
     if (!config.ok || config.out.split('\0').some(k => /^(filter\.|extensions\.worktreeconfig$|include(if)?\.|core\.worktree$)/i.test(k))) return false
     const head = await gitGuarded(root, ['rev-parse', '--verify', 'HEAD'], opts)
     if (!head.ok || head.out !== tip) return false
+    // Only ordinary cached entries. Lowercase tags hide edits via assume-unchanged, S via skip-worktree.
+    const files = await gitGuarded(root, ['ls-files', '-v', '-z'], { ...opts, maxBuffer: 8 * 1024 * 1024 })
+    if (!files.ok || files.out.split('\0').some(line => line && !line.startsWith('H '))) return false
     const status = await gitGuarded(root, ['--no-optional-locks', ...COPY_STATUS_ARGS, '--ignored'], opts)
-    return status.ok && !status.out
+    return status.ok && !status.out && safeCleanupTree(dir)
   } catch {
     return false
   }
@@ -60,6 +73,8 @@ async function scan(root: string, main: string | undefined, unused: (branch: str
     const recent = await gitGuarded(root, ['reflog', 'show', '-1', '--date=unix', '--format=%gD', 'refs/heads/' + branch])
     const changed = recent.ok && /@\{(\d+)\}$/.exec(recent.out)
     if (!changed || now - Number(changed[1]) * 1000 < MERGED_COPY_MIN_IDLE_MS) continue
+    // Require both the saved integration branch and this checkout to contain the tip before moving any copy.
+    if (!(await gitGuarded(root, ['merge-base', '--is-ancestor', tip, 'HEAD'])).ok) continue
     const copies = entries.filter(e => e.branch && sameBranchName(e.branch, branch))
     const entry = copies[0]
     if (entry) {
@@ -67,7 +82,7 @@ async function scan(root: string, main: string | undefined, unused: (branch: str
       if (basename(entry.path) !== branch.slice('worktree-'.length) || agentCopyLocationRefusal(entry.path, { anchors: [root] })) continue
       const st = lstatSync(entry.path, { throwIfNoEntry: false })
       if (!st?.isDirectory() || st.isSymbolicLink() || now - st.mtimeMs < MERGED_COPY_MIN_IDLE_MS) continue
-      if (!await cleanCopy(root, entry.path, branch, tip)) continue
+      if (!safeCleanupTree(entry.path) || !await cleanCopy(root, entry.path, branch, tip)) continue
       if (await unfinishedGitStateRefusal([root, entry.path], 'keep report')) continue
     }
     result.push({ branch, tip, copy: entry?.path })
@@ -103,7 +118,7 @@ export async function cleanupReports(
         const removal = await removeWorktree(root, copy, { strict: {
           branch, clean: async path => await cleanCopy(root, path, branch, tip) && unused(branch)
         } })
-        if (!removal.removed) return 'kept (worktree changed or Git refused)'
+        if (!removal.removed) return removal.error?.startsWith('Inspect the aside') ? removal.error : 'kept (worktree changed or Git refused)'
       }
       const current = await gitGuarded(root, ['rev-parse', '--verify', 'refs/heads/' + branch])
       if (current.ok && current.out === tip && unused(branch) && (await gitGuarded(root, ['branch', '-d', '--', branch])).ok) return 'removed'

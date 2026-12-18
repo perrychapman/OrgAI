@@ -97,7 +97,9 @@ import { claudeToolSizes, codexToolSizes, measureCase, sumChars, type MeasureSlu
  * rose to the next 50 above the new figure; the edit_document bound to 1,100 (it measures 1,059 / 1,065).
  */
 const BUDGET: Record<string, { claude: number; codex: number }> = {
-  orchestrator: { claude: 22_400, codex: 24_700 },
+  // Root only. close_run and cleanup_worktrees put explicit one-time consent ahead of stopping a peer or
+  // deleting a merged report. Measured with measure-prompt-size.mjs at 22,785 / 25,089 total (+641 / +653).
+  orchestrator: { claude: 22_800, codex: 25_100 },
   implementer: { claude: 1_000, codex: 1_500 },
   single: { claude: 14_150, codex: 14_750 }
 }
@@ -125,6 +127,11 @@ describe('harness tool definition budget (default chart)', () => {
     const names = (slug: MeasureSlug, opts = { isolation: true, arch: true }) => codexToolSizes(measureCase(slug, opts)).map((t) => t.name)
     expect(names('orchestrator')).toEqual(expect.arrayContaining(['produce_output', 'propose_mcp_servers', 'propose_org_change', 'spawn_report', 'orgai_update_plan']))
     // A report on a code project saves nothing itself: the orchestrator produces the deliverables.
+    for (const tool of ['close_run', 'cleanup_worktrees']) {
+      expect(names('orchestrator')).toContain(tool)
+      expect(names('implementer')).not.toContain(tool)
+      expect(names('single')).not.toContain(tool)
+    }
     expect(names('implementer')).not.toContain('produce_output')
     expect(names('implementer')).not.toContain('register_output')
     expect(names('implementer')).not.toContain('read_output')

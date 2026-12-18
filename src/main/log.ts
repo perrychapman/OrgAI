@@ -198,7 +198,9 @@ export function logRunEvent(summary: RunSummary, e: RunEvent): void {
  * which tool asked, what for, and how it was decided (allow with its scope, or deny with the reason).
  */
 export function logPermission(summary: RunSummary, req: PermissionRequest, decision?: PermissionDecision): void {
-  const what = req.toolName === RUN_HARNESS_TOOLS.close ? req.summary.split('?')[0] : req.summary.replace(/\s+/g, ' ').slice(0, 160)
+  const what = req.toolName === RUN_HARNESS_TOOLS.close ? 'End another session'
+    : req.toolName === RUN_HARNESS_TOOLS.cleanup ? 'Remove stale report branches'
+    : req.summary.replace(/\s+/g, ' ').slice(0, 160)
   const tag = `run ${summary.id} permission ${req.id} agent=${req.agentId} tool=${req.toolName}`
   if (!decision) {
     log.info(`${tag} requested: ${what}`)
