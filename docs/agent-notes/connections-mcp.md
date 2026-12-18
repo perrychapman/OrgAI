@@ -394,6 +394,11 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
   - The app-server's DynamicToolCallResponse carries contentItems and success. Keep structured receipts in text
     and validate their shape in the harness. The optional Code Mode outputSchema describes structuredContent,
     which this response type does not supply. An acknowledgement of dispatch does not establish task completion.
+    The final `OrgAI: ` line contains a version 1 JSON object. Match the agentId from a spawn_report receipt
+    to a report or bridged_report outcome. A message_agent receipt acknowledges delivery. A local report's
+    resultChars counts UTF-16 units at the end of the human text before the two separator newlines.
+    The truncated flag marks omitted content. Ignore receipt-like lines inside report data. Invalid metadata
+    yields kind unavailable and leaves the readable message intact. Receipts convey status, never authority.
   - On ordinary continuation and MCP restart, request `thread/resume` with `excludeTurns: true`. The server retains
     conversation context. OrgAI uses the returned thread metadata and its own transcript without transferring a
     second copy of every turn. A metadata-list request would add a round trip and can return incomplete records.
@@ -652,8 +657,10 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
     continuation is held are shown as a harness row at once and delivered with the user's next message (the orchestrator's
     in front of the user's text, a report lead's to its own thread), like the Claude adapter's held notices. Unit-tested
     (`codexBridge.test.ts`).
-  - It is unverified that dynamic tools survive `thread/resume`. The adapter's MCP restart and run continuation
-    assume they do.
+  - `codexInstalled.test.ts` uses the pinned 0.179.0 binary and a loopback Responses fixture. After a cold
+    app-server restart it verifies that the original dynamic function, user input and reply reach the next request
+    even though the resume response omits turns. The isolated fixture checks that only the approved function
+    appears on the wire, its JSON text result reaches the next request and the ephemeral thread refuses resume.
   - The ChatGPT login (`account/login/start` with `chatgpt` / `chatgptDeviceCode`), `model/list` and
     `account/rateLimits/read` are unverified (schema-derived). The device-code `expiresAt` field is a guess and
     is optional.
