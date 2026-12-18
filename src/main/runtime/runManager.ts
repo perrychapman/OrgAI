@@ -5854,6 +5854,10 @@ export class RunManager {
       delete request.suggestions
       delete request.ruleLabels
     } else if ('referenceFolder' in request) delete request.referenceFolder
+    if (request.sandboxRetry) {
+      delete request.suggestions
+      delete request.ruleLabels
+    }
     // The provider's auto mode blocked this exact call and the adapter asks the user instead: Allow once and Deny only.
     // The reason is untrusted text (it quotes the provider's note): one line, no control or bidi characters, at most 400.
     // Anything but { reason: non-empty string } with something printable left is dropped and the card is an ordinary one.
@@ -5880,7 +5884,7 @@ export class RunManager {
     request.requestedAt = Date.now()
     const quick = active.summary.quick
     if (quick && !quick.allowEdits && isQuickWriteTool(request.toolName)) request.quickReadOnly = true
-    if (request.referenceFolder || request.autoModeDenial || request.toolName === RUN_HARNESS_TOOLS.close || request.toolName === RUN_HARNESS_TOOLS.cleanup) request.maxScope = 'once'
+    if (request.sandboxRetry || request.referenceFolder || request.autoModeDenial || request.toolName === RUN_HARNESS_TOOLS.close || request.toolName === RUN_HARNESS_TOOLS.cleanup) request.maxScope = 'once'
     else if (this.isRestricted(active.summary)) request.maxScope = 'session'
     // Folder offers are RunManager's alone: whatever an adapter sent is dropped, then this run's count decides (against the
     // adapter's own folders, which it applies after the answer).
@@ -6042,7 +6046,7 @@ export class RunManager {
    * call no rule covers (allowCounter.ts allowCountKey).
    */
   private allowCounterKey(s: RunSummary, request: PermissionRequest): string | null {
-    if (!this.options.dataDir || isVirtualProjectId(s.projectId) || s.quick || request.referenceFolder || request.autoModeDenial) return null
+    if (!this.options.dataDir || isVirtualProjectId(s.projectId) || s.quick || request.sandboxRetry || request.referenceFolder || request.autoModeDenial) return null
     return allowCountKey(request.toolName, request.input, request.suggestions)
   }
 
@@ -6075,7 +6079,12 @@ export class RunManager {
       decision?.behavior === 'allow' && decision.scope === 'project' && this.isRestricted(active.summary) ? { ...decision, scope: 'session' } : decision
     // A call that touches a reference folder, or that the provider's auto mode blocked, is allowed once at most: never a
     // session or project grant (nothing is saved: no rules, no folders, no mode switch).
-    if (pending.request.maxScope === 'once' && !pending.request.autoModeDenial && !pending.request.referenceFolder && narrowed?.behavior === 'allow') {
+    // A sandbox escape needs its own decision. Never turn a wider grant into consent to this retry.
+    if (pending.request.sandboxRetry && decision?.behavior === 'allow') {
+      narrowed = decision.scope === undefined || decision.scope === 'once'
+        ? { behavior: 'allow', scope: 'once' }
+        : { behavior: 'deny', message: 'A sandbox retry requires one-time approval.' }
+    } else if (pending.request.maxScope === 'once' && !pending.request.autoModeDenial && !pending.request.referenceFolder && narrowed?.behavior === 'allow') {
       narrowed = { behavior: 'allow', scope: 'once' }
     } else if (pending.request.autoModeDenial && narrowed?.behavior === 'allow') {
       // Every allow becomes exactly { allow, once }, a missing or unknown scope included.

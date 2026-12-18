@@ -106,6 +106,36 @@ function ask(ctx: RuntimeContext, command: string, over: Record<string, unknown>
 }
 const countsOf = (projectId: string): [string, number][] => [...readAllowCounts(join(dir, 'data'), projectId)]
 
+describe('sandbox retry decisions', () => {
+  it.each([undefined, '/ref'])('requires a one-time answer with reference folder %s', async (referenceFolder) => {
+    const p = proj()
+    const { m, ctxOf } = rig(p, dataOptions())
+    const run = await m.start({ project: p, prompt: 'go' })
+    const ctx = ctxOf(run.id)
+    for (const scope of ['project', 'session', 'once'] as const) {
+      const { card, answer } = ask(ctx, 'npm test', {
+        sandboxRetry: true, referenceFolder, suggestions: [], ruleLabels: ['Bash(npm test:*)']
+      })
+      expect(card.maxScope).toBe('once')
+      expect(card.ruleLabels).toBeUndefined()
+      expect(card.suggestions).toBeUndefined()
+      m.decide(run.id, card.id, { behavior: 'allow', scope }, DESKTOP)
+      const resolved = events.find(e => e.type === 'permission.resolved' && e.requestId === card.id)
+      expect(resolved).toBeDefined()
+      expect(resolved).not.toHaveProperty('savedToProject')
+      if (scope === 'once') {
+        expect(await answer).toEqual({ behavior: 'allow', scope: 'once' })
+        expect(resolved).toHaveProperty('scope', 'once')
+      } else {
+        expect(await answer).toMatchObject({ behavior: 'deny' })
+        expect(resolved).not.toHaveProperty('scope')
+      }
+    }
+    expect(countsOf(p.id)).toEqual([])
+    await m.stopAll()
+  })
+})
+
 describe('allow counter (PermissionRequest.priorAllows)', () => {
   it("counts only the desktop user's Allow once, per rule key, and shows it on the next card of that key", async () => {
     const p = proj()
