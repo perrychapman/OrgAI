@@ -19,6 +19,7 @@ export function NewProjectDialog({ open, onClose, mockAvailable }: { open: boole
   const { confirm, dialog } = useConfirm()
   const requested = useAppStore((s) => s.newProjectKind)
   const [kind, setKind] = useState<ProjectKind | null>(null)
+  const [session, setSession] = useState(0)
   const engagement = (requested ?? kind) === 'engagement'
   const close = async (): Promise<void> => {
     const now = repoSession()
@@ -43,6 +44,9 @@ export function NewProjectDialog({ open, onClose, mockAvailable }: { open: boole
       // It may have finished while the question was open; then the folder stays and the form offers it next time.
       cancelRepoClone({ quiet: true })
     }
+    // Dialog retains its last children during exit. A quick reopen must get a fresh draft and entry point.
+    setSession((previous) => previous + 1)
+    setKind(null)
     onClose()
   }
 
@@ -83,7 +87,7 @@ export function NewProjectDialog({ open, onClose, mockAvailable }: { open: boole
   return (
     <>
       <Dialog open={open} onClose={() => void close()} title={engagement ? 'New engagement' : 'New project'} size="lg" testId="new-project-dialog">
-        <NewProjectForm mockAvailable={mockAvailable} onCancel={() => void close()} variant="dialog" onKindChange={setKind} />
+        <NewProjectForm key={session} mockAvailable={mockAvailable} onCancel={() => void close()} variant="dialog" onKindChange={setKind} />
       </Dialog>
       {dialog}
     </>
