@@ -459,6 +459,14 @@ describe('tool exposure', () => {
 })
 
 describe('report delivery text', () => {
+  it('correlates a stopped local report without carrying a result', () => {
+    const child = { id: 'cx_1', handle: 'reviewer-1', name: 'Reviewer', roleSlug: 'reviewer' }
+    expect(splitReceipt(reportMessage(child, { status: 'stopped' }))).toEqual({
+      human: 'Harness: report from reviewer-1 (Reviewer): it was stopped by the user before it finished.',
+      data: { version: 1, kind: 'report', status: 'stopped', agentId: 'cx_1', handle: 'reviewer-1', resultChars: 0, truncated: false }
+    })
+  })
+
   it('formats completed and failed reports', () => {
     const child = { id: 'cx_1', handle: 'engineer-1', name: 'Engineer', roleSlug: 'engineer' }
     expect(splitReceipt(reportMessage(child, { status: 'completed', result: 'All done' }))).toEqual({

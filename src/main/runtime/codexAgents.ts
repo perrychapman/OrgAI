@@ -400,7 +400,7 @@ const receiptSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('bridged_report'), status: z.enum(['completed', 'failed', 'stopped']), agentId: receiptIdentity.agentId }),
   z.object({
     kind: z.literal('report'),
-    status: z.enum(['completed', 'failed']),
+    status: z.enum(['completed', 'failed', 'stopped']),
     ...receiptIdentity,
     resultChars: z.number().int().min(0).max(REPORT_HANDBACK_MAX_CHARS),
     truncated: z.boolean()
@@ -609,8 +609,16 @@ export function capHandback(text: string): string {
 /** The final line is the report receipt. resultChars counts UTF-16 units at the end of the human text, before
  * the two separator newlines, so the result is included once even when it contains receipt-like lines.
  */
-export function reportMessage(child: Pick<AgentInstance, 'id' | 'handle' | 'name' | 'roleSlug'>, outcome: { status: 'completed' | 'failed'; result?: string; error?: string }): string {
+export function reportMessage(
+  child: Pick<AgentInstance, 'id' | 'handle' | 'name' | 'roleSlug'>,
+  outcome: { status: 'completed' | 'failed'; result?: string; error?: string } | { status: 'stopped' }
+): string {
   const who = `${child.handle ?? child.roleSlug} (${child.name})`
+  if (outcome.status === 'stopped') {
+    return withReceipt(`Harness: report from ${who}: it was stopped by the user before it finished.`, {
+      kind: 'report', status: 'stopped', agentId: child.id, handle: child.handle, resultChars: 0, truncated: false
+    })
+  }
   const raw = outcome.status === 'failed' ? outcome.result ?? '' : outcome.result?.trim() ?? ''
   const result = capHandback(raw)
   const error = outcome.error && outcome.error.length > REPORT_ERROR_MAX_CHARS

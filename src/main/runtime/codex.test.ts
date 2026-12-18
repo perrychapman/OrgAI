@@ -48,6 +48,17 @@ vi.mock('./harnessTools', async (importOriginal) => {
   return { ...orig, harnessToolsFor: vi.fn(orig.harnessToolsFor) }
 })
 
+// The response fields observed in the installed app-server fixture.
+function isolatedStarted(id: string) {
+  return {
+    thread: { id, ephemeral: true, path: null },
+    isolatedDynamicTools: true,
+    approvalPolicy: 'never',
+    sandbox: { type: 'readOnly', networkAccess: false },
+    instructionSources: []
+  }
+}
+
 /** A scripted app-server: records requests, answers them, and lets the test push notifications and server requests. */
 class FakeServer implements CodexServerLike {
   requests: { method: string; params: any }[] = []
@@ -80,7 +91,8 @@ class FakeServer implements CodexServerLike {
         const id = `th-${++this.threadCount}`
         this.threads.push(id)
         const start = params as { cwd?: string; isolatedDynamicTools?: boolean }
-        return { thread: { id }, model: 'gpt-test', cwd: start.cwd, ...(start.isolatedDynamicTools ? { isolatedDynamicTools: true } : {}) } as T
+        const result = start.isolatedDynamicTools ? isolatedStarted(id) : { thread: { id } }
+        return { ...result, model: 'gpt-test', cwd: start.cwd } as T
       }
       case 'thread/resume':
         return { thread: { id: (params as { threadId: string }).threadId }, model: 'gpt-test' } as T
@@ -168,7 +180,19 @@ describe('CodexAdapter session', () => {
     const evidence = 'Evidence from the named file'
     const call = (s: FakeServer, threadId: string, tool: string, args: unknown = {}, namespace: string | null = null) =>
       s.ask('item/tool/call', { threadId, turnId: 'tu-1', callId: 'isolated-call', namespace, tool, arguments: args })
-    const spawn = (s: FakeServer) => call(s, 'th-1', 'spawn_report', { role: 'reviewer', brief, files: ['evidence.txt'], isolated: true })
+    const spawn = (s: FakeServer, files = ['evidence.txt']) => call(s, 'th-1', 'spawn_report', { role: 'reviewer', brief, files, isolated: true })
+    const receipts = (text: string) => text.split('\n').filter((line) => line.startsWith('OrgAI: ')).map((line) => JSON.parse(line.slice('OrgAI: '.length)))
+    const sentReceipts = (s: FakeServer, threadId = 'th-1') => [...s.turnStarts(threadId), ...s.of('turn/steer').filter(({ params }) => params.threadId === threadId)]
+      .flatMap(({ params }) => receipts(params.input[0].text))
+    async function pauseStartup(s: FakeServer) {
+      let acknowledge!: () => void
+      s.overrides['thread/start'] = () => new Promise((resolve) => {
+        acknowledge = () => resolve({ ...isolatedStarted('th-2'), model: 'gpt-specialist' })
+      })
+      const pending = spawn(s)
+      await vi.waitFor(() => expect(s.of('thread/start')).toHaveLength(2))
+      return { pending, acknowledge }
+    }
 
     async function start(tools: ToolName[] = ['Read', MESSAGE_TOOL, LIST_AGENTS_TOOL], context: Partial<RuntimeContext> = {}) {
       writeFileSync(join(dir, 'evidence.txt'), evidence)
@@ -185,15 +209,10 @@ describe('CodexAdapter session', () => {
     it('sends only role instructions, brief and explicit evidence after the isolated startup is acknowledged', async () => {
       const knowledgeContext = vi.fn(() => 'INJECTED KNOWLEDGE')
       const { s, reviewer } = await start(undefined, { knowledgeContext, knowledgeBrief: () => 'KNOWLEDGE INDEX' })
-      let acknowledge!: () => void
-      s.overrides['thread/start'] = () => new Promise((resolve) => {
-        acknowledge = () => resolve({ thread: { id: 'th-2' }, model: 'gpt-specialist', isolatedDynamicTools: true })
-      })
-      const pending = spawn(s)
-      await vi.waitFor(() => expect(s.of('thread/start')).toHaveLength(2))
+      const { pending, acknowledge } = await pauseStartup(s)
       const params = s.of('thread/start')[1]!.params
       expect(params).toMatchObject({
-        isolatedDynamicTools: true, ephemeral: true, environments: [], approvalPolicy: 'never', sandbox: 'read-only',
+        isolatedDynamicTools: true, ephemeral: true, environments: [], approvalPolicy: 'never', approvalsReviewer: 'user', sandbox: 'read-only',
         baseInstructions: expect.any(String), developerInstructions: reviewer.prompt
       })
       expect(params.dynamicTools.map(({ type, name }: { type: string; name: string }) => [type, name])).toEqual([
@@ -216,17 +235,84 @@ describe('CodexAdapter session', () => {
       const { ctx, s } = await start()
       s.overrides['thread/start'] = () => {
         if (failure === 'unknown field') throw new CodexRpcError('thread/start', { code: -32602, message: 'unknown field isolatedDynamicTools' })
-        if (failure === 'duplicate thread') return { thread: { id: 'th-1' }, isolatedDynamicTools: true }
-        return { thread: { id: 'unconfirmed' }, ...(failure === 'false echo' ? { isolatedDynamicTools: false } : {}) }
+        if (failure === 'duplicate thread') return isolatedStarted('th-1')
+        return { ...isolatedStarted('unconfirmed'), isolatedDynamicTools: failure === 'false echo' ? false : undefined }
       }
       expect(await spawn(s)).toMatchObject({ success: false })
       expect(s.of('thread/start')).toHaveLength(2)
       expect(s.of('turn/start')).toHaveLength(1)
       expect(s.of('turn/steer')).toHaveLength(0)
+      expect(s.of('thread/unsubscribe').some(({ params }) => params.threadId === 'th-1')).toBe(false)
       expect(ctx.events.some((event) => event.type === 'agent.upsert' && event.agent.handle?.startsWith('reviewer-'))).toBe(false)
       expect(await call(s, 'unconfirmed', 'list_team')).toMatchObject({ success: false })
       delete s.overrides['thread/start']
       expect(await spawn(s)).toMatchObject({ success: true })
+    })
+
+    it.each([
+      ['missing policy fields', { thread: { id: 'unconfirmed' }, isolatedDynamicTools: true }],
+      ['missing thread path', { thread: { id: 'unconfirmed', ephemeral: true } }],
+      ['non-ephemeral thread', { thread: { id: 'unconfirmed', ephemeral: false, path: null } }],
+      ['persisted path', { thread: { id: 'unconfirmed', ephemeral: true, path: 'history.jsonl' } }],
+      ['missing approval policy', { approvalPolicy: undefined }],
+      ['interactive approvals', { approvalPolicy: 'on-request' }],
+      ['missing network state', { sandbox: { type: 'readOnly' } }],
+      ['writable sandbox', { sandbox: { type: 'workspaceWrite', networkAccess: false } }],
+      ['network access', { sandbox: { type: 'readOnly', networkAccess: true } }],
+      ['missing instruction sources', { instructionSources: undefined }],
+      ['inherited instructions', { instructionSources: ['AGENTS.md'] }]
+    ] as const)('refuses %s even with the isolated tools echo', async (_label, fields) => {
+      const { ctx, s } = await start()
+      s.overrides['thread/start'] = () => ({ ...isolatedStarted('unconfirmed'), ...fields })
+      expect(await spawn(s)).toMatchObject({ success: false })
+      expect(s.of('turn/start')).toHaveLength(1)
+      expect(s.of('turn/steer')).toHaveLength(0)
+      expect(s.of('thread/unsubscribe')).toEqual([{ method: 'thread/unsubscribe', params: { threadId: 'unconfirmed' } }])
+      expect(ctx.events.some((event) => event.type === 'agent.upsert' && event.agent.roleSlug === 'reviewer')).toBe(false)
+    })
+
+    it.each([
+      'target removed', 'target can write', 'target can spawn', 'target prompt changed',
+      'parent removed', 'parent can no longer spawn', 'parent lost target grant', 'target bridged', 'parent bridged', 'bridge unreadable'
+    ])('rechecks authorization after thread/start when %s', async (change) => {
+      const bridgeRoles = vi.fn<NonNullable<RuntimeContext['bridge']>['roles']>(() => [])
+      const bridgeSpawn = vi.fn<NonNullable<RuntimeContext['bridge']>['spawn']>()
+      const { ctx, s, reviewer } = await start(undefined, { bridge: { roles: bridgeRoles, spawn: bridgeSpawn } })
+      const { pending, acknowledge } = await pauseStartup(s)
+      const parent = ctx.roles[0]!
+      if (change === 'target removed') ctx.roles = ctx.roles.filter((r) => r.id !== reviewer.id)
+      if (change === 'target can write') reviewer.tools.push('Write')
+      if (change === 'target can spawn') reviewer.canSpawn = true
+      if (change === 'target prompt changed') reviewer.prompt += ' Changed while starting.'
+      if (change === 'parent removed') ctx.roles = ctx.roles.filter((r) => r.id !== parent.id)
+      if (change === 'parent can no longer spawn') ctx.roles = [{ ...parent, canSpawn: false }, ...ctx.roles.slice(1)]
+      if (change === 'parent lost target grant') ctx.roles = [{ ...parent, spawnable: [] }, ...ctx.roles.slice(1)]
+      if (change === 'target bridged' || change === 'parent bridged') {
+        const mapped = change === 'target bridged' ? reviewer : parent
+        bridgeRoles.mockReturnValue([{ roleId: mapped.id, slug: mapped.slug, name: mapped.name, connection: 'anthropic', connectionName: 'Anthropic', adapter: 'claude' }])
+      }
+      if (change === 'bridge unreadable') bridgeRoles.mockImplementation(() => { throw new Error('Unavailable') })
+
+      acknowledge()
+      expect(await pending).toMatchObject({ success: false })
+      expect(s.of('turn/start')).toHaveLength(1)
+      expect(s.of('turn/steer')).toHaveLength(0)
+      expect(s.of('thread/unsubscribe')).toEqual([{ method: 'thread/unsubscribe', params: { threadId: 'th-2' } }])
+      expect(ctx.events.some((event) => event.type === 'agent.upsert' && event.agent.roleSlug === 'reviewer')).toBe(false)
+      expect(bridgeSpawn).not.toHaveBeenCalled()
+    })
+
+    it('tells the parent to supply permitted skipped evidence to the isolated report', async () => {
+      const { s } = await start()
+      const result = await spawn(s, ['evidence.txt', 'missing.txt'])
+      expect(result.success).toBe(true)
+      const text = result.contentItems[0].text
+      expect(text).toContain('Inlined 1 file into its brief: evidence.txt.')
+      expect(text).toContain('the isolated report cannot read files itself. Supply only permitted missing evidence')
+      expect(text).toContain('missing.txt (')
+      expect(text).not.toContain('can read them itself')
+      expect(s.turnStarts('th-2')[0]!.params.input[0].text).toContain(evidence)
+      expect(s.turnStarts('th-2')[0]!.params.input[0].text).not.toContain('missing.txt')
     })
 
     it('denies other tools and approval requests and applies live grant revocation without widening the sandbox', async () => {
@@ -259,19 +345,91 @@ describe('CodexAdapter session', () => {
       expect(turn).not.toHaveProperty('sandboxPolicy')
     })
 
-    it('retires isolated threads during an MCP restart while resuming the ordinary root by identity', async () => {
-      const { s, servers } = await start()
-      expect(await spawn(s)).toMatchObject({ success: true })
+    it.each([false, true])('retires the isolated thread at restart and reports failure once (held: %s)', async (held) => {
+      const { s, servers, ctx } = await start()
+      const spawned = await spawn(s)
+      expect(spawned.success).toBe(true)
+      const [{ agentId, handle }] = receipts(spawned.contentItems[0].text)
       await (session as any).addMcpServer({ name: 'new-server' })
+      if (held) await session!.interrupt()
       s.push('turn/completed', turnDone('th-2', 'tu-2', 'interrupted'))
-      s.push('turn/completed', turnDone('th-1', 'tu-1'))
-      await vi.waitFor(() => expect(servers[1]?.turnStarts('th-1')).toHaveLength(1))
+      s.push('turn/completed', turnDone('th-1', 'tu-1', held ? 'interrupted' : 'completed'))
+      const failure = { version: 1, kind: 'report', status: 'failed', agentId, handle, resultChars: 0, truncated: false }
+      await vi.waitFor(() => expect(ctx.events.some((event) => event.type === 'transcript' &&
+        event.entry.agentId === ROOT_AGENT_ID && event.entry.block.kind === 'system' &&
+        receipts(event.entry.block.detail ?? event.entry.block.text).some((receipt) => receipt.status === 'failed' && receipt.agentId === agentId))).toBe(true))
+      await vi.waitFor(() => expect(ctx.events.some((event) => event.type === 'log' && event.message.startsWith('Codex restarted with'))).toBe(true))
       const next = servers[1]!
       expect(next.of('thread/resume').map(({ params }) => params)).toEqual([expect.objectContaining({ threadId: 'th-1', excludeTurns: true })])
       expect(next.of('thread/start')).toHaveLength(0)
+      if (held) {
+        expect(next.of('turn/start')).toHaveLength(0)
+        expect(next.of('turn/steer')).toHaveLength(0)
+        await session!.send('Continue the review')
+      }
+      await vi.waitFor(() => expect(sentReceipts(next)).toEqual([failure]))
       expect(await call(next, 'th-2', 'list_team')).toMatchObject({ success: false })
       expect(await call(next, 'th-1', 'message_agent', { to: 'reviewer-1', message: 'After restart' })).toMatchObject({ success: false })
       expect(next.turnStarts('th-2')).toHaveLength(0)
+      await session!.send('One more message')
+      expect(sentReceipts(next)).toEqual([failure])
+    })
+
+    it('does not send a retirement failure after a completed report has already handed back', async () => {
+      const { s, servers } = await start()
+      const spawned = await spawn(s)
+      expect(spawned.success).toBe(true)
+      const [{ agentId }] = receipts(spawned.contentItems[0].text)
+      s.push('turn/completed', turnDone('th-2', 'tu-2'))
+      await vi.waitFor(() => expect(sentReceipts(s)).toEqual([expect.objectContaining({ kind: 'report', status: 'completed', agentId })]))
+      await (session as any).addMcpServer({ name: 'new-server' })
+      s.push('turn/completed', turnDone('th-1', 'tu-1'))
+      await vi.waitFor(() => expect(servers[1]?.turnStarts('th-1')).toHaveLength(1))
+      expect(sentReceipts(servers[1]!)).toEqual([])
+    })
+
+    it('defers a local stop receipt until the user speaks and never revives the retired report', async () => {
+      const { s } = await start()
+      const spawned = await spawn(s)
+      expect(spawned.success).toBe(true)
+      const [{ agentId, handle }] = receipts(spawned.contentItems[0].text)
+      s.push('turn/completed', turnDone('th-1', 'tu-1'))
+      expect(await session!.stopAgent!(agentId)).toBe(true)
+      expect(s.of('turn/interrupt')).toEqual([{ method: 'turn/interrupt', params: { threadId: 'th-2', turnId: 'tu-2' } }])
+      s.push('turn/completed', turnDone('th-2', 'tu-2', 'interrupted'))
+      s.push('turn/completed', turnDone('th-2', 'tu-2', 'interrupted'))
+      expect(await session!.stopAgent!(agentId)).toBe(false)
+      expect(s.of('thread/unsubscribe')).toHaveLength(1)
+      expect(s.turnStarts('th-1')).toHaveLength(1)
+      expect(s.of('turn/steer')).toHaveLength(0)
+      expect(await call(s, 'th-1', 'message_agent', { to: handle, message: 'Please restart' })).toMatchObject({ success: false })
+      await session!.send('Continue the review')
+      await session!.send('One more message')
+      expect(sentReceipts(s)).toEqual([{ version: 1, kind: 'report', status: 'stopped', agentId, handle, resultChars: 0, truncated: false }])
+      expect(s.turnStarts('th-2')).toHaveLength(1)
+    })
+
+    it('settles an isolated report stopped while waiting with no active turn', async () => {
+      const delegation: DelegationGate = {
+        noteSpawn: vi.fn(),
+        completion: () => ({ action: 'wait' }),
+        ended: vi.fn(),
+        resumed: vi.fn(),
+        delivered: vi.fn(),
+        receiptText: () => undefined,
+        nativeStrike: () => 0
+      }
+      const { s } = await start(undefined, { delegation })
+      const spawned = await spawn(s)
+      expect(spawned.success).toBe(true)
+      const [{ agentId }] = receipts(spawned.contentItems[0].text)
+      s.push('turn/completed', turnDone('th-2', 'tu-2'))
+      expect(await session!.stopAgent!(agentId)).toBe(true)
+      expect(delegation.ended).toHaveBeenCalledWith(agentId)
+      expect(s.of('turn/interrupt')).toHaveLength(0)
+      expect(sentReceipts(s)).toEqual([])
+      await session!.send('Continue')
+      expect(sentReceipts(s)).toEqual([expect.objectContaining({ kind: 'report', status: 'stopped', agentId })])
     })
   })
 
