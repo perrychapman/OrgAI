@@ -140,11 +140,12 @@ class FakeServer implements CodexServerLike {
   }
 }
 
-function setup(over: Partial<RuntimeContext> = {}, adapterOpts: ConstructorParameters<typeof CodexAdapter>[0] = {}) {
+function setup(over: Partial<RuntimeContext> = {}, adapterOpts: ConstructorParameters<typeof CodexAdapter>[0] = {}, onServer?: (server: FakeServer, index: number) => void) {
   const servers: FakeServer[] = []
   const adapter = new CodexAdapter({
     createServer: (options) => {
       const s = new FakeServer(options)
+      onServer?.(s, servers.length)
       servers.push(s)
       return s
     },
@@ -194,13 +195,13 @@ describe('CodexAdapter session', () => {
       return { pending, acknowledge }
     }
 
-    async function start(tools: ToolName[] = ['Read', MESSAGE_TOOL, LIST_AGENTS_TOOL], context: Partial<RuntimeContext> = {}) {
+    async function start(tools: ToolName[] = ['Read', MESSAGE_TOOL, LIST_AGENTS_TOOL], context: Partial<RuntimeContext> = {}, onServer?: (server: FakeServer, index: number) => void) {
       writeFileSync(join(dir, 'evidence.txt'), evidence)
       const proj = project({ path: dir, isolateWriters: false, maxConcurrentSubagents: 1 })
       const reviewer = proj.roles.find((r) => r.slug === 'reviewer')!
       reviewer.tools = tools
       const ctx = ctxFor({ project: proj, autoContinue: false, ...context })
-      const { adapter, servers } = setup()
+      const { adapter, servers } = setup({}, {}, onServer)
       session = await adapter.start(ctx)
       await vi.waitFor(() => expect(servers[0]?.turnStarts('th-1')).toHaveLength(1))
       return { ctx, reviewer, s: servers[0]!, servers }
@@ -386,6 +387,55 @@ describe('CodexAdapter session', () => {
       s.push('turn/completed', turnDone('th-1', 'tu-1'))
       await vi.waitFor(() => expect(servers[1]?.turnStarts('th-1')).toHaveLength(1))
       expect(sentReceipts(servers[1]!)).toEqual([])
+    })
+
+    it.each(['tool change', 'host change', 'interrupt during resume'] as const)('delivers retirement once with queued follow-ups after %s', async (scenario) => {
+      let release!: () => void
+      const resume = new Promise<void>((resolve) => (release = resolve))
+      const { s, servers } = await start(undefined, {}, (server, index) => {
+        if (index === 1) server.overrides['thread/resume'] = async ({ threadId }) => {
+          await resume
+          return { thread: { id: threadId } }
+        }
+      })
+      const spawned = await spawn(s)
+      expect(spawned.success).toBe(true)
+      const [{ agentId }] = receipts(spawned.contentItems[0].text)
+      if (scenario === 'host change') {
+        await session!.hostConfigChanged!({ mcp: { upserted: [], removed: [] } })
+      } else {
+        await (session as any).addMcpServer({ name: 'new-server' })
+      }
+      s.push('turn/completed', turnDone('th-2', 'tu-2', 'interrupted'))
+      s.push('turn/completed', turnDone('th-1', 'tu-1'))
+      try {
+        await vi.waitFor(() => expect(servers[1]?.of('thread/resume')).toHaveLength(1))
+        const next = servers[1]!
+        if (scenario === 'interrupt during resume') {
+          const canceled = expect(session!.send('Discarded follow-up')).rejects.toThrow(/interrupted/i)
+          await session!.interrupt()
+          await canceled
+        }
+        const userSend = session!.send('First user follow-up')
+        expect(next.of('turn/start')).toHaveLength(0)
+        release()
+        await userSend
+        await session!.send('Second user follow-up')
+
+        const input = next.requests.filter(({ method }) => method === 'turn/start' || method === 'turn/steer')
+          .map(({ params }) => String(params.input[0].text))
+        const failure = input.findIndex((text) => receipts(text).some((r) => r.agentId === agentId && r.status === 'failed'))
+        const firstUser = input.findIndex((text) => text.includes('First user follow-up'))
+        expect(failure).toBeGreaterThanOrEqual(0)
+        expect(firstUser).toBeGreaterThanOrEqual(0)
+        if (scenario === 'tool change') expect(failure).toBeLessThan(firstUser)
+        else expect(failure).toBe(firstUser)
+        expect(input.some((text) => text.includes('Discarded follow-up'))).toBe(false)
+        expect(sentReceipts(next)).toEqual([expect.objectContaining({ agentId, status: 'failed' })])
+        expect(next.turnStarts('th-2')).toHaveLength(0)
+      } finally {
+        release()
+      }
     })
 
     it('blocks isolated tools and fresh or queued input while Stop is pending', async () => {

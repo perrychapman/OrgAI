@@ -7,6 +7,7 @@ import { CodexAdapter, type CodexServerLike } from './codex'
 import type { CodexAppServerOptions } from './codexAppServer'
 import { applyRosterChange } from './runRoster'
 import type { ConfigChange, ConfigChangeResult } from './harnessTools'
+import { PeerDeliveryHeld } from './types'
 import type { RuntimeContext, RuntimeSession } from './types'
 import { fakeCtx, orgChart, project, role } from './testHelpers'
 
@@ -93,6 +94,7 @@ class FakeServer implements CodexServerLike {
 }
 
 const turnDone = (threadId: string, turnId: string) => ({ threadId, turn: { id: turnId, status: 'completed', items: [], error: null } })
+const peer = { fromRunId: 'R2', fromProjectName: 'Peer project', fromPrompt: 'Review', text: 'Peer follow-up' }
 
 let dir = ''
 let session: RuntimeSession | undefined
@@ -220,6 +222,197 @@ describe('Codex live roster (configChanged roles)', () => {
       'First follow-up',
       'Second follow-up'
     ])
+  })
+
+  it('rejects parked user and peer sends on interrupt while the replacement root is resuming', async () => {
+    let release!: () => void
+    const resume = new Promise<void>((resolve) => (release = resolve))
+    const { servers, apply, ctx } = await start({}, (method) => {
+      if (method === 'thread/resume') return resume
+    })
+    const s1 = servers[0]
+    await configChanged({ roles: apply(withQa()) })
+    s1.push('turn/completed', turnDone('th-1', 'tu-1'))
+    try {
+      await vi.waitFor(() => expect(servers[1]?.of('thread/resume')).toHaveLength(1))
+      const next = servers[1]
+      const rejected = Promise.all([
+        expect(session!.send('Stale user message')).rejects.toThrow(/interrupted/i),
+        expect(session!.receive!(peer)).rejects.toBeInstanceOf(PeerDeliveryHeld)
+      ])
+      await session!.interrupt()
+      await rejected
+      expect(next.of('turn/interrupt')).toHaveLength(0)
+      await expect(session!.receive!(peer)).rejects.toBeInstanceOf(PeerDeliveryHeld)
+      release()
+      await vi.waitFor(() => expect(ctx.events.some((e) => e.type === 'log' && e.message.startsWith('Codex restarted with'))).toBe(true))
+      expect(next.of('turn/start')).toHaveLength(0)
+      expect(next.of('turn/steer')).toHaveLength(0)
+
+      await session!.send('Fresh user message')
+      await session!.receive!(peer)
+      expect(next.turnStarts('th-1').map(({ params }) => params.input[0].text)).toEqual([expect.stringContaining('Fresh user message')])
+      expect(next.of('turn/steer').map(({ params }) => params.input[0].text)).toEqual([expect.stringContaining(peer.text)])
+    } finally {
+      release()
+    }
+  })
+
+  it('rejects stale FIFO work and does not mark an attempted peer steer safe to requeue', async () => {
+    let failSteer!: (error: Error) => void
+    const steer = new Promise<void>((_resolve, reject) => (failSteer = reject))
+    const { servers } = await start({}, (method, params) => {
+      if (method === 'turn/steer' && String(params.input[0].text).includes(peer.text)) return steer
+    })
+    const [server] = servers
+    const rpcError = new Error('Peer steer did not return an acknowledgement')
+    const attempted = expect(session!.receive!(peer)).rejects.toBe(rpcError)
+    await vi.waitFor(() => expect(server.of('turn/steer')).toHaveLength(1))
+    const stale = expect(session!.send('Stale queued message')).rejects.toThrow(/interrupted/i)
+    const peerHeld = expect(session!.receive!(peer)).rejects.toBeInstanceOf(PeerDeliveryHeld)
+    await session!.interrupt()
+    const complete = turnDone('th-1', 'tu-1')
+    server.push('turn/completed', { ...complete, turn: { ...complete.turn, status: 'interrupted' } })
+    const fresh = session!.send('Fresh after interrupt')
+    failSteer(rpcError)
+    await Promise.all([attempted, stale, peerHeld, fresh])
+    expect(server.of('turn/steer')).toHaveLength(1)
+    expect(server.turnStarts('th-1')).toHaveLength(2)
+    expect(server.turnStarts('th-1')[1].params.input[0].text).toBe('Fresh after interrupt')
+  })
+
+  it('settles an early user send parked in a restart as soon as the session stops', async () => {
+    let bindRoot!: () => void
+    let completeFirst!: () => void
+    let releaseResume!: () => void
+    const root = new Promise<void>((resolve) => (bindRoot = resolve))
+    const first = new Promise<void>((resolve) => (completeFirst = resolve))
+    const resume = new Promise<void>((resolve) => (releaseResume = resolve))
+    const servers: FakeServer[] = []
+    const counters = {
+      threads: 0,
+      turns: 0,
+      onRequest: (method: string) => {
+        if (method === 'thread/start') return root
+        if (method === 'turn/start' && servers.length === 1) return first
+        if (method === 'thread/resume') return resume
+      }
+    }
+    const adapter = new CodexAdapter({
+      createServer: (options) => {
+        const server = new FakeServer(options, counters)
+        servers.push(server)
+        return server
+      }
+    })
+    const ctx = fakeCtx({ project: project({ path: dir, isolateWriters: false }), autoContinue: false, resolvedMcpServers: async () => [] })
+    session = await adapter.start(ctx)
+    try {
+      await vi.waitFor(() => expect(servers[0]?.of('thread/start')).toHaveLength(1))
+      const rejected = expect(session.send('Early user follow-up')).rejects.toThrow(/session has ended/i)
+      bindRoot()
+      const old = servers[0]
+      await vi.waitFor(() => expect(old.turnStarts('th-1')).toHaveLength(1))
+      await session.hostConfigChanged!({ mcp: { upserted: [], removed: [] } })
+      old.push('turn/completed', turnDone('th-1', 'tu-1'))
+      completeFirst()
+      await vi.waitFor(() => expect(servers[1]?.of('thread/resume')).toHaveLength(1))
+      await session.stop()
+      await Promise.all([rejected, session.finished])
+      expect(servers[1].closed).toBe(true)
+      expect(servers[1].of('turn/start')).toHaveLength(0)
+      expect(servers[1].of('turn/steer')).toHaveLength(0)
+    } finally {
+      bindRoot()
+      completeFirst()
+      releaseResume()
+    }
+  })
+
+  it('rejects queued and new messages to an ordinary report once its stop is pending', async () => {
+    let failSteer: ((error: Error) => void) | undefined
+    let acknowledgeStop!: () => void
+    const stopped = new Promise<void>((resolve) => (acknowledgeStop = resolve))
+    const { servers, ctx } = await start({}, (method, params) => {
+      if (params?.threadId !== 'th-2') return
+      if (method === 'turn/steer') return new Promise<void>((_resolve, reject) => (failSteer = reject))
+      if (method === 'turn/interrupt') return stopped
+    })
+    const [server] = servers
+    expect(await spawn(server, 'engineer')).toMatchObject({ success: true })
+    const report = ctx.events.find((event) => event.type === 'agent.upsert' && event.agent.handle === 'engineer-1')
+    if (report?.type !== 'agent.upsert') throw new Error('Expected the engineer report')
+    const message = (text: string) => server.ask('item/tool/call', {
+      threadId: 'th-1', turnId: 'tu-1', callId: text, namespace: null, tool: 'message_agent',
+      arguments: { to: 'engineer-1', message: text }
+    })
+    try {
+      const first = message('Initial steer')
+      await vi.waitFor(() => expect(server.of('turn/steer')).toHaveLength(1))
+      const queued = message('Queued before stop')
+      await vi.waitFor(() => expect(ctx.events.some((event) => event.type === 'transcript' &&
+        event.entry.agentId === report.agent.id && event.entry.block.kind === 'system' &&
+        event.entry.block.text.includes('Queued before stop'))).toBe(true))
+      const stop = session!.stopAgent!(report.agent.id)
+      expect(server.of('turn/interrupt')).toHaveLength(1)
+      expect(await message('Sent while stopping')).toMatchObject({ success: false })
+      failSteer!(new Error('The turn was interrupted'))
+      expect(await first).toMatchObject({ success: false })
+      expect(await queued).toMatchObject({ success: false })
+      acknowledgeStop()
+      expect(await stop).toBe(true)
+      const complete = turnDone('th-2', 'tu-2')
+      server.push('turn/completed', { ...complete, turn: { ...complete.turn, status: 'interrupted' } })
+      expect(await message('Sent after stop')).toMatchObject({ success: false })
+      expect(server.turnStarts('th-2')).toHaveLength(1)
+      expect(server.of('turn/steer').filter(({ params }) => params.threadId === 'th-2')).toHaveLength(1)
+    } finally {
+      failSteer?.(new Error('Test ended'))
+      acknowledgeStop()
+    }
+  })
+
+  it('never revives an ordinary report stopped while its message waits for resume', async () => {
+    let release!: () => void
+    const resume = new Promise<void>((resolve) => (release = resolve))
+    const { servers, ctx, apply } = await start({
+      delegation: {
+        noteSpawn: () => {},
+        completion: () => ({ action: 'wait' }),
+        ended: () => {},
+        resumed: () => {},
+        delivered: () => {},
+        receiptText: () => undefined,
+        nativeStrike: () => 0
+      }
+    }, (method, params) => {
+      if (method === 'thread/resume' && params.threadId === 'th-2') return resume
+    })
+    const [old] = servers
+    expect(await spawn(old, 'engineer')).toMatchObject({ success: true })
+    const report = ctx.events.find((event) => event.type === 'agent.upsert' && event.agent.handle === 'engineer-1')
+    if (report?.type !== 'agent.upsert') throw new Error('Expected the engineer report')
+    await configChanged({ roles: apply(withQa()) })
+    old.push('turn/completed', turnDone('th-1', 'tu-1'))
+    old.push('turn/completed', turnDone('th-2', 'tu-2'))
+    try {
+      await vi.waitFor(() => expect(servers[1]?.of('thread/resume')).toHaveLength(2))
+      const next = servers[1]
+      const queued = next.ask('item/tool/call', {
+        threadId: 'th-1', turnId: 'tu-1', callId: 'queued-report-input', namespace: null, tool: 'message_agent',
+        arguments: { to: 'engineer-1', message: 'Queued for the engineer' }
+      })
+      await vi.waitFor(() => expect(ctx.events.some((event) => event.type === 'transcript' &&
+        event.entry.agentId === report.agent.id && event.entry.block.kind === 'system' &&
+        event.entry.block.text.includes('Queued for the engineer'))).toBe(true))
+      expect(await session!.stopAgent!(report.agent.id)).toBe(true)
+      release()
+      expect(await queued).toMatchObject({ success: false })
+      expect(next.turnStarts('th-2')).toHaveLength(0)
+      expect(next.of('turn/steer').filter(({ params }) => params.threadId === 'th-2')).toHaveLength(0)
+    } finally {
+      release()
+    }
   })
 
   it('lets an in-flight isolated spawn send its first brief before restarting', async () => {

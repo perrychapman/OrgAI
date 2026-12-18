@@ -6,7 +6,7 @@ import { EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, OUTPUT_TOOLS, READ_DOCUMENT_
 import { effectiveSubagentLimits, effortOptionsFor, isolateWritersOn, newId, projectKindOf, settingTier, staffingGoalOf } from '@shared/defaults'
 import { validModelId } from '../connections/codexAccount'
 import { PermissionModeRefusal } from './permissionModeRefusal'
-import { ROOT_AGENT_ID, isSetupLikeRun, type BridgeSpawnResult,type BridgedRole, type CompletionInput, type PeerMessage, type RunConnection, type RuntimeAdapter, type RuntimeContext, type RuntimeSession, type RootTurnEnd, type SessionSettlement, type ExecActivityReason } from './types'
+import { PeerDeliveryHeld, ROOT_AGENT_ID, isSetupLikeRun, type BridgeSpawnResult,type BridgedRole, type CompletionInput, type PeerMessage, type RunConnection, type RuntimeAdapter, type RuntimeContext, type RuntimeSession, type RootTurnEnd, type SessionSettlement, type ExecActivityReason } from './types'
 import { CodexAppServer, CodexRpcError, codexExitMessage, codexStartLockKey, maskKeyLike, redactSecrets, withCodexStartLock, type CodexAppServerOptions } from './codexAppServer'
 import { catalogStartFailure, nativeAgentsCatalogConfig, rejectNativeCatalog, type NativeCatalogInput, type NativeCatalogResult } from './codexNativeCatalog'
 import { startCodexToolGateway, upstreamErrorEventNotifier } from './codexToolGateway'
@@ -404,6 +404,18 @@ const NATIVE_AGENTS_NOTICE =
 
 /** sendToRoot's rejection when the root thread does not exist yet (already logged). */
 const ROOT_DROPPED = new Error('the root thread does not exist yet')
+const SEND_INTERRUPTED = new Error('Codex delivery was interrupted before it could continue.')
+const SEND_ENDED = new Error('The Codex session has ended.')
+
+type ParkedSend = { dispatch: (threadId: string) => void; cancel: (held: boolean) => void }
+type HeldDelivery = { parentId: string; text: string; onDelivered?: () => void }
+type ThreadSendOptions = {
+  firstTurn?: IsolatedFirstTurn
+  beforeRestart?: boolean
+  kind?: 'user' | 'peer'
+  hostNotes?: boolean
+  onHeld?: () => void
+}
 /**
  * policyPending sentinel: a turn/start that carried a policy override was rejected (or timed out on OrgAI's side), so
  * Codex may or may not hold that policy. The thread's next turn/start sends all three policy fields (review M1).
@@ -432,7 +444,8 @@ class CodexSession implements RuntimeSession {
   /** Per-thread FIFO of turn/start and turn/steer requests, so a message never races a turn boundary. */
   private queues = new Map<string, Promise<unknown>>()
   /** Unsent messages parked at an idle restart boundary, in FIFO order for each thread. */
-  private restartSends = new Map<string, (() => void)[]>()
+  private restartSends = new Map<string, ParkedSend[]>()
+  private interruptGeneration = 0
   private mapper: CodexEventMapper
   private partial: ThrottledPartial
   private net: CodexAgentNetwork
@@ -472,7 +485,7 @@ class CodexSession implements RuntimeSession {
   /** Consecutive `error` notifications with willRetry the app-server sent without output since (0 = not retrying). */
   private providerRetryAttempt = 0
   /** Messages the user sent before the root thread existed. */
-  private earlySends: { text: string; images?: ImageAttachment[] }[] = []
+  private earlySends: ParkedSend[] = []
   /** Rules granted with "allow for this run". */
   private sessionRules: string[] = []
   /** A session (or project) grant of a setMode acceptEdits suggestion: edits inside free folders need no card. */
@@ -522,7 +535,7 @@ class CodexSession implements RuntimeSession {
   /** The app-server whose first start (with the override) is in flight: its exit is retried, not a run failure. */
   private retryableStart?: CodexServerLike
   /** Report handbacks and notices deferred until the user's next message. */
-  private heldDeliveries: { parentId: string; text: string }[] = []
+  private heldDeliveries: HeldDelivery[] = []
   /**
    * Notices about a change the user made in OrgAI (hostConfigChanged) that arrived while the orchestrator was idle: they
    * never start a turn and come with the next message to the orchestrator (the user's, or a harness message).
@@ -728,24 +741,36 @@ class CodexSession implements RuntimeSession {
   // ---------- public API ----------
 
   async send(text: string, images?: ImageAttachment[]): Promise<void> {
-    this.continuation.userMessage()
-    // The orchestrator's held handbacks come with this message. A report's go to it now.
-    const held = this.heldDeliveries.splice(0)
-    // Notices about the user's own changes in OrgAI that waited for the next message come with it too.
-    const rootNotes = [...held.filter((h) => h.parentId === ROOT_AGENT_ID).map((h) => h.text), ...this.hostNotes.splice(0)]
+    if (this.ending) throw SEND_ENDED
+    const generation = this.interruptGeneration
     this.transcript(ROOT_AGENT_ID, userBlock(text, images))
-    this.setState(ROOT_AGENT_ID, 'thinking', 'Thinking…')
-    // The transcript entry above is what the user typed; the knowledge block goes only to the model.
+    // The transcript keeps what the user typed; the knowledge block goes only to the model.
     const typed = withUserMessageKnowledge(text, userMessageKnowledge(this.ctx, text, (m) => this.log('warn', m)))
-    const body = rootNotes.length ? (typed ? `${rootNotes.join('\n\n')}\n\n---\n${typed}` : rootNotes.join('\n\n')) : typed
-    for (const h of held) if (h.parentId !== ROOT_AGENT_ID) this.deliverRecordedReport(h.parentId, h.text)
-    if (this.rootThreadId) await this.sendToThread(this.rootThreadId, body, images)
-    else this.earlySends.push({ text: body, images })
+    const dispatch = (threadId: string) => this.sendToThread(threadId, typed, images, {}, { kind: 'user' }, generation)
+    if (this.rootThreadId) return dispatch(this.rootThreadId)
+    return new Promise<void>((resolve, reject) => {
+      this.earlySends.push({ dispatch: (id) => { void dispatch(id).then(resolve, reject) }, cancel: (held) => reject(held ? SEND_INTERRUPTED : SEND_ENDED) })
+    })
+  }
+
+  private prepareUserMessage(typed: string, onDelivered: (() => void)[]): string {
+    this.continuation.userMessage()
+    // Take notices at dispatch, when the replacement server has finished recording its handbacks.
+    const held = this.heldDeliveries.splice(0)
+    const rootNotes = [...held.filter((h) => h.parentId === ROOT_AGENT_ID).map((h) => h.text), ...this.hostNotes.splice(0)]
+    this.setState(ROOT_AGENT_ID, 'thinking', 'Thinking…')
+    for (const h of held) {
+      if (h.parentId !== ROOT_AGENT_ID) this.deliverReport(h, false)
+      else if (h.onDelivered) onDelivered.push(h.onDelivered)
+    }
+    return rootNotes.length ? (typed ? `${rootNotes.join('\n\n')}\n\n---\n${typed}` : rootNotes.join('\n\n')) : typed
   }
 
   async interrupt(): Promise<void> {
     // An interrupted turn waits for the user; no automatic continue until they reply.
+    this.interruptGeneration += 1
     this.continuation.hold()
+    this.cancelParkedSends(true)
     this.nativeTag.clear()
     this.wakeReportWaiters('all', 'interrupted')
     await this.interruptAll()
@@ -823,8 +848,11 @@ class CodexSession implements RuntimeSession {
 
   /** A message from another run's orchestrator. RunManager writes the transcript block, so none is written here. */
   async receive(message: PeerMessage): Promise<void> {
-    if (this.ending) return
-    this.notifyOrchestrator(peerMessageText(message), 'Reading a message from another run…', { transcript: false })
+    if (this.ending) throw SEND_ENDED
+    if (this.continuation.isHeld()) throw new PeerDeliveryHeld()
+    const send = this.sendToRoot(peerMessageText(message), 'Reading a message from another run…', { transcript: false, kind: 'peer', hostNotes: true })
+    this.noteActivity('message')
+    await send
   }
 
   /** Switch only the root at an idle boundary, preserving the existing conversation and grants. */
@@ -1038,6 +1066,7 @@ class CodexSession implements RuntimeSession {
   async stop(): Promise<void> {
     if (this.ending) return
     this.ending = true
+    this.cancelParkedSends(false)
     this.continuation.dispose()
     this.nativeTag.clear()
     this.wakeReportWaiters('all', 'interrupted')
@@ -1327,42 +1356,76 @@ class CodexSession implements RuntimeSession {
   private flushRestartSends(): void {
     const sends = this.restartSends
     this.restartSends = new Map()
-    for (const queue of sends.values()) for (const send of queue) send()
+    for (const [id, queue] of sends) for (const send of queue) send.dispatch(id)
   }
 
-  private async sendToThread(threadId: string, text: string, images?: ImageAttachment[], extra: Record<string, unknown> = {}, opts: { firstTurn?: IsolatedFirstTurn; beforeRestart?: boolean } = {}): Promise<void> {
+  private cancelParkedSends(held: boolean): void {
+    const sends = this.restartSends
+    this.restartSends = new Map()
+    for (const send of this.earlySends.splice(0)) send.cancel(held)
+    for (const queue of sends.values()) for (const send of queue) send.cancel(held)
+  }
+
+  private reportStopped(agentId: string): boolean {
+    return this.userStopped.has(agentId) || this.agents.get(agentId)?.activity === STOPPED_ACTIVITY
+  }
+
+  private sendToThread(threadId: string, text: string, images?: ImageAttachment[], extra: Record<string, unknown> = {}, opts: ThreadSendOptions & { activity?: string } = {}, generation = this.interruptGeneration): Promise<void> {
     const info = this.threads.get(threadId)
     const isolated = info?.isolatedTools ? info : undefined
     const { firstTurn, beforeRestart } = opts
-    const unavailable = () => isolated && (this.userStopped.has(isolated.agentId) || this.ending || this.restarting ||
-      this.threads.get(threadId) !== isolated || isolated.server !== this.server)
-    let deferred: Promise<void> | undefined
-    const defer = (): boolean => {
-      if (beforeRestart || isolated || this.ending) return false
-      const queue = this.restartSends.get(threadId)
-      const idleRestart = !this.activeTurn.size && (this.mcpRestartPending || this.rosterRestartPending)
-      if (!queue && !this.restarting && !idleRestart) return false
-      const sends = queue ?? []
-      deferred = new Promise<void>((resolve, reject) => {
-        sends.push(() => this.sendToThread(threadId, text, images, extra).then(resolve, reject))
-      })
-      this.restartSends.set(threadId, sends)
-      return true
+    let submitted = false
+    let input: ReturnType<typeof userInput> | undefined
+    const onDelivered: (() => void)[] = []
+    const held = () => generation !== this.interruptGeneration || (opts.kind !== 'user' && this.continuation.isHeld())
+    const heldError = (): Error => {
+      if (!submitted) {
+        opts.onHeld?.()
+        if (opts.kind === 'peer') return new PeerDeliveryHeld()
+      }
+      return SEND_INTERRUPTED
     }
-    if (this.restarting && defer()) return deferred
-    await this.serialized(threadId, async () => {
-      if (unavailable()) throw new Error('The isolated report thread is no longer available.')
-      if (this.ending || info?.server !== this.server) throw new Error('The Codex thread is no longer available.')
+    const check = (): void => {
+      if (this.ending) throw SEND_ENDED
+      if (held()) throw heldError()
+      if (!info || this.threads.get(threadId) !== info) throw new Error('The Codex thread is no longer available.')
+      if (info.agentId !== ROOT_AGENT_ID) {
+        const target = this.agents.get(info.agentId)
+        if (!target || target.state === 'error' || this.reportStopped(info.agentId) || this.copyGone(info.agentId)) {
+          throw new Error(isolated ? 'The isolated report thread is no longer available.' : 'The report thread is no longer available.')
+        }
+      }
+    }
+    const prepareInput = () => {
+      if (input) return input
+      let body = text
+      if (opts.kind === 'user') body = this.prepareUserMessage(text, onDelivered)
+      else if (opts.hostNotes && this.hostNotes.length) body = `${this.hostNotes.splice(0).join('\n\n')}\n\n---\n${text}`
+      const activity = opts.activity
+      if (activity) {
+        const root = this.agents.get(ROOT_AGENT_ID)
+        if (root?.state === 'idle' || root?.state === 'done') {
+          this.setState(ROOT_AGENT_ID, 'thinking', activity)
+          this.emit({ type: 'run.status', runId: this.ctx.run.id, status: 'running' })
+        }
+      }
+      return input = userInput(body, images)
+    }
+    const submit = async (defer: () => boolean): Promise<void> => {
+      check()
       if (defer()) return
-      const input = userInput(text, images)
+      if (info?.server !== this.server || (isolated && this.restarting)) throw new Error('The Codex thread is no longer available.')
       const turnId = this.activeTurn.get(threadId)
       if (turnId) {
         firstTurn?.authorize()
+        const input = prepareInput()
+        submitted = true
         try {
           await this.server.request(METHOD.turnSteer, { threadId, input, expectedTurnId: turnId })
           return
         } catch (e) {
-          if (unavailable()) throw e
+          if (this.ending || held() || (info && this.reportStopped(info.agentId))) throw e
+          check()
           this.log('info', `Could not steer the running turn (${(e as Error).message}); starting a new one.`)
         }
       }
@@ -1372,6 +1435,7 @@ class CodexSession implements RuntimeSession {
       // A live permission mode switch reaches Codex's side here: turn/start's policy fields hold "for this turn and subsequent turns".
       const temp = this.policyPending.has(threadId) ? await this.readWorkspaceTemp() : TEMP_EXCLUDED
       // A steer may have missed the ending turn. Release the FIFO before waiting for a restart, since in-flight requests block it.
+      check()
       if (defer()) return
       const pending = this.policyPending.get(threadId)
       const target = this.threads.get(threadId)?.policy
@@ -1382,9 +1446,10 @@ class CodexSession implements RuntimeSession {
           ? fullPolicyOverride(target, this.overrideWritableRoots(), temp)
           : policyOverride(pending, target, this.overrideWritableRoots(), temp)
       let res: unknown
-      if (unavailable()) throw new Error('The isolated report thread is no longer available.')
       firstTurn?.authorize()
+      const input = prepareInput()
       if (isolated && firstTurn) isolated.firstTurn = firstTurn
+      submitted = true
       try {
         res = await this.server.request(METHOD.turnStart, { threadId, input, ...(staffedEffort ? { effort: staffedEffort } : {}), ...extra, ...rootEffort, ...override, ...(threadId === this.rootThreadId && this.rootModelOverride ? { model: this.rootModelOverride } : {}) })
       } catch (e) {
@@ -1402,8 +1467,27 @@ class CodexSession implements RuntimeSession {
       if (id && !this.completedTurns.has(id)) this.activeTurn.set(threadId, id)
       // A report runs again: a lead waiting in 'waiting-children' is active again and merges at its next finish.
       this.noteResumed(this.agentOf(threadId))
-    })
-    return deferred
+    }
+    const attempt = async (): Promise<void> => {
+      let deferred: Promise<void> | undefined
+      const defer = (): boolean => {
+        if (beforeRestart || isolated) return false
+        const queue = this.restartSends.get(threadId)
+        const idleRestart = !this.activeTurn.size && (this.mcpRestartPending || this.rosterRestartPending)
+        if (!queue && !this.restarting && !idleRestart) return false
+        const sends = queue ?? []
+        deferred = new Promise<void>((resolve, reject) => {
+          sends.push({ dispatch: () => { void attempt().then(resolve, reject) }, cancel: (held) => reject(held ? heldError() : SEND_ENDED) })
+        })
+        this.restartSends.set(threadId, sends)
+        return true
+      }
+      check()
+      if (this.restarting && defer()) return deferred
+      await this.serialized(threadId, () => submit(defer))
+      return deferred
+    }
+    return attempt().then(() => { for (const delivered of onDelivered) delivered() })
   }
 
   /**
@@ -1411,24 +1495,17 @@ class CodexSession implements RuntimeSession {
    * row is a harness row (`summary` as its text and the full message in `detail` when a summary is given), except for
    * `agentMessage` deliveries: those carry another agent's words and stay unmarked, like Claude's native SendMessage.
    */
-  private notifyOrchestrator(text: string, activity = 'Integrating a report…', opts: { transcript?: boolean; summary?: string; agentMessage?: boolean; beforeRestart?: boolean } = {}): void {
+  private notifyOrchestrator(text: string, activity = 'Integrating a report…', opts: ThreadSendOptions & { transcript?: boolean; summary?: string; agentMessage?: boolean } = {}): void {
     // Notices about the user's own changes that waited for the next message ride on a harness message (their rows are
     // written already); another agent's words stay as they are.
-    const host = opts.agentMessage ? [] : this.hostNotes.splice(0)
-    if (host.length) {
-      // The transcript row keeps the original text (the waiting notices have rows of their own).
-      if (opts.transcript !== false) this.transcript(ROOT_AGENT_ID, { kind: 'system', text: opts.summary ?? text, ...(opts.summary ? { detail: text } : {}) }, { source: 'harness' })
-      opts = { ...opts, transcript: false }
-      text = `${host.join('\n\n')}\n\n---\n${text}`
-    }
-    this.sendToRoot(text, activity, opts).catch((e: Error) => {
-      if (e !== ROOT_DROPPED) this.log('warn', `Could not deliver a harness message to the orchestrator: ${this.redact(e?.message ?? String(e))}`)
+    this.sendToRoot(text, activity, { ...opts, hostNotes: !opts.agentMessage }).catch((e: Error) => {
+      if (e !== ROOT_DROPPED && (e !== SEND_INTERRUPTED || !opts.onHeld)) this.log('warn', `Could not deliver a harness message to the orchestrator: ${this.redact(e?.message ?? String(e))}`)
     })
     this.noteActivity('message')
   }
 
   /** notifyOrchestrator's work, returning the real send promise (it rejects when the message did not reach the root thread). */
-  private sendToRoot(text: string, activity = 'Integrating a report…', opts: { transcript?: boolean; summary?: string; agentMessage?: boolean; beforeRestart?: boolean } = {}): Promise<void> {
+  private sendToRoot(text: string, activity = 'Integrating a report…', opts: ThreadSendOptions & { transcript?: boolean; summary?: string; agentMessage?: boolean } = {}): Promise<void> {
     if (opts.transcript !== false) {
       this.transcript(
         ROOT_AGENT_ID,
@@ -1436,16 +1513,11 @@ class CodexSession implements RuntimeSession {
         opts.agentMessage ? undefined : { source: 'harness' }
       )
     }
-    const rootAgent = this.agents.get(ROOT_AGENT_ID)
-    if (rootAgent && (rootAgent.state === 'idle' || rootAgent.state === 'done')) {
-      this.setState(ROOT_AGENT_ID, 'thinking', activity)
-      this.emit({ type: 'run.status', runId: this.ctx.run.id, status: 'running' })
-    }
     if (!this.rootThreadId) {
       this.log('warn', 'A harness message for the orchestrator was dropped: the root thread does not exist yet.')
       return Promise.reject(ROOT_DROPPED)
     }
-    return this.sendToThread(this.rootThreadId, text, undefined, {}, opts)
+    return this.sendToThread(this.rootThreadId, text, undefined, {}, { ...opts, activity })
   }
 
   private async interruptAll(): Promise<void> {
@@ -1775,7 +1847,7 @@ class CodexSession implements RuntimeSession {
     if (this.ended) return
     this.ended = true
     this.ending = true
-    this.flushRestartSends()
+    this.cancelParkedSends(false)
     this.continuation.dispose()
     this.wakeReportWaiters('all', 'interrupted')
     this.partial.clearAll()
@@ -1798,6 +1870,7 @@ class CodexSession implements RuntimeSession {
 
   private async run(): Promise<void> {
     const { ctx } = this
+    const generation = this.interruptGeneration
     const runId = ctx.run.id
     this.newAgent(ROOT_AGENT_ID, this.root, { state: 'thinking', activity: 'Reading your request…', parentId: null })
     if (ctx.resumeSessionId) this.transcript(ROOT_AGENT_ID, { kind: 'system', text: `Continued from run ${ctx.run.resumedFrom ?? ctx.resumeSessionId}` }, { source: 'harness' })
@@ -1851,8 +1924,13 @@ class CodexSession implements RuntimeSession {
       this.log('info', `Codex thread ${started.threadId} started${started.model ? ` (${started.model})` : ''}`)
 
       const effort = this.turnEffort(this.root.effort)
-      await this.sendToThread(started.threadId, firstMessage, ctx.images, effort, { beforeRestart: true })
-      for (const m of this.earlySends.splice(0)) await this.sendToThread(started.threadId, m.text, m.images)
+      try {
+        await this.sendToThread(started.threadId, firstMessage, ctx.images, effort, { beforeRestart: true }, generation)
+      } catch (e) {
+        if (e !== SEND_INTERRUPTED) throw e
+        if (this.continuation.isHeld()) this.setState(ROOT_AGENT_ID, 'idle', INTERRUPTED_ACTIVITY)
+      }
+      for (const send of this.earlySends.splice(0)) send.dispatch(started.threadId)
       await this.closed
     } catch (e) {
       if (!this.ending) this.fail((e as Error).message ?? String(e))
@@ -2211,7 +2289,7 @@ class CodexSession implements RuntimeSession {
       return
     }
     const text = reportMessage(child, u.status === 'failed' ? { status: 'failed', result: u.result, error: u.error?.message === undefined ? undefined : this.redact(u.error.message) } : { status: 'completed', result: u.result })
-    this.deliverTo(child.parentId ?? ROOT_AGENT_ID, text).catch((e: Error) => this.log('warn', `Could not deliver the report of ${child.handle ?? child.id}: ${e.message}`))
+    this.deliverReport({ parentId: child.parentId ?? ROOT_AGENT_ID, text })
     this.recheckParent(child)
     // After the hand-off was queued (busyWith counts it), so a waiting lead is never merged ahead of its child's report.
     this.recheckLead(child.parentId)
@@ -2255,13 +2333,14 @@ class CodexSession implements RuntimeSession {
       ? { status: 'failed', error: 'It skipped required reports', result }
       : { status: 'completed', result })
     const parentId = child.parentId ?? ROOT_AGENT_ID
-    this.deliverTo(parentId, text).then(
-      () => {
+    this.deliverReport({
+      parentId,
+      text,
+      onDelivered: () => {
         if (d.action === 'none' || this.agents.get(parentId)?.state === 'error') return
         gate.delivered(child.id)
-      },
-      (e: Error) => this.log('warn', `Could not deliver the report of ${child.handle ?? child.id}: ${e.message}`)
-    )
+      }
+    })
     this.recheckParent(child)
     this.recheckLead(parentId)
   }
@@ -2286,13 +2365,13 @@ class CodexSession implements RuntimeSession {
    * messages (report hand-offs) get a harness row; `agentMessage` deliveries (send_message) carry another
    * agent's words and stay unmarked.
    */
-  private deliverTo(agentId: string, text: string, opts: { agentMessage?: boolean; correction?: boolean; transcript?: boolean } = {}): Promise<void> {
+  private deliverTo(agentId: string, text: string, opts: { agentMessage?: boolean; correction?: boolean; transcript?: boolean; onHeld?: () => void } = {}): Promise<void> {
     if (this.agents.get(agentId)?.state === 'error') {
       this.log('warn', `Did not deliver a message to ${this.agents.get(agentId)?.handle ?? agentId}: it ended with an error.`)
       return Promise.resolve()
     }
     if (agentId === ROOT_AGENT_ID) {
-      const sent = this.sendToRoot(text, undefined, { agentMessage: opts.agentMessage, ...(opts.transcript === false ? { transcript: false } : {}) })
+      const sent = this.sendToRoot(text, undefined, opts)
       this.noteActivity('message')
       return sent
     }
@@ -2302,8 +2381,8 @@ class CodexSession implements RuntimeSession {
       this.net.finish(agentId)
       return Promise.reject(new Error(`${agentId} has no thread`))
     }
-    if (this.threads.get(threadId)?.isolatedTools && this.userStopped.has(agentId)) {
-      return Promise.reject(new Error('The isolated report thread is no longer available.'))
+    if (this.reportStopped(agentId)) {
+      return Promise.reject(new Error('The report thread is no longer available.'))
     }
     // The report runs again: a lead waiting in 'waiting-children' (or whose merge has not reached git yet) is active again
     // before this message can start its turn. A copy already merged, removed or being merged is never woken: a new turn
@@ -2328,7 +2407,7 @@ class CodexSession implements RuntimeSession {
       target.endedAt = undefined
       this.setState(agentId, 'thinking', 'Reading a message…')
     }
-    return this.sendToThread(threadId, text)
+    return this.sendToThread(threadId, text, undefined, {}, opts)
   }
 
   private async onUsageLimit(threadId: string): Promise<void> {
@@ -3015,7 +3094,7 @@ class CodexSession implements RuntimeSession {
       this.holdReport(parentId, text, summary)
       return
     }
-    this.deliverTo(parentId, text).catch((e) => this.log('warn', `Could not deliver the report of ${r.handle}: ${(e as Error).message}`))
+    this.deliverReport({ parentId, text })
     const parent = this.agents.get(parentId)
     if (parent && this.heldReports.get(parentId)?.waiting) this.recheckParent({ ...parent, id: r.agentId, parentId } as AgentInstance)
     this.recheckLead(parentId)
@@ -3032,10 +3111,13 @@ class CodexSession implements RuntimeSession {
     this.transcript(this.agents.has(parentId) ? parentId : ROOT_AGENT_ID, { kind: 'system', text: summary, detail: text }, { source: 'harness' })
   }
 
-  /** Deliver a report whose transcript row was already written. */
-  private deliverRecordedReport(parentId: string, text: string): void {
-    if (this.ending || this.userStopped.has(parentId) || this.agents.get(parentId)?.activity === STOPPED_ACTIVITY) return
-    this.deliverTo(parentId, text, { transcript: false }).catch((e: Error) => this.log('warn', `Could not deliver a report to ${this.agents.get(parentId)?.handle ?? parentId}: ${(e as Error).message}`))
+  /** Queue a handback, retaining it for the next user message if interrupted before dispatch. */
+  private deliverReport(delivery: HeldDelivery, transcript = true): void {
+    const { parentId, text, onDelivered } = delivery
+    if (this.ending || this.reportStopped(parentId)) return
+    void this.deliverTo(parentId, text, { transcript, onHeld: () => this.heldDeliveries.push(delivery) }).then(onDelivered).catch((e: Error) => {
+      if (e !== SEND_INTERRUPTED) this.log('warn', `Could not deliver a report to ${this.agents.get(parentId)?.handle ?? parentId}: ${e.message}`)
+    })
   }
 
   private holdStoppedIsolatedReport(child: AgentInstance): void {
@@ -3388,6 +3470,7 @@ class CodexSession implements RuntimeSession {
    */
   private steerRootWithHostNotice(text: string): Promise<void> {
     const threadId = this.rootThreadId
+    const generation = this.interruptGeneration
     const wait = (): void => {
       if (this.ending) return
       if (this.continuation.isHeld()) this.heldDeliveries.push({ parentId: ROOT_AGENT_ID, text })
@@ -3399,7 +3482,7 @@ class CodexSession implements RuntimeSession {
     }
     return this.serialized(threadId, async () => {
       const turnId = this.activeTurn.get(threadId)
-      if (turnId && !this.ending && !this.continuation.isHeld()) {
+      if (turnId && !this.ending && !this.continuation.isHeld() && generation === this.interruptGeneration) {
         try {
           await this.server.request(METHOD.turnSteer, { threadId, input: userInput(text), expectedTurnId: turnId })
           return
@@ -3562,7 +3645,7 @@ class CodexSession implements RuntimeSession {
       this.transcript(ROOT_AGENT_ID, { kind: 'system', text: summary, detail: body }, { source: 'harness' })
       return true
     }
-    this.notifyOrchestrator(body, activity, { beforeRestart: true })
+    this.notifyOrchestrator(body, activity, { beforeRestart: true, onHeld: () => this.heldDeliveries.push({ parentId: ROOT_AGENT_ID, text: body }) })
     return false
   }
 
@@ -3626,7 +3709,13 @@ class CodexSession implements RuntimeSession {
       const old = this.server
       this.unwire()
       old.close()
-      const retiredIsolated = this.retireIsolatedReports()
+      for (const handback of this.retireIsolatedReports()) {
+        const deferReport = this.continuation.isHeld() || (origin.host && !origin.tool)
+        if (deferReport) this.heldDeliveries.push(handback)
+        else this.deliverReport(handback, false)
+        this.wakeReportWaiters(handback.parentId, deferReport ? 'interrupted' : 'changed')
+        this.recheckLead(handback.parentId)
+      }
       await Promise.race([old.exited, new Promise((r) => setTimeout(r, EXIT_WAIT_MS))])
       if (this.ending) return abandon()
       this.launch = launch
@@ -3641,6 +3730,7 @@ class CodexSession implements RuntimeSession {
       if (this.ending) return abandon()
       this.readWorkspaceTempAtLaunch(this.server)
       for (const [threadId, info] of this.threads) {
+        if (this.ending) return abandon()
         // A thread whose role an org change rewrote or removed keeps its start-time definition (resumeRoleOf); the root
         // and every other thread are resumed from the live roster.
         const role = this.resumeRoleOf(info.agentId)
@@ -3662,14 +3752,8 @@ class CodexSession implements RuntimeSession {
           this.recheckLead(this.agents.get(info.agentId)?.parentId)
         }
       }
+      if (this.ending) return abandon()
       this.activeTurn.clear()
-      const deferReports = this.continuation.isHeld() || (origin.host && !origin.tool)
-      for (const handback of retiredIsolated) {
-        this.wakeReportWaiters(handback.parentId, deferReports ? 'interrupted' : 'changed')
-        if (deferReports) this.heldDeliveries.push(handback)
-        else this.deliverRecordedReport(handback.parentId, handback.text)
-        this.recheckLead(handback.parentId)
-      }
       // The removed servers are gone now: a "still reachable until the restart" notice nobody read yet is out of date, and
       // this restart's notice says what is in place.
       // A note whose server this app-server was launched with is still true (the removal landed after the server list was
