@@ -4220,6 +4220,8 @@ export interface PermissionRequest {
    * the card offers Allow once and Deny only ("Touches a reference folder (read only)").
    */
   referenceFolder?: string
+  /** A command retry outside the original sandbox requires a new one-time answer. */
+  sandboxRetry?: true
   /**
    * Set by an adapter when the provider's auto mode blocked this exact call and OrgAI asks the user instead
    * (runtime/deniedCalls.ts). `reason` is OrgAI's own one-line wording with the provider's note quoted inside it:
