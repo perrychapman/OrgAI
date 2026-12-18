@@ -77,11 +77,10 @@ the live view; `@dagrejs/dagre` for tree layout; zustand for renderer state.
   disables schedules on a public repo after 60 days of inactivity). Pushes and pull requests to dev run NO e2e in CI
   (owner decision 2026-12-10): the area's e2e is run locally as part of the gate before each push, picked with
   `node scripts/e2e-select.mjs --base <sha> --head <sha> --run` (owner decision 2026-12-11: locally it runs the area scripts plus a five-script smoke set for shared, hot or unmapped files, and the whole chain only with `--full`; the full chain runs in CI for PRs into main, pushes to main, manual dispatch and the nightly).
-  Consequence: a dev push gets no macOS e2e and no CI e2e at all until the PR into main, and the nightly only starts once
-  this ci.yml is on main; `check (windows-latest)` and `check (macos-15)` still run typecheck, unit tests, build and the CLI
-  vault test. On dev the `pack` and `npm` job steps run only when `scripts/ci-jobs.mjs` finds an input of theirs in the
-  diff against the last successful CI push run (fail open; unverified until the first push). A bundled-docs-only push is
-  skipped by `paths-ignore`. A red CI run is a blocker, triaged and fixed at
+  Dev pushes run only the install-free CI routing and selector tests on Ubuntu. Docs, Markdown and .orgai-only pushes
+  remain skipped. Dev PRs keep the audit, Windows and macOS checks and diff-based packaging. Nightly runs use the
+  workflow on main to check dev, including audit and packaging once this change reaches main.
+  A red CI run is a blocker, triaged and fixed at
   once, and other runs do not push on top of a red dev except to fix it. Never push `main` directly (release PRs only).
   Work tracking: GitHub issues are the tracker (CONTRIBUTING.md "Work tracking"). Before starting, list open
   `status: in progress` issues and read the newest `orgai-claim` block of each; hot files (types.ts, ipc.ts,

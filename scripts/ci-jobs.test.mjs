@@ -252,10 +252,23 @@ test('ci.yml: pack and npm keep their names and matrix legs, and every step of b
   for (const [job, out] of [['pack', 'pack'], ['npm', 'npm']]) {
     const text = jobText(job)
     assert.match(text, /needs: plan/, job)
-    assert.match(text, /if: \$\{\{ !cancelled\(\) && github\.event_name != 'schedule' \}\}/, `${job}: the job itself still skips on the nightly run, and runs after a failed or skipped plan job`)
+    assert.ok(text.includes("    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/dev') }}\n"), job)
     const steps = stepsOf(text)
     assert.ok(steps.length >= 4, job)
     for (const s of steps) assert.ok(s.includes(`if: needs.plan.outputs.${out} != 'false'`), `${job}: a step is not gated by the plan job:\n${s}`)
+  }
+})
+
+test('ci.yml: dev pushes only run install-free smoke tests and all nightly jobs target dev', () => {
+  const quick = jobText('quick')
+  assert.ok(quick.includes("    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'\n"))
+  assert.match(quick, /runs-on: ubuntu-latest/)
+  assert.equal(stepsOf(quick).length, 2)
+  assert.ok(quick.includes('      - run: node --test scripts/ci-jobs.test.mjs scripts/e2e-select.test.mjs\n'))
+  for (const name of ['audit', 'check', 'pack', 'npm']) {
+    const job = jobText(name)
+    if (name === 'audit' || name === 'check') assert.ok(job.includes("    if: github.event_name != 'push' || github.ref != 'refs/heads/dev'\n"), name)
+    assert.ok(job.includes("          ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}\n"), name)
   }
 })
 
@@ -265,8 +278,7 @@ test('ci.yml: the plan job is cheap, runs only for dev and decides with this scr
   assert.doesNotMatch(text, /npm ci/)
   assert.match(text, /fetch-depth: 0/)
   assert.match(text, /node scripts\/ci-jobs\.mjs --ci/)
-  assert.match(text, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/dev'/)
-  assert.match(text, /github\.event_name == 'pull_request' && github\.base_ref == 'dev'/)
+  assert.ok(text.includes("    if: github.event_name == 'pull_request' && github.base_ref == 'dev'\n"))
   assert.match(text, /pack: \$\{\{ steps\.decide\.outputs\.pack \}\}/)
   assert.match(text, /npm: \$\{\{ steps\.decide\.outputs\.npm \}\}/)
 })
@@ -281,7 +293,7 @@ test('ci.yml: e2e (and the steps that exist only for it) run only when the full 
   const upload = steps.find((x) => x.includes('Upload e2e screenshots'))
   assert.ok(upload, 'screenshot upload')
   assert.match(upload, /if: failure\(\) && env\.E2E_FULL == 'true'\n/)
-  // no last-green lookup in the check job (only the plan job has one), and no step is platform-gated
+  // No last-green lookup or platform-specific e2e gate.
   assert.doesNotMatch(check, /lastgreen|gh run list|E2E_LAST_GREEN/)
   for (const s of steps) assert.doesNotMatch(s, /matrix\.os ==/, s)
   // every step that mentions e2e carries the E2E_FULL gate
@@ -307,7 +319,7 @@ test('ci.yml: e2e (and the steps that exist only for it) run only when the full 
 test('ci.yml: permissions stay least privilege', () => {
   const m = /^permissions:\n((?:  .*\n)+)/m.exec(CI)
   assert.ok(m)
-  assert.deepEqual(m[1].split('\n').filter((l) => /^  [a-z-]+:/.test(l)).map((l) => l.replace(/\s*#.*$/, '').trim()), ['contents: read', 'actions: read'])
+  assert.deepEqual(m[1].split('\n').filter((l) => /^  [a-z-]+:/.test(l)).map((l) => l.replace(/\s*#.*$/, '').trim()), ['contents: read'])
   assert.doesNotMatch(jobText('plan'), /permissions:/)
 })
 

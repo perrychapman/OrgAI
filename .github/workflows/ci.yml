@@ -1,20 +1,6 @@
-# Checks every push to main or dev (pushes that touch only docs/**, Markdown or the team's own .orgai/** config are
-# skipped: no test, build or e2e script reads the repository's .orgai folder) and every pull request into main or dev
-# (always runs). Free: no smoke scripts and no token-spending e2e (setup, history and worktree need the
-# user's consent and never run here).
-# e2e scope (owner decision 2026-12-10, replaces 2026-11-10): the full e2e:free chain runs for pull requests into main,
-# pushes to main, the nightly schedule (against dev) and manual dispatch, on windows-latest and macos-15. A push to dev or
-# a pull request into dev runs NO e2e in CI: the area's e2e is run locally (scripts/e2e-select.mjs, the local picker) as part
-# of the gate before each push. So a dev push gets no macOS e2e at all until the pull request into main.
-# What a push to dev or a pull request into dev runs (unverified until the first push):
-#   - check: checkout, npm ci, typecheck, unit tests, build and the CLI vault test on windows-latest and macos-15; the e2e
-#     step and the screenshot upload are skipped (they run only when E2E_FULL is true).
-#   - pack and npm: their steps run only when one of their inputs changed (scripts/ci-jobs.mjs holds the path lists and
-#     the reasoning; the `plan` job runs it on the same diff the e2e selector uses). Always for main, pull requests into
-#     main and manual dispatch. FAIL OPEN: a missing base, an empty diff, an unmapped path or a failed plan job runs them.
-#     The jobs and their matrix legs always exist and finish green (only their steps are skipped), so a required status
-#     check on `pack (windows-latest)`, `npm (ubuntu-latest)` and so on is always reported under its own name.
-# The pack and npm jobs are skipped on the nightly run: every push to dev whose inputs changed already ran them.
+# Dev pushes run only the install-free checks. Dev PRs keep both desktop checks
+# and diff-based packaging. Main, manual and nightly runs include full free e2e
+# and packaging. Scheduled jobs use dev even though the workflow comes from main.
 name: CI
 
 on:
@@ -36,15 +22,11 @@ on:
 
 concurrency:
   # The nightly and manual runs get their own groups so they never cancel (or are cancelled by) a push run of the same ref.
-  # cancel-in-progress is harmless for the pack / npm scope: a push run is diffed against the last SUCCESSFUL push run of
-  # the branch (plan job), so a cancelled or red run never loses its area.
   group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && format('manual-{0}', github.run_id) || github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
-  # Only for `gh run list` (last green push run of dev, the plan job's diff base).
-  actions: read
 
 env:
   # What the npm tarball the CI installs is built with: 'full' ships npm-shrinkwrap.json, 'none' (the script's default).
@@ -54,7 +36,19 @@ env:
   NPM_SHRINKWRAP: none
 
 jobs:
+  quick:
+    name: dev smoke
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          persist-credentials: false
+      - run: node --test scripts/ci-jobs.test.mjs scripts/e2e-select.test.mjs
+
   audit:
+    if: github.event_name != 'push' || github.ref != 'refs/heads/dev'
     name: dependency audit
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -62,6 +56,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # actions/setup-node v7.2.0
         with:
           node-version: 22
@@ -70,13 +65,10 @@ jobs:
       # The high-severity threshold and time-limited owner exemptions live in scripts/audit-gate.mjs.
       - run: node scripts/audit-gate.mjs
 
-  # Decides whether the pack and npm jobs have an input to check (pushes to dev and pull requests into dev only; every
-  # other event skips this job and the two jobs run). New job name on purpose: no branch rule requires it. Cheap: no
-  # npm ci, no build, one `node` call on the diff (it reuses the e2e selector's diff helpers). A failed or skipped plan job leaves the outputs empty, which pack and
-  # npm read as "run" (fail open).
+  # Missing outputs run both packaging jobs, including when planning fails.
   plan:
     name: ci plan
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/dev') || (github.event_name == 'pull_request' && github.base_ref == 'dev')
+    if: github.event_name == 'pull_request' && github.base_ref == 'dev'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -91,28 +83,16 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # actions/setup-node v7.2.0
         with:
           node-version: 22
-      - name: Last green push run on dev (diff base)
-        id: lastgreen
-        if: github.event_name == 'push'
-        shell: bash
-        run: |
-          sha=$(gh run list --workflow ci.yml --branch dev --event push --status success --limit 1 --json headSha --jq '.[0].headSha' || true)
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-      # --ci reads the E2E_* variables through ciPlan (the plan job is its only CI caller now): a push is diffed two-dot from the last green push
-      # run, a pull request three-dot from its base. Event values reach the script only through env.
       - name: Decide pack and npm
         id: decide
         run: node scripts/ci-jobs.mjs --ci
         env:
           E2E_EVENT: ${{ github.event_name }}
-          E2E_LAST_GREEN: ${{ steps.lastgreen.outputs.sha }}
           E2E_BASE: ${{ github.event.pull_request.base.sha }}
-          E2E_HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          E2E_HEAD: ${{ github.event.pull_request.head.sha }}
 
   check:
+    if: github.event_name != 'push' || github.ref != 'refs/heads/dev'
     name: check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     # The maintenance e2e shells out to git a lot; the whole free e2e suite took 30 min on macos-15 once the CLI scripts joined it.
@@ -134,10 +114,7 @@ jobs:
       GIT_AUTHOR_EMAIL: ci@orgai.local
       GIT_COMMITTER_NAME: OrgAI CI
       GIT_COMMITTER_EMAIL: ci@orgai.local
-      # True when the full e2e chain applies: schedule, workflow_dispatch, a pull request into main, a push to main. Then
-      # the e2e step (and the screenshot upload) runs on both platforms. Otherwise (push to dev, pull request into dev) both
-      # legs stop after the unit tests, the build and the CLI vault test (owner decision 2026-12-10). The steps are skipped,
-      # not the job, so `check (windows-latest)` and `check (macos-15)` still exist and succeed.
+      # Dev PRs stop after the CLI vault test.
       E2E_FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
@@ -194,7 +171,7 @@ jobs:
   pack:
     name: pack (${{ matrix.os }})
     needs: plan
-    if: ${{ !cancelled() && github.event_name != 'schedule' }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/dev') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -209,6 +186,7 @@ jobs:
         if: needs.plan.outputs.pack != 'false'
         with:
           persist-credentials: false
+          ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # actions/setup-node v7.2.0
         if: needs.plan.outputs.pack != 'false'
         with:
@@ -237,7 +215,7 @@ jobs:
   npm:
     name: npm (${{ matrix.os }})
     needs: plan
-    if: ${{ !cancelled() && github.event_name != 'schedule' }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref != 'refs/heads/dev') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -254,6 +232,7 @@ jobs:
         if: needs.plan.outputs.npm != 'false'
         with:
           persist-credentials: false
+          ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # actions/setup-node v7.2.0
         if: needs.plan.outputs.npm != 'false'
         with:
