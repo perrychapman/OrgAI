@@ -1438,14 +1438,14 @@ class CodexSession implements RuntimeSession {
       ...(model ? { model } : {}),
       approvalPolicy: policy.approvalPolicy,
       sandbox: policy.sandbox,
-      ...(policy.approvalsReviewer ? { approvalsReviewer: policy.approvalsReviewer } : {}),
+      approvalsReviewer: policy.approvalsReviewer ?? 'user',
       developerInstructions: this.instructionsFor(role, isRoot),
       dynamicTools: this.toolsFor(role, isRoot).specs,
       serviceName: ORGAI_SERVICE
     }
   }
 
-  /** thread/start; when the server rejects the unstable approvalsReviewer field, retry without it. */
+  /** Start or resume with an explicit reviewer, including when falling back from the auto reviewer. */
   private async startThread(params: Record<string, unknown>, method: string = METHOD.threadStart): Promise<{ threadId: string; model?: string }> {
     this.threadStarts += 1
     try {
@@ -1477,11 +1477,9 @@ class CodexSession implements RuntimeSession {
     try {
       res = await this.server.request(method, params)
     } catch (e) {
-      if (!(e instanceof CodexRpcError) || !('approvalsReviewer' in params)) throw e
-      this.log('warn', `Codex rejected approvalsReviewer (${e.message}); continuing without the auto reviewer.`)
-      const { approvalsReviewer: _dropped, ...rest } = params
-      void _dropped
-      res = await this.server.request(method, rest)
+      if (!(e instanceof CodexRpcError) || params.approvalsReviewer !== 'auto_review') throw e
+      this.log('warn', `Codex rejected the auto reviewer (${e.message}); routing approvals through OrgAI.`)
+      res = await this.server.request(method, { ...params, approvalsReviewer: 'user' })
     }
     const parsed = parseThreadResult(res)
     if (!parsed) throw new Error(`${method} returned no thread id`)
@@ -3577,6 +3575,7 @@ export class CodexAdapter implements RuntimeAdapter {
       const res = await step(server.request(METHOD.threadStart, {
         ephemeral: true,
         approvalPolicy: 'never',
+        approvalsReviewer: 'user',
         sandbox: 'read-only',
         developerInstructions: input.system,
         cwd: scratchCwd,

@@ -30,7 +30,7 @@ import type { ResolvedMcpServer } from './types'
  * Token-free checks against the real binary: `initialize` and `config/read` only, with an empty temp CODEX_HOME.
  * Skipped unless ORGAI_CODEX_INTEGRATION=1 (needs @openai/codex's native package installed).
  */
-const live = process.env.ORGAI_CODEX_INTEGRATION === '1' && !!resolveCodexBinary()
+const runInstalledChecks = process.env.ORGAI_CODEX_INTEGRATION === '1'
 
 describe('codexHomeDir', () => {
   it('lives under the data dir', () => {
@@ -89,7 +89,7 @@ describe('request plumbing without a process', () => {
     expect(trackedChildCount('codex app-server')).toBe(before)
   })
 
-  it('checks the version of a resolved binary before spawning: refused outside 0.174.x, warned for ORGAI_CODEX_PATH', async () => {
+  it('checks the version of a resolved binary before spawning: refused outside 0.179.x, warned for ORGAI_CODEX_PATH', async () => {
     const binary = { path: process.execPath, source: 'package' as const }
     let ran = 0
     const versionRunner = async (): Promise<string> => {
@@ -97,7 +97,7 @@ describe('request plumbing without a process', () => {
       return 'codex-cli 0.199.0'
     }
     clearCodexVersionCache()
-    await expect(new CodexAppServer({ binary, versionRunner }).start()).rejects.toThrow('Codex 0.199.0 is not supported; install @openai/codex@0.174.0')
+    await expect(new CodexAppServer({ binary, versionRunner }).start()).rejects.toThrow('Codex 0.199.0 is not supported; install @openai/codex@0.179.0')
     expect(ran).toBe(1)
     clearCodexVersionCache()
     const warnings: string[] = []
@@ -130,7 +130,7 @@ describe('request plumbing without a process', () => {
       const started = s.start()
       await new Promise((r) => setTimeout(r, 10))
       s.close()
-      release('codex-cli 0.174.0')
+      release('codex-cli 0.179.0')
       await expect(started).rejects.toThrow('codex app-server was closed before it started')
       await expect(s.exited).resolves.toBeUndefined()
       expect(s.running).toBe(false)
@@ -380,7 +380,7 @@ describe('stderr helpers', () => {
   })
 })
 
-describe.skipIf(!live)('real codex app-server (token-free)', () => {
+describe.skipIf(!runInstalledChecks)('real codex app-server (token-free)', () => {
   let home = ''
   let server: CodexAppServer | undefined
   afterEach(async () => {

@@ -1956,11 +1956,11 @@ describe('CodexAdapter session', () => {
         expect((session as any).policyFor(writers[0])).toMatchObject({ approvalPolicy: 'untrusted', sandbox: 'workspace-write' })
       })
 
-      it('auto with a reference folder drops the auto reviewer so approvals reach OrgAI; without one it keeps it', async () => {
+      it('routes auto approvals through OrgAI with a reference folder and uses the auto reviewer without one', async () => {
         const { ctx, s } = await startedWriter('auto', { referenceDirectories: () => [ref] })
         const params = s.of('thread/start')[0].params
         expect(params).toMatchObject({ approvalPolicy: 'on-request', sandbox: 'workspace-write' })
-        expect(params.approvalsReviewer).toBeUndefined()
+        expect(params.approvalsReviewer).toBe('user')
         expect(warnings(ctx, autoWarning)).toHaveLength(1)
         await session?.stop()
         const plain = await startedWriter('auto')
@@ -1985,7 +1985,7 @@ describe('CodexAdapter session', () => {
         await vi.waitFor(() => expect(servers).toHaveLength(2))
         const s2 = servers[1]
         await vi.waitFor(() => expect(s2.of('thread/resume')).toHaveLength(1))
-        expect(s2.of('thread/resume')[0].params).toMatchObject({ threadId: 'th-1', approvalPolicy: 'untrusted', sandbox: 'workspace-write' })
+        expect(s2.of('thread/resume')[0].params).toMatchObject({ threadId: 'th-1', approvalPolicy: 'untrusted', sandbox: 'workspace-write', approvalsReviewer: 'user' })
         expect(warnings(ctx, bypassWarning)).toHaveLength(1)
         // The thread keeps the new policy: its file approvals are checked against the reference folder.
         change(s2, [join(ref, 'brief.md')])
@@ -2127,7 +2127,7 @@ describe('CodexAdapter session', () => {
       it('runs the writing quick role workspace-write with the asking (untrusted) policy, even on an acceptEdits project', async () => {
         const { s } = await startedQuick(() => ({ behavior: 'allow', scope: 'once' }), 'acceptEdits')
         expect(s.of('thread/start')[0].params).toMatchObject({ approvalPolicy: 'untrusted', sandbox: 'workspace-write' })
-        expect(s.of('thread/start')[0].params.approvalsReviewer).toBeUndefined()
+        expect(s.of('thread/start')[0].params.approvalsReviewer).toBe('user')
       })
 
       it('a covered change offers the quick grant; after "Allow for session" covered changes are accepted, others still ask', async () => {
@@ -2456,7 +2456,7 @@ describe('CodexAdapter session', () => {
     session = await a.adapter.start(ctx)
     const s = a.servers[0]
     await vi.waitFor(() => expect(s.turnStarts('th-old')).toHaveLength(1))
-    expect(s.of('thread/resume')[0].params).toMatchObject({ threadId: 'th-old' })
+    expect(s.of('thread/resume')[0].params).toMatchObject({ threadId: 'th-old', approvalsReviewer: 'user' })
     expect(s.of('thread/resume')[0].params).not.toHaveProperty('dynamicTools')
     expect(ctx.events).toContainEqual({ type: 'run.status', runId: 'run-1', status: 'running', sessionId: 'th-old' })
     await session.stop()
@@ -2467,7 +2467,7 @@ describe('CodexAdapter session', () => {
     FakeServer.prototype.request = async function (this: FakeServer, method: string, params?: unknown) {
       if (method === 'thread/resume') {
         this.requests.push({ method, params })
-        throw new Error('no rollout found')
+        throw new CodexRpcError(method, { code: -32602, message: 'no rollout found' })
       }
       return orig.call(this, method, params)
     } as typeof orig
@@ -2477,7 +2477,33 @@ describe('CodexAdapter session', () => {
     } finally {
       FakeServer.prototype.request = orig
     }
+    expect(b.servers[0].of('thread/resume').map(({ params }) => params.approvalsReviewer)).toEqual(['user'])
+    expect(b.servers[0].of('thread/start')[0].params.approvalsReviewer).toBe('user')
     expect(ctx2.events).toContainEqual({ type: 'run.status', runId: 'run-1', status: 'running', sessionId: 'th-1' })
+  })
+
+  it.each(['thread/start', 'thread/resume'])('retries %s with explicit user routing when the auto reviewer is rejected', async (method) => {
+    const { adapter, servers } = setup({}, {
+      createServer: (options) => {
+        const s = new FakeServer(options)
+        servers.push(s)
+        s.overrides[method] = (params) => {
+          if (params.approvalsReviewer === 'auto_review') throw new CodexRpcError(method, { code: -32602, message: 'reviewer rejected' })
+          return { thread: { id: 'th-review' }, model: 'gpt-test' }
+        }
+        return s
+      }
+    })
+    const ctx = ctxFor({
+      project: project({ path: dir, permissionMode: 'auto' }),
+      ...(method === 'thread/resume' ? { resumeSessionId: 'th-review' } : {})
+    })
+    session = await adapter.start(ctx)
+    await vi.waitFor(() => expect(servers[0].turnStarts('th-review')).toHaveLength(1))
+    const [initial, fallback] = servers[0].of(method).map(({ params }) => params)
+    expect(initial.approvalsReviewer).toBe('auto_review')
+    expect(fallback).toEqual({ ...initial, approvalsReviewer: 'user' })
+    expect(servers[0].of(method)).toHaveLength(2)
   })
 
   it('sends images as data URLs ahead of the text', async () => {

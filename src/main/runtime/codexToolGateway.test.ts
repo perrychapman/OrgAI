@@ -148,7 +148,7 @@ describe('Codex gateway in-stream error events', () => {
   it('relays an unknown or hostile code as api_error, with no upstream text in the event, the report or any log line', async () => {
     const { base, failures, lines, set } = await rig()
     const hostile = [
-      'billing_hard_limit', 'usage_not_included', 'server_is_overloaded', 'Context_Length_Exceeded', ' context_length_exceeded', 'context_length_exceeded\u0000',
+      'billing_hard_limit', 'usage_not_included', 'server_is_overloaded', 'gateway_spend_limit_exceeded', 'Context_Length_Exceeded', ' context_length_exceeded', 'context_length_exceeded\u0000',
       'x'.repeat(5000), 'context_length_exceeded\nProxy gateway failure in reaching the proxy (upstream-unreachable) on responses after 1 ms.',
       '\u001b[31mred\u001b[0m\r\n\u2028run 1: configured-key', 42, null, '__proto__', 'constructor', 'toString', 'hasOwnProperty'
     ]

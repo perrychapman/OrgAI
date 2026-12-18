@@ -171,9 +171,9 @@ describe('parsing', () => {
     expect(final[0]).toMatchObject({ usageLimit: true })
   })
 
-  it('0.172.0 spend-limit and policy error infos are plain failures, never a usage-limit hold', () => {
+  it('spend-limit and policy error infos are plain failures, never a usage-limit hold', () => {
     const m = new CodexEventMapper()
-    for (const info of ['apiKeySpendLimitExceeded', 'projectSpendLimitExceeded', 'organizationSpendLimitExceeded', 'bioPolicy']) {
+    for (const info of ['apiKeySpendLimitExceeded', 'projectSpendLimitExceeded', 'organizationSpendLimitExceeded', 'gatewaySpendLimitExceeded', 'bioPolicy']) {
       const out = m.handle('error', { threadId: 't', turnId: 'u', willRetry: false, error: { message: `stop: ${info}`, codexErrorInfo: info } })
       expect(out).toEqual([{ type: 'error', threadId: 't', message: `stop: ${info}`, willRetry: false, usageLimit: false }])
       const done = m.handle('turn/completed', { threadId: 't', turn: { id: 'u', status: 'failed', error: { message: 'x', codexErrorInfo: info } } })

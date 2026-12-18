@@ -85,6 +85,7 @@ const LASTING_INFOS = [
   'apiKeySpendLimitExceeded',
   'projectSpendLimitExceeded',
   'organizationSpendLimitExceeded',
+  'gatewaySpendLimitExceeded',
   'bioPolicy',
   'contextWindowExceeded',
   'badRequest',

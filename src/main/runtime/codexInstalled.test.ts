@@ -6,10 +6,20 @@ import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { expect, it } from 'vitest'
 import { CodexAppServer } from './codexAppServer'
+import { CODEX_PINNED_VERSION, codexVersion } from './codexBinary'
 import { LOG_ONLY_RESPONSES_ERROR_CODES, REPORTED_RESPONSES_ERROR_CODES, startCodexToolGateway } from './codexToolGateway'
+
+async function installedBinary() {
+  const require = createRequire(import.meta.url)
+  const path = join(require.resolve('@openai/codex-win32-x64/package.json'), '..', 'vendor', 'x86_64-pc-windows-msvc', 'bin', 'codex.exe')
+  const binary = { path }
+  expect(await codexVersion(binary), 'Install the reviewed Codex package before running the offline installed tests.').toBe(CODEX_PINNED_VERSION)
+  return binary
+}
 
 /** Explicit offline installed-binary check: all model and MCP traffic terminates at this loopback fake server. */
 it.skipIf(process.env.ORGAI_TEST_INSTALLED_CODEX !== '1' || process.platform !== 'win32').each([false, true])('installed Codex MCP wire identity and exact unknown model id (gateway=%s)', async (useGateway) => {
+  const binary = await installedBinary()
   const home = mkdtempSync(join(tmpdir(), 'orgai-codex-installed-'))
   const bare = 'mcp__iga_lumos_write_entitlement_deprovisioning_workflow_set'
   expect(bare.length).toBe(60)
@@ -58,10 +68,8 @@ it.skipIf(process.env.ORGAI_TEST_INSTALLED_CODEX !== '1' || process.platform !==
   await once(http, 'listening')
   const base = `http://127.0.0.1:${(http.address() as { port: number }).port}`
   const gateway = useGateway ? await startCodexToolGateway(base + '/v1', 'offline-key') : undefined
-  const require = createRequire(import.meta.url)
-  const binary = join(require.resolve('@openai/codex-win32-x64/package.json'), '..', 'vendor', 'x86_64-pc-windows-msvc', 'bin', 'codex.exe')
   const stderr: string[] = []
-  const codex = new CodexAppServer({ binary: { path: binary }, cwd: home, env: { CODEX_HOME: home, OFFLINE_API_KEY: 'offline-key', RUST_LOG: 'warn' }, onStderr: line => stderr.push(line), config: [
+  const codex = new CodexAppServer({ binary, cwd: home, env: { CODEX_HOME: home, OFFLINE_API_KEY: 'offline-key', RUST_LOG: 'warn' }, onStderr: line => stderr.push(line), config: [
     'model_provider="offline"', 'model_providers.offline.name="Offline"', `model_providers.offline.base_url=${JSON.stringify(gateway?.baseUrl ?? base + '/v1')}`, `chatgpt_base_url=${JSON.stringify(base)}`,
     'model_providers.offline.env_key="OFFLINE_API_KEY"', 'model_providers.offline.wire_api="responses"',
     `mcp_servers.${serverName}.url=${JSON.stringify(base + '/mcp')}`, 'features.apps=false', 'features.plugins=false', 'features.multi_agent=false'
@@ -70,7 +78,7 @@ it.skipIf(process.env.ORGAI_TEST_INSTALLED_CODEX !== '1' || process.platform !==
     // Only this offline fixture accepts its fake server's approval. The production adapter still declines elicitation.
     codex.onServerRequest(async () => ({ action: 'accept', content: {}, _meta: null }))
     await codex.start()
-    const started: any = await codex.request('thread/start', { model: 'us.openai.gpt-6.1-terra', cwd: home, approvalPolicy: 'on-request', sandbox: 'read-only', experimentalRawEvents: false, persistExtendedHistory: false })
+    const started: any = await codex.request('thread/start', { model: 'us.openai.gpt-6.1-terra', cwd: home, approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: 'read-only', experimentalRawEvents: false, persistExtendedHistory: false })
     const status: any = await codex.request('mcpServerStatus/list', {})
     expect(Object.keys(status.data[0].tools)).toEqual(expect.arrayContaining([bare, bare + 'x', 'short']))
     await codex.request('turn/start', { threadId: started.thread.id, input: [{ type: 'text', text: 'offline fixture' }] })
@@ -118,8 +126,11 @@ it.skipIf(process.env.ORGAI_TEST_INSTALLED_CODEX !== '1' || process.platform !==
   { event: 'response.failed', code: 'not_a_known_code', requests: 2 },
   { event: 'response.failed', code: 'usage_not_included', requests: 2 },
   { event: 'response.failed', code: 'server_is_overloaded', requests: 2 },
+  { event: 'response.failed', code: 'gateway_spend_limit_exceeded', requests: 2 },
+  { event: 'error', code: 'gateway_spend_limit_exceeded', requests: 2 },
   { event: 'error', code: 'not_a_known_code', requests: 2 }
 ])('installed Codex behind the gateway: in-stream $event $code makes $requests request(s)', async ({ event, code, requests }) => {
+  const binary = await installedBinary()
   const home = mkdtempSync(join(tmpdir(), 'orgai-codex-installed-'))
   let count = 0
   const http = createServer(async (request, response) => {
@@ -135,9 +146,7 @@ it.skipIf(process.env.ORGAI_TEST_INSTALLED_CODEX !== '1' || process.platform !==
   const base = `http://127.0.0.1:${(http.address() as { port: number }).port}`
   const reports: { reason: string; upstreamCode?: string }[] = []
   const gateway = await startCodexToolGateway(base + '/v1', 'offline-key', { onFailure: info => reports.push({ reason: info.reason, ...(info.upstreamCode ? { upstreamCode: info.upstreamCode } : {}) }) })
-  const require = createRequire(import.meta.url)
-  const binary = join(require.resolve('@openai/codex-win32-x64/package.json'), '..', 'vendor', 'x86_64-pc-windows-msvc', 'bin', 'codex.exe')
-  const codex = new CodexAppServer({ binary: { path: binary }, cwd: home, env: { CODEX_HOME: home, OFFLINE_API_KEY: 'offline-key', RUST_LOG: 'warn' }, onStderr: () => {}, config: [
+  const codex = new CodexAppServer({ binary, cwd: home, env: { CODEX_HOME: home, OFFLINE_API_KEY: 'offline-key', RUST_LOG: 'warn' }, onStderr: () => {}, config: [
     'model_provider="offline"', 'model_providers.offline.name="Offline"', `model_providers.offline.base_url=${JSON.stringify(gateway.baseUrl)}`, `chatgpt_base_url=${JSON.stringify(base)}`,
     'model_providers.offline.env_key="OFFLINE_API_KEY"', 'model_providers.offline.wire_api="responses"', 'model_providers.offline.stream_max_retries=1',
     'features.apps=false', 'features.plugins=false', 'features.multi_agent=false'
@@ -147,7 +156,7 @@ it.skipIf(process.env.ORGAI_TEST_INSTALLED_CODEX !== '1' || process.platform !==
   codex.onNotification((method, params: any) => { if (method === 'turn/completed') completed(params.turn) })
   try {
     await codex.start()
-    const started: any = await codex.request('thread/start', { model: 'gpt-offline', cwd: home, approvalPolicy: 'never', sandbox: 'read-only', experimentalRawEvents: false, persistExtendedHistory: false })
+    const started: any = await codex.request('thread/start', { model: 'gpt-offline', cwd: home, approvalPolicy: 'never', approvalsReviewer: 'user', sandbox: 'read-only', experimentalRawEvents: false, persistExtendedHistory: false })
     await codex.request('turn/start', { threadId: started.thread.id, input: [{ type: 'text', text: 'offline fixture' }] })
     const turn = await Promise.race([done, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('turn did not end')), 25000).unref())])
     console.log('Offline installed Codex #76:', event, code, 'requests', count, 'turn', turn.status, JSON.stringify(turn.error))
@@ -155,7 +164,9 @@ it.skipIf(process.env.ORGAI_TEST_INSTALLED_CODEX !== '1' || process.platform !==
     expect(count).toBe(requests)
     expect(JSON.stringify(turn.error ?? {})).not.toContain('upstream text')
     expect(reports[0]).toEqual({ reason: 'upstream-error-event', ...(REPORTED_RESPONSES_ERROR_CODES.has(code) ? { upstreamCode: code } : {}) })
-    if (LOG_ONLY_RESPONSES_ERROR_CODES.has(code)) expect(JSON.stringify(turn.error ?? {})).not.toContain('usageLimitExceeded')
+    if (LOG_ONLY_RESPONSES_ERROR_CODES.has(code) || code === 'gateway_spend_limit_exceeded') {
+      expect(JSON.stringify(turn.error ?? {})).not.toContain('usageLimitExceeded')
+    }
   } finally {
     codex.close()
     gateway.close()

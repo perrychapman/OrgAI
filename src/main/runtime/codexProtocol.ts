@@ -31,6 +31,8 @@ import type { ResolvedMcpServer, RunConnection } from './types'
  * agentMessage `moderation`, hook `onFailure`, `ListMcpServerStatusParams.connectorId`, image `imageMetadata`. Removed:
  * `Config.client_search_provider` and the realtime `voice` param (neither sent here). Changed: `thread/guardianReview`
  * now takes a `toolCall` (never called here). No mapping change.
+ * 0.179.0 documents that eligible sessions may default to auto_review. Start and resume send the reviewer explicitly.
+ * The added gatewaySpendLimitExceeded error is a lasting failure, outside the usage-limit hold path.
  * VERIFIED against that schema: names and field shapes below. UNVERIFIED (needs a model turn, see
  * scripts/smoke-codex.mjs): the order and exact content of notifications during a real turn.
  */
@@ -369,7 +371,7 @@ export interface PolicyChoice {
  * writable_roots, and codex.ts onFileApproval declines changes there, but that only works while writes outside the
  * workspace reach the client as approvals:
  *   - bypassPermissions: danger-full-access + never sends no approval at all, so it becomes workspace-write + untrusted.
- *   - auto: the auto_review reviewer is dropped (approvals route to the client; on-request + workspace-write stay).
+ *   - auto: approvals route to the client; the approval policy and sandbox stay in place.
  *     The app-server schema does not say whether auto_review settles a file-change or escalation request without
  *     sending item/fileChange/requestApproval to the client, so OrgAI assumes it can (UNVERIFIED live; schema-read only).
  */
@@ -409,7 +411,7 @@ export function policyFor(mode: PermissionMode, opts: { writes: boolean; setupLi
   } else if (!opts.writes && choice.sandbox !== 'read-only') {
     choice = { ...choice, sandbox: 'read-only' }
   }
-  if (opts.referenceFolders && choice.sandbox !== 'read-only') {
+  if (opts.referenceFolders) {
     if (choice.sandbox === 'danger-full-access') choice = { ...choice, sandbox: 'workspace-write', approvalPolicy: 'untrusted' }
     if (choice.approvalsReviewer) {
       const { approvalsReviewer: _reviewer, ...rest } = choice

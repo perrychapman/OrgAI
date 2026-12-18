@@ -19,6 +19,8 @@ const record = (v: unknown): v is Json => !!v && typeof v === 'object' && !Array
  * retry-after the gateway does not relay, so relaying them would turn a retried failure into a final one;
  * usage_not_included makes Codex tell the user to upgrade a ChatGPT plan, which is wrong on a proxy connection;
  * insufficient_quota and credit_balance_exhausted are log-only (`LOG_ONLY_RESPONSES_ERROR_CODES`).
+ * The 0.179.0 gateway spend-limit error comes from the HTTP API bridge. The SSE allowlist still requires a known
+ * mapping in the Responses error parser.
  */
 export const RELAYED_RESPONSES_ERROR_CODES: ReadonlySet<string> = new Set([
   'context_length_exceeded', 'invalid_prompt',
