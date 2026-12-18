@@ -422,7 +422,11 @@ describe('CodexAdapter session', () => {
       s.push('turn/completed', turnDone('th-2', 'tu-2', 'interrupted'))
     })
 
-    it.each([false, true])('keeps the spawn and stopped receipts when the first turn/start response is late (turn known: %s)', async (turnKnown) => {
+    it.each([
+      'response after local Stop',
+      'response after interrupted completion',
+      'timeout before interrupted completion'
+    ] as const)('keeps the spawn and stopped receipts with first turn/start %s', async (order) => {
       const noteSpawn = vi.fn<DelegationGate['noteSpawn']>()
       const ended = vi.fn<DelegationGate['ended']>()
       const delegation: DelegationGate = {
@@ -436,23 +440,37 @@ describe('CodexAdapter session', () => {
       }
       const { s, ctx } = await start(undefined, { delegation })
       let acknowledgeTurn!: () => void
+      let rejectTurn!: (error: Error) => void
       const turn = { id: 'tu-report', status: 'inProgress', items: [], error: null }
-      s.overrides['turn/start'] = () => new Promise((resolve) => { acknowledgeTurn = () => resolve({ turn }) })
+      s.overrides['turn/start'] = () => new Promise((resolve, reject) => {
+        acknowledgeTurn = () => resolve({ turn })
+        rejectTurn = reject
+      })
       const pending = spawn(s)
       await vi.waitFor(() => expect(s.turnStarts('th-2')).toHaveLength(1))
       const [agentId] = noteSpawn.mock.calls[0]!
+      const turnKnown = order !== 'response after local Stop'
       if (turnKnown) s.push('turn/started', { threadId: 'th-2', turn })
 
       expect(await session!.stopAgent!(agentId)).toBe(true)
-      expect(s.of('turn/interrupt')).toHaveLength(turnKnown ? 1 : 0)
-      if (turnKnown) s.push('turn/completed', turnDone('th-2', turn.id, 'interrupted'))
-      acknowledgeTurn()
+      expect(s.of('turn/interrupt')).toEqual(turnKnown ? [{ method: 'turn/interrupt', params: { threadId: 'th-2', turnId: turn.id } }] : [])
+      if (order === 'timeout before interrupted completion') {
+        rejectTurn(new Error('Codex did not answer turn/start within 30 s'))
+      } else {
+        if (turnKnown) s.push('turn/completed', turnDone('th-2', turn.id, 'interrupted'))
+        acknowledgeTurn()
+      }
       const spawned = await pending
       const handle = 'reviewer-1'
       expect(spawned.success).toBe(true)
       expect(receipts(spawned.contentItems[0].text)).toEqual([
         { version: 1, kind: 'spawn_report', status: 'spawned', agentId, handle, isolated: true, bridged: false }
       ])
+      if (order === 'timeout before interrupted completion') {
+        expect(ended).not.toHaveBeenCalled()
+        expect(s.of('thread/unsubscribe')).toEqual([])
+        s.push('turn/completed', turnDone('th-2', turn.id, 'interrupted'))
+      }
       expect(ended.mock.calls).toEqual([[agentId]])
       expect(s.of('thread/unsubscribe')).toEqual([{ method: 'thread/unsubscribe', params: { threadId: 'th-2' } }])
       const updates = ctx.events.flatMap((event) => event.type === 'agent.upsert' && event.agent.id === agentId ? [event.agent] : [])
@@ -464,6 +482,21 @@ describe('CodexAdapter session', () => {
       expect(sentReceipts(s)).toEqual([
         { version: 1, kind: 'report', status: 'stopped', agentId, handle, resultChars: 0, truncated: false }
       ])
+    })
+
+    it('removes the isolated report when its first turn/start rejects without a matching turn/started', async () => {
+      const { s, ctx } = await start()
+      s.overrides['turn/start'] = () => {
+        s.push('turn/started', { threadId: 'th-1', turn: { id: 'tu-1', status: 'inProgress', items: [], error: null } })
+        throw new Error('Codex did not answer turn/start within 30 s')
+      }
+
+      expect(await spawn(s)).toMatchObject({ success: false })
+      const published = ctx.events.find((event) => event.type === 'agent.upsert' && event.agent.roleSlug === 'reviewer')
+      if (published?.type !== 'agent.upsert') throw new Error('Expected a published report')
+      expect(ctx.events).toContainEqual({ type: 'agent.remove', runId: ctx.run.id, agentId: published.agent.id })
+      expect(s.of('thread/unsubscribe')).toEqual([{ method: 'thread/unsubscribe', params: { threadId: 'th-2' } }])
+      expect(sentReceipts(s)).toEqual([])
     })
 
     it('defers a local stop receipt until the user speaks and never revives the retired report', async () => {

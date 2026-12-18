@@ -361,6 +361,11 @@ function describePermission(toolName: string, input: unknown): string {
   return describeTool(toolName, input)
 }
 
+interface IsolatedFirstTurn {
+  authorize(): void
+  accepted: boolean
+}
+
 interface ThreadInfo {
   agentId: string
   policy: PolicyChoice
@@ -368,6 +373,8 @@ interface ThreadInfo {
   server: CodexServerLike
   /** Present for an acknowledged isolated thread, even when it has no tools. */
   isolatedTools?: readonly string[]
+  /** Tracks the first turn/start until its RPC settles. */
+  firstTurn?: IsolatedFirstTurn
 }
 
 const ISOLATED_POLICY: PolicyChoice = { approvalPolicy: 'never', sandbox: 'read-only', autoAcceptEdits: false, denyApprovals: true }
@@ -1315,7 +1322,7 @@ class CodexSession implements RuntimeSession {
     return this.setupLike || this.ctx.run.quick ? {} : { effort: 'medium' }
   }
 
-  private sendToThread(threadId: string, text: string, images?: ImageAttachment[], extra: Record<string, unknown> = {}, authorize?: () => void): Promise<void> {
+  private sendToThread(threadId: string, text: string, images?: ImageAttachment[], extra: Record<string, unknown> = {}, firstTurn?: IsolatedFirstTurn): Promise<void> {
     const info = this.threads.get(threadId)
     const isolated = info?.isolatedTools ? info : undefined
     const unavailable = () => isolated && (this.userStopped.has(isolated.agentId) || this.ending || this.restarting ||
@@ -1325,7 +1332,7 @@ class CodexSession implements RuntimeSession {
       const input = userInput(text, images)
       const turnId = this.activeTurn.get(threadId)
       if (turnId) {
-        authorize?.()
+        firstTurn?.authorize()
         try {
           await this.server.request(METHOD.turnSteer, { threadId, input, expectedTurnId: turnId })
           return
@@ -1349,13 +1356,16 @@ class CodexSession implements RuntimeSession {
           : policyOverride(pending, target, this.overrideWritableRoots(), temp)
       let res: unknown
       if (unavailable()) throw new Error('The isolated report thread is no longer available.')
-      authorize?.()
+      firstTurn?.authorize()
+      if (isolated && firstTurn) isolated.firstTurn = firstTurn
       try {
         res = await this.server.request(METHOD.turnStart, { threadId, input, ...(staffedEffort ? { effort: staffedEffort } : {}), ...extra, ...rootEffort, ...override, ...(threadId === this.rootThreadId && this.rootModelOverride ? { model: this.rootModelOverride } : {}) })
       } catch (e) {
         // Codex may have applied the override even though OrgAI saw a failure (a timeout): unknown until one succeeds.
         if (Object.keys(override).length > 0) this.policyUnknown(threadId, sentMode)
         throw e
+      } finally {
+        if (isolated && firstTurn) delete isolated.firstTurn
       }
       if (isolated && (this.ending || isolated.server !== this.server || this.threads.get(threadId) !== isolated)) {
         throw new Error('The isolated report thread is no longer available.')
@@ -1833,8 +1843,11 @@ class CodexSession implements RuntimeSession {
     if (u.type === 'log') return this.log(u.level, u.message)
     // Turn tracking first, for any thread (a replayed update was tracked when it first arrived).
     if (!replayed) {
-      if (u.type === 'turnStarted' && u.turnId) this.activeTurn.set(u.threadId, u.turnId)
-      else if (u.type === 'turnCompleted') {
+      if (u.type === 'turnStarted' && u.turnId) {
+        this.activeTurn.set(u.threadId, u.turnId)
+        const firstTurn = this.threads.get(u.threadId)?.firstTurn
+        if (firstTurn) firstTurn.accepted = true
+      } else if (u.type === 'turnCompleted') {
         if (u.turnId) this.completedTurns.add(u.turnId)
         if (this.activeTurn.get(u.threadId) === u.turnId || !u.turnId) this.activeTurn.delete(u.threadId)
       }
@@ -3149,12 +3162,16 @@ class CodexSession implements RuntimeSession {
       const brief = req.isolated ? req.brief : withSpawnKnowledge(req.brief, spawnKnowledge(this.ctx, req.brief, req.id, (m) => this.log('warn', m)))
       // Context pack: the lead's paths resolve against its own working folder; the block stays out of the transcript entry.
       const pack = this.contextPackFor(req.files, parentWt?.path ?? this.ctx.project.path, cwd)
+      const firstTurn = authorize && { authorize, accepted: false }
       try {
-        await this.sendToThread(started.threadId, withContextPack(childFirstMessage(parentLabel, brief), pack), undefined, effort, authorize)
+        await this.sendToThread(started.threadId, withContextPack(childFirstMessage(parentLabel, brief), pack), undefined, effort, firstTurn)
       } catch (e) {
-        // Stop already settled the published report. Keep its agent and return the spawn receipt for its stopped handback.
-        if (req.isolated && !this.agentThread.has(req.id) && this.agents.get(req.id)?.activity === STOPPED_ACTIVITY) return pack
-        throw e
+        // A matching turn/started confirms the brief was accepted. Leave terminal settlement to the turn lifecycle.
+        if (!firstTurn?.accepted) {
+          // Stop can also settle the published report locally before Codex confirms the turn.
+          if (req.isolated && !this.agentThread.has(req.id) && this.agents.get(req.id)?.activity === STOPPED_ACTIVITY) return pack
+          throw e
+        }
       }
       onStarted()
       return pack
