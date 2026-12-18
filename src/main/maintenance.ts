@@ -436,7 +436,7 @@ export class MaintenanceService {
  * (endedAt, else startedAt, as sweepFinishedCopies reads it) of the runs naming each. The caller passes only runs that have
  * ended. A record that cannot be read names nothing.
  */
-function endedOwners(runs: MaintenanceRuns, summaries: readonly RunSummary[]): { byAgent: Map<string, number>; byBranch: Map<string, number> } {
+export function endedOwners(runs: MaintenanceRuns, summaries: readonly RunSummary[]): { byAgent: Map<string, number>; byBranch: Map<string, number> } {
   const byAgent = new Map<string, number>()
   const byBranch = new Map<string, number>()
   const note = (map: Map<string, number>, k: string | undefined, at: number): void => {

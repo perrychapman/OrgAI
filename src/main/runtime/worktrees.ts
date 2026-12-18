@@ -430,7 +430,7 @@ export interface WorktreeEntry {
 }
 
 /** Every worktree of the repository (the first entry is the main checkout), or null when git could not list them. */
-async function listWorktreeEntries(root: string): Promise<WorktreeEntry[] | null> {
+export async function listWorktreeEntries(root: string): Promise<WorktreeEntry[] | null> {
   const res = await git(root, ['worktree', 'list', '--porcelain'])
   if (!res.ok) return null
   const out: WorktreeEntry[] = []
@@ -530,7 +530,7 @@ const LINK_SCAN_MAX_ENTRIES = 500_000
  * Every symlink and junction inside `dir`, found without following any of them (readdir types, never stat), or why the scan
  * stopped. Only reads: the scan is a counting pass, so a copy too big to check is refused before anything is changed.
  */
-function collectLinks(dir: string): { links: string[] } | { refusal: string } {
+function collectLinks(dir: string, strict = false): { links: string[] } | { refusal: string } {
   const stack = [dir]
   const links: string[] = []
   let seen = 0
@@ -540,6 +540,7 @@ function collectLinks(dir: string): { links: string[] } | { refusal: string } {
       for (const e of readdirSync(cur, { withFileTypes: true })) {
         if (++seen > LINK_SCAN_MAX_ENTRIES) return { refusal: `it holds more than ${LINK_SCAN_MAX_ENTRIES} entries, too many to check for links before removing it` }
         const full = join(cur, e.name)
+        if (strict && cur !== dir && e.name.toLowerCase() === '.git') return { refusal: 'nested repository' }
         if (e.isSymbolicLink()) links.push(full)
         else if (e.isDirectory()) stack.push(full)
       }
@@ -642,6 +643,8 @@ export interface RemoveOutcome {
 }
 
 export interface RemoveOptions {
+  /** On-demand cleanup never unlocks, unlinks, forces, prunes or removes a nested copy. */
+  strict?: { branch: string; clean: (path: string) => Promise<boolean> }
   /** After a merge: git's line-ending settings carried from the snapshot, and the removal runs neutral. */
   carried?: readonly string[]
   /**
@@ -908,6 +911,28 @@ export async function removeWorktree(root: string, path: string, opts: RemoveOpt
       return fail('not-folder', 'its real path cannot be resolved')
     }
     if (!entry) return fail('unlisted', 'git does not list it as a worktree of this repository')
+  }
+  if (opts.strict) {
+    const { branch, clean } = opts.strict
+    if (!st || !entry || entry.branch !== branch || !hasGitEntry(path)) return fail('unlisted')
+    if (entry.locked !== undefined) return fail('locked')
+    if (before.some(other => pathKey(other.path).startsWith(key + '/'))) return fail('location')
+    const safe = (folder: string): boolean => {
+      const scan = collectLinks(folder, true)
+      return 'links' in scan && !scan.links.length
+    }
+    if (!safe(path) || !await clean(path)) return fail('links')
+    const aside = await moveCopyAside(root, path, [], { neutral: true })
+    if ('failure' in aside) return fail(aside.failure)
+    let removed = false
+    try {
+      if (!await clean(aside.path) || !safe(aside.path)) return fail('links')
+      const result = await gitGuarded(root, ['worktree', 'remove', '--', aside.path], { neutral: true, timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS })
+      removed = result.ok && !existsSync(aside.path)
+      return removed ? { removed: true } : fail('still-registered')
+    } finally {
+      if (!removed && existsSync(aside.path)) await restoreCopy(root, aside.path, path, [], { neutral: true })
+    }
   }
   // 3. The lock.
   let unlock = false
@@ -1182,7 +1207,7 @@ async function unfinishedGitState(checkouts: string[]): Promise<string[]> {
  * An index.lock alone is usually a git process running right now (the user's editor or terminal), so it is re-checked
  * after each of indexLockRetryDelays before a refusal; MERGE_HEAD and the other operation files refuse at once.
  */
-async function unfinishedGitStateRefusal(checkouts: string[], kept: string): Promise<{ message: string; files: string[] } | null> {
+export async function unfinishedGitStateRefusal(checkouts: string[], kept: string): Promise<{ message: string; files: string[] } | null> {
   let files = await unfinishedGitState(checkouts)
   let waited = false
   for (const delay of indexLockRetryDelays) {

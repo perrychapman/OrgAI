@@ -739,6 +739,10 @@ export interface RuntimeContext {
    * Missing = the tool answers NOT LIVE.
    */
   messageRun?(runId: string, text: string): Promise<RunMessageOutcome>
+  /** Live, same-project work only. A fresh permission card is required for each stop. */
+  closeRun?(runId: string, reason: string): Promise<string>
+  coordination?(): string
+  cleanupWorktrees?(action: 'preview' | 'remove'): Promise<string>
   /**
    * list_projects (quick runs only, RunSummary.quick set): every stored project as ProjectPeek data, never a virtual
    * project, never secrets. RunManager provides it only for quick runs. Missing = the tool says it is unavailable.

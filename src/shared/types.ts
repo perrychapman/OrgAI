@@ -2051,7 +2051,7 @@ export const PERMISSION_HARNESS_TOOLS = { request: 'request_permission_rules' } 
  * Work-run root tools for talking to other runs' orchestrators (cross-run messaging). Both return at once.
  * list_runs: every other live work run, all projects. message_run: deliver a message to one of them.
  */
-export const RUN_HARNESS_TOOLS = { list: 'list_runs', message: 'message_run' } as const
+export const RUN_HARNESS_TOOLS = { list: 'list_runs', message: 'message_run', close: 'close_run', cleanup: 'cleanup_worktrees' } as const
 export type RunHarnessToolName = (typeof RUN_HARNESS_TOOLS)[keyof typeof RUN_HARNESS_TOOLS]
 /** message_run text is cut to this many characters before delivery. */
 export const RUN_MESSAGE_MAX_CHARS = 4000

@@ -227,6 +227,8 @@ describe('plan tools', () => {
       'request_permission_rules',
       'list_runs',
       'message_run',
+      'close_run',
+      'cleanup_worktrees',
       'produce_output',
       'register_output',
       'read_output',

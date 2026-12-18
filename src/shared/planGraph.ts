@@ -63,7 +63,7 @@ function overlapOf(a: string, b: string): string | undefined {
   return undefined
 }
 
-function firstOverlap(as: readonly string[], bs: readonly string[]): string | undefined {
+export function firstOverlap(as: readonly string[], bs: readonly string[]): string | undefined {
   for (const x of as) for (const y of bs) {
     const hit = overlapOf(x, y)
     if (hit !== undefined) return hit

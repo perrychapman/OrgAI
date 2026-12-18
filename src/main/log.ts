@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { format } from 'node:util'
 import type { HostRuntimeEnv } from './host/runtimeEnv'
 import type { PermissionDecision, PermissionRequest, RunEvent, RunSummary } from '@shared/types'
+import { RUN_HARNESS_TOOLS } from '@shared/types'
 
 /**
  * Main-process log at <logsDir>/main.log. The entry point picks logsDir and passes it to installLogging: the Electron
@@ -197,7 +198,7 @@ export function logRunEvent(summary: RunSummary, e: RunEvent): void {
  * which tool asked, what for, and how it was decided (allow with its scope, or deny with the reason).
  */
 export function logPermission(summary: RunSummary, req: PermissionRequest, decision?: PermissionDecision): void {
-  const what = req.summary.replace(/\s+/g, ' ').slice(0, 160)
+  const what = req.toolName === RUN_HARNESS_TOOLS.close ? req.summary.split('?')[0] : req.summary.replace(/\s+/g, ' ').slice(0, 160)
   const tag = `run ${summary.id} permission ${req.id} agent=${req.agentId} tool=${req.toolName}`
   if (!decision) {
     log.info(`${tag} requested: ${what}`)

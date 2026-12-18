@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type ChildProcess, execSync, spawn } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { cleanupReports } from './cleanupReports'
 import { basename, dirname, join, resolve } from 'node:path'
 import {
   agentCopyLocationRefusal,
@@ -86,6 +87,58 @@ afterEach(() => {
     /* ignore */
   }
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+})
+
+describe('on-demand report cleanup', () => {
+  it('refuses repo filters, worktree-specific config and projects missing the integration ref', async () => {
+    const wt = addWorktree('filtered')
+    const later = Date.now() + 48 * 3600_000
+    const preview = (mainBranch = 'main') => cleanupReports({ path: root, mainBranch }, 'preview', () => true, async () => false, later)
+    expect(await preview('missing')).not.toContain(wt.branch)
+    git(root, 'config filter.example.clean false')
+    expect(await preview()).not.toContain(wt.branch)
+    git(root, 'config --unset filter.example.clean')
+    git(root, 'config extensions.worktreeConfig true')
+    expect(await preview()).not.toContain(wt.branch)
+    git(root, 'config --unset extensions.worktreeConfig')
+    expect(await preview()).toContain(wt.branch)
+    put(wt.path, '.git', 'gitdir: ' + join(root, '.git'))
+    expect(await preview()).not.toContain(wt.branch)
+  })
+
+  it('requires approval, excludes protected and in-use refs and rechecks dirty copies', async () => {
+    const clean = addWorktree('clean')
+    const changed = addWorktree('changed')
+    const locked = addWorktree('locked')
+    git(root, 'worktree lock .claude/worktrees/agent-locked')
+    const ahead = addWorktree('ahead')
+    put(ahead.path, 'unique', 'keep')
+    git(ahead.path, 'add unique')
+    git(ahead.path, 'commit -qm unique')
+    for (const name of ['old', 'active', 'protected']) git(root, 'branch worktree-agent-' + name)
+    const project = { path: root, mainBranch: 'worktree-agent-protected' }
+    const unused = (branch: string) => !branch.endsWith('-active')
+    const later = Date.now() + 48 * 3600_000
+    const deny = vi.fn(async () => false)
+    expect(await cleanupReports(project, 'remove', unused, deny)).toContain('No eligible')
+    const preview = await cleanupReports(project, 'preview', unused, deny, later)
+    expect(preview).toContain(clean.branch)
+    expect(preview).toContain('worktree-agent-old')
+    expect(preview).not.toMatch(/-locked|-protected|-active|-ahead/)
+    expect(deny).not.toHaveBeenCalled()
+    expect(await cleanupReports(project, 'remove', unused, deny, later)).toContain('DENIED')
+    expect(existsSync(clean.path)).toBe(true)
+    const result = await cleanupReports(project, 'remove', unused, async names => {
+      expect(names.map(n => n.split(' ')[0]).sort()).toEqual([clean.branch, changed.branch, 'worktree-agent-old'].sort())
+      put(changed.path, 'draft', 'keep')
+      return true
+    }, later)
+    expect(result).toContain(clean.branch + ': removed')
+    expect(branches()).not.toContain('worktree-agent-old')
+    expect(existsSync(clean.path)).toBe(false)
+    expect(existsSync(join(changed.path, 'draft'))).toBe(true)
+    expect(branches()).toEqual(expect.arrayContaining([changed.branch, locked.branch, ahead.branch, project.mainBranch, 'worktree-agent-active']))
+  })
 })
 
 describe('prepareRepo / removeExcludeLine', () => {

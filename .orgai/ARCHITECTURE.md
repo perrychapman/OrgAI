@@ -1,5 +1,7 @@
 # OrgAI architecture
 
+Team run coordination lives in RunManager. Plan and list tools flag same-project work and suggest a coordinator without waking peers. Messaging opt-out hides goals and path matches. Root-only close_run ends a live same-project or same-engagement session through stop after a fresh once-only permission. cleanup_worktrees previews or requests approval for up to twelve merged, idle local worktree-agent branches in a code project. cleanupReports.ts checks branch tips, age, locks and clean copies again under the repository lock. Neither operation accepts a repository path from the agent.
+
 Needs you history is owned by RunStore in runs.json. The desktop host records fixed outcomes from resolved events once via shared/view/answeredDecisions.ts. Desktop runs:list adds optional answeredDecisions by run ID. Run promotion retains ownership, deletion and pruning remove rows, and the latest 500 decisions within 30 days are visible. Full card details and saved-rule actions stay in the live renderer. Covered by store/runs.test.ts, inbox tests and e2e/dashboard.mjs.
 
 Fullscreen TUI approvals use inline selected actions (Left/Right, Enter). New cards may focus an empty idle prompt; preserve drafts, card-arrival guards, read-before-approval gates and explicit persistent-grant confirmation. See docs/design/tui-style.md.

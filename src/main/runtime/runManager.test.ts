@@ -2777,11 +2777,11 @@ class CapturingAdapter extends MockAdapter {
 }
 
 /** `projects`: the saved projects RunManager resolves (resolveProject), so tests can flip settings mid-run. */
-function multiManager(script: MockScript = {}, projects?: Map<string, Project>) {
+function multiManager(script: MockScript = {}, projects?: Map<string, Project>, dataDir?: string) {
   const setup = fakeSetup(makeProject())
   const store = new RunStore(join(dir, 'data'))
   const adapter = new CapturingAdapter({ script: { delayMs: 0, ...script } })
-  const m = new RunManager({ mock: adapter }, sink(), store, setup.service, () => 100, projects ? { resolveProject: (id) => projects.get(id) } : {})
+  const m = new RunManager({ mock: adapter }, sink(), store, setup.service, () => 100, { dataDir, ...(projects ? { resolveProject: (id: string) => projects.get(id) } : {}) })
   const tool = (runId: string, name: string, args?: unknown): Promise<string> => {
     const t = harnessToolsFor(adapter.ctxs.get(runId)!).find((x) => x.name === name)!
     return t.call(args)
@@ -2870,6 +2870,63 @@ describe('cross-run messaging', () => {
     await idle(b.id)
     return { ...h, projects, pa, pb, a, b }
   }
+
+  it('detects shared paths on plan changes, without sending or disclosing other projects', async () => {
+    const { m, tool, pa, a, adapter } = await two()
+    const c = await m.start({ project: pa, prompt: 'Other work' })
+    expect(adapter.ctxs.get(c.id)?.hiddenContext).toContain(a.id)
+    expect(adapter.ctxs.get(c.id)?.hiddenContext).not.toContain('Build the UI')
+    await idle(c.id)
+    await tool(a.id, 'set_plan', { goal: 'Build API', steps: [{ title: 'Write', paths: ['src/Api'] }] })
+    const note = await tool(c.id, 'set_plan', { goal: 'Write docs', steps: [{ title: 'Docs', paths: ['src\\\\api/readme'] }] })
+    expect(note).toContain('Overlapping path src/api')
+    expect(note).toContain(a.id)
+    expect(note).not.toContain('Build the UI')
+    expect(events.some(isType('run.message'))).toBe(false)
+    const done = await tool(c.id, 'update_plan', { steps: [{ id: 'p1', status: 'done' }] })
+    expect(done).not.toContain('Overlapping path')
+  })
+
+  it('asks once per close, refuses self and other projects and honors a denial', async () => {
+    const { m, tool, a, b, pa } = await two()
+    const close = (runId: string) => tool(a.id, 'close_run', { runId, reason: 'duplicate' })
+    expect(await close(a.id)).toMatch(/^REFUSED/)
+    expect(await close(b.id)).toMatch(/^REFUSED/)
+    const c = await m.start({ project: pa, prompt: 'Build the API' })
+    await idle(c.id)
+    expect(await tool(a.id, 'list_runs')).toContain('Possible duplicate')
+    const denied = close(c.id)
+    const card = await waitFor(isType('permission.request', e => e.runId === a.id))
+    expect(card.request).toMatchObject({ toolName: 'close_run', maxScope: 'once', input: { runId: c.id } })
+    expect(card.request.summary).toContain(c.id)
+    m.decide(a.id, card.request.id, { behavior: 'deny', message: 'keep' })
+    expect(await denied).toMatch(/^DENIED/)
+    expect(m.liveRunCount()).toBe(3)
+    const accepted = close(c.id)
+    const next = await waitFor(isType('permission.request', e => e.runId === a.id && e.request.id !== card.request.id))
+    m.decide(a.id, next.request.id, { behavior: 'allow', scope: 'once' })
+    expect(await accepted).toMatch(/^Approved/)
+    expect(m.liveRuns().map(r => r.id).sort()).toEqual([a.id, b.id].sort())
+    expect(m.get(c.id)).toBeTruthy()
+  })
+
+  it('keeps engagement goals private with messaging off and rejects stale approval', async () => {
+    const project = makeProject({ id: 'company', kind: 'engagement', path: mkdtempSync(join(dir, 'eng-')), runMessaging: false })
+    const { m, tool } = multiManager(idleScript, undefined, join(dir, 'data'))
+    const a = await m.start({ project, prompt: 'Brief' })
+    const b = await m.start({ project, prompt: 'Client secret' })
+    await idle(b.id)
+    const list = await tool(a.id, 'list_runs')
+    expect(list).toContain('messaging off')
+    expect(list).not.toContain('Client secret')
+    const closing = tool(a.id, 'close_run', { runId: b.id, reason: 'finished' })
+    const card = await waitFor(isType('permission.request', e => e.runId === a.id))
+    expect(card.request.summary).not.toContain('Client secret')
+    await m.stop(b.id)
+    m.decide(a.id, card.request.id, { behavior: 'allow' })
+    expect(await closing).toMatch(/^STALE/)
+    expect(await tool(a.id, 'cleanup_worktrees', { action: 'remove' })).toMatch(/^REFUSED/)
+  })
 
   it('delivers a message, emits run.message on both runs and records transcript blocks', async () => {
     const { m, adapter, tool, a, b } = await two()

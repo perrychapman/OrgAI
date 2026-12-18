@@ -44,6 +44,8 @@ export const TOOL_KINDS: Readonly<Record<string, ToolKind>> = {
   [MCP_HARNESS_TOOLS.listServers]: 'search',
   [RUN_HARNESS_TOOLS.list]: 'agent',
   [RUN_HARNESS_TOOLS.message]: 'message',
+  [RUN_HARNESS_TOOLS.close]: 'agent',
+  [RUN_HARNESS_TOOLS.cleanup]: 'agent',
   [BRIDGE_HARNESS_TOOLS.delegate]: 'agent',
   integrate_worktrees: 'agent',
   list_skills: 'other',

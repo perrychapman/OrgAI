@@ -30,6 +30,8 @@ export const HARNESS_TOOL_ACTIVITY: Record<string, string> = {
   [PERMISSION_HARNESS_TOOLS.request]: 'Asking you for a permission rule…',
   [RUN_HARNESS_TOOLS.list]: 'Checking other runs…',
   [RUN_HARNESS_TOOLS.message]: 'Messaging another run…',
+  [RUN_HARNESS_TOOLS.close]: 'Requesting an end to another session…',
+  [RUN_HARNESS_TOOLS.cleanup]: 'Checking stale worktrees…',
   [BRIDGE_HARNESS_TOOLS.delegate]: 'Delegating to a report on another connection…',
   [TODO_TOOL]: 'Using your to-dos…'
 }

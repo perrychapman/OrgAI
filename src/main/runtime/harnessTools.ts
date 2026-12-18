@@ -1341,7 +1341,7 @@ export const setPlan = defineTool({
       `Plan saved with ${plan.steps.length} step${plan.steps.length === 1 ? '' : 's'}: ${plan.steps.map(stepLine).join('; ')}. ` +
       'Mark each step with update_plan as you go (in_progress when you start it, done when it is finished) and call complete_plan when every step is done. ' +
       (planUsesGraph(plan.steps) || plan.steps.length === 1 ? 'Start every step that is ready now, together: reports in one message, your own beside them.' : 'Start on p1 now.') +
-      planGraphNotes(ctx, plan, caller, notes, [shape, detail].filter(Boolean).join(' '))
+      planGraphNotes(ctx, plan, caller, notes, [shape, detail].filter(Boolean).join(' ')) + (ctx.coordination?.() ?? '')
     )
   }
 })
@@ -1422,7 +1422,7 @@ export const updatePlan = defineTool({
     if (unknown.length) parts.push(`Unknown step ids: ${unknown.join(', ')}. The plan has ${current.steps.map((s) => s.id).join(', ')}.`)
     if (reopened) parts.push('The plan is active again.')
     parts.push(progressLine(plan))
-    return parts.join(' ') + planGraphNotes(ctx, plan, caller, notes)
+    return parts.join(' ') + planGraphNotes(ctx, plan, caller, notes) + (ctx.coordination?.() ?? '')
   }
 })
 
@@ -2153,7 +2153,7 @@ export const listRunsTool = defineTool({
         (p) =>
           `${datum(p.runId, 80)} | ${datum(p.projectName, 60)} | ${p.status} | ${datum(p.rootRole, 60)} | ${new Date(p.startedAt).toISOString()} | ${p.messaging ? 'on' : 'off'} | ${p.prompt ? datum(p.prompt, 120) : '(hidden: messaging is off)'}`
       ),
-      '</runs>'
+      '</runs>' + (ctx.coordination?.() ?? '')
     ].join('\n')
   }
 })
@@ -2196,7 +2196,27 @@ export function messageRunText(outcome: RunMessageOutcome, runId = 'that run'): 
   }
 }
 
-/** Work-run root: send a message to another run's orchestrator. Returns at once; delivery is asynchronous. */
+/** Only the work-run root can request a one-time decision. */
+const closeRunTool = defineTool({
+  name: RUN_HARNESS_TOOLS.close,
+  description: 'Ask the user once to end a live team session in this project or engagement. Keeps history. Use only after checking overlap.',
+  inputSchema: z.object({ runId: z.string().trim().min(1), reason: z.string().trim().min(1).max(300) }),
+  async handler(ctx, { runId, reason }, _hooks, caller) {
+    if (!ctx.closeRun || ctx.bridgedChild || (caller.agentId && caller.agentId !== ROOT_AGENT_ID)) return 'REFUSED: only the work run root can request closure.'
+    return ctx.closeRun(runId, reason)
+  }
+})
+
+const cleanupWorktreesTool = defineTool({
+  name: RUN_HARNESS_TOOLS.cleanup,
+  description: 'Preview stale merged local report branches and clean copies. Remove asks for one-time approval of the exact batch.',
+  inputSchema: z.object({ action: z.enum(['preview', 'remove']) }),
+  async handler(ctx, { action }, _hooks, caller) {
+    if (!ctx.cleanupWorktrees || ctx.bridgedChild || (caller.agentId && caller.agentId !== ROOT_AGENT_ID)) return 'REFUSED: only the work run root can request cleanup.'
+    return ctx.cleanupWorktrees(action)
+  }
+})
+
 export const messageRunTool = defineTool({
   name: RUN_HARNESS_TOOLS.message,
   description:
@@ -2890,7 +2910,7 @@ export const editDocumentTool = defineTool({
  */
 export const SETUP_TOOL_DEFS: HarnessToolDef[] = [proposeArchitecture, proposeOrgChart, proposeSettings, listMcpServers, proposeMcpServers, listSkillLibrary, readLibrarySkill, proposeSkills, askUser, completeSetup, requestPermissionRules]
 /** Work runs: plan tools, ask_user, the merge-retry tool, org chart revisions, the MCP tools and the project's MCP and skill configuration (root only). */
-export const WORK_TOOL_DEFS: HarnessToolDef[] = [setPlan, updatePlan, completePlan, markBlocked, watchCi, askUser, integrateWorktrees, proposeOrgChange, listMcpServers, searchMcpRegistry, requestMcpInstall, proposeMcpServers, listSkillLibrary, readLibrarySkill, proposeSkills, requestPermissionRules, listRunsTool, messageRunTool, produceOutputTool, registerOutputTool, readOutputTool, readDocumentTool, editDocumentTool]
+export const WORK_TOOL_DEFS: HarnessToolDef[] = [setPlan, updatePlan, completePlan, markBlocked, watchCi, askUser, integrateWorktrees, proposeOrgChange, listMcpServers, searchMcpRegistry, requestMcpInstall, proposeMcpServers, listSkillLibrary, readLibrarySkill, proposeSkills, requestPermissionRules, listRunsTool, messageRunTool, closeRunTool, cleanupWorktreesTool, produceOutputTool, registerOutputTool, readOutputTool, readDocumentTool, editDocumentTool]
 
 export function setupTools(ctx: RuntimeContext, hooks: HarnessToolHooks = {}): HarnessTool[] {
   return bind(SETUP_TOOL_DEFS, ctx, hooks)

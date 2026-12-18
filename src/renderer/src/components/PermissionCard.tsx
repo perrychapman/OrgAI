@@ -2,7 +2,8 @@ import type { ReactElement } from 'react'
 import { useId, useMemo, useState } from 'react'
 import { FolderOpen, Lock, TriangleAlert } from 'lucide-react'
 import type { PermissionRequest } from '@shared/types'
-import { isVirtualProjectId } from '@shared/types'
+import { isVirtualProjectId, RUN_HARNESS_TOOLS } from '@shared/types'
+import { Checkbox } from './ui/Checkbox'
 import DecisionCard, { useDecisionAnswer } from './DecisionCard'
 import { Button, buttonClass } from './ui/Button'
 import { Badge } from './ui/Badge'
@@ -244,6 +245,24 @@ export default function PermissionCard({ runId, request, who, onDecide }: Props)
   // A call the provider's auto mode blocked was never allowed before: no count, whatever main put in the field.
   const prior = autoDenied ? null : priorAllowsLine(request.priorAllows)
   const noRule = referenceFolder || autoDenied ? null : noRuleLine(request.toolName, canScope)
+  const [reviewedId, setReviewedId] = useState('')
+  if (request.toolName === RUN_HARNESS_TOOLS.close || request.toolName === RUN_HARNESS_TOOLS.cleanup) {
+    const close = request.toolName === RUN_HARNESS_TOOLS.close
+    const reviewed = reviewedId === request.id
+    const title = request.summary.split('?')[0] + '?'
+    return (
+      <DecisionCard kind="permission" runId={runId} who={who} agentId={request.agentId}
+        title={title} waitingSince={request.requestedAt} inline noAutoFocus error={error}
+        primary={<Button variant="primary" size="sm" disabled={busy || !reviewed} ariaDescribedBy={onceId}
+          onClick={() => reviewed && send({ behavior: 'allow', scope: 'once' })}>Allow once</Button>}
+        deny={<Button variant="danger" size="sm" disabled={busy}
+          onClick={() => send({ behavior: 'deny', message: 'The user declined.' })}>Deny</Button>}>
+        <div id={onceId} className="perm-summary">{showHidden(request.summary)}</div>
+        <Checkbox checked={reviewed} disabled={busy} onChange={v => setReviewedId(v ? request.id : '')}
+          label={close ? 'I reviewed the session to end' : 'I reviewed the branches and worktrees to delete'} />
+      </DecisionCard>
+    )
+  }
   return (
     <DecisionCard
       kind="permission"
