@@ -102,6 +102,8 @@ describe('on-demand report cleanup', () => {
     expect(await preview()).not.toContain(wt.branch)
     git(root, 'config --unset extensions.worktreeConfig')
     expect(await preview()).toContain(wt.branch)
+    // Git for Windows marks this file hidden. Rename the fixture link before replacing it.
+    renameSync(join(wt.path, '.git'), join(root, 'original-link'))
     put(wt.path, '.git', 'gitdir: ' + join(root, '.git'))
     expect(await preview()).not.toContain(wt.branch)
   })
