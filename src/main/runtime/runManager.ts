@@ -5806,8 +5806,8 @@ export class RunManager {
         target.emit({ type: 'log', runId: to.id, level: 'warn', message: `Taking the message from run ${m.fromRunId} did not finish within ${secs}s; moving on.` })
         return false
       }
-      // Only an accepted delivery belongs in the recipient's transcript.
-      if (this.runs.get(to.id) === target && messagingAllowed()) {
+      // Consent is checked at dispatch. A later opt-out cannot undo an accepted delivery.
+      if (this.runs.get(to.id) === target) {
         const at = Date.now()
         target.emit({ type: 'run.message', runId: to.id, direction: 'in', peerRunId: m.fromRunId, peerProjectId: m.fromProjectId, peerProjectName: m.fromProjectName, peerPrompt: m.fromPrompt, text: m.text, at })
         systemBlock(target, at, `Note from run ${m.fromRunId} (${m.fromProjectName}: ${m.fromPrompt}), from its orchestrator: ${m.text}`)

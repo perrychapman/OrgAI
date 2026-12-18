@@ -3074,7 +3074,8 @@ describe('cross-run messaging', () => {
       const before = events.length
       await m.send(b.id, 'carry on')
       await vi.waitFor(() => expect(session.peerMessages.map((p) => p.text)).toEqual(['heads up']))
-      expect(inFor(b.id)).toHaveLength(1)
+      // The adapter sees the note before its receive promise settles and main records acceptance.
+      await vi.waitFor(() => expect(inFor(b.id)).toHaveLength(1))
       // The user's message comes first.
       const userAt = events.findIndex((e, i) => i >= before && e.type === 'transcript' && e.runId === b.id && e.entry.block.kind === 'user')
       const inAt = events.findIndex((e, i) => i >= before && e.type === 'run.message' && e.runId === b.id)
@@ -3105,7 +3106,7 @@ describe('cross-run messaging', () => {
       expect(inFor(b.id)).toEqual([])
       m.decide(b.id, card.request.id, { behavior: 'allow' })
       await vi.waitFor(() => expect(session.peerMessages.map((p) => p.text)).toEqual(['wait for me']))
-      expect(inFor(b.id)).toHaveLength(1)
+      await vi.waitFor(() => expect(inFor(b.id)).toHaveLength(1))
       await m.stopAll()
     })
 
@@ -3159,7 +3160,7 @@ describe('cross-run messaging', () => {
       session.receive = receive
       await m.send(b.id, 'resume')
       await vi.waitFor(() => expect(session.peerMessages.map(p => p.text)).toEqual(['first', 'second']))
-      expect(inFor(b.id)).toHaveLength(2)
+      await vi.waitFor(() => expect(inFor(b.id)).toHaveLength(2))
       expect(sysTexts(m, b.id).filter(t => t.endsWith(': first'))).toHaveLength(1)
       await m.stopAll()
     })
@@ -3206,6 +3207,23 @@ describe('cross-run messaging', () => {
       await m.stopAll()
     })
 
+    it('records an accepted note when consent changes after dispatch but before acknowledgement', async () => {
+      const { m, adapter, projects, pb, a, b } = await two()
+      const session: RuntimeSession = adapter.bySession.get(b.id)!
+      const original = session.receive!.bind(session)
+      session.receive = async (msg, checkDelivery) => {
+        checkDelivery!()
+        await original(msg)
+        projects.set(pb.id, { ...pb, runMessaging: false })
+      }
+      const send = adapter.ctxs.get(a.id)!.messageRun!
+      expect(await send(b.id, 'accepted')).toEqual({ result: 'delivered' })
+      expect(await send(b.id, 'later')).toMatchObject({ result: 'refused', refusal: 'messaging-off' })
+      expect(inFor(b.id)).toHaveLength(1)
+      expect(sysTexts(m, b.id).filter(t => t.endsWith(': accepted'))).toHaveLength(1)
+      await m.stopAll()
+    })
+
     it('does not copy provider failures to either run or record failed notes as received', async () => {
       const { m, adapter, a, b } = await two()
       adapter.bySession.get(b.id)!.receive = async () => { throw new Error('private-provider-detail') }
@@ -3229,7 +3247,7 @@ describe('cross-run messaging', () => {
       session.receive = original
       await m.send(b.id, 'resume')
       await vi.waitFor(() => expect(adapter.bySession.get(b.id)!.peerMessages.map(p => p.text)).toEqual(['parked']))
-      expect(inFor(b.id)).toHaveLength(1)
+      await vi.waitFor(() => expect(inFor(b.id)).toHaveLength(1))
       await m.stopAll()
     })
 

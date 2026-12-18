@@ -14,6 +14,8 @@ The UI overhaul's shell pass and its parallel restyles have landed (docs/design/
 
 ## Stack
 
+- RunManager records inbound peer messages after adapter acceptance. A newer hold survives an older send completing. Codex rechecks the optional RuntimeSession.receive delivery guard before submitting a parked message. Only a PeerDeliveryHeld rejection before the first provider attempt permits requeue. Expired sends and ambiguous RPC failures are never retried as unsent.
+
 - Codex delegation and recovery. An opt-in `spawn_report` with `isolated: true` uses an ephemeral, server-confirmed dynamic-tools-only thread for a local specialist with no write or delegation capability. Keep authorization at dispatch as well as in the advertised tool list. Ordinary resume requests use `excludeTurns` because OrgAI already keeps the transcript. The triggering thread selects the provider for account-wide limit reads. See `docs/agent-notes/connections-mcp.md` for the handoff format and limits.
 
 - TypeScript (tsc 7, separate node and web tsconfigs, no baseUrl)
