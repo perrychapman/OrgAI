@@ -244,7 +244,13 @@ export default function Sidebar({
       clients: grouping.engagement.groups.map((g) => g.key)
     })
     if (!sameOrder(next, orderRef.current)) saveOrder(next)
-  }, [projects, grouping, saveOrder])
+    const liveClients = new Set(grouping.engagement.groups.map((g) => g.key))
+    const kept = new Set([...collapsedClients].filter((key) => liveClients.has(key)))
+    if (kept.size !== collapsedClients.size) {
+      setCollapsedClients(kept)
+      writeCollapsedClients(kept)
+    }
+  }, [projects, grouping, collapsedClients, saveOrder])
 
   // The selected project's row must stay reachable: opening it (or a project added to a collapsed client) expands its group.
   // Keyed on the selection and its group only, so a later save of any project never re-opens a group the user collapsed.
