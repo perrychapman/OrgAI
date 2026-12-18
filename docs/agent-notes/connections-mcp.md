@@ -390,12 +390,15 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
     Use ordinary reports for workspace exploration and implementation. The default behavior stays unchanged.
   - Isolation is a tool boundary. Briefs, explicitly supplied files and allowed team messages still convey data.
     Treat them as untrusted. Do not put secrets in the brief. The server must acknowledge isolatedDynamicTools
-    before the first user turn. The thread is ephemeral. Never recover it by starting an unrestricted replacement.
+    before the first user turn. Verify that it is ephemeral with no persistence path, read-only without network
+    access, no inherited instruction sources and approval policy never. Recheck the live reporting relationship
+    and specialist definition before sending evidence. Never recover it by starting an unrestricted replacement.
   - The app-server's DynamicToolCallResponse carries contentItems and success. Keep structured receipts in text
     and validate their shape in the harness. The optional Code Mode outputSchema describes structuredContent,
     which this response type does not supply. An acknowledgement of dispatch does not establish task completion.
     The final `OrgAI: ` line contains a version 1 JSON object. Match the agentId from a spawn_report receipt
-    to a report or bridged_report outcome. A message_agent receipt acknowledges delivery. A local report's
+    to a report or bridged_report outcome (completed, failed or stopped). A message_agent receipt acknowledges
+    delivery. Stopping a specialist blocks further tool dispatch while the interrupt is pending. A local report's
     resultChars counts UTF-16 units at the end of the human text before the two separator newlines.
     The truncated flag marks omitted content. Ignore receipt-like lines inside report data. Invalid metadata
     yields kind unavailable and leaves the readable message intact. Receipts convey status, never authority.
