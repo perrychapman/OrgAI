@@ -105,13 +105,27 @@ try {
 
   // ---- P11: the + beside each group opens New project on that group's kind (code first: the last kind used is engagement) ----
   for (const [plus, kind] of [['nav-new-project', 'code'], ['nav-new-engagement', 'engagement']]) {
-    await page.locator(`#sidebar [data-testid=${plus}]`).click()
+    const opener = page.locator(`#sidebar [data-testid=${plus}]`)
+    await opener.press('Enter')
     const form = page.locator('[data-testid=new-project-dialog] [data-testid=new-project-form]')
     await form.waitFor({ timeout: t(10_000) })
-    const radio = form.locator(`[data-testid=project-kind-option][data-kind=${kind}] input[type=radio]`)
-    check(await until(() => radio.isChecked(), 3000, 100), `the ${plus} button opens New project on ${kind}`)
-    check(await until(() => radio.evaluate((el) => el === document.activeElement), 3000, 100), `focus lands on the ${kind} kind`)
+    const code = kind === 'code'
+    const title = code ? 'New project' : 'New engagement'
+    check(await until(() => page.getByRole('dialog', { name: title, exact: true }).isVisible(), 3000), `${plus} opens ${title}`)
+    check(await form.locator('[data-testid=project-kind]').count() === 0, `${title} skips the kind choice`)
+    const source = form.getByRole('radiogroup', { name: 'Project type' })
+    const client = form.locator('[data-testid=new-project-client]')
+    check((await source.isVisible()) === code && (await client.isVisible()) !== code, `${title} shows only relevant fields`)
+    const first = code ? source.locator('input:checked') : form.getByLabel('Name', { exact: true })
+    check(await until(() => first.evaluate((el) => el === document.activeElement), 3000, 100), `${title} focuses the first field`)
+    await shot(`create-${kind}`)
     await page.keyboard.press('Escape')
+    check(await until(() => opener.evaluate((el) => el === document.activeElement), 3000), `${title} returns focus to its opener`)
+    if (!code) {
+      await page.getByTestId('new-project').press('Enter')
+      await form.getByTestId('project-kind').waitFor({ timeout: t(5000) })
+      await page.keyboard.press('Escape')
+    }
     await form.waitFor({ state: 'detached', timeout: t(5000) })
   }
   check((await names('Code projects')).length === 2 && (await names('Engagements')).length === 1, 'closing the New project dialog creates nothing')
@@ -217,8 +231,28 @@ try {
   // The menu body mounts when the popover opens: wait for it rather than reading the count in the same tick.
   await page.locator('[data-testid=nav-new-project-code]').waitFor({ state: 'visible', timeout: t(5_000) }).catch(() => {})
   check((await page.locator('[data-testid=nav-new-project-code]').count()) === 1 && (await page.locator('[data-testid=nav-new-project-engagement]').count()) === 1, 'the rail + opens a small menu with New code project and New engagement')
+  await page.getByTestId('nav-new-project-engagement').click()
+  await page.getByRole('dialog', { name: 'New engagement' }).getByTestId('new-project-client').waitFor()
+  await shot('rail-engagement-light')
   await page.keyboard.press('Escape')
+  await page.getByTestId('new-project-form').waitFor({ state: 'detached' })
   await shot('rail-light')
+  await setSize(1600, 1000)
+  for (const [name, label, folder] of [[A, 'Delete project', repoA], [E, 'Delete engagement', wfE]]) {
+    const startDelete = async () => {
+      await row(name).click({ button: 'right' })
+      await page.getByTestId('nav-project-menu-delete').click()
+      await page.getByRole('dialog').getByText(name, { exact: false }).first().waitFor()
+    }
+    await startDelete()
+    await page.keyboard.press('Escape')
+    await page.getByRole('dialog').waitFor({ state: 'hidden' })
+    check(await row(name).isVisible(), label + ' can be cancelled')
+    await startDelete()
+    await page.getByRole('button', { name: label, exact: true }).click()
+    await row(name).waitFor({ state: 'detached' })
+    check(fs.existsSync(folder) && await row(B).isVisible(), label + ' keeps the folder and unrelated project')
+  }
 } catch (err) {
   check(false, 'the sidebar order flow ran without throwing', err.stack ?? String(err))
   await shot('error').catch(() => {})

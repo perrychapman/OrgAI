@@ -85,11 +85,16 @@ export interface ProjectGroups<T extends ClientGroupItem> {
  * The sidebar's two fixed groups: code projects, then engagements. Engagements split into client sub-groups only when
  * two or more clients exist. Pure; input order (the saved sidebar order) is kept inside every group.
  */
-export function groupProjects<T extends ClientGroupItem>(items: T[]): ProjectGroups<T> {
+export function groupProjects<T extends ClientGroupItem>(items: T[], clientOrder: readonly string[] = []): ProjectGroups<T> {
   const code: T[] = []
   const eng: T[] = []
   for (const it of items) (projectKindOf(it) === 'engagement' ? eng : code).push(it)
   const g = groupByClient(eng)
+  if (clientOrder.length) {
+    const rank = new Map(clientOrder.map((key, index) => [key, index]))
+    // Stable sort keeps new companies together in their incoming order after the saved groups.
+    g.groups.sort((a, b) => (rank.get(a.key) ?? rank.size) - (rank.get(b.key) ?? rank.size))
+  }
   return { code, engagement: { items: eng, showClients: g.groups.filter((x) => x.type === 'client').length >= 2, groups: g.groups } }
 }
 

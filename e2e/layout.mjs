@@ -36,6 +36,7 @@ try {
     const dialog = page.locator('[data-testid=provider-dialog][open]')
     for (const provider of ['anthropic', 'openai']) {
       const tile = setup.locator(`[data-testid=provider-tile][data-provider="${provider}"]`)
+      check(await tile.locator('svg.brand-mark[aria-hidden=true] path').first().isVisible(), `W1 shows the ${provider} logo beside its name`)
       const connect = tile.getByRole('button', { name: /^Connect / })
       const action = await connect.count() ? connect : tile.locator('.pp-tile-settings')
       await action.press('Enter')

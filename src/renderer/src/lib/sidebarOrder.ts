@@ -11,6 +11,7 @@ export interface SidebarOrder {
   v: 1
   code: string[]
   engagement: string[]
+  clients?: string[]
 }
 
 const MAX_IDS = 2000
@@ -33,8 +34,9 @@ export function readSidebarOrder(storage: Pick<Storage, 'getItem'> | undefined =
     if (!raw) return emptySidebarOrder()
     const parsed: unknown = JSON.parse(raw)
     if (typeof parsed !== 'object' || parsed === null || (parsed as { v?: unknown }).v !== 1) return emptySidebarOrder()
-    const o = parsed as { code?: unknown; engagement?: unknown }
-    return { v: 1, code: cleanIds(o.code), engagement: cleanIds(o.engagement) }
+    const o = parsed as Partial<SidebarOrder>
+    const clients = cleanIds(o.clients)
+    return { v: 1, code: cleanIds(o.code), engagement: cleanIds(o.engagement), ...(clients.length ? { clients } : {}) }
   } catch {
     return emptySidebarOrder()
   }
@@ -42,7 +44,7 @@ export function readSidebarOrder(storage: Pick<Storage, 'getItem'> | undefined =
 
 export function writeSidebarOrder(order: SidebarOrder, storage: Pick<Storage, 'setItem'> | undefined = safeStorage()): void {
   try {
-    storage?.setItem(SIDEBAR_ORDER_KEY, JSON.stringify({ v: 1, code: order.code.slice(0, MAX_IDS), engagement: order.engagement.slice(0, MAX_IDS) }))
+    storage?.setItem(SIDEBAR_ORDER_KEY, JSON.stringify({ v: 1, code: order.code.slice(0, MAX_IDS), engagement: order.engagement.slice(0, MAX_IDS), clients: order.clients?.slice(0, MAX_IDS) }))
   } catch {
     // Storage may be unavailable or full; the order then lasts for this session only.
   }
@@ -91,12 +93,12 @@ export function moveWithinSubset(order: readonly string[], subset: readonly stri
 export function pruneOrder(order: SidebarOrder, liveIds: Iterable<string>): SidebarOrder {
   const live = new Set(liveIds)
   const keep = (ids: readonly string[]): string[] => cleanIds(ids.filter((id) => live.has(id)))
-  return { v: 1, code: keep(order.code), engagement: keep(order.engagement) }
+  return { ...order, code: keep(order.code), engagement: keep(order.engagement) }
 }
 
 export function sameOrder(a: SidebarOrder, b: SidebarOrder): boolean {
   const eq = (x: readonly string[], y: readonly string[]): boolean => x.length === y.length && x.every((v, i) => v === y[i])
-  return eq(a.code, b.code) && eq(a.engagement, b.engagement)
+  return eq(a.code, b.code) && eq(a.engagement, b.engagement) && eq(a.clients ?? [], b.clients ?? [])
 }
 
 /**
@@ -104,9 +106,14 @@ export function sameOrder(a: SidebarOrder, b: SidebarOrder): boolean {
  * saved order, vanished ones dropped. Writing this when it differs from the saved order keeps a later save of a project
  * (which changes the incoming order) from reshuffling the list.
  */
-export function resolveOrder(saved: SidebarOrder, incoming: { code: readonly string[]; engagement: readonly string[] }): SidebarOrder {
+export function resolveOrder(saved: SidebarOrder, incoming: { code: readonly string[]; engagement: readonly string[]; clients?: readonly string[] }): SidebarOrder {
   const group = (ids: readonly string[], savedIds: readonly string[]): string[] => orderProjects(ids.map((id) => ({ id })), savedIds).map((x) => x.id)
-  return { v: 1, code: group(incoming.code, saved.code), engagement: group(incoming.engagement, saved.engagement) }
+  const next = { ...saved, code: group(incoming.code, saved.code), engagement: group(incoming.engagement, saved.engagement) }
+  if (next.clients && incoming.clients) {
+    const live = new Set(incoming.clients)
+    next.clients = next.clients.filter((key) => live.has(key))
+  }
+  return next
 }
 
 /** "Moved Quarry up. Position 2 of 4 in Code projects." (position is 1-based). */

@@ -2980,7 +2980,6 @@ export class RunManager {
         // The run's overrides are re-applied to the saved project (cli-spec 6.2(1)): a tightened project re-clamps them.
         // RunSummary.permissionMode follows: an approved project change (acceptEdits for project) moves it.
         this.rederiveRunMode(active, ctx)
-        ctx.autoContinue = ctx.project.autoContinue !== false && planNudgesApply(summary)
         ctx.maxAutoContinues = ctx.project.maxAutoContinues ?? DEFAULT_MAX_AUTO_CONTINUES
         this.applyExecBudget(active, ctx)
         const skills = settle === 'mcpServers' || settle === 'skills' || settle === 'grants' || settle === 'hostItems'
@@ -3431,8 +3430,10 @@ export class RunManager {
         // The per-run override (RunOverrides.goal) on top of the project's goal, fixed at run start.
         staffingGoal: staffingGoalOf(runProject, summary.overrides?.goal),
         pendingInteractions: () => pendingCount(active),
-        // A Chat with the single assistant is a conversation: no plan nudges (planNudgesApply).
-        autoContinue: runProject.autoContinue !== false && planNudgesApply(summary),
+        // Read the current plan and re-clamped project at turn end, including plans created after startup.
+        get autoContinue() {
+          return this.project.autoContinue !== false && planNudgesApply(summary, active.record.plan)
+        },
         maxAutoContinues: runProject.maxAutoContinues ?? DEFAULT_MAX_AUTO_CONTINUES,
         onRootTurnEnded: (e: RootTurnEnd) => this.rootTurnEnded(active, e),
         noteActivity: () => this.bumpActivity(active),

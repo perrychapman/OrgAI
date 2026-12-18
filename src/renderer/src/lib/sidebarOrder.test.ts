@@ -50,6 +50,13 @@ describe('moveWithin', () => {
 })
 
 describe('pruneOrder and resolveOrder', () => {
+  it('retains a separate company order across reload and project changes', () => {
+    const storage = mem()
+    writeSidebarOrder({ v: 1, clients: ['beta', 'acme'], code: [], engagement: ['a'] }, storage)
+    const saved = readSidebarOrder(storage)
+    expect(resolveOrder(saved, { code: [], engagement: ['b', 'a'], clients: ['acme', 'beta'] }).clients).toEqual(['beta', 'acme'])
+    expect(resolveOrder(saved, { code: [], engagement: [], clients: [] }).clients).toEqual([])
+  })
   it('drops ids that no longer exist', () => {
     expect(pruneOrder({ v: 1, code: ['a', 'gone', 'b'], engagement: ['gone2'] }, ['a', 'b'])).toEqual({ v: 1, code: ['a', 'b'], engagement: [] })
   })

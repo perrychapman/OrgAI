@@ -2,6 +2,7 @@ import type { ReactElement, ReactNode } from 'react'
 import { createContext, isValidElement, memo, useContext } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { CopyButton } from './ui/CopyButton'
 import { LocalMedia } from './LocalMedia'
 import { localMediaPath } from '../lib/transcriptMedia'
 
@@ -28,6 +29,17 @@ function textOf(n: ReactNode): string {
   return ''
 }
 
+function TranscriptCode({ children }: { children?: ReactNode }): ReactElement {
+  // Markdown adds one terminal newline. Leave deliberate blank lines and indentation intact.
+  const code = textOf(children).replace(/\n$/, '')
+  return (
+    <div className="transcript-code">
+      <div className="transcript-code-actions"><CopyButton text={code} label="Copy code" /></div>
+      <pre>{children}</pre>
+    </div>
+  )
+}
+
 /** The link's host when the visible text does not mention it (text can claim one site and go to another), else ''. */
 export function spoofHost(href: string, children: ReactNode): string {
   let host = ''
@@ -52,7 +64,7 @@ export function spoofHost(href: string, children: ReactNode): string {
  * Other images become alt text. Links open in the default browser through the main
  * process's window-open handler, with noopener and noreferrer.
  */
-function MarkdownView({ text, mediaProject }: { text: string; mediaProject?: string }): ReactElement {
+function MarkdownView({ text, mediaProject, copyCode }: { text: string; mediaProject?: string; copyCode?: boolean }): ReactElement {
   let previews = 0
   return (
     <div className="md">
@@ -67,6 +79,7 @@ function MarkdownView({ text, mediaProject }: { text: string; mediaProject?: str
           return path ?? ''
         }}
         components={{
+          pre: copyCode ? TranscriptCode : undefined,
           a: ({ href, children }) =>
             href ? (
               <a href={href} title={href} target="_blank" rel="noreferrer noopener">

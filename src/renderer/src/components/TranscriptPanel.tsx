@@ -559,7 +559,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
               <span>{brief ? `Brief to ${who?.name ?? 'an agent'}` : 'You'}</span>
               <span>{new Date(e.at).toLocaleTimeString()}</span>
             </div>
-            {b.text.trim() && <Markdown text={b.text} mediaProject={projectId} />}
+            {b.text.trim() && <Markdown copyCode text={b.text} mediaProject={projectId} />}
             {b.images && b.images.length > 0 && <TranscriptImages images={b.images} />}
           </div>
         )
@@ -569,7 +569,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
         rows.push(
           <div key={e.id} className={`entry text stream-item is-say${arriveClass(arrive(e.id))}`}>
             {head}
-            <Markdown text={b.text} mediaProject={projectId} />
+            <Markdown copyCode text={b.text} mediaProject={projectId} />
           </div>
         )
         return
@@ -659,7 +659,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
           <div key={e.id} className={`entry system stream-line${harness ? ' harness' : ''}${arriveClass(arrive(e.id))}`}>
             <Icon icon={skillName ? BookOpen : harness ? Info : MessageSquare} size="sm" />
             <div className="tool-main">
-              {skillName ? <span className="entry-plain">{b.text}</span> : <Markdown text={b.text} />}
+              {skillName ? <span className="entry-plain">{b.text}</span> : <Markdown copyCode text={b.text} />}
               {(b.detail || skillBody) && (
                 <details className="entry-detail">
                   <summary>{skillBody ? 'Show instructions' : 'Show instruction'}</summary>

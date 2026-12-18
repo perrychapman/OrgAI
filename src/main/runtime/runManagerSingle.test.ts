@@ -73,6 +73,14 @@ describe('single-agent work runs', () => {
     await m.stopAll()
   })
 
+  it('keeps automatic continuation off for a solo plan when disabled by the project', async () => {
+    const { m, ctxs } = rig()
+    await m.start({ project: stored({ autoContinue: false }), prompt: 'go', team: 'single' })
+    await ctxs[0].updatePlan?.({ goal: 'work', steps: [], status: 'active', autoContinues: 0, updatedAt: 1 })
+    expect(ctxs[0].autoContinue).toBe(false)
+    await m.stopAll()
+  })
+
   it('resolves the Assistant model from the quickRunModel setting', async () => {
     const settings: AppSettings = { ...DEFAULT_APP_SETTINGS, quickRunModel: 'fast' }
     const { m, ctxs } = rig({ appSettings: () => settings })

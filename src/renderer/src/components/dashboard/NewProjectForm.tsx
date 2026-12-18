@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
-import { FolderOpen, Lock, Plus, X } from 'lucide-react'
+import { BriefcaseBusiness, FolderGit2, FolderOpen, Lock, Plus, X } from 'lucide-react'
 import type { ConnectionId, Project, ProjectKind, ProjectPathCheck, RepoSourceParse, SetupKind } from '@shared/types'
 import { PROJECT_CLIENT_MAX_CHARS } from '@shared/types'
 import { projectConnection } from '@shared/defaults'
@@ -58,6 +58,7 @@ const PROJECT_KIND_CARDS: { value: ProjectKind; title: string; text: string }[] 
  * cleared. Session memory only.
  */
 interface NewProjectDraft {
+  direct: boolean
   projectKind: ProjectKind | null
   client: string
   refs: string[]
@@ -133,6 +134,8 @@ export function NewProjectForm({
     return draft ? draft.projectKind : readLastProjectKind()
   })
   const requestedKind = useAppStore((s) => s.newProjectKind)
+  // Remember the entry point after the store consumes its one-shot request and across a Connections visit.
+  const [direct] = useState(() => variant === 'dialog' && !!(requestedKind || draft?.direct))
   useEffect(() => {
     if (!requestedKind) return
     // Taken once: the next form opened without a kind (the Dashboard's own button) uses the last kind again.
@@ -399,7 +402,7 @@ export function NewProjectForm({
     if (text) setLiveText(text)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [folderCheck, cloned])
-  snapshot.current = { projectKind, client, refs, kind: pickedKind, name, path, brief, architect, picked, useMock, connection: wantedConnection, repo, adopted, cloneRunning: cloning }
+  snapshot.current = { direct, projectKind, client, refs, kind: pickedKind, name, path, brief, architect, picked, useMock, connection: wantedConnection, repo, adopted, cloneRunning: cloning }
 
   const setPathValue = (v: string): void => {
     setPath(v)
@@ -648,7 +651,7 @@ export function NewProjectForm({
       </span>
       {/* Native radios inside the two kind tiles: the tile's title names the radio, its line describes it. Selected is the
           outline plus the radio's own state, never colour alone. */}
-      <fieldset className="np-set" data-testid="project-kind" ref={kindRef} disabled={!!pending || cloning}>
+      {!direct && <fieldset className="np-set" data-testid="project-kind" ref={kindRef} disabled={!!pending || cloning}>
         <legend className="sr-only">What is this project for?</legend>
         <div className="np-kinds">
           {PROJECT_KIND_CARDS.map((c) => (
@@ -676,10 +679,11 @@ export function NewProjectForm({
             </label>
           ))}
         </div>
-      </fieldset>
+      </fieldset>}
 
       {projectKind === 'code' && (
-        <fieldset className="np-set" disabled={cloning}>
+        <fieldset className="np-set np-source" disabled={cloning}>
+          {variant === 'dialog' && <legend className="np-heading"><Icon icon={FolderGit2} /> Project source</legend>}
           <SegmentedControl
             label="Project type"
             value={pickedKind}
@@ -706,14 +710,20 @@ export function NewProjectForm({
 
       {engagement ? (
         <>
-          {nameField('Name this engagement')}
-          <Field label="Who or what it is for (optional)">
-            <Input id={ids.client} value={client} onChange={setClient} maxLength={PROJECT_CLIENT_MAX_CHARS} data-testid="new-project-client" />
-          </Field>
+          <section className="np-brief">
+            {variant === 'dialog' && <h3 className="np-heading"><Icon icon={BriefcaseBusiness} /> Engagement brief</h3>}
+            <div className="np-identity">
+              {nameField(variant === 'dialog' ? 'Quarterly review' : 'Name this engagement')}
+              <Field label="Client or company (optional)">
+                <Input id={ids.client} value={client} onChange={setClient} placeholder="Acme" maxLength={PROJECT_CLIENT_MAX_CHARS} data-testid="new-project-client" />
+              </Field>
+            </div>
+            {askBrief && briefField('What is the engagement about? (optional)', 'Describe the deliverables, audience and any limits on the work.')}
+          </section>
           {pathField('Working folder', examplePath('engagement'), 'Where the team saves what it writes.')}
-          <div className="ui-field">
+          <div className="ui-field np-references">
             <label className="ui-label" htmlFor={ids.ref}>
-              Folders the team may read (optional)
+              <Icon icon={Lock} size="sm" /> Read-only reference folders (optional)
             </label>
             {refs.length > 0 && (
               <ul className="np-refs" aria-label="Folders the team may read">
@@ -766,7 +776,6 @@ export function NewProjectForm({
               {REFERENCE_FOLDERS_HINT}
             </span>
           </div>
-          {askBrief && briefField('What is the engagement about? (optional)', 'What it is for, who it is for, what the team must not touch.')}
         </>
       ) : projectKind === null ? null : github ? (
         <>

@@ -309,7 +309,7 @@ describe('deleteProjectBody', () => {
     expect(deleteProjectBody({ openRuns: 1, historyRuns: 3 })).toBe(`Ends 1 open run and deletes the history, transcripts and costs of 3 runs. ${also}`)
     expect(deleteProjectBody({ openRuns: 2, historyRuns: 1 })).toBe(`Ends 2 open runs and deletes the history, transcripts and costs of 1 run. ${also}`)
     expect(deleteProjectBody({ openRuns: 0, historyRuns: 4 })).toBe(`Deletes the history, transcripts and costs of 4 runs. ${also}`)
-    expect(deleteProjectBody({ openRuns: 0, historyRuns: 0 })).toBe('Removes the project from OrgAI. Files in its folder are untouched.')
+    expect(deleteProjectBody({ openRuns: 0, historyRuns: 0 })).toBe(`Removes the project from OrgAI. ${also}`)
   })
 })
 

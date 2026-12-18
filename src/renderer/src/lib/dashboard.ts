@@ -324,7 +324,7 @@ export function deleteProjectBody(input: { openRuns: number; historyRuns: number
   const hist = Math.max(0, Math.floor(input.historyRuns))
   const files = 'Files in its folder are untouched.'
   const also = 'Its project skills and saved service secrets go too.'
-  if (open === 0 && hist === 0) return `Removes the project from OrgAI. ${files}`
+  if (open === 0 && hist === 0) return `Removes the project from OrgAI. ${also} ${files}`
   const wipe = `the history, transcripts and costs of ${plural(hist, 'run', 'runs')}`
   if (open === 0) return `Deletes ${wipe}. ${also} ${files}`
   if (hist === 0) return `Ends ${plural(open, 'open run', 'open runs')}. ${also} ${files}`

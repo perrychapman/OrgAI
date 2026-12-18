@@ -28,6 +28,12 @@
   gap: var(--space-2);
   min-width: 0;
 }
+.pp-tile-h > .brand-mark {
+  flex: none;
+  width: var(--space-6);
+  height: var(--space-6);
+  color: var(--text-primary);
+}
 .pp-tile-h {
   display: flex;
   align-items: center;

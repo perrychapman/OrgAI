@@ -30,7 +30,8 @@ const MESSAGES = [
     '- third item',
     '',
     '```js',
-    'const answer = 42;',
+    '  const answer = 42;',
+    '',
     'console.log("a code line that is much wider than the narrowest dock so it must scroll sideways and never spill over the next row")',
     '```',
     '',
@@ -122,6 +123,18 @@ async function sendAll(app, page, label, kind) {
     await ta.press('Enter')
     // While the reply streams in.
     verdict(await sample(page, 900), `${label} message ${i + 1} sent (streaming)`, kind)
+    if (i === 1) {
+      const copy = page.locator('.entry.user .transcript-code').last().getByRole('button', { name: 'Copy code' })
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value) => { window.copiedBlock = value } } })
+      })
+      try {
+        await copy.click()
+        check(await page.evaluate(() => window.copiedBlock) === text.split('```js\n')[1].split('\n```')[0], label + ' copies only the code with indentation and blank lines')
+      } finally {
+        await page.evaluate(() => { delete navigator.clipboard; delete window.copiedBlock })
+      }
+    }
   }
 }
 
