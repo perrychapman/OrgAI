@@ -3189,6 +3189,32 @@ describe('cross-run messaging', () => {
       await m.stopAll()
     })
 
+    it.each(['sender', 'target'])('honors %s opt-out after admission without recording an inbound note', async (side) => {
+      const { m, adapter, projects, pa, pb, a, b } = await two()
+      const session: RuntimeSession = adapter.bySession.get(b.id)!
+      const original = session.receive!.bind(session)
+      session.receive = async (msg, checkDelivery) => {
+        const project = side === 'sender' ? pa : pb
+        projects.set(project.id, { ...project, runMessaging: false })
+        checkDelivery!()
+        await original(msg)
+      }
+      const result = await adapter.ctxs.get(a.id)!.messageRun!(b.id, 'withdrawn')
+      expect(result.result).not.toBe('delivered')
+      expect(inFor(b.id)).toEqual([])
+      expect(adapter.bySession.get(b.id)!.peerMessages).toEqual([])
+      await m.stopAll()
+    })
+
+    it('does not copy provider failures to either run or record failed notes as received', async () => {
+      const { m, adapter, a, b } = await two()
+      adapter.bySession.get(b.id)!.receive = async () => { throw new Error('private-provider-detail') }
+      await adapter.ctxs.get(a.id)!.messageRun!(b.id, 'refused')
+      expect(inFor(b.id)).toEqual([])
+      expect(JSON.stringify(events)).not.toContain('private-provider-detail')
+      await m.stopAll()
+    })
+
     it('rechecks a usage hold just before a parked peer is submitted', async () => {
       const { m, adapter, a, b } = await two()
       const session: RuntimeSession = adapter.bySession.get(b.id)!
@@ -3247,6 +3273,7 @@ describe('cross-run messaging', () => {
         await vi.advanceTimersByTimeAsync(RUN_MESSAGE_RECEIVE_TIMEOUT_MS + 1)
         expect(await first).toMatchObject({ result: 'refused', refusal: 'timeout' })
         expect(check).toThrow('Peer delivery is no longer active')
+        expect(inFor(b.id)).toEqual([])
         await m.stopAll()
       })
 

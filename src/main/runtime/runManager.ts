@@ -760,8 +760,6 @@ interface ActiveRun {
 
 /** A message_run message held for a run that is waiting on its user. */
 interface QueuedPeerMessage {
-  /** A cancelled delivery can return to the inbox without duplicating its transcript entry. */
-  recorded?: boolean
   fromRunId: string
   fromProjectId: string
   fromProjectName: string
@@ -5771,14 +5769,6 @@ export class RunManager {
       return false
     }
     const revision = target.holdRevision
-    if (!m.recorded) {
-      m.recorded = true
-      const at = Date.now()
-      // Record before receive() can wake the root.
-      target.emit({ type: 'run.message', runId: to.id, direction: 'in', peerRunId: m.fromRunId, peerProjectId: m.fromProjectId, peerProjectName: m.fromProjectName, peerPrompt: m.fromPrompt, text: m.text, at })
-      systemBlock(target, at, `Note from run ${m.fromRunId} (${m.fromProjectName}: ${m.fromPrompt}), from its orchestrator: ${m.text}`)
-      target.emit({ type: 'log', runId: to.id, level: 'info', message: `Received a message from run ${m.fromRunId} (${m.fromProjectName}).` })
-    }
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<'timeout'>((resolve) => {
       timer = setTimeout(() => {
@@ -5787,11 +5777,19 @@ export class RunManager {
       }, RUN_MESSAGE_RECEIVE_TIMEOUT_MS)
     })
     let blocked = false
+    const messagingAllowed = (): boolean => {
+      if (!this.messagingOn(target)) return false
+      if (to.projectId === m.fromProjectId) return true
+      // A sender can finish while the recipient is held. The saved project still owns its opt-out.
+      const source = this.options.resolveProject?.(m.fromProjectId)
+      return source ? runMessagingOn(source) : (sender?.messagingAtStart ?? !this.options.resolveProject)
+    }
     const checkDelivery = (): void => {
       if (m.timedOut || this.runs.get(to.id) !== target || target.session !== session ||
           target.finalizing || target.userStopped || target.spendStopped || !isOpenStatus(to.status)) {
         throw new Error('Peer delivery is no longer active.')
       }
+      if (!messagingAllowed()) throw new Error('Project messaging is disabled.')
       if (target.holdRevision !== revision || this.deliveryBlocked(target) !== null) {
         blocked = true
         throw new PeerDeliveryHeld()
@@ -5808,13 +5806,19 @@ export class RunManager {
         target.emit({ type: 'log', runId: to.id, level: 'warn', message: `Taking the message from run ${m.fromRunId} did not finish within ${secs}s; moving on.` })
         return false
       }
+      // Only an accepted delivery belongs in the recipient's transcript.
+      if (this.runs.get(to.id) === target && messagingAllowed()) {
+        const at = Date.now()
+        target.emit({ type: 'run.message', runId: to.id, direction: 'in', peerRunId: m.fromRunId, peerProjectId: m.fromProjectId, peerProjectName: m.fromProjectName, peerPrompt: m.fromPrompt, text: m.text, at })
+        systemBlock(target, at, `Note from run ${m.fromRunId} (${m.fromProjectName}: ${m.fromPrompt}), from its orchestrator: ${m.text}`)
+        target.emit({ type: 'log', runId: to.id, level: 'info', message: `Received a message from run ${m.fromRunId} (${m.fromProjectName}).` })
+      }
       return true
     } catch (e) {
       if (e instanceof PeerDeliveryHeld && !m.timedOut && (blocked || target.holdRevision !== revision) && this.runs.get(to.id) === target &&
           !target.userStopped && !target.finalizing && isOpenStatus(to.status)) return 'held'
-      const message = (e as Error).message
-      sender?.emit({ type: 'log', runId: m.fromRunId, level: 'warn', message: `Run ${to.id} could not receive the message: ${message}` })
-      target.emit({ type: 'log', runId: to.id, level: 'warn', message: `Could not take the message from run ${m.fromRunId}: ${message}` })
+      sender?.emit({ type: 'log', runId: m.fromRunId, level: 'warn', message: `Run ${to.id} could not receive the message.` })
+      target.emit({ type: 'log', runId: to.id, level: 'warn', message: `Could not take the message from run ${m.fromRunId}.` })
       return false
     } finally {
       clearTimeout(timer)
