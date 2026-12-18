@@ -4,6 +4,7 @@ import type { ConnectionId, ConnectionInfo, ProxyConnection } from '@shared/type
 import { PROXIES_MAX, isProxyConnection, isVirtualProjectId } from '@shared/types'
 import { projectConnection } from '@shared/defaults'
 import { useAppStore } from '../../store/useAppStore'
+import { BrandMark } from '../brand/BrandMark'
 import { Avatar, avatarInitials } from '../ui/Avatar'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
@@ -379,7 +380,7 @@ function ProviderTile({
         data-default={info.isDefault ? 'true' : 'false'}
       >
         <div className="pp-tile-h">
-          <Avatar initials={mark.initials || avatarInitials(name)} hue={mark.hue} />
+          {proxy ? <Avatar initials={mark.initials || avatarInitials(name)} hue={mark.hue} /> : <BrandMark id={id} />}
           <span className="pp-tile-name" title={name}>
             {name}
           </span>

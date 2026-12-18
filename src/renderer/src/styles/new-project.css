@@ -59,6 +59,60 @@ label.np-kind:has(input:focus-visible) {
   color: var(--text-primary);
 }
 
+.np-brief,
+.np-identity {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+@container (min-width: 460px) {
+  .np-identity {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.np-form.is-dialog :is(.np-source, .np-brief) {
+  padding: var(--space-3);
+  border: 1px solid var(--accent-soft-border);
+  border-radius: var(--radius-md);
+  background: linear-gradient(110deg, var(--accent-soft), var(--tile));
+}
+.np-form.is-dialog .np-source {
+  background: var(--info-soft);
+  border-color: color-mix(in oklab, var(--info) 35%, transparent);
+}
+.np-heading,
+.np-references > .ui-label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.np-heading {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: inherit;
+  font-weight: var(--weight-semibold);
+}
+.np-source .np-heading {
+  float: left;
+  width: 100%;
+  padding: 0 0 var(--space-2);
+}
+.np-source .seg {
+  clear: both;
+  display: flex;
+  flex-wrap: wrap;
+}
+.np-source .seg-item {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+.np-form.is-dialog .np-references {
+  padding: var(--space-3);
+  background: var(--tile);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+}
+
 /* A path with its Browse (and Add) button on one line that wraps. */
 .np-pick {
   display: flex;

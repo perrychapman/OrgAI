@@ -108,9 +108,16 @@ try {
     await page.locator(`#sidebar [data-testid=${plus}]`).click()
     const form = page.locator('[data-testid=new-project-dialog] [data-testid=new-project-form]')
     await form.waitFor({ timeout: t(10_000) })
-    const radio = form.locator(`[data-testid=project-kind-option][data-kind=${kind}] input[type=radio]`)
-    check(await until(() => radio.isChecked(), 3000, 100), `the ${plus} button opens New project on ${kind}`)
-    check(await until(() => radio.evaluate((el) => el === document.activeElement), 3000, 100), `focus lands on the ${kind} kind`)
+    const code = kind === 'code'
+    const title = code ? 'New project' : 'New engagement'
+    check(await until(() => page.getByRole('dialog', { name: title, exact: true }).isVisible(), 3000), `${plus} opens ${title}`)
+    check(await form.locator('[data-testid=project-kind]').count() === 0, `${title} skips the kind choice`)
+    const source = form.getByRole('radiogroup', { name: 'Project type' })
+    const client = form.locator('[data-testid=new-project-client]')
+    check((await source.isVisible()) === code && (await client.isVisible()) !== code, `${title} shows only relevant fields`)
+    const first = code ? source.locator('input:checked') : form.getByLabel('Name', { exact: true })
+    check(await until(() => first.evaluate((el) => el === document.activeElement), 3000, 100), `${title} focuses the first field`)
+    await shot(`create-${kind}`)
     await page.keyboard.press('Escape')
     await form.waitFor({ state: 'detached', timeout: t(5000) })
   }

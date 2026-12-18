@@ -1,5 +1,7 @@
 import type { ReactElement } from 'react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { ProjectKind } from '@shared/types'
+import { useAppStore } from '../../store/useAppStore'
 import { Dialog } from '../ui/Dialog'
 import { useConfirm } from '../ui/ConfirmDialog'
 import { cancelRepoClone, repoSession } from '../../lib/repoCloneSession'
@@ -15,6 +17,9 @@ const OPENER = '[data-testid=new-project]'
  */
 export function NewProjectDialog({ open, onClose, mockAvailable }: { open: boolean; onClose: () => void; mockAvailable: boolean }): ReactElement | null {
   const { confirm, dialog } = useConfirm()
+  const requested = useAppStore((s) => s.newProjectKind)
+  const [kind, setKind] = useState<ProjectKind | null>(null)
+  const engagement = (requested ?? kind) === 'engagement'
   const close = async (): Promise<void> => {
     const now = repoSession()
     if (now.status === 'running' && !now.cancelling) {
@@ -41,7 +46,7 @@ export function NewProjectDialog({ open, onClose, mockAvailable }: { open: boole
     onClose()
   }
 
-  // The form mounts inside a still-closed <dialog>, so its own focus call finds nothing to focus. Put the cursor in the project kind choice (the checked card, else the first) once open.
+  // Focus after showModal. Direct entries skip the kind picker.
   useEffect(() => {
     if (!open) return undefined
     const frame = requestAnimationFrame(() => {
@@ -52,7 +57,8 @@ export function NewProjectDialog({ open, onClose, mockAvailable }: { open: boole
         return
       }
       const radios = Array.from(document.querySelectorAll<HTMLInputElement>('[data-testid=new-project-dialog] [data-testid=project-kind] input[type=radio]'))
-      ;(radios.find((r) => r.checked) ?? radios[0])?.focus()
+      const first = document.querySelector<HTMLInputElement>('[data-testid=new-project-dialog] .np-source input:checked, [data-testid=new-project-dialog] .np-identity input')
+      ;(radios.find((r) => r.checked) ?? radios[0] ?? first)?.focus()
     })
     return () => cancelAnimationFrame(frame)
   }, [open])
@@ -76,8 +82,8 @@ export function NewProjectDialog({ open, onClose, mockAvailable }: { open: boole
 
   return (
     <>
-      <Dialog open={open} onClose={() => void close()} title="New project" size="lg" testId="new-project-dialog">
-        <NewProjectForm mockAvailable={mockAvailable} onCancel={() => void close()} variant="dialog" />
+      <Dialog open={open} onClose={() => void close()} title={engagement ? 'New engagement' : 'New project'} size="lg" testId="new-project-dialog">
+        <NewProjectForm mockAvailable={mockAvailable} onCancel={() => void close()} variant="dialog" onKindChange={setKind} />
       </Dialog>
       {dialog}
     </>
