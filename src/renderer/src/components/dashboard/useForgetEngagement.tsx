@@ -41,12 +41,12 @@ export type ForgetOutcome = { status: 'cancelled' } | { status: 'done'; result: 
  * Forget an engagement: a dry-run count, the danger confirm, the delete and the Dashboard notice (store
  * `forgetNotice`). The caller moves focus and announces; a failure navigates nowhere.
  */
-export function useForgetEngagement(): { forget: (project: Project, openRuns: number) => Promise<ForgetOutcome>; dialog: ReactElement } {
+export function useForgetEngagement(): { forget: (project: Project, openRuns: number, deleteLabel?: boolean) => Promise<ForgetOutcome>; dialog: ReactElement } {
   const { confirm, dialog } = useConfirm()
   const removeProject = useAppStore((s) => s.removeProject)
   const setForgetNotice = useAppStore((s) => s.setForgetNotice)
   const forget = useCallback(
-    async (project: Project, openRuns: number): Promise<ForgetOutcome> => {
+    async (project: Project, openRuns: number, deleteLabel = false): Promise<ForgetOutcome> => {
       let preview: ProjectRemoveResult | null = null
       try {
         preview = await window.orgai.projectRemoval.preview(project.id)
@@ -54,9 +54,9 @@ export function useForgetEngagement(): { forget: (project: Project, openRuns: nu
         preview = null
       }
       const ok = await confirm({
-        title: `Forget ${project.name}?`,
+        title: `${deleteLabel ? 'Delete' : 'Forget'} ${project.name}?`,
         body: <ForgetConfirmBody preview={preview} openRuns={openRuns} folder={folderName(project.path)} />,
-        confirmLabel: removeConfirmLabel('engagement'),
+        confirmLabel: deleteLabel ? 'Delete engagement' : removeConfirmLabel('engagement'),
         danger: true
       })
       if (!ok) return { status: 'cancelled' }

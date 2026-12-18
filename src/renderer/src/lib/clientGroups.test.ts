@@ -4,6 +4,11 @@ import { CLIENT_GROUPS_KEY, groupProjects, readCollapsedClients, writeCollapsedC
 const eng = (id: string, client?: string): { id: string; kind: string; client?: string } => ({ id, kind: 'engagement', client })
 
 describe('groupProjects', () => {
+  it('keeps company order independent of new engagements and preserves each group’s rows', () => {
+    const list = [eng('new', 'ACME'), eng('a', 'Acme'), eng('b', 'Beta'), eng('c', 'New')]
+    const result = groupProjects(list, ['gone', 'beta', 'acme'])
+    expect(result.engagement.groups.map((g) => g.items.map((p) => p.id))).toEqual([['b'], ['new', 'a'], ['c']])
+  })
   it('splits code from engagements and keeps input order', () => {
     const g = groupProjects([{ id: 'c1' }, eng('a', 'Acme'), { id: 'c2' }, eng('b', 'Acme')])
     expect(g.code.map((x) => x.id)).toEqual(['c1', 'c2'])

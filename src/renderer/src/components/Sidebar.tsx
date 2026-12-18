@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { currentAppearance, subscribeAppearance } from '../lib/theme'
 import type { AuthStatusResult, ConnectionId, ConnectionStatus, Project, RunSummary, UsageStatus, VirtualProjectId } from '@shared/types'
 import { projectConnection, projectKindOf } from '@shared/defaults'
-import { AppWindow, ArrowDown, ArrowUp, BellRing, Briefcase, ExternalLink, FolderOpen, House, Inbox, Plus, CalendarClock, ChartColumn, ChevronDown, ChevronRight, MessageSquare, Network, PanelLeftClose, Plug, Search, Settings, Sparkles, X, type LucideIcon } from 'lucide-react'
+import { AppWindow, ArrowDown, ArrowUp, BellRing, Briefcase, ExternalLink, FolderOpen, House, Inbox, Plus, CalendarClock, ChartColumn, ChevronDown, ChevronRight, MessageSquare, Network, PanelLeftClose, Plug, Search, Settings, Sparkles, Trash2, X, type LucideIcon } from 'lucide-react'
 import { ASSISTANT_ORDER, assistantLabel, displayProject } from '../lib/assistants'
 import { decisionLocationLabel } from '../lib/chatPermissions'
 import { useShallow } from 'zustand/react/shallow'
@@ -13,8 +13,12 @@ import { paletteShortcut } from './layout/CommandPalette'
 import { combinedDecisionCount, teamDecisionsFor, waitingItems } from '../lib/needsYou'
 import { announceMenu, openRunWindow, openTeamFilesDecision, useTeamAttentionItems } from '../lib/menuActions'
 import { ContextMenu, useContextMenu, type MenuEntry } from './ui/ContextMenu'
+import { useForgetEngagement } from './dashboard/useForgetEngagement'
+import { projectQueue } from './dashboard/projectQueue'
+import { deleteProjectBody } from '../lib/dashboard'
+import { cleanIpcError } from '../lib/ipcError'
 import { groupProjects, readCollapsedClients, writeCollapsedClients } from '../lib/clientGroups'
-import { edgeText, moveWithinSubset, movedText, orderProjects, readSidebarOrder, resolveOrder, sameOrder, writeSidebarOrder, type OrderGroup, type SidebarOrder } from '../lib/sidebarOrder'
+import { edgeText, moveWithin, moveWithinSubset, movedText, orderProjects, readSidebarOrder, resolveOrder, sameOrder, writeSidebarOrder, type OrderGroup, type SidebarOrder } from '../lib/sidebarOrder'
 import { consumeDragClick, pressRow } from '../lib/sidebarDrag'
 import { needsYou } from '../lib/runChains'
 import { oneLine } from '../lib/decisionTitle'
@@ -228,7 +232,7 @@ export default function Sidebar({
   // Code projects first, then engagements; each in its saved order, a project that is not saved yet (new) first.
   const codeAll = useMemo(() => orderProjects(projects.filter((p) => projectKindOf(p) !== 'engagement'), order.code), [projects, order.code])
   const engagementAll = useMemo(() => orderProjects(projects.filter((p) => projectKindOf(p) === 'engagement'), order.engagement), [projects, order.engagement])
-  const grouping = useMemo(() => groupProjects([...codeAll, ...engagementAll]), [codeAll, engagementAll])
+  const grouping = useMemo(() => groupProjects([...codeAll, ...engagementAll], order.clients), [codeAll, engagementAll, order.clients])
 
   // Write the order that is on screen once, and again when a project appears or goes, so a later save of a project
   // (which changes the store's order) never reshuffles the rows. Nothing is written for an empty list (not loaded yet).
@@ -308,6 +312,41 @@ export default function Sidebar({
   const { confirm, dialog: confirmDialog } = useConfirm()
   const closeRun = useAppStore((s) => s.closeRun)
   const projectMenu = useContextMenu<string>()
+  const clientMenu = useContextMenu<string>()
+  const { forget, dialog: forgetDialog } = useForgetEngagement()
+  const deleteRow = async (project: Project): Promise<void> => {
+    const id = project.id
+    const openRuns = openRunsOf(allRuns.filter((r) => r.summary.projectId === id)).length
+    let notice: string
+    if (projectKindOf(project) === 'engagement') {
+      const result = await forget(project, openRuns, true)
+      if (result.status === 'cancelled') return
+      if (result.status === 'error') return announceMenu(result.message)
+      notice = result.notice
+    } else {
+      let historyRuns: number
+      try {
+        historyRuns = (await window.orgai.projectRemoval.preview(id)).runsRemoved
+      } catch (err) {
+        return announceMenu(cleanIpcError(err))
+      }
+      if (!(await confirm({
+        title: `Delete "${project.name}"?`,
+        body: deleteProjectBody({ openRuns, historyRuns }) + ' This cannot be undone.',
+        confirmLabel: 'Delete project',
+        danger: true
+      }))) return
+      try {
+        await useAppStore.getState().removeProject(id)
+      } catch (err) {
+        return announceMenu(cleanIpcError(err))
+      }
+      notice = `Deleted ${project.name}.`
+    }
+    projectQueue.forget(id)
+    announceMenu(notice)
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('#sidebar [data-testid=nav-project], #sidebar [data-testid=nav-new-project]')?.focus())
+  }
   const runMenu = useContextMenu<{ projectId: string; runId: string }>()
   const openRunRow = (projectId: string, runId: string): void => {
     if (selectedId !== projectId) selectProject(projectId)
@@ -431,7 +470,9 @@ export default function Sidebar({
       { id: 'settings', label: 'Project settings', icon: Settings, testId: 'nav-project-menu-settings', onSelect: () => openProjectSettingsGeneral(projectId) },
       'separator',
       { id: 'move-up', label: 'Move up', icon: ArrowUp, shortcut: 'Alt+Up', title: 'Move up (Alt+Up)', disabled: first, disabledReason: first ? `Already first in ${place?.groupName ?? 'its group'}` : undefined, testId: 'nav-project-menu-move-up', onSelect: () => moveRow(projectId, 'up') },
-      { id: 'move-down', label: 'Move down', icon: ArrowDown, shortcut: 'Alt+Down', title: 'Move down (Alt+Down)', disabled: last, disabledReason: last ? `Already last in ${place?.groupName ?? 'its group'}` : undefined, testId: 'nav-project-menu-move-down', onSelect: () => moveRow(projectId, 'down') }
+      { id: 'move-down', label: 'Move down', icon: ArrowDown, shortcut: 'Alt+Down', title: 'Move down (Alt+Down)', disabled: last, disabledReason: last ? `Already last in ${place?.groupName ?? 'its group'}` : undefined, testId: 'nav-project-menu-move-down', onSelect: () => moveRow(projectId, 'down') },
+      'separator',
+      { id: 'delete', label: projectKindOf(p) === 'engagement' ? 'Delete engagement…' : 'Delete project…', icon: Trash2, destructive: true, testId: 'nav-project-menu-delete', onSelect: () => void deleteRow(p) }
     ]
   }
 
@@ -589,6 +630,18 @@ export default function Sidebar({
   }))
   for (const e of projectEntries) entryById.set(e.id, e)
   const rowsOf = (list: Project[]): ReactElement[] => list.map((p) => entryById.get(p.id)).filter((e): e is NavEntry => !!e).map(renderEntry)
+  const clients = grouping.engagement.groups
+  const moveClient = (key: string, to: number): void => {
+    const keys = clients.map((g) => g.key)
+    const from = keys.indexOf(key)
+    if (from < 0) return
+    const dir = to < from ? 'up' : 'down'
+    const next = moveWithin(keys, key, to)
+    if (next === keys) return announce(edgeText(dir, ENGAGEMENT_GROUP_NAME))
+    saveOrder({ ...orderRef.current, clients: next })
+    announce(movedText(clients[from].label, dir, to + 1, keys.length, ENGAGEMENT_GROUP_NAME))
+    requestAnimationFrame(() => document.querySelectorAll<HTMLElement>('#sidebar .ui-nav-client-header')[to]?.focus())
+  }
   const toggleClient = (key: string): void =>
     setCollapsedClients((prev) => {
       const next = new Set(prev)
@@ -873,7 +926,8 @@ export default function Sidebar({
           ) : !grouping.engagement.showClients ? (
             rowList('engagement', grouping.engagement.items)
           ) : (
-            grouping.engagement.groups.map((g, gi) => {
+            <div className="ui-nav-rows" data-order-group="clients">
+            {clients.map((g, gi) => {
               if (rail) {
                 return (
                   <div key={g.key} className="ui-nav-client-rail">
@@ -886,7 +940,7 @@ export default function Sidebar({
               const need = g.items.reduce((n, p) => n + combinedDecisionCount(allRuns.filter((r) => r.summary.projectId === p.id), teamDecisionsFor(teamItems, p.id)), 0)
               const panelId = `nav-client-rows-${gi}`
               return (
-                <div key={g.key} className="ui-nav-client">
+                <div key={g.key} className="ui-nav-client motion-reorder-item" data-reorder-id={`client:${JSON.stringify(g.key)}`}>
                   <button
                     type="button"
                     className="ui-nav-client-header"
@@ -894,8 +948,26 @@ export default function Sidebar({
                     aria-controls={panelId}
                     data-testid="nav-client-group"
                     data-client={g.label}
-                    title={`${g.label} (${g.items.length})`}
-                    onClick={() => toggleClient(g.key)}
+                    title={`${g.label} (${g.items.length}) · Drag or press Alt+Up/Down to move`}
+                    aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                    onClick={() => { if (!consumeDragClick()) toggleClient(g.key) }}
+                    onContextMenu={(e) => clientMenu.onContextMenu(e, g.key)}
+                    onKeyDown={(e) => {
+                      const dir = reorderDirection(e)
+                      if (!dir) return void clientMenu.onKeyDown(e, g.key)
+                      e.preventDefault()
+                      e.stopPropagation()
+                      if (!clientMenu.state && !document.querySelector('dialog[open]')) moveClient(g.key, gi + (dir === 'up' ? -1 : 1))
+                    }}
+                    onPointerDown={(e) => {
+                      if (e.button !== 0 || !e.isPrimary || e.pointerType === 'touch' || clientMenu.state || (e.ctrlKey && isMacPlatform(currentPlatform()))) return
+                      pressRow({
+                        event: e.nativeEvent,
+                        button: e.currentTarget,
+                        commit: ({ to }) => moveClient(g.key, to),
+                        done: (result) => { if (result.kind === 'cancelled') announce('Move cancelled.') }
+                      })
+                    }}
                   >
                     <Icon icon={ChevronDown} size="xs" />
                     <span className="ui-nav-client-name">{g.label}</span>
@@ -914,7 +986,9 @@ export default function Sidebar({
                   </div>
                 </div>
               )
-            })
+            })}
+              <span className="ui-dropline motion-reorder-line" aria-hidden="true" />
+            </div>
           )}
         </nav>}
       </div>
@@ -1042,6 +1116,14 @@ export default function Sidebar({
           }
         ]}
       />
+      <ContextMenu control={clientMenu} label={() => 'Company order'} testId="nav-client-menu" items={(key) => {
+        const index = clients.findIndex((g) => g.key === key)
+        return [
+          { id: 'up', label: 'Move up', shortcut: 'Alt+Up', icon: ArrowUp, disabled: index <= 0, onSelect: () => moveClient(key, index - 1) },
+          { id: 'down', label: 'Move down', shortcut: 'Alt+Down', icon: ArrowDown, disabled: index < 0 || index === clients.length - 1, onSelect: () => moveClient(key, index + 1) }
+        ]
+      }} />
+      {forgetDialog}
       {confirmDialog}
       {!rail && <ResizeHandle label="Resize sidebar" edge="end" testId="sidebar-resize" {...resize} />}
     </aside>

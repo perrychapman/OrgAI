@@ -219,6 +219,22 @@ try {
   check((await page.locator('[data-testid=nav-new-project-code]').count()) === 1 && (await page.locator('[data-testid=nav-new-project-engagement]').count()) === 1, 'the rail + opens a small menu with New code project and New engagement')
   await page.keyboard.press('Escape')
   await shot('rail-light')
+  await setSize(1600, 1000)
+  for (const [name, label, folder] of [[A, 'Delete project', repoA], [E, 'Delete engagement', wfE]]) {
+    const startDelete = async () => {
+      await row(name).click({ button: 'right' })
+      await page.getByTestId('nav-project-menu-delete').click()
+      await page.getByRole('dialog').getByText(name, { exact: false }).first().waitFor()
+    }
+    await startDelete()
+    await page.keyboard.press('Escape')
+    await page.getByRole('dialog').waitFor({ state: 'hidden' })
+    check(await row(name).isVisible(), label + ' can be cancelled')
+    await startDelete()
+    await page.getByRole('button', { name: label, exact: true }).click()
+    await row(name).waitFor({ state: 'detached' })
+    check(fs.existsSync(folder) && await row(B).isVisible(), label + ' keeps the folder and unrelated project')
+  }
 } catch (err) {
   check(false, 'the sidebar order flow ran without throwing', err.stack ?? String(err))
   await shot('error').catch(() => {})
