@@ -7,7 +7,8 @@ const ID = 'GHSA-fc5q-39xc-vjpf'
 const URL = `https://github.com/advisories/${ID}`
 const adv = (name, id, severity = 'high') => ({ name, url: `https://github.com/advisories/${id}`, severity, title: id })
 const vuln = (via, severity = 'high') => ({ name: 'x', severity, via })
-const entry = EXEMPT[0]
+// Historical fixture for exercising expiry and transitive dependencies.
+const entry = { id: ID, package: 'picomatch', added: '2026-11-17', review: '2026-12-17' }
 const TODAY = '2026-11-17'
 
 /** A report with metadata consistent with its vulnerabilities (as npm prints it). */
@@ -31,7 +32,7 @@ const base = () =>
     vite: vuln(['picomatch', 'tinyglobby']),
     vitest: vuln(['picomatch', 'vite'])
   })
-const run = (report, today = TODAY, list = EXEMPT) => evaluateAudit(report, list, today)
+const run = (report, today = TODAY, list = [entry]) => evaluateAudit(report, list, today)
 
 const ZID = 'GHSA-2756-j7rr-9464'
 const zip = () =>
@@ -43,28 +44,26 @@ const zip = () =>
   })
 
 test('the unzipper entry covers exactly its advisory, with a 30 day review', () => {
-  const z = EXEMPT[1]
+  const z = EXEMPT[0]
   assert.equal(z.id, ZID)
   assert.equal(z.package, 'unzipper')
   assert.equal(z.added, '2026-12-08')
   assert.equal(z.review, '2027-01-08')
-  const r = run(zip(), '2026-12-08')
+  const r = run(zip(), '2026-12-08', EXEMPT)
   assert.equal(r.ok, true)
   assert.equal(r.exempted.length, 1)
   assert.equal(r.exempted[0].id, ZID)
   assert.equal(r.exempted[0].dependents, 1)
-  assert.equal(run(zip(), '2027-01-09').ok, false)
+  assert.equal(run(zip(), '2027-01-09', EXEMPT).ok, false)
   const other = zip()
   other.vulnerabilities.unzipper.via.push(adv('unzipper', 'GHSA-aaaa-bbbb-cccc'))
-  assert.equal(run(other, '2026-12-08').ok, false)
+  assert.equal(run(other, '2026-12-08', EXEMPT).ok, false)
 })
 
-test('the exempt list is exactly the picomatch and unzipper advisories', () => {
-  assert.equal(EXEMPT.length, 2)
-  assert.equal(entry.id, ID)
-  assert.equal(entry.package, 'picomatch')
-  assert.equal(entry.added, '2026-11-17')
-  assert.equal(entry.review, '2026-12-17')
+test('only unzipper remains exempt and a returning picomatch finding blocks CI', () => {
+  assert.deepEqual(EXEMPT.map((e) => e.id), [ZID])
+  assert.equal(run(rpt({}), '2026-12-18', EXEMPT).ok, true)
+  assert.equal(run(base(), '2026-12-18', EXEMPT).failures.length, 4)
 })
 
 test('only the exempt advisory and its dependents: ok, reported with a dependent count', () => {
@@ -225,7 +224,7 @@ test('after the review date the exemption has expired and the gate fails', () =>
 })
 
 test('an expired exemption fails even when nothing is vulnerable', () => {
-  const r = run(rpt({}), '2027-06-01')
+  const r = run(rpt({}), '2027-06-01', [entry, ...EXEMPT])
   assert.equal(r.ok, false)
   assert.equal(r.expired.length, 2)
 })
