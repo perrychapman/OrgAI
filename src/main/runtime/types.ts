@@ -1033,9 +1033,10 @@ export interface RuntimeSession {
    * Cross-run messaging: deliver another run's message to the root orchestrator as a harness message
    * (peerMessageText(message) from prompts.ts) and wake it if idle, like an integration notice. Must NOT write a
    * transcript block itself: RunManager records the "Message from run ..." block on the root. Missing = the run
-   * cannot receive (message_run answers NOT LIVE).
+   * cannot receive (message_run answers NOT LIVE). Adapters that park delivery must call checkDelivery
+   * immediately before submitting it. A thrown PeerDeliveryHeld is retryable only before the first attempt.
    */
-  receive?(message: PeerMessage): Promise<void>
+  receive?(message: PeerMessage, checkDelivery?: () => void): Promise<void>
   /**
    * Deliver a harness message to the root orchestrator and wake it if idle, through the adapter's existing harness-message
    * path (Claude: notifyOrchestrator). It is not an auto-continue and writes no user block. RunManager uses it for the
