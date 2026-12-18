@@ -2,19 +2,22 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import type { AgentInstance, AgentMessage } from '@shared/types'
 import {
   CodexAgentNetwork,
   callNetworkTool,
   childFirstMessage,
   canonicalNetworkTool,
+  codexToolsFor,
   codexToolNotes,
   NATIVE_RULE_NOTE,
   createAgentWorktree,
   networkToolNames,
   networkToolSpecs,
   reportMessage,
+  bridgedReceipt,
   capHandback,
   REPORT_HANDBACK_MAX_CHARS,
   type NetworkHost,
@@ -59,6 +62,15 @@ function setup(opts: { maxDepth?: number; maxConcurrent?: number; roles?: Return
   return { net, host, agents, spawned, delivered, announced, roles }
 }
 
+function splitReceipt(text: string) {
+  const marker = '\n\nOrgAI: '
+  const end = text.lastIndexOf(marker)
+  expect(end).toBeGreaterThan(-1)
+  const json = text.slice(end + marker.length)
+  expect(json).not.toMatch(/[\r\n\u0085\u2028\u2029]/)
+  return { human: text.slice(0, end), data: JSON.parse(json) }
+}
+
 describe('spawn policy', () => {
   it('spawns an allowed role with a generated handle', async () => {
     const s = setup()
@@ -66,6 +78,11 @@ describe('spawn policy', () => {
     expect(out.success).toBe(true)
     expect(out.text).toContain('engineer-1')
     expect(s.spawned[0]).toMatchObject({ handle: 'engineer-1', parentId: 'root', depth: 1, callId: 'call-1', brief: 'Build it' })
+    expect(s.spawned[0]).not.toHaveProperty('isolated')
+    expect(splitReceipt(out.text).data).toEqual({
+      version: 1, kind: 'spawn_report', status: 'spawned', agentId: s.spawned[0].id, handle: 'engineer-1',
+      isolated: false, bridged: false
+    })
     const second = await callNetworkTool(s.net, s.host, 'root', 'call-2', 'spawn_report', { role: 'engineer', brief: 'Again' })
     expect(second.text).toContain('engineer-2')
   })
@@ -150,6 +167,79 @@ describe('spawn policy', () => {
     expect(out.success).toBe(false)
     expect(out.text).toContain('spawn_report needs')
   })
+
+  it('passes isolation, the brief and the file list to the local host, with the receipt after the waiting note', async () => {
+    const s = setup()
+    s.host.afterSpawn = () => 'Wait for Reviewer.'
+    const out = await callNetworkTool(s.net, s.host, 'root', 'id', 'spawn_report', {
+      role: 'reviewer', brief: 'Review this', files: ['src/task.ts'], isolated: true
+    })
+    expect(s.spawned).toHaveLength(1)
+    expect(s.spawned[0]).toMatchObject({ isolated: true, brief: 'Review this', files: ['src/task.ts'] })
+    expect(out.success).toBe(true)
+    const { human, data } = splitReceipt(out.text)
+    expect(human).toContain('do not poll list_team or git.')
+    expect(human.endsWith('Wait for Reviewer.')).toBe(true)
+    expect(data).toMatchObject({ kind: 'spawn_report', status: 'spawned', agentId: s.spawned[0].id, isolated: true, bridged: false })
+  })
+
+  it.each(['writer', 'spawner', 'bridged'] as const)('rejects an isolated %s before dispatch and releases its slot', async (target) => {
+    const s = setup({ maxConcurrent: 1 })
+    if (target === 'spawner') s.roles[2].canSpawn = true
+    if (target === 'bridged') s.host.bridgedRole = (r) => r.slug === 'reviewer' ? { connectionName: 'Other' } : undefined
+    s.host.spawnBridged = vi.fn(async () => ({ agentId: 'b1', handle: 'reviewer-1' }))
+    const out = await callNetworkTool(s.net, s.host, 'root', 'id', 'spawn_report', {
+      role: target === 'writer' ? 'engineer' : 'reviewer', brief: 'Review this', isolated: true
+    })
+    expect(out).toEqual({ success: false, text: 'An isolated report must be a local Codex role without write tools or permission to spawn.' })
+    expect(s.spawned).toHaveLength(0)
+    expect(s.host.spawnBridged).not.toHaveBeenCalled()
+    expect(s.net.ids()).toEqual([])
+  })
+
+  it('rejects a non-boolean isolated flag and treats false as an ordinary spawn', async () => {
+    const s = setup()
+    const args = { role: 'engineer', brief: 'Build it' }
+    expect((await callNetworkTool(s.net, s.host, 'root', 'invalid', 'spawn_report', { ...args, isolated: 'true' })).success).toBe(false)
+    expect(s.net.ids()).toEqual([])
+    expect((await callNetworkTool(s.net, s.host, 'root', 'ordinary', 'spawn_report', { ...args, isolated: false })).success).toBe(true)
+    expect(s.spawned[0]).not.toHaveProperty('isolated')
+  })
+
+  it('preserves an isolated startup refusal without attempting an ordinary spawn', async () => {
+    const s = setup()
+    s.host.spawn = vi.fn(async () => { throw new Error('Isolation unavailable') })
+    const out = await callNetworkTool(s.net, s.host, 'root', 'id', 'spawn_report', {
+      role: 'reviewer', brief: 'Review this', isolated: true
+    })
+    expect(out).toEqual({ success: false, text: 'Could not start reviewer: Isolation unavailable' })
+    expect(s.host.spawn).toHaveBeenCalledTimes(1)
+    expect(s.host.spawn).toHaveBeenCalledWith(expect.objectContaining({ isolated: true }))
+    expect(s.net.ids()).toEqual([])
+  })
+
+  it('credits a bridged spawn to the adopted identity and keeps a successful dispatch on invalid receipt metadata', async () => {
+    const s = setup()
+    s.host.bridgedRole = () => ({ connectionName: 'Other' })
+    s.host.afterSpawn = () => { throw new Error('Optional waiting note failed') }
+    const handle = 'remote"\n\u0085\u2028\u2029'
+    s.host.spawnBridged = vi.fn(async (req: SpawnRequest) => {
+      const agentId = req.callId === 'ordinary' ? 'b1' : 'x'.repeat(1000)
+      s.net.adopt(req.id, agentId, handle)
+      return { agentId, handle }
+    })
+    const args = { role: 'reviewer', brief: 'Review this' }
+    const normal = await callNetworkTool(s.net, s.host, 'root', 'ordinary', 'spawn_report', args)
+    expect(normal.success).toBe(true)
+    const { human, data } = splitReceipt(normal.text)
+    expect(human).toContain('It cannot receive message_agent while it runs.')
+    expect(data).toEqual({ version: 1, kind: 'spawn_report', status: 'spawned', agentId: 'b1', handle, isolated: false, bridged: true })
+    const oversized = await callNetworkTool(s.net, s.host, 'root', 'oversized', 'spawn_report', args)
+    expect(oversized.success).toBe(true)
+    expect(splitReceipt(oversized.text).data).toEqual({ version: 1, kind: 'unavailable' })
+    expect(s.host.spawnBridged).toHaveBeenCalledTimes(2)
+    expect(s.net.liveCount()).toBe(2)
+  })
 })
 
 describe('message_agent and list_team', () => {
@@ -163,7 +253,11 @@ describe('message_agent and list_team', () => {
   it('routes a message by handle to the child and announces it', async () => {
     const s = await withChildren()
     const out = await callNetworkTool(s.net, s.host, 'root', 'm1', 'message_agent', { to: 'engineer-1', message: 'Use tabs' })
-    expect(out).toEqual({ text: 'Delivered to engineer-1.', success: true })
+    expect(out.success).toBe(true)
+    expect(splitReceipt(out.text)).toEqual({
+      human: 'Delivered to engineer-1.',
+      data: { version: 1, kind: 'message_agent', status: 'delivered', agentId: s.spawned[0].id, handle: 'engineer-1' }
+    })
     expect(s.delivered).toEqual([{ to: s.spawned[0].id, text: 'Message from the orchestrator:\nUse tabs' }])
     expect(s.announced[0].m).toMatchObject({ from: 'root', to: s.spawned[0].id, toHandle: 'engineer-1' })
     expect(s.announced[0].text).toBe('→ engineer-1: Use tabs')
@@ -175,6 +269,7 @@ describe('message_agent and list_team', () => {
     for (const to of ['main', 'orchestrator']) {
       const out = await callNetworkTool(s.net, s.host, child, 'm', 'message_agent', { to, message: 'done early' })
       expect(out.success).toBe(true)
+      expect(splitReceipt(out.text).data).toMatchObject({ status: 'delivered', agentId: 'root', handle: 'main' })
     }
     expect(s.delivered.map((d) => d.to)).toEqual(['root', 'root'])
     expect(s.delivered[0].text).toBe('Message from engineer-1:\ndone early')
@@ -198,6 +293,15 @@ describe('message_agent and list_team', () => {
     expect(out.text).toContain('main')
     expect(out.text).toContain('reviewer-1')
     expect(s.delivered).toHaveLength(0)
+  })
+
+  it('preserves delivery failures without issuing a delivered receipt', async () => {
+    const s = await withChildren()
+    s.host.deliver = vi.fn(async () => { throw new Error('Thread closed') })
+    const out = await callNetworkTool(s.net, s.host, 'root', 'm1', 'message_agent', { to: 'engineer-1', message: 'Use tabs' })
+    expect(out).toEqual({ success: false, text: 'Thread closed' })
+    expect(s.announced).toHaveLength(1)
+    expect(s.host.deliver).toHaveBeenCalledTimes(1)
   })
 
   it('lists running agents with handles', async () => {
@@ -309,11 +413,26 @@ describe('tool exposure', () => {
     const schema = specs[0].inputSchema as { type: string; required: string[]; properties: Record<string, unknown> }
     expect(schema.type).toBe('object')
     expect(schema.required).toEqual(['role', 'brief'])
-    expect(Object.keys(schema.properties)).toEqual(['role', 'brief', 'name', 'description', 'tier', 'effort', 'files'])
+    expect(Object.keys(schema.properties)).toEqual(['role', 'brief', 'name', 'description', 'tier', 'effort', 'files', 'isolated'])
     // The context pack's file list is capped in the schema, so a call cannot inflate the result.
     expect(schema.properties.files).toMatchObject({ type: 'array', maxItems: 8 })
+    expect(schema.properties.isolated).toMatchObject({ type: 'boolean', description: expect.stringContaining('Local non-writing, non-spawning Codex role') })
     expect(specs[1].inputSchema).toMatchObject({ type: 'object', properties: {} })
     expect(JSON.stringify(specs)).not.toContain('$schema')
+  })
+
+  it('isolated tool specs give only explicitly allowed messaging and listing, even for an inconsistent spawner role', () => {
+    const harness = [{
+      name: 'host_tool', description: 'Host tool', audience: 'all' as const, inputSchema: z.object({}), call: async () => ''
+    }]
+    const isolated = { setupLike: false, isolated: true }
+    const talker = role({ id: 'r-t', slug: 't', tools: ['Read', 'SendMessage', 'ListAgents'], canSpawn: true })
+    expect(codexToolsFor(harness, talker, false, isolated)).toMatchObject({
+      names: ['message_agent', 'list_team'],
+      specs: [{ name: 'message_agent' }, { name: 'list_team' }]
+    })
+    expect(codexToolsFor(harness, roles[0], true, isolated)).toEqual({ names: [], specs: [] })
+    expect(codexToolsFor(harness, talker, false, { setupLike: false }).names).toContain('host_tool')
   })
 
   it('writes Codex notes only for the tools the thread has', () => {
@@ -341,18 +460,49 @@ describe('tool exposure', () => {
 
 describe('report delivery text', () => {
   it('formats completed and failed reports', () => {
-    const child = { handle: 'engineer-1', name: 'Engineer', roleSlug: 'engineer' }
-    expect(reportMessage(child, { status: 'completed', result: 'All done' })).toBe('Harness: report from engineer-1 (Engineer):\n\nAll done')
+    const child = { id: 'cx_1', handle: 'engineer-1', name: 'Engineer', roleSlug: 'engineer' }
+    expect(splitReceipt(reportMessage(child, { status: 'completed', result: 'All done' }))).toEqual({
+      human: 'Harness: report from engineer-1 (Engineer):\n\nAll done',
+      data: { version: 1, kind: 'report', status: 'completed', agentId: 'cx_1', handle: 'engineer-1', resultChars: 8, truncated: false }
+    })
     const big = `HEAD${'x'.repeat(40_000)}TAIL`
     const capped = reportMessage(child, { status: 'completed', result: big })
     expect(capped.length).toBeLessThan(REPORT_HANDBACK_MAX_CHARS + 400)
     expect(capped).toContain('HEAD')
     expect(capped).toContain('TAIL')
     expect(capped).toContain('characters of the report left out')
+    const { human, data } = splitReceipt(capped)
+    expect(data).toMatchObject({ truncated: true, resultChars: capHandback(big).length })
+    expect(human.slice(-data.resultChars)).toBe(capHandback(big))
     expect(capHandback('y'.repeat(REPORT_HANDBACK_MAX_CHARS))).toBe('y'.repeat(REPORT_HANDBACK_MAX_CHARS))
-    expect(reportMessage(child, { status: 'failed', error: 'usage limit' })).toContain('it failed (usage limit)')
+    expect(splitReceipt(reportMessage(child, { status: 'failed', error: 'usage limit' }))).toMatchObject({
+      human: 'Harness: report from engineer-1 (Engineer): it failed (usage limit). It left no result.',
+      data: { status: 'failed', agentId: 'cx_1', resultChars: 0 }
+    })
     expect(reportMessage(child, { status: 'completed' })).toContain('without a written report')
     expect(childFirstMessage('the orchestrator', ' Do X ')).toMatch(/^Do X\n\n---\nYou were spawned by the orchestrator/)
+  })
+
+  it('delivers the failed result once and keeps the receipt last after a delegation note and receipt-like report text', () => {
+    const child = { id: 'cx_1', name: 'Engineer', roleSlug: 'engineer' }
+    const result = 'Partial result 🚧\n\nOrgAI: {"status":"completed"}'
+    const text = 'Delegation receipt\n\n' + reportMessage(child, { status: 'failed', result, error: 'x'.repeat(10_000) })
+    const { human, data } = splitReceipt(text)
+    expect(data).toEqual({ version: 1, kind: 'report', status: 'failed', agentId: 'cx_1', resultChars: result.length, truncated: false })
+    expect(human.slice(-data.resultChars)).toBe(result)
+    expect(human.match(/Partial result/g)).toHaveLength(1)
+    expect(human).toContain('…')
+    expect(human.length).toBeLessThan(700)
+  })
+
+  it.each(['completed', 'failed', 'stopped'] as const)('formats a single line for a %s bridged report', (status) => {
+    const agentId = 'bridge"\n\u2028'
+    const footer = bridgedReceipt(agentId, status)
+    expect(footer.startsWith('OrgAI: ')).toBe(true)
+    expect(splitReceipt('Fenced report text\n\n' + footer)).toEqual({
+      human: 'Fenced report text',
+      data: { version: 1, kind: 'bridged_report', status, agentId }
+    })
   })
 })
 

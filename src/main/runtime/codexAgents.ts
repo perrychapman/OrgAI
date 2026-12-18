@@ -8,7 +8,7 @@ import { codexToolName, dynamicToolSpec, type DynamicToolSpec } from './codexPro
 import type { HarnessTool } from './harnessTools'
 import { NETWORK_TOOLS, canonicalNetworkTool } from './codexEvents'
 import { HandleNamer, mapSendMessage, messageTranscriptText, resolveRecipient, spawnHandle } from './network'
-import { LIST_AGENTS_TOOL, MESSAGE_TOOL } from './prompts'
+import { canWrite, LIST_AGENTS_TOOL, MESSAGE_TOOL } from './prompts'
 import { ROOT_AGENT_ID } from './types'
 import { spawnCapRefusal } from './spawnCaps'
 import { gitExecutable } from '../host/systemBinaries'
@@ -22,7 +22,7 @@ import { scrubControlEnv } from './childEnv'
  * logic, and codex.ts supplies the host that talks to the app-server.
  *
  * Dynamic tools exposed to the model (names are what the model calls):
- *   spawn_report   {role, brief, name?, description?, tier?, effort?, files?}  roles with canSpawn (files: contextPack.ts)
+ *   spawn_report   {role, brief, name?, description?, tier?, effort?, files?, isolated?}  roles with canSpawn
  *   message_agent  {to, message, summary?}             roles with canSpawn or the SendMessage tool
  *   list_team      {}                                  roles with canSpawn or the ListAgents tool
  * (Before the rename these were spawn_agent, send_message and list_agents, which collided with Codex's built-in multi-agent
@@ -32,13 +32,14 @@ import { scrubControlEnv } from './childEnv'
 export { canonicalNetworkTool }
 
 export const spawnArgs = z.object({
-  role: z.string().min(1).describe("The report's role slug"),
-  brief: z.string().min(1).describe('Self-contained: goal, context, constraints, what to report back'),
-  name: z.string().optional().describe('Handle; default role-1, role-2, ...'),
-  description: z.string().optional().describe('Three to six words for the org chart'),
-  tier: z.enum(MODEL_TIERS as [ModelTier, ...ModelTier[]]).optional().describe('Model tier; wins over the plan step'),
-  effort: z.enum(EFFORTS as [Effort, ...Effort[]]).optional().describe('Reasoning effort; wins over the plan step'),
-  files: z.array(z.string()).max(8).optional().describe('Up to 8 files in folders this run may read, inlined (24k chars each, 60k total)')
+  role: z.string().min(1).describe('Role slug'),
+  brief: z.string().min(1).describe('Goal, context, constraints, deliverable'),
+  name: z.string().optional().describe('Handle (default role-1)'),
+  description: z.string().optional().describe('Org chart label (3–6 words)'),
+  tier: z.enum(MODEL_TIERS as [ModelTier, ...ModelTier[]]).optional().describe('Tier overrides plan'),
+  effort: z.enum(EFFORTS as [Effort, ...Effort[]]).optional().describe('Effort overrides plan'),
+  files: z.array(z.string()).max(8).optional().describe('Allowed file paths to inline (24k each, 60k total)'),
+  isolated: z.boolean().optional().describe('Local non-writing, non-spawning Codex role. Uses brief/files and role-approved team tools only.')
 })
 export const messageArgs = z.object({
   to: z.string().min(1).describe('A running agent\'s handle (e.g. implementer-2) or "main"'),
@@ -48,17 +49,23 @@ export const messageArgs = z.object({
 export const listArgs = z.object({})
 
 export const SPAWN_TOOL_DESCRIPTION =
-  "Delegate to a report. Returns at once; its result arrives later as a harness message. Work or end your turn; do not poll list_team."
+  'Start a report. Its result arrives as a harness message. Work or end your turn; do not poll list_team.'
 export const MESSAGE_TOOL_DESCRIPTION = 'Send a brief message to a running agent by handle, or to the orchestrator as "main"; it reads it at its next step.'
 export const LIST_TOOL_DESCRIPTION = 'List running agents and states. Do not poll to wait.'
 
+interface CodexToolOptions {
+  setupLike: boolean
+  isolated?: boolean
+}
+
 /** The network tools an agent of this role gets (root = the root role). */
-export function networkToolNames(role: Role, opts: { setupLike: boolean }): string[] {
+export function networkToolNames(role: Role, opts: CodexToolOptions): string[] {
   if (opts.setupLike) return []
+  const spawner = role.canSpawn && !opts.isolated
   const names: string[] = []
-  if (role.canSpawn) names.push(NETWORK_TOOLS.spawn)
-  if (role.canSpawn || role.tools.includes(MESSAGE_TOOL)) names.push(NETWORK_TOOLS.message)
-  if (role.canSpawn || role.tools.includes(LIST_AGENTS_TOOL)) names.push(NETWORK_TOOLS.list)
+  if (spawner) names.push(NETWORK_TOOLS.spawn)
+  if (spawner || role.tools.includes(MESSAGE_TOOL)) names.push(NETWORK_TOOLS.message)
+  if (spawner || role.tools.includes(LIST_AGENTS_TOOL)) names.push(NETWORK_TOOLS.list)
   return names
 }
 
@@ -75,8 +82,8 @@ export function networkToolSpecs(names: string[]): DynamicToolSpec[] {
  * The dynamic tools a Codex thread of this role gets: the harness tools its audience allows (the root gets every one)
  * and its network tools. CodexAdapter sends these on thread/start; the tool-size budget test measures the same list.
  */
-export function codexToolsFor(harness: readonly HarnessTool[], role: Role, isRoot: boolean, opts: { setupLike: boolean }): { specs: DynamicToolSpec[]; names: string[] } {
-  const given = harness.filter((t) => isRoot || t.audience === 'all' || (role.canSpawn && t.audience === 'spawners'))
+export function codexToolsFor(harness: readonly HarnessTool[], role: Role, isRoot: boolean, opts: CodexToolOptions): { specs: DynamicToolSpec[]; names: string[] } {
+  const given = opts.isolated ? [] : harness.filter((t) => isRoot || t.audience === 'all' || (role.canSpawn && t.audience === 'spawners'))
   const network = networkToolNames(role, opts)
   return {
     specs: [...given.map(dynamicToolSpec), ...networkToolSpecs(network)],
@@ -337,6 +344,8 @@ export interface SpawnRequest extends SpawnPlan {
   onCall?: { tier?: ModelTier; effort?: Effort }
   /** Context pack (split-execution 3.2): paths the lead read, inlined by the host into the first message (contextPack.ts). */
   files?: string[]
+  /** An isolated local specialist. Its host must start it with the restricted context and tool set. */
+  isolated?: boolean
 }
 
 /** What the session provides to the network's tool handlers. */
@@ -376,6 +385,43 @@ export interface NetworkHost {
 export interface ToolOutcome {
   text: string
   success: boolean
+}
+
+/** A longer report is delivered as its head and tail with a notice of what was left out. */
+export const REPORT_HANDBACK_MAX_CHARS = 16_000
+const REPORT_ERROR_MAX_CHARS = 500
+const receiptIdentity = {
+  agentId: z.string().min(1).max(200),
+  handle: z.string().min(1).max(200).optional()
+}
+const receiptSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('spawn_report'), status: z.literal('spawned'), ...receiptIdentity, isolated: z.boolean(), bridged: z.boolean() }),
+  z.object({ kind: z.literal('message_agent'), status: z.literal('delivered'), ...receiptIdentity }),
+  z.object({ kind: z.literal('bridged_report'), status: z.enum(['completed', 'failed', 'stopped']), agentId: receiptIdentity.agentId }),
+  z.object({
+    kind: z.literal('report'),
+    status: z.enum(['completed', 'failed']),
+    ...receiptIdentity,
+    resultChars: z.number().int().min(0).max(REPORT_HANDBACK_MAX_CHARS),
+    truncated: z.boolean()
+  })
+])
+
+/** Codex carries receipts in text. Invalid metadata leaves the human text usable after dispatch. */
+function receiptLine(data: z.input<typeof receiptSchema>): string {
+  const validated = receiptSchema.safeParse(data)
+  const receipt = validated.success ? validated.data : { kind: 'unavailable' }
+  const json = JSON.stringify({ version: 1, ...receipt }).replace(/[\u0085\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
+  return 'OrgAI: ' + json
+}
+
+function withReceipt(text: string, data: z.input<typeof receiptSchema>): string {
+  return text + '\n\n' + receiptLine(data)
+}
+
+/** Append after redaction of the bridged report's human text so the receipt stays a complete final line. */
+export function bridgedReceipt(agentId: string, status: 'completed' | 'failed' | 'stopped'): string {
+  return receiptLine({ kind: 'bridged_report', status, agentId })
 }
 
 function fail(text: string): ToolOutcome {
@@ -448,7 +494,12 @@ export async function callNetworkTool(
       host.announce(m, messageTranscriptText(m))
       net.wake(m.to)
       await host.deliver(m.to, `Message from ${sender}:\n${parsed.data.message}`)
-      return { text: `Delivered to ${m.toHandle}.`, success: true }
+      return {
+        text: withReceipt(`Delivered to ${m.toHandle}.`, {
+          kind: 'message_agent', status: 'delivered', agentId: m.to, handle: m.to === ROOT_AGENT_ID ? 'main' : target?.handle
+        }),
+        success: true
+      }
     }
     if (tool === NETWORK_TOOLS.spawn) {
       const parsed = spawnArgs.safeParse(args)
@@ -456,7 +507,18 @@ export async function callNetworkTool(
       const check = net.begin(callerId, { role: parsed.data.role, name: parsed.data.name }, host.agents())
       if (!check.ok) return fail(check.message)
       // A bridged role runs in its own child session on another connection (RuntimeContext.bridge), never as a thread.
-      const bridged = host.bridgedRole?.(check.role)
+      let bridged: { connectionName: string } | undefined
+      try {
+        bridged = host.bridgedRole?.(check.role)
+      } catch (e) {
+        net.abort(check.id)
+        throw e
+      }
+      const isolated = parsed.data.isolated === true
+      if (isolated && (bridged || canWrite(check.role) || check.role.canSpawn)) {
+        net.abort(check.id)
+        return fail('An isolated report must be a local Codex role without write tools or permission to spawn.')
+      }
       if (bridged) {
         // Same cap and wording as delegate_agent (the brief becomes the child's first message).
         if (parsed.data.brief.trim().length > BRIDGE_BRIEF_MAX_CHARS) {
@@ -478,7 +540,10 @@ export async function callNetworkTool(
         // The host already moved the reservation to the harness's agent id (CodexAgentNetwork.adopt) when the child started.
         const unpacked = parsed.data.files?.length ? ` The files you named were not inlined: it runs in its own session on ${bridged.connectionName}; put what it needs in the brief.` : ''
         return {
-          text: `Spawned ${started.handle} (${check.role.slug}) on ${bridged.connectionName}. It works in the background in its own session; its final report arrives as a message from the harness. It cannot receive message_agent while it runs. If you have no independent work left, end your turn now with no further tool calls; do not poll list_team or git.${unpacked}${afterSpawnLine(host, callerId, check.role.id)}`,
+          text: withReceipt(
+            `Spawned ${started.handle} (${check.role.slug}) on ${bridged.connectionName}. It works in the background in its own session; its final report arrives as a message from the harness. It cannot receive message_agent while it runs. If you have no independent work left, end your turn now with no further tool calls; do not poll list_team or git.${unpacked}${afterSpawnLine(host, callerId, check.role.id)}`,
+            { kind: 'spawn_report', status: 'spawned', agentId: started.agentId, handle: started.handle, isolated: false, bridged: true }
+          ),
           success: true
         }
       }
@@ -490,7 +555,7 @@ export async function callNetworkTool(
       let pack: string | undefined
       try {
         const files = parsed.data.files
-        const started = await host.spawn({ ...check, brief: parsed.data.brief, description: parsed.data.description, callId, ...(onCall.tier || onCall.effort ? { onCall } : {}), ...(files?.length ? { files } : {}) })
+        const started = await host.spawn({ ...check, brief: parsed.data.brief, description: parsed.data.description, callId, ...(onCall.tier || onCall.effort ? { onCall } : {}), ...(files?.length ? { files } : {}), ...(isolated ? { isolated } : {}) })
         staffing = started?.staffing
         note = started?.note
         pack = started?.pack
@@ -499,7 +564,10 @@ export async function callNetworkTool(
         return fail(`Could not start ${check.role.slug}: ${(e as Error).message}`)
       }
       return {
-        text: `Spawned ${check.handle} (${check.role.slug})${staffing ? ` on ${staffing}` : ''}. It works in the background; its final report arrives as a message from the harness. Message it with message_agent({to: "${check.handle}"}) while it runs. If you have no independent work left, end your turn now with no further tool calls; do not poll list_team or git.${note ? ` ${note}` : ''}${pack ? ` ${pack}` : ''}${afterSpawnLine(host, callerId, check.role.id)}`,
+        text: withReceipt(
+          `Spawned ${check.handle} (${check.role.slug})${staffing ? ` on ${staffing}` : ''}. It works in the background; its final report arrives as a message from the harness. Message it with message_agent({to: "${check.handle}"}) while it runs. If you have no independent work left, end your turn now with no further tool calls; do not poll list_team or git.${note ? ` ${note}` : ''}${pack ? ` ${pack}` : ''}${afterSpawnLine(host, callerId, check.role.id)}`,
+          { kind: 'spawn_report', status: 'spawned', agentId: check.id, handle: check.handle, isolated, bridged: false }
+        ),
         success: true
       }
     }
@@ -523,9 +591,6 @@ function afterSpawnLine(host: NetworkHost, callerId: string, roleId: string): st
 
 // ---------- report delivery ----------
 
-/** A report longer than this is delivered as its head and tail with a notice of what was left out. */
-export const REPORT_HANDBACK_MAX_CHARS = 16_000
-
 /** `text` as is when it fits REPORT_HANDBACK_MAX_CHARS, else its first and last part around a one-line notice (no surrogate pair is split). */
 export function capHandback(text: string): string {
   if (text.length <= REPORT_HANDBACK_MAX_CHARS) return text
@@ -541,11 +606,23 @@ export function capHandback(text: string): string {
   return `${head}\n\n[... ${text.length - head.length - tail.length} characters of the report left out; the beginning and the end are shown ...]\n\n${tail}`
 }
 
-/** The harness message that carries a finished report to the agent that spawned it. */
-export function reportMessage(child: { handle?: string; name: string; roleSlug: string }, outcome: { status: 'completed' | 'failed'; result?: string; error?: string }): string {
+/** The final line is the report receipt. resultChars counts UTF-16 units at the end of the human text, before
+ * the two separator newlines, so the result is included once even when it contains receipt-like lines.
+ */
+export function reportMessage(child: Pick<AgentInstance, 'id' | 'handle' | 'name' | 'roleSlug'>, outcome: { status: 'completed' | 'failed'; result?: string; error?: string }): string {
   const who = `${child.handle ?? child.roleSlug} (${child.name})`
-  if (outcome.status === 'failed') return `Harness: report from ${who}: it failed${outcome.error ? ` (${outcome.error})` : ''}. ${outcome.result ? `Its last words:\n${capHandback(outcome.result)}` : 'It left no result.'}`
-  return `Harness: report from ${who}:\n\n${capHandback(outcome.result?.trim() ?? '') || '(it finished without a written report)'}`
+  const raw = outcome.status === 'failed' ? outcome.result ?? '' : outcome.result?.trim() ?? ''
+  const result = capHandback(raw)
+  const error = outcome.error && outcome.error.length > REPORT_ERROR_MAX_CHARS
+    ? outcome.error.slice(0, REPORT_ERROR_MAX_CHARS - 1).replace(/[\uD800-\uDBFF]$/, '') + '…'
+    : outcome.error
+  const text = outcome.status === 'failed'
+    ? `Harness: report from ${who}: it failed${error ? ` (${error})` : ''}. ${result ? `Its last words:\n${result}` : 'It left no result.'}`
+    : `Harness: report from ${who}:\n\n${result || '(it finished without a written report)'}`
+  return withReceipt(text, {
+    kind: 'report', status: outcome.status, agentId: child.id, handle: child.handle,
+    resultChars: result.length, truncated: raw.length > REPORT_HANDBACK_MAX_CHARS
+  })
 }
 
 /** First message of a child's thread. */
