@@ -812,10 +812,19 @@ export function withContextPack(message: string, pack: ContextPack): string {
  * inlined and every file left out with its reason.
  */
 export function contextPackResultLine(pack: ContextPack): string {
+  return packSummary(pack, 'the report can read them itself where allowed')
+}
+
+/** Isolated reports cannot fetch skipped files. Keep each refusal visible to the lead. */
+export function isolatedPackSummary(pack: ContextPack): string {
+  return packSummary(pack, 'the isolated report cannot read files itself. Supply only permitted missing evidence')
+}
+
+function packSummary(pack: ContextPack, guidance: string): string {
   if (!pack.files.length && !pack.skipped.length) return ''
   const out: string[] = []
   if (pack.files.length) out.push(`Inlined ${pack.files.length} file${pack.files.length === 1 ? '' : 's'} into its brief: ${pack.files.map((f) => f.path).join(', ')}.`)
-  if (pack.skipped.length) out.push(`Not inlined (the report can read them itself where allowed): ${pack.skipped.map((s) => `${s.path} (${s.reason})`).join('; ')}.`)
+  if (pack.skipped.length) out.push(`Not inlined (${guidance}): ${pack.skipped.map((s) => `${s.path} (${s.reason})`).join('; ')}.`)
   return out.join(' ')
 }
 

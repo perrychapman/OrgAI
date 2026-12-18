@@ -25,6 +25,7 @@ import {
   contextPackBlock,
   contextPackRefusal,
   contextPackResultLine,
+  isolatedPackSummary,
   contextPackRoots,
   withContextPack,
   type ContextPackOptions
@@ -68,6 +69,17 @@ vi.mock('node:fs', async (importOriginal) => {
 const posix = process.platform !== 'win32'
 
 describe('context pack', () => {
+  it('tells the lead when an isolated report needs evidence without repeating file contents', () => {
+    const pack = { files: [{ path: 'a.ts', text: 'private contents' }], skipped: [{ path: 'b.ts', reason: 'not found' }] }
+    const summary = isolatedPackSummary(pack)
+    expect(summary).toContain('Inlined 1 file into its brief: a.ts.')
+    expect(summary).toContain('the isolated report cannot read files itself')
+    expect(summary).toContain('b.ts (not found)')
+    expect(summary).not.toContain('private contents')
+    expect(contextPackResultLine(pack)).toContain('the report can read them itself where allowed')
+    expect(isolatedPackSummary({ files: [], skipped: [] })).toBe('')
+  })
+
   let base = ''
   let proj = ''
   let outside = ''
