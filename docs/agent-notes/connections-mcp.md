@@ -419,7 +419,13 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
     separates unsandboxed retry approval and fixes read-only symlink handling and MCP recovery.
     The [HTTP bridge](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/codex-api/src/api_bridge.rs)
     maps spend_limit_reached under usage_limit_reached to gatewaySpendLimitExceeded. The SSE parser has no matching
-    gateway_spend_limit_exceeded entry. Keep unknown upstream text out of proxy replies.
+    gateway_spend_limit_exceeded entry. Only the exact HTTP 429 pair crosses the gateway with fixed text and
+    no upstream headers. The installed loopback suite targets the pinned Windows and macOS packages.
+  - A [sandbox retry](https://github.com/openai/codex/pull/67933) reuses itemId. Check the callback's
+    `sandbox-retry:` approvalId prefix on each upgrade because the schema describes the ID as opaque.
+    After deny checks, OrgAI requires a one-time decision for that callback even with a matching shell rule.
+    Keep command grants in OrgAI to avoid native cache reuse across escalation. In Auto mode Codex can still
+    resolve a request internally before the client sees it.
   - Historical checks follow. Each describes the named release.
   - Move to 0.174.0 (Dependabot PR #78, 2026-12-11; crosses 0.173.x). `CODEX_PINNED_VERSION` / `CODEX_SUPPORTED_RANGE`
     are now 0.174.0 / 0.174.x (`codexBinary.ts`); 0.172.x and the never-tested 0.173.x are refused like any other
