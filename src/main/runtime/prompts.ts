@@ -473,8 +473,9 @@ export function unattendedText(kind: ProjectKind = 'code', nudges = true): strin
       : 'the last step is always verification: build and tests, then the final report'
   if (!nudges) {
     return (
-      'Keep going until the task is done, without asking whether to continue. For a longer task you may call set_plan with the goal and the concrete steps ' +
-      `(${last}), mark steps with update_plan and finish with complete_plan; for a short one, just do it. Nothing will remind you of remaining steps, so finish the work in this turn. ` +
+      'Work unattended. For a short task, just do it. For multi-step work, call set_plan with the goal and concrete steps ' +
+      `(${last}). Mark steps with update_plan and finish with complete_plan. Keep working without asking whether to continue. ` +
+      'With automatic continuation enabled, the harness can remind you of remaining steps on an active plan within the run limits. ' +
       'Stop only for a genuine decision the user must make: ask_user (waits for the answer) or mark_blocked.'
     )
   }

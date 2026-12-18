@@ -1302,7 +1302,7 @@ describe('RunManager with the mock adapter', () => {
   describe('unattended execution', () => {
     const fast: RunManagerOptions = { continuationDelayMs: 5 }
 
-    it('reminds the orchestrator of remaining steps until the plan is complete', async () => {
+    it.each([undefined, 'single'] as const)('continues unfinished work through completion (team %s)', async (team) => {
       const p = makeProject({ path: join(dir, 'repo') })
       const { m, adapter } = manager(
         p,
@@ -1316,7 +1316,7 @@ describe('RunManager with the mock adapter', () => {
         },
         fast
       )
-      const run = await m.start({ project: p, prompt: 'Ship it' })
+      const run = await m.start({ project: p, prompt: 'Ship it', team })
       const done = await waitFor(isType('plan.updated', (e) => e.plan.status === 'done'))
       expect(done.plan.autoContinues).toBe(1)
       await waitFor(isType('run.status', (e) => e.status === 'idle'), events.indexOf(done))

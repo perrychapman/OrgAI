@@ -274,8 +274,9 @@ export function limitReachedText(max: number): string {
  * RunManager folds this into RuntimeContext.autoContinue, so every adapter's ContinuationDriver stays off for such a
  * run; interrupt holds, idle handling and auto-resume do not depend on it. Pure.
  */
-export function planNudgesApply(run: Pick<RunSummary, 'kind' | 'quick' | 'team'>): boolean {
-  return run.kind === 'work' && run.quick?.team !== 'single' && run.team !== 'single'
+export function planNudgesApply(run: Pick<RunSummary, 'kind' | 'quick' | 'team'>, plan?: RunPlan): boolean {
+  // A solo project run can answer directly. Once it has a plan, use the normal bounded continuation loop.
+  return run.kind === 'work' && run.quick?.team !== 'single' && (run.team !== 'single' || !!plan)
 }
 
 /**

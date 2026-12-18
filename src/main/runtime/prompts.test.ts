@@ -480,10 +480,11 @@ describe('single-agent runs and context notes', () => {
   const eng = (): ReturnType<typeof project> => project({ kind: 'engagement', setup: { kind: 'new', state: 'complete' } })
   const single = { ...flags, team: 'single' as const }
 
-  it('the single root gets no reminder promise, a team root still does', () => {
+  it('the single root plans multi-step work and can answer short requests directly', () => {
     const text = buildRolePrompt(roles[0], roles, project(), single)
     expect(text).not.toContain('The harness will remind you')
-    expect(text).toContain('Nothing will remind you')
+    expect(text).toContain('For multi-step work, call set_plan')
+    expect(text).toContain('With automatic continuation enabled')
     expect(text).not.toContain('Start every task by calling set_plan')
     expect(buildRolePrompt(roles[0], roles, project(), flags)).toContain('The harness will remind you')
   })
