@@ -21,7 +21,7 @@ The UI overhaul's shell pass and its parallel restyles have landed (docs/design/
 - Plain CSS with custom-property design tokens (no CSS framework)
 - @anthropic-ai/claude-agent-sdk 0.3.339 (Claude adapter; exact pin, at 0.3.339 since Dependabot PR #78, 2026-12-11, from 0.3.331; the `sdk.d.ts` diff was read and the adapter fixed with fake-SDK-event tests (unchecked auto mode results, aborted replies, MCP servers over initialize); the MCP `${VAR}` expansion under both deliveries was probed token-free on the bundled CLI 2.1.339; the live smoke facts in `docs/agent-notes/sdk-facts.md` were verified on 0.3.312 and not re-checked on 0.3.331 or 0.3.339, see sdk-facts "Move to 0.3.339"), zod 4 for harness tool schemas
 - @openai/codex 0.174.0, exact pin, tested range 0.174.x (Codex adapter and the OpenAI connection: `codex app-server`, JSON-RPC over stdio; moved from 0.172.0 on 2026-12-11, Dependabot PR #78, crossing 0.173.x, which was never tested and is refused; from 0.169.0 on 2026-11-27, PR #71; from 0.167.0 on 2026-11-20; each after a token-free generate-ts diff, the installed-binary integration tests and the trust probe; a model turn was not re-checked, see `docs/agent-notes/connections-mcp.md`)
-- vitest 3 (node env) for unit tests; playwright-core Electron driver for e2e
+- Vitest (Node environment) for unit tests and playwright-core Electron driver for e2e
 - electron-builder (Windows nsis + portable tested; mac dmg and linux AppImage configured, untested)
 - electron-updater 6.8.11, exact pin (runtime dependency; builder-util-runtime 9.7.0 shared with electron-builder 26.18): the desktop updater's GitHub provider, loaded lazily by `src/main/updaterRuntime.ts` in packaged apps only (docs/agent-notes/updates.md)
 - three 0.187.0 and @types/three 0.187.0, exact pins (Factory Floor, `docs/design/factory-floor.md`): plain `WebGLRenderer` on WebGL2, imported only by `components/canvas/factory/FactoryCanvas.tsx`, `engine/` and `builders/` and loaded as a lazy chunk (`FactoryCanvas-*.js`); no react-three-fiber, loaders needing workers, blob URLs or WASM; the CSP is unchanged. `lib/factory/boundary.test.ts` enforces the import rules and the separation from Pocket Office. @types/three pulls dev-only type packages (meshoptimizer, @dimforge/rapier3d-compat with WASM, @tweenjs/tween.js, @types/webxr, @types/stats.js) that never reach the bundle
@@ -1032,7 +1032,7 @@ onto the kit, not here.
 - `npm run check` runs typecheck, unit tests, build and the full e2e:free chain; the local gate is typecheck, `npm test`, build and only the e2e scripts of the area changed, and the full e2e:free runs in CI (owner decision 2026-11-05)
 - Publish a passed gate: `git push origin dev`
 - Typecheck: `npm run typecheck`
-- Unit tests: `npm test`
+- `npm test` and `npm run test:watch` default to one local Vitest worker per invocation. GitHub Actions keeps its usual parallelism. Coordinate concurrent runs so they share one full suite on the same integrated commit.
 - Build: `npm run build`
 - E2E (free, needs build): `npm run build && npm run e2e:free`. Each script uses a fresh temp data dir, or `E2E_DATA_DIR` if set. An ambient ORGAI_DATA_DIR is ignored by the scripts (they still pass their own dir to the app as ORGAI_DATA_DIR).
 - E2E (spends tokens): `node e2e/setup.mjs --yes | node e2e/history.mjs --yes | node e2e/worktree.mjs --yes`
