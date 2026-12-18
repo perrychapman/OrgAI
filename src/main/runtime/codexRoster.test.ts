@@ -39,8 +39,19 @@ class FakeServer implements CodexServerLike {
     this.requests.push({ method, params })
     await this.counters.onRequest?.(method, params)
     switch (method) {
-      case 'thread/start':
-        return { thread: { id: `th-${++this.counters.threads}` }, model: 'gpt-test', cwd: (params as { cwd?: string })?.cwd } as T
+      case 'thread/start': {
+        const id = `th-${++this.counters.threads}`
+        if ((params as { isolatedDynamicTools?: boolean })?.isolatedDynamicTools) {
+          return {
+            thread: { id, ephemeral: true, path: null },
+            isolatedDynamicTools: true,
+            approvalPolicy: 'never',
+            sandbox: { type: 'readOnly', networkAccess: false },
+            instructionSources: []
+          } as T
+        }
+        return { thread: { id }, model: 'gpt-test', cwd: (params as { cwd?: string })?.cwd } as T
+      }
       case 'thread/resume':
         return { thread: { id: (params as { threadId: string }).threadId }, model: 'gpt-test' } as T
       case 'turn/start':
@@ -172,7 +183,73 @@ describe('Codex live roster (configChanged roles)', () => {
     await vi.waitFor(() => expect(s2.turnStarts('th-1').some((t) => String(t.params.input[0].text).includes('org chart change is in place'))).toBe(true))
     const msg = s2.turnStarts('th-1').map((t) => String(t.params.input[0].text)).find((t) => t.includes('org chart change is in place'))!
     expect(msg).toContain('You can delegate to QA')
+    const handbacks = (server: FakeServer) => [...server.of('turn/start'), ...server.of('turn/steer')]
+      .filter(({ params }) => params.threadId === 'th-1' && String(params.input[0].text).includes('report from qa-1'))
+    await vi.waitFor(() => expect(handbacks(s2)).toHaveLength(1))
+    expect(handbacks(s1)).toHaveLength(0)
     expect(ctx.events.some((e) => e.type === 'log' && e.message.includes("orchestrator's instructions are updated when the agents are idle"))).toBe(true)
+  })
+
+  it('keeps user messages in order behind a handback while the replacement thread resumes', async () => {
+    let release!: () => void
+    const resume = new Promise<void>((resolve) => (release = resolve))
+    const { servers, apply } = await start({}, (method, params) => {
+      if (method === 'thread/resume' && params.threadId === 'th-1') return resume
+    })
+    const s1 = servers[0]
+    expect(await spawn(s1, 'engineer')).toMatchObject({ success: true })
+    expect(await configChanged({ roles: apply(withQa()) })).toEqual({ availability: 'after-idle' })
+    s1.push('turn/completed', turnDone('th-1', 'tu-1'))
+    s1.push('turn/completed', turnDone('th-2', 'tu-2'))
+    try {
+      await vi.waitFor(() => expect(servers[1]?.of('thread/resume')).toHaveLength(1))
+      const first = session!.send('First follow-up')
+      const second = session!.send('Second follow-up')
+      expect(servers[1].of('turn/start')).toHaveLength(0)
+      release()
+      await Promise.all([first, second])
+    } finally {
+      release()
+    }
+    expect(s1.turnStarts('th-1')).toHaveLength(1)
+    expect(s1.of('turn/steer')).toHaveLength(0)
+    const s2 = servers[1]
+    expect(s2.turnStarts('th-1')).toHaveLength(1)
+    expect(s2.of('turn/steer').map(({ params }) => String(params.input[0].text))).toEqual([
+      expect.stringContaining('report from engineer-1'),
+      'First follow-up',
+      'Second follow-up'
+    ])
+  })
+
+  it('lets an in-flight isolated spawn send its first brief before restarting', async () => {
+    let acknowledge!: () => void
+    const startup = new Promise<void>((resolve) => (acknowledge = resolve))
+    const { servers, apply } = await start({}, (method, params) => {
+      if (method === 'thread/start' && params.isolatedDynamicTools) return startup
+    })
+    const s1 = servers[0]
+    const pending = s1.ask('item/tool/call', {
+      threadId: 'th-1', turnId: 'tu-1', callId: 'isolated-review', namespace: null, tool: 'spawn_report',
+      arguments: { role: 'reviewer', brief: 'Review the boundary', isolated: true }
+    })
+    try {
+      await vi.waitFor(() => expect(s1.of('thread/start')).toHaveLength(2))
+      expect(await configChanged({ roles: apply(withQa()) })).toEqual({ availability: 'after-idle' })
+      s1.push('turn/completed', turnDone('th-1', 'tu-1'))
+      expect(s1.turnStarts('th-2')).toHaveLength(0)
+      expect(servers).toHaveLength(1)
+      acknowledge()
+      expect(await pending).toMatchObject({ success: true })
+    } finally {
+      acknowledge()
+    }
+    expect(s1.turnStarts('th-2')).toHaveLength(1)
+    expect(s1.turnStarts('th-2')[0].params.input[0].text).toContain('Review the boundary')
+    expect(servers).toHaveLength(1)
+    s1.push('turn/completed', turnDone('th-2', 'tu-2'))
+    await vi.waitFor(() => expect(servers[1]?.turnStarts('th-1')).toHaveLength(1))
+    expect(servers[1].of('thread/resume').map(({ params }) => params.threadId)).toEqual(['th-1'])
   })
 
   it("change of a report's prompt only: 'now', no restart, and the next thread of that role starts on the new prompt", async () => {
