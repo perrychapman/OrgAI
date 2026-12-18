@@ -239,18 +239,20 @@ try {
   await shot('rail-light')
   await setSize(1600, 1000)
   for (const [name, label, folder] of [[A, 'Delete project', repoA], [E, 'Delete engagement', wfE]]) {
+    const dialog = page.getByRole('dialog', { name })
     const startDelete = async () => {
       await row(name).click({ button: 'right' })
       await page.getByTestId('nav-project-menu-delete').click()
-      await page.getByRole('dialog').getByText(name, { exact: false }).first().waitFor()
+      await dialog.waitFor({ state: 'visible' })
     }
     await startDelete()
     await page.keyboard.press('Escape')
-    await page.getByRole('dialog').waitFor({ state: 'hidden' })
+    await dialog.waitFor({ state: 'hidden' })
     check(await row(name).isVisible(), label + ' can be cancelled')
     await startDelete()
-    await page.getByRole('button', { name: label, exact: true }).click()
+    await dialog.getByRole('button', { name: label, exact: true }).click()
     await row(name).waitFor({ state: 'detached' })
+    await dialog.waitFor({ state: 'hidden' })
     check(fs.existsSync(folder) && await row(B).isVisible(), label + ' keeps the folder and unrelated project')
   }
 } catch (err) {
