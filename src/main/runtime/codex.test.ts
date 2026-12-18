@@ -1247,6 +1247,7 @@ describe('CodexAdapter session', () => {
       const allow = await s.ask('item/commandExecution/requestApproval', cmd('npm run build'))
       expect(allow).toEqual({ decision: 'accept' })
       expect(ctx.requestPermission).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'root', toolName: 'Bash', summary: '$ npm run build', input: expect.objectContaining({ command: 'npm run build' }) }))
+      expect(vi.mocked(ctx.requestPermission).mock.calls[0][0]).not.toHaveProperty('sandboxRetry')
       ;(ctx.requestPermission as any).mockResolvedValueOnce({ behavior: 'deny', message: 'no' })
       expect(await s.ask('item/commandExecution/requestApproval', cmd('rm -rf x'))).toEqual({ decision: 'decline' })
     })
@@ -1308,6 +1309,7 @@ describe('CodexAdapter session', () => {
       expect(request).toHaveBeenCalledWith({
         agentId: 'root',
         toolName: 'Codex with broader permissions',
+        sandboxRetry: true,
         summary: expect.stringContaining('outside the sandbox'),
         input: { command: 'npm test', cwd: '/r' }
       })

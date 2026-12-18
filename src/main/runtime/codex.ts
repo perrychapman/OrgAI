@@ -2387,6 +2387,7 @@ class CodexSession implements RuntimeSession {
         input,
         // The generic tool preview is clipped. Also show the full escaped command in the retry summary.
         summary: sandboxRetry ? `${summary} Command: ${showHidden(JSON.stringify(input.command) ?? '')}` : summary,
+        ...(sandboxRetry ? { sandboxRetry: true as const } : {}),
         ...(card.suggestions.length ? { suggestions: card.suggestions, ruleLabels: card.ruleLabels } : {}),
         ...(referenceFolder ? { referenceFolder } : {})
       })

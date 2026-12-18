@@ -78,17 +78,19 @@ it.skipIf(!runInstalled).each([false, true])('installed Codex MCP wire identity 
       response.end(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''))
     }
   })
-  http.listen(0, '127.0.0.1')
-  await once(http, 'listening')
-  const base = `http://127.0.0.1:${(http.address() as { port: number }).port}`
-  const gateway = useGateway ? await startCodexToolGateway(base + '/v1', 'offline-key') : undefined
-  const stderr: string[] = []
-  const codex = new CodexAppServer({ binary, cwd: home, env: { CODEX_HOME: home, OFFLINE_API_KEY: 'offline-key', RUST_LOG: 'warn' }, onStderr: line => stderr.push(line), config: [
-    'model_provider="offline"', 'model_providers.offline.name="Offline"', `model_providers.offline.base_url=${JSON.stringify(gateway?.baseUrl ?? base + '/v1')}`, `chatgpt_base_url=${JSON.stringify(base)}`,
-    'model_providers.offline.env_key="OFFLINE_API_KEY"', 'model_providers.offline.wire_api="responses"',
-    `mcp_servers.${serverName}.url=${JSON.stringify(base + '/mcp')}`, 'features.apps=false', 'features.plugins=false', 'features.multi_agent=false'
-  ] })
+  let gateway: Awaited<ReturnType<typeof startCodexToolGateway>> | undefined
+  let codex: CodexAppServer | undefined
   try {
+    http.listen(0, '127.0.0.1')
+    await once(http, 'listening')
+    const base = `http://127.0.0.1:${(http.address() as { port: number }).port}`
+    gateway = useGateway ? await startCodexToolGateway(base + '/v1', 'offline-key') : undefined
+    const stderr: string[] = []
+    codex = new CodexAppServer({ binary, cwd: home, env: { CODEX_HOME: home, OFFLINE_API_KEY: 'offline-key', RUST_LOG: 'warn' }, onStderr: line => stderr.push(line), config: [
+      'model_provider="offline"', 'model_providers.offline.name="Offline"', `model_providers.offline.base_url=${JSON.stringify(gateway?.baseUrl ?? base + '/v1')}`, `chatgpt_base_url=${JSON.stringify(base)}`,
+      'model_providers.offline.env_key="OFFLINE_API_KEY"', 'model_providers.offline.wire_api="responses"',
+      `mcp_servers.${serverName}.url=${JSON.stringify(base + '/mcp')}`, 'features.apps=false', 'features.plugins=false', 'features.multi_agent=false'
+    ] })
     // Only this offline fixture accepts its fake server's approval. The production adapter still declines elicitation.
     codex.onServerRequest(async () => ({ action: 'accept', content: {}, _meta: null }))
     await codex.start()
@@ -118,9 +120,9 @@ it.skipIf(!runInstalled).each([false, true])('installed Codex MCP wire identity 
     expect(stderr.join('\n')).toContain('This will use fallback model metadata.')
     console.log('Offline installed Codex: gateway', useGateway, 'functions', names, 'exact model', body.model, 'fallback metadata confirmed')
   } finally {
-    codex.close()
+    codex?.close()
     gateway?.close()
-    await codex.exited
+    await codex?.exited
     http.closeAllConnections()
     http.close()
     rmSync(home, { recursive: true, force: true })
@@ -163,20 +165,22 @@ it.skipIf(!runInstalled).each([
     const failure = event === 'error' ? { type: 'error', code, message: 'upstream text' } : { type: 'response.failed', response: { status: 'failed', error: { code, message: 'upstream text' } } }
     response.end([{ type: 'response.created', response: { id: 'resp-1', status: 'in_progress', output: [] } }, failure].map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''))
   })
-  http.listen(0, '127.0.0.1')
-  await once(http, 'listening')
-  const base = `http://127.0.0.1:${(http.address() as { port: number }).port}`
-  const reports: { reason: string; upstreamCode?: string }[] = []
-  const gateway = await startCodexToolGateway(base + '/v1', 'offline-key', { onFailure: info => reports.push({ reason: info.reason, ...(info.upstreamCode ? { upstreamCode: info.upstreamCode } : {}) }) })
-  const codex = new CodexAppServer({ binary, cwd: home, env: { CODEX_HOME: home, OFFLINE_API_KEY: 'offline-key', RUST_LOG: 'warn' }, onStderr: () => {}, config: [
-    'model_provider="offline"', 'model_providers.offline.name="Offline"', `model_providers.offline.base_url=${JSON.stringify(gateway.baseUrl)}`, `chatgpt_base_url=${JSON.stringify(base)}`,
-    'model_providers.offline.env_key="OFFLINE_API_KEY"', 'model_providers.offline.wire_api="responses"', 'model_providers.offline.stream_max_retries=1',
-    'features.apps=false', 'features.plugins=false', 'features.multi_agent=false'
-  ] })
-  let completed!: (turn: any) => void
-  const done = new Promise<any>(resolve => { completed = resolve })
-  codex.onNotification((method, params: any) => { if (method === 'turn/completed') completed(params.turn) })
+  let gateway: Awaited<ReturnType<typeof startCodexToolGateway>> | undefined
+  let codex: CodexAppServer | undefined
   try {
+    http.listen(0, '127.0.0.1')
+    await once(http, 'listening')
+    const base = `http://127.0.0.1:${(http.address() as { port: number }).port}`
+    const reports: { reason: string; upstreamCode?: string }[] = []
+    gateway = await startCodexToolGateway(base + '/v1', 'offline-key', { onFailure: info => reports.push({ reason: info.reason, ...(info.upstreamCode ? { upstreamCode: info.upstreamCode } : {}) }) })
+    codex = new CodexAppServer({ binary, cwd: home, env: { CODEX_HOME: home, OFFLINE_API_KEY: 'offline-key', RUST_LOG: 'warn' }, onStderr: () => {}, config: [
+      'model_provider="offline"', 'model_providers.offline.name="Offline"', `model_providers.offline.base_url=${JSON.stringify(gateway.baseUrl)}`, `chatgpt_base_url=${JSON.stringify(base)}`,
+      'model_providers.offline.env_key="OFFLINE_API_KEY"', 'model_providers.offline.wire_api="responses"', 'model_providers.offline.stream_max_retries=1',
+      'features.apps=false', 'features.plugins=false', 'features.multi_agent=false'
+    ] })
+    let completed!: (turn: any) => void
+    const done = new Promise<any>(resolve => { completed = resolve })
+    codex.onNotification((method, params: any) => { if (method === 'turn/completed') completed(params.turn) })
     await codex.start()
     const started: any = await codex.request('thread/start', { model: 'gpt-offline', cwd: home, approvalPolicy: 'never', approvalsReviewer: 'user', sandbox: 'read-only', experimentalRawEvents: false, persistExtendedHistory: false })
     await codex.request('turn/start', { threadId: started.thread.id, input: [{ type: 'text', text: 'offline fixture' }] })
@@ -195,9 +199,9 @@ it.skipIf(!runInstalled).each([
       expect(JSON.stringify(turn.error ?? {})).not.toContain('usageLimitExceeded')
     }
   } finally {
-    codex.close()
-    gateway.close()
-    await codex.exited
+    codex?.close()
+    gateway?.close()
+    await codex?.exited
     http.closeAllConnections()
     http.close()
     rmSync(home, { recursive: true, force: true })
