@@ -67,8 +67,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts
-      # Same threshold as `npm audit --audit-level=high`, minus the one advisory the owner exempted on 2026-11-17
-      # (GHSA-fc5q-39xc-vjpf, picomatch ReDoS, no patched release). The script expires the exemption on 2026-12-17.
+      # The high-severity threshold and time-limited owner exemptions live in scripts/audit-gate.mjs.
       - run: node scripts/audit-gate.mjs
 
   # Decides whether the pack and npm jobs have an input to check (pushes to dev and pull requests into dev only; every
