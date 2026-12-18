@@ -163,6 +163,7 @@ import { isQuickSessionEditGrant, isQuickWriteTool } from '../quick/sessionEdits
 import { MCP_ASSIST_MODEL_LABEL, QUICK_RUN_MODEL_LABEL, SETUP_MODEL_LABEL, SKILL_ASSIST_MODEL_LABEL, resolveBuiltinModel, type ResolvedBuiltinModel } from './builtinModel'
 import { runModelLogs } from './runModels'
 import { ROOT_AGENT_ID, isSetupLikeRun, type RootTurnEnd, type CompletionInput, type KnowledgeCaller, type KnowledgeStoreApi, type ResolvedMcpServer, type RunMessageOutcome, type RunConnection, type RunSkill, type RuntimeAdapter, type RuntimeContext, type RuntimeSession, type SessionSettlement, type SkillAssistCatalog } from './types'
+import { PeerDeliveryHeld } from './types'
 import type { DelegationGate, RunManagerScheduleHooks, SelfKnowledgeHooks } from './types'
 import type { RunManagerTodoHooks, RuntimeTodoAccess } from './types'
 import type { SkillSpec, TodoItem, TodoScope } from '@shared/types'
@@ -663,6 +664,8 @@ interface ActiveRun {
    * inside the adapter; RunManager routes both interrupt() and send(), so it tracks the same rule itself.
    */
   held: boolean
+  /** A send can lift only the holds that already existed when it started. */
+  holdRevision: number
   /** The inbox flush in progress; flushes chain on it so concurrent flushes never reorder peer messages. */
   flushing?: Promise<void>
   // ---------- headless exec (cli-spec 6.2) ----------
@@ -757,6 +760,8 @@ interface ActiveRun {
 
 /** A message_run message held for a run that is waiting on its user. */
 interface QueuedPeerMessage {
+  /** A cancelled delivery can return to the inbox without duplicating its transcript entry. */
+  recorded?: boolean
   fromRunId: string
   fromProjectId: string
   fromProjectName: string
@@ -2371,6 +2376,7 @@ export class RunManager {
       messagesReceived: 0,
       inbox: [],
       held: false,
+      holdRevision: 0,
       waiting: new IntervalTimer(),
       decisionsOpened: 0,
       limitTimer: new IntervalTimer(),
@@ -3419,6 +3425,7 @@ export class RunManager {
         rateLimited: (info) => {
           active.limited = { ...active.limited, ...info }
           active.limitHold = true
+          active.holdRevision++
           active.limitTimer.set(true, Date.now())
         },
         opusGuardThreshold: this.options.opusGuardThreshold?.(),
@@ -5755,7 +5762,7 @@ export class RunManager {
    * Hand one peer message to the recipient's session and record the receiving side (run.message 'in', transcript
    * block, log) at delivery time. False when the session could not take it; both runs get a warning.
    */
-  private async deliverPeerMessage(target: ActiveRun, m: QueuedPeerMessage): Promise<boolean> {
+  private async deliverPeerMessage(target: ActiveRun, m: QueuedPeerMessage): Promise<boolean | 'held'> {
     const to = target.summary
     const session = target.session
     const sender = this.runs.get(m.fromRunId)
@@ -5763,11 +5770,15 @@ export class RunManager {
       sender?.emit({ type: 'log', runId: m.fromRunId, level: 'warn', message: `Run ${to.id} could not receive the message: it is no longer live.` })
       return false
     }
-    const at = Date.now()
-    // The recipient's block goes first so its transcript reads in order even if receive() wakes the root at once.
-    target.emit({ type: 'run.message', runId: to.id, direction: 'in', peerRunId: m.fromRunId, peerProjectId: m.fromProjectId, peerProjectName: m.fromProjectName, peerPrompt: m.fromPrompt, text: m.text, at })
-    systemBlock(target, at, `Note from run ${m.fromRunId} (${m.fromProjectName}: ${m.fromPrompt}), from its orchestrator: ${m.text}`)
-    target.emit({ type: 'log', runId: to.id, level: 'info', message: `Received a message from run ${m.fromRunId} (${m.fromProjectName}).` })
+    const revision = target.holdRevision
+    if (!m.recorded) {
+      m.recorded = true
+      const at = Date.now()
+      // Record before receive() can wake the root.
+      target.emit({ type: 'run.message', runId: to.id, direction: 'in', peerRunId: m.fromRunId, peerProjectId: m.fromProjectId, peerProjectName: m.fromProjectName, peerPrompt: m.fromPrompt, text: m.text, at })
+      systemBlock(target, at, `Note from run ${m.fromRunId} (${m.fromProjectName}: ${m.fromPrompt}), from its orchestrator: ${m.text}`)
+      target.emit({ type: 'log', runId: to.id, level: 'info', message: `Received a message from run ${m.fromRunId} (${m.fromProjectName}).` })
+    }
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<'timeout'>((resolve) => {
       timer = setTimeout(() => resolve('timeout'), RUN_MESSAGE_RECEIVE_TIMEOUT_MS)
@@ -5785,6 +5796,8 @@ export class RunManager {
       }
       return true
     } catch (e) {
+      if (e instanceof PeerDeliveryHeld && target.holdRevision !== revision && this.runs.get(to.id) === target &&
+          !target.userStopped && !target.finalizing && isOpenStatus(to.status)) return 'held'
       const message = (e as Error).message
       sender?.emit({ type: 'log', runId: m.fromRunId, level: 'warn', message: `Run ${to.id} could not receive the message: ${message}` })
       target.emit({ type: 'log', runId: to.id, level: 'warn', message: `Could not take the message from run ${m.fromRunId}: ${message}` })
@@ -5801,7 +5814,9 @@ export class RunManager {
       try {
         while (a.inbox.length && this.deliveryBlocked(a) === null && this.runs.get(a.summary.id) === a) {
           const m = a.inbox.shift()!
-          m.delivered = await this.deliverPeerMessage(a, m)
+          const outcome = await this.deliverPeerMessage(a, m)
+          if (outcome === 'held') a.inbox.unshift(m)
+          else m.delivered = outcome
         }
       } finally {
         this.bumpActivity(a)
@@ -7565,7 +7580,9 @@ export class RunManager {
     // messages held meanwhile follow it, so the orchestrator reads the user first. A usage-limit hold lifts too.
     // Both are cleared only once the session took the message: a failed send leaves the run held. The user's send
     // never waits on peer delivery: the flush runs on its own (flushInbox catches and logs its errors).
+    const revision = active.holdRevision
     await active.session.send(text, images.length ? images : undefined)
+    if (revision !== active.holdRevision || this.runs.get(runId) !== active || active.userStopped || active.finalizing) return
     active.held = false
     active.limitHold = false
     active.limitTimer.set(false, Date.now())
@@ -7575,7 +7592,10 @@ export class RunManager {
   /** Interrupt the turn. Until the user's next message, peer messages are held (as automatic continues are). */
   async interrupt(runId: string): Promise<void> {
     const active = this.runs.get(runId)
-    if (active?.session) active.held = true
+    if (active?.session) {
+      active.held = true
+      active.holdRevision++
+    }
     // A bridged report works for the delegating agent, not for the user's next message: an interrupt ends it.
     await active?.bridge?.stopAll('the user interrupted the run')
     await active?.session?.interrupt()

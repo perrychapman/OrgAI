@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentInstance, ImageAttachment, McpServerSpec, ModelPriceOverride, Project, Proposal, ProxyConnection, RunEvent, RunSummary, TokenUsage } from '@shared/types'
 import { setModelTokens, type UsageOverviewNames } from './runUsage'
 import type { RunSkill, RuntimeAdapter, RuntimeContext, RuntimeSession } from './types'
-import { ROOT_AGENT_ID } from './types'
+import { PeerDeliveryHeld, ROOT_AGENT_ID } from './types'
 import { RESUME_TEXT, RUN_MESSAGE_INBOUND_LIMIT, RUN_MESSAGE_LIMIT, RUN_MESSAGE_QUEUE_LIMIT, RUN_MESSAGE_RECEIVE_TIMEOUT_MS, RUN_SKILL_LOAD_LIMIT, RunManager, quitEndedWhile, refreshRoleGrants, sessionChain, type RunManagerOptions } from './runManager'
 import { MockAdapter, type MockScript, type MockSession } from './mock'
 import { harnessToolsFor } from './harnessTools'
@@ -3121,6 +3121,46 @@ describe('cross-run messaging', () => {
       const warns = events.filter(isType('log', (e) => e.level === 'warn'))
       expect(warns.some((e) => e.runId === b.id && e.message.startsWith(`${RUN_MESSAGE_QUEUE_LIMIT} held messages`))).toBe(true)
       expect(warns.filter((e) => e.runId === a.id && e.message.startsWith('Your queued message'))).toHaveLength(RUN_MESSAGE_QUEUE_LIMIT)
+      await m.stopAll()
+    })
+
+    it.each(['interrupt', 'limit'])('a late send completion cannot lift a newer %s hold', async (hold) => {
+      const { m, adapter, a, b } = await two()
+      const session = adapter.bySession.get(b.id)!
+      const original = session.send.bind(session)
+      let finish!: () => void
+      session.send = () => new Promise<void>(resolve => { finish = resolve })
+      const pending = m.send(b.id, 'pending')
+      if (hold === 'interrupt') await m.interrupt(b.id)
+      else adapter.ctxs.get(b.id)!.rateLimited({})
+      finish()
+      await pending
+      expect(await adapter.ctxs.get(a.id)!.messageRun!(b.id, 'wait')).toEqual({ result: 'queued' })
+      expect(session.peerMessages).toEqual([])
+      session.send = original
+      await m.send(b.id, 'continue')
+      await vi.waitFor(() => expect(session.peerMessages.map(p => p.text)).toEqual(['wait']))
+      await m.stopAll()
+    })
+
+    it('returns a cancelled unsubmitted peer message to the front without duplicating its transcript', async () => {
+      const { m, adapter, a, b } = await two()
+      const session = adapter.bySession.get(b.id)!
+      const receive = session.receive!.bind(session)
+      let rejectFirst!: (e: Error) => void
+      session.receive = () => new Promise<void>((_, reject) => { rejectFirst = reject })
+      const send = adapter.ctxs.get(a.id)!.messageRun!
+      const first = send(b.id, 'first')
+      await vi.waitFor(() => expect(rejectFirst).toBeDefined())
+      await m.interrupt(b.id)
+      expect(await send(b.id, 'second')).toEqual({ result: 'queued' })
+      rejectFirst(new PeerDeliveryHeld())
+      expect(await first).toEqual({ result: 'queued' })
+      session.receive = receive
+      await m.send(b.id, 'resume')
+      await vi.waitFor(() => expect(session.peerMessages.map(p => p.text)).toEqual(['first', 'second']))
+      expect(inFor(b.id)).toHaveLength(2)
+      expect(sysTexts(m, b.id).filter(t => t.endsWith(': first'))).toHaveLength(1)
       await m.stopAll()
     })
 
