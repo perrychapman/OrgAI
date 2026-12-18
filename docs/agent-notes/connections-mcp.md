@@ -383,6 +383,21 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
   `error` with that one-line message, writes a harness system row whose detail is the scrubbed raw text, and
   `complete()` throws it. `[mock:auth-fail]` drives the mock the same way. The live failure shape is unverified
   (from the 0.3.312 typings and the user's report).
+- **Codex specialist reports and recovery**
+  - For a review of a supplied artifact, call `spawn_report` with a non-writing leaf role, a self-contained brief,
+    `isolated: true` and optionally `files` under the usual context-pack limits. The role must run locally in the
+    parent's Codex app-server. Edit, Write, NotebookEdit, Bash, delegation and a bridged session are incompatible.
+    Use ordinary reports for workspace exploration and implementation. The default behavior stays unchanged.
+  - Isolation is a tool boundary. Briefs, explicitly supplied files and allowed team messages still convey data.
+    Treat them as untrusted. Do not put secrets in the brief. The server must acknowledge isolatedDynamicTools
+    before the first user turn. The thread is ephemeral. Never recover it by starting an unrestricted replacement.
+  - The app-server's DynamicToolCallResponse carries contentItems and success. Keep structured receipts in text
+    and validate their shape in the harness. The optional Code Mode outputSchema describes structuredContent,
+    which this response type does not supply. An acknowledgement of dispatch does not establish task completion.
+  - On ordinary continuation and MCP restart, request `thread/resume` with `excludeTurns: true`. The server retains
+    conversation context. OrgAI uses the returned thread metadata and its own transcript without transferring a
+    second copy of every turn. A metadata-list request would add a round trip and can return incomplete records.
+    The account rate-limit query uses the loaded thread to select its provider. The reset window is account-wide.
 - **Codex upgrade procedure** (last reviewed on 2026-12-18, 0.174.0 to 0.179.0)
   1. Check `npm view @openai/codex dist-tags.latest` and the [official releases](https://github.com/openai/codex/releases).
      Install each exact version in its own empty scratch directory with `npm install --prefix <dir> --ignore-scripts @openai/codex@<version>`.

@@ -68,6 +68,8 @@ Open a connected provider’s **Settings** to make it the default for new projec
 
 Individual roles can use different models. For instance, a lead can plan with Claude and delegate implementation to Codex. Available models, effort levels and tools depend on the connection.
 
+For a second opinion based only on evidence you choose, ask a Codex lead to “spawn an isolated report with `isolated: true` and include the attached brief.” Choose a specialist on the same Codex session without delegation, shell or editing tools. The specialist can use its role instructions, the brief, files the lead explicitly includes and any permitted team messaging. It cannot browse the workspace, use connectors or run commands. The isolated thread is temporary.
+
 ### 2. Start a project or open Chat
 
 - **Existing code** opens a local repository. **From GitHub** accepts an `owner/repository` name and a destination folder. Cloning uses Git, and forking also requires the GitHub CLI.

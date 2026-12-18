@@ -14,6 +14,8 @@ The UI overhaul's shell pass and its parallel restyles have landed (docs/design/
 
 ## Stack
 
+- Codex delegation and recovery. An opt-in `spawn_report` with `isolated: true` uses an ephemeral, server-confirmed dynamic-tools-only thread for a local specialist with no write or delegation capability. Keep authorization at dispatch as well as in the advertised tool list. Ordinary resume requests use `excludeTurns` because OrgAI already keeps the transcript. The triggering thread selects the provider for account-wide limit reads. See `docs/agent-notes/connections-mcp.md` for the handoff format and limits.
+
 - TypeScript (tsc 7, separate node and web tsconfigs, no baseUrl)
 - Electron 45 + electron-vite 6 + Vite 8
 - PDF previews use bundled @hyzyla/pdfium 3.0.1 in a disposable renderer worker per page. The worker caps PDFium WASM memory at 128 MiB before instantiation, rejects an unexpected memory declaration, and returns RGBA pixels (2048 px maximum edge), bounded plain text (100,000 UTF-16 units) and page metadata. The UI terminates it after 12 seconds or on exit.
