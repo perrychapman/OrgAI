@@ -6,6 +6,7 @@ import { EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, OUTPUT_TOOLS, READ_DOCUMENT_
 import { effectiveSubagentLimits, effortOptionsFor, isolateWritersOn, newId, projectKindOf, settingTier, staffingGoalOf } from '@shared/defaults'
 import { validModelId } from '../connections/codexAccount'
 import { PermissionModeRefusal } from './permissionModeRefusal'
+import { StopUnconfirmed } from './recoveryPolicy'
 import { PeerDeliveryHeld, ROOT_AGENT_ID, isSetupLikeRun, type BridgeSpawnResult,type BridgedRole, type CompletionInput, type PeerMessage, type RunConnection, type RuntimeAdapter, type RuntimeContext, type RuntimeSession, type RootTurnEnd, type SessionSettlement, type ExecActivityReason } from './types'
 import { CodexAppServer, CodexRpcError, codexExitMessage, codexStartLockKey, maskKeyLike, redactSecrets, withCodexStartLock, type CodexAppServerOptions } from './codexAppServer'
 import { catalogStartFailure, nativeAgentsCatalogConfig, rejectNativeCatalog, type NativeCatalogInput, type NativeCatalogResult } from './codexNativeCatalog'
@@ -368,6 +369,7 @@ interface ReportFirstTurn {
 }
 
 interface StoppingTurn {
+  awaitingEnd?: boolean
   tellParent: boolean
   acknowledged: boolean
   onStopped?: (id: string) => void
@@ -814,12 +816,13 @@ class CodexSession implements RuntimeSession {
    * bridged (no thread here) or ended agent, or when the app-server refuses the interrupt of the target's turn. A
    * report in a turn gets turn/interrupt (its turn then completes as interrupted and the usual path ends it, "Stopped by
    * you", its ledger entry and staffing slot closed, branch neither merged nor held). A report waiting on its children
-   * or awaiting its first turn ID is settled here. The parent is told once so it does not wait for a report that
+   * is settled here if no turn start is outstanding. The parent is told once so it does not wait for a report that
    * will not come.
    */
   async stopAgent(agentId: string, onStopped?: (id: string) => void): Promise<boolean> {
     if (typeof agentId !== 'string' || agentId === ROOT_AGENT_ID || this.ending || !this.server) return false
     const target = this.agents.get(agentId)
+    if (this.userStopped.get(agentId)?.awaitingEnd) throw new StopUnconfirmed()
     if (!target || target.state === 'done' || target.state === 'error' || this.userStopped.has(agentId)) return false
     const threadOf = (id: string): string | undefined => [...this.threads].find(([, t]) => t.agentId === id)?.[0]
     if (!threadOf(agentId)) return false
@@ -831,6 +834,15 @@ class CodexSession implements RuntimeSession {
     }
     visit(agentId, 0)
     if (tree.some((id) => this.stopPending(id))) return false
+    for (const id of tree) {
+      const a = this.agents.get(id)
+      const threadId = threadOf(id)
+      if (!a || a.state === 'done' || a.state === 'error' || this.userStopped.has(id) ||
+          !threadId || !this.threads.get(threadId)?.startUnconfirmed || this.activeTurn.has(threadId)) continue
+      this.userStopped.set(id, { awaitingEnd: true, acknowledged: false, tellParent: true, onStopped })
+      this.setState(id, a.state, 'Stop pending…')
+    }
+    if (tree.some((id) => this.userStopped.get(id)?.awaitingEnd)) throw new StopUnconfirmed()
     let release!: () => void
     const settled = new Promise<void>((resolve) => { release = resolve })
     const fences = tree.map((id) => {
@@ -1561,6 +1573,7 @@ class CodexSession implements RuntimeSession {
         const retired = this.retiredReportThreads.get(threadId)
         if (e instanceof CodexRpcError && info) {
           info.startUnconfirmed = false
+          if (this.userStopped.get(info.agentId)?.awaitingEnd && !this.activeTurn.has(threadId)) this.userStopped.delete(info.agentId)
           if (retired?.server === server && retired.interrupts.size === 0) this.unsubscribeRetiredReport(threadId, retired)
         }
         if (retired?.server === server) throw SEND_INTERRUPTED
@@ -1587,12 +1600,11 @@ class CodexSession implements RuntimeSession {
         if (id) this.cancelRetiredTurn(threadId, id, retired)
         throw SEND_INTERRUPTED
       }
-      if (id && info) info.startUnconfirmed = false
       if (isolated && (this.ending || isolated.server !== this.server || this.threads.get(threadId) !== isolated)) {
         throw new Error('The isolated report thread is no longer available.')
       }
       if (pending && target) this.settlePolicy(threadId, target, sentMode)
-      if (id && !this.completedTurns.has(id)) this.activeTurn.set(threadId, id)
+      if (id) this.trackTurnStart(threadId, id)
       // A report runs again: a lead waiting in 'waiting-children' is active again and merges at its next finish.
       if (info && !this.reportStopped(info.agentId)) this.noteResumed(info.agentId)
     }
@@ -1670,8 +1682,22 @@ class CodexSession implements RuntimeSession {
     return this.sendToThread(this.rootThreadId, text, undefined, {}, { ...opts, activity })
   }
 
+  private trackTurnStart(threadId: string, turnId: string): void {
+    if (this.completedTurns.has(turnId)) return
+    this.activeTurn.set(threadId, turnId)
+    const info = this.threads.get(threadId)
+    if (!info?.startUnconfirmed) return
+    info.startUnconfirmed = false
+    if (!this.ending && this.userStopped.get(info.agentId)?.awaitingEnd) {
+      void this.server.request(METHOD.turnInterrupt, { threadId, turnId })
+        .catch((e: Error) => this.log('warn', `Report stop still pending: ${e.message}`))
+    }
+  }
+
   private async interruptAll(): Promise<void> {
     if (!this.server) return
+    if (!this.ending && [...this.userStopped.values()].some((stop) => stop.awaitingEnd))
+      this.log('warn', 'A report stop is still pending.')
     const pending = [...this.activeTurn].map(([threadId, turnId]) =>
       Promise.race([this.server.request(METHOD.turnInterrupt, { threadId, turnId }).catch((e: Error) => this.log('warn', `Interrupt failed: ${e.message}`)), new Promise((r) => setTimeout(r, 2000))])
     )
@@ -2119,15 +2145,19 @@ class CodexSession implements RuntimeSession {
     // Turn tracking first, for any thread (a replayed update was tracked when it first arrived).
     if (!replayed) {
       if (u.type === 'turnStarted' && u.turnId) {
-        this.activeTurn.set(u.threadId, u.turnId)
-        const info = this.threads.get(u.threadId)
-        if (info) info.startUnconfirmed = false
-        const firstTurn = info?.firstTurn
+        const firstTurn = this.threads.get(u.threadId)?.firstTurn
         if (firstTurn) {
           firstTurn.accepted = true
           firstTurn.onAccepted?.()
         }
+        this.trackTurnStart(u.threadId, u.turnId)
       } else if (u.type === 'turnCompleted') {
+        const info = this.threads.get(u.threadId)
+        if (info && this.userStopped.get(info.agentId)?.awaitingEnd) {
+          const active = this.activeTurn.get(u.threadId)
+          if (!u.turnId || this.completedTurns.has(u.turnId) || (active && active !== u.turnId)) return
+          info.startUnconfirmed = false
+        }
         if (u.turnId) this.completedTurns.add(u.turnId)
         if (this.activeTurn.get(u.threadId) === u.turnId || !u.turnId) this.activeTurn.delete(u.threadId)
       }
@@ -2422,7 +2452,7 @@ class CodexSession implements RuntimeSession {
     if (!child) return
     const stop = this.userStopped.get(agentId)
     this.userStopped.delete(agentId)
-    if (stop && (u.status === 'interrupted' || stop.acknowledged)) {
+    if (stop && (stop.awaitingEnd || u.status === 'interrupted' || stop.acknowledged)) {
       const threadId = this.agentThread.get(agentId)
       if (threadId) {
         if (u.result && u.status === 'interrupted') child.result = u.result
@@ -3542,6 +3572,7 @@ class CodexSession implements RuntimeSession {
       onStarted()
       return pack
     } catch (e) {
+      if (this.userStopped.get(req.id)?.awaitingEnd) throw e
       if (req.isolated) {
         const threadId = this.agentThread.get(req.id)
         if (threadId) this.detachReportThread(threadId, req.id)
@@ -3945,6 +3976,7 @@ class CodexSession implements RuntimeSession {
   }
 
   private async maybeRestartForMcp(): Promise<void> {
+    if ([...this.userStopped.values()].some((stop) => stop.awaitingEnd)) return
     if ([...this.spawnStops.values()].some((stop) => stop.pending > 0) || !(this.mcpRestartPending || this.rosterRestartPending) || this.restarting || this.ending || this.activeTurn.size > 0 || this.threadStarts > 0 || this.queues.size > 0) return
     // A roster-only restart that an earlier restart already covered (the root was resumed with the live roster): no
     // restart, just the message the tool promised.

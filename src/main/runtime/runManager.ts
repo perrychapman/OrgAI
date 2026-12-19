@@ -229,7 +229,7 @@ import { allowCountKey, allowCountOf, bumpAllowCount } from './allowCounter'
 import { readStaffingProfile, recordRunInStaffingProfile, staffingProfileApplies } from '../store/staffingProfile'
 import { learningRequest, recordLearning, sharedLearning } from '../store/learningStore'
 import { runObservations } from './learningObservations'
-import { AssignmentGuard, classifyFailure, recoveryMemory } from './recoveryPolicy'
+import { AssignmentGuard, classifyFailure, recoveryMemory, StopUnconfirmed } from './recoveryPolicy'
 import { approvedModel, type LearningRequest, type LearningSnapshot } from '@shared/learning'
 import { classifyTask, learnedPick, teamAdvice } from '@shared/learningRouter'
 import { preferenceBrief } from './runPreference'
@@ -7304,6 +7304,9 @@ export class RunManager {
       markStopped(agent.id)
       return { stopped: true }
     } catch (e) {
+      if (e instanceof StopUnconfirmed) {
+        return { stopped: false, reason: 'Stop is pending for a report that was starting. Work and charges may continue. Check the team and retry Stop, or end the session to stop all work.' }
+      }
       log.warn(`Run ${active.summary.id}: stopping agent ${logText(agent.id)} failed: ${(e as Error)?.message ?? e}`)
       return { stopped: false, reason: 'The provider could not stop that agent.' }
     } finally {

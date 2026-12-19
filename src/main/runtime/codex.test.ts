@@ -30,6 +30,7 @@ import { PermissionModeRefusal } from './permissionModeRefusal'
 import { buildRolePrompt, LIST_AGENTS_TOOL, MESSAGE_TOOL, todosText } from './prompts'
 import { RESUME_TEXT } from './runManager'
 import { harnessToolsFor } from './harnessTools'
+import { StopUnconfirmed } from './recoveryPolicy'
 import { withRepoLock } from './worktrees'
 import { isQuickSessionEditGrant } from '../quick/sessionEdits'
 import { QUICK_SESSION_EDIT_LABEL } from './quickEditCard'
@@ -523,7 +524,7 @@ describe('CodexAdapter session', () => {
     })
 
     it.each([
-      'response after local Stop',
+      'response after pending Stop',
       'response after interrupted completion',
       'timeout before interrupted completion'
     ] as const)('keeps the spawn and stopped receipts with first turn/start %s', async (order) => {
@@ -549,10 +550,14 @@ describe('CodexAdapter session', () => {
       const pending = spawn(s)
       await vi.waitFor(() => expect(s.turnStarts('th-2')).toHaveLength(1))
       const [agentId] = noteSpawn.mock.calls[0]!
-      const turnKnown = order !== 'response after local Stop'
+      const turnKnown = order !== 'response after pending Stop'
       if (turnKnown) s.push('turn/started', { threadId: 'th-2', turn })
 
-      expect(await session!.stopAgent!(agentId)).toBe(true)
+      if (turnKnown) expect(await session!.stopAgent!(agentId)).toBe(true)
+      else {
+        await expect(session!.stopAgent!(agentId)).rejects.toBeInstanceOf(StopUnconfirmed)
+        s.overrides['turn/interrupt'] = () => { throw new Error('Refused') }
+      }
       expect(s.of('turn/interrupt')).toEqual(turnKnown ? [{ method: 'turn/interrupt', params: { threadId: 'th-2', turnId: turn.id } }] : [])
       if (order === 'timeout before interrupted completion') {
         rejectTurn(new Error('Codex did not answer turn/start within 30 s'))
@@ -561,6 +566,17 @@ describe('CodexAdapter session', () => {
         acknowledgeTurn()
       }
       const spawned = await pending
+      if (!turnKnown) {
+        const interrupts = () => s.of('turn/interrupt').filter(({ params }) => params.threadId === 'th-2')
+        expect(interrupts()).toHaveLength(1)
+        expect(await call(s, 'th-2', 'list_team')).toMatchObject({ success: false })
+        delete s.overrides['turn/interrupt']
+        await session!.interrupt()
+        expect(interrupts()).toHaveLength(2)
+        expect(s.of('thread/unsubscribe')).toHaveLength(0)
+        expect(ended).not.toHaveBeenCalled()
+        s.push('turn/completed', turnDone('th-2', turn.id, 'interrupted'))
+      }
       const handle = 'reviewer-1'
       expect(spawned.success).toBe(true)
       expect(receipts(spawned.contentItems[0].text)).toEqual([
@@ -3498,7 +3514,7 @@ describe('CodexAdapter session', () => {
       })
       await vi.waitFor(() => expect(s.turnStarts('th-2')).toHaveLength(1))
       const id = childId(ctx)
-      expect(await session!.stopAgent!(id)).toBe(true)
+      await expect(session!.stopAgent!(id)).rejects.toBeInstanceOf(StopUnconfirmed)
       const call = () => s.ask('item/tool/call', {
         threadId: 'th-2', turnId: 'tu-late', callId: 'late', namespace: null,
         tool: 'list_team', arguments: {}

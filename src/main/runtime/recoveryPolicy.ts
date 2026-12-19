@@ -35,6 +35,8 @@ export const remedies: Record<Failure,string> = {
   unknown: 'Inspect the previous evidence and change strategy before trying again.'
 }
 export interface AssignmentInput { roleId: string; brief: string; parentId?: string }
+export class StopUnconfirmed extends Error {}
+
 export interface Reservation { release(agentId?:string): void; current?(): boolean; denial?: string; guidance?: string }
 const refused = (denial:string):Reservation => ({ denial, release() {} })
 const marker = '\n\n[OrgAI recovery] '
