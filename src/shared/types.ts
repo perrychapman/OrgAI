@@ -5949,6 +5949,7 @@ export interface OrgAIApi {
      */
     setEffort(input: SetRunEffortInput): Promise<SetRunEffortResult>
     applyPreferences(input: ApplyPreferencesInput): Promise<PreferenceResult>
+    learning(input: import('./learning').LearningRequest): Promise<import('./learning').LearningSnapshot>
     beginPreferences(runId: string): Promise<string>
     /** A paused run: keep it paused; the user continues it by hand. */
     cancelAutoResume(runId: string): Promise<void>
@@ -11292,6 +11293,7 @@ export const OVERHAUL_IPC = {
   runsSetEffort: 'runs:setEffort',
   runsApplyPreferences: 'runs:applyPreferences',
   runsBeginPreferences: 'runs:beginPreferences',
+  runsLearning: 'runs:learning',
   /** App redesign F5 A3: window.orgai.drafts.schedule (ScheduleDraftInput). Spends; saves nothing. */
   draftsSchedule: 'drafts:schedule',
   /** App redesign F5 A5: window.orgai.drafts.todos (TodoBreakDownInput). Spends; saves nothing. */
