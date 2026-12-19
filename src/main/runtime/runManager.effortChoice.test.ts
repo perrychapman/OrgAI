@@ -136,6 +136,40 @@ describe('team preferences', () => {
     r.settle[0]()
     await vi.waitFor(()=>expect(r.runsMap().size).toBe(0))
   })
+  it('fences descendants throughout overlapping failed stops without reviving earlier assignments', async () => {
+    const r = rig()
+    const project = makeProject({ path: folder() })
+    r.m.learning({ action:'save', projectId:project.id, policy:{mode:'shadow',autonomy:'guided',shareStats:false} })
+    const run = await r.m.start({project,prompt:'work'})
+    const ctx = r.ctx()
+    const agents = r.runsMap().get(run.id)!.record.agents
+    agents.rep = {id:'rep',parentId:'root',roleId:'r-eng',roleSlug:'engineer',name:'Engineer',
+      spawnToolUseId:null,state:'thinking',activity:'Working',inputTokens:0,outputTokens:0,costUsd:0,startedAt:Date.now()}
+    agents.child = {...agents.rep,id:'child',parentId:'rep'}
+    const pending: Array<(result:boolean)=>void> = []
+    r.started[0].session.stopAgent = () => new Promise<boolean>(resolve => pending.push(resolve))
+    const input = {roleId:'r-rev',parentId:'child',brief:'review'}
+    const lease = await ctx.prepareAssignment!(input)
+    expect(lease.current?.()).toBe(true)
+    const first = r.m.stopAgent({runId:run.id,agentId:'rep'})
+    expect(ctx.callerCurrent?.('child')).toBe(false)
+    const second = r.m.stopAgent({runId:run.id,agentId:'child'})
+    pending[0](false)
+    await first
+    expect(ctx.callerCurrent?.('rep')).toBe(true)
+    expect(ctx.callerCurrent?.('child')).toBe(false)
+    pending[1](false)
+    await second
+    expect(ctx.callerCurrent?.('child')).toBe(true)
+    expect(lease.current?.()).toBe(false)
+    lease.release()
+    const fresh = await ctx.prepareAssignment!(input)
+    expect(fresh.current?.()).toBe(true)
+    fresh.release()
+    finish(ctx)
+    r.settle[0]()
+    await vi.waitFor(()=>expect(r.runsMap().size).toBe(0))
+  })
   it('still asks before assigning when the learning policy cannot be read',async()=>{
     const r=rig()
     vi.spyOn(r.m,'learning').mockImplementation(()=>{throw new Error('unavailable')})

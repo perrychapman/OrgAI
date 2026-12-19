@@ -499,6 +499,7 @@ export function quitEndedWhile(status: RunSummary['status'], openDecision: boole
 
 interface ActiveRun {
   stoppedCallers?: Set<string>
+  callerStops?: Map<string, { epoch: number; pending: number }>
   assignmentCards?: Map<AbortController,string>
   applyingPreferences?: boolean
   preferenceConsent?: { id: string; state: string }
@@ -3238,8 +3239,9 @@ export class RunManager {
       const staffingProfile = this.options.dataDir && learning?.policy.mode !== 'off' && staffingProfileApplies(summary, runProject) ? readStaffingProfile(this.options.dataDir, summary.projectId) : undefined
       let lastWatchAt = 0
       const callerCurrent = (id:string=ROOT_AGENT_ID) => id===ROOT_AGENT_ID ||
-        (!active.stoppedCallers?.has(id) && !!active.record.agents[id] && isLiveAgent(active.record.agents[id]))
+        (!active.callerStops?.get(id)?.pending && !active.stoppedCallers?.has(id) && !!active.record.agents[id] && isLiveAgent(active.record.agents[id]))
       const guard = learning && new AssignmentGuard({
+        epoch: (id = ROOT_AGENT_ID) => active.callerStops?.get(id)?.epoch ?? 0,
         path:runProject.path, agents:() => Object.values(active.record.agents), autonomy:learning.policy.autonomy,
         current:(parentId) => {
           if (!callerCurrent(parentId)) return false
@@ -3281,7 +3283,8 @@ export class RunManager {
           this.broadcast(event)
         },
         ...(staffingProfile ? { staffingProfile: () => staffingProfile } : {}),
-        ...(guard ? { callerCurrent, prepareAssignment: (input) => guard.prepare(input) } : {}),
+        callerCurrent,
+        ...(guard ? { prepareAssignment: (input) => guard.prepare(input) } : {}),
         ...(guard ? { retryEscalation: (agentId:string) => {
           const agent = active.record.agents[agentId]
           const cause = classifyFailure(agent?.result || agent?.activity || '')
@@ -7279,14 +7282,29 @@ export class RunManager {
     if (agent.id === ROOT_AGENT_ID || agent.parentId === null) return { stopped: false, reason: 'The orchestrator cannot be stopped on its own. End the session instead.' }
     const session = active.session
     if (!session?.stopAgent) return { stopped: false, reason: 'This provider cannot stop one agent; interrupt the run instead.' }
-    active.stoppedCallers ??= new Set()
-    active.stoppedCallers.add(agent.id)
-    for (const [controller,parent] of active.assignmentCards ?? []) if (parent===agent.id) controller.abort()
+    // Invalidate the entire subtree before the provider starts interrupting descendants.
+    // A failed stop admits new requests but never revives an earlier approval.
+    const subtree = new Set([agent.id])
+    const agents = Object.values(active.record.agents)
+    for (const id of subtree) for (const child of agents) if (child.parentId === id) subtree.add(child.id)
+    const stops = active.callerStops ??= new Map()
+    for (const id of subtree) {
+      const stop = stops.get(id) ?? { epoch: 0, pending: 0 }
+      stop.epoch++
+      stop.pending++
+      stops.set(id, stop)
+    }
+    for (const [controller,parent] of active.assignmentCards ?? []) if (subtree.has(parent)) controller.abort()
     try {
-      return (await session.stopAgent(agent.id)) ? { stopped: true } : { stopped: false, reason: 'That agent has already finished or cannot be stopped now.' }
+      if (!await session.stopAgent(agent.id)) return { stopped: false, reason: 'That agent has already finished or cannot be stopped now.' }
+      const stopped = active.stoppedCallers ??= new Set()
+      for (const id of subtree) stopped.add(id)
+      return { stopped: true }
     } catch (e) {
       log.warn(`Run ${active.summary.id}: stopping agent ${logText(agent.id)} failed: ${(e as Error)?.message ?? e}`)
       return { stopped: false, reason: 'The provider could not stop that agent.' }
+    } finally {
+      for (const id of subtree) stops.get(id)!.pending--
     }
   }
 

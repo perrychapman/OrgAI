@@ -319,7 +319,7 @@ export class BridgedSessions {
     return this.spawnChecked(input)
   }
 
-  private async spawnChecked(input: BridgeSpawnInput, approved?: {roleId:string;parentId:string;guidance?:string}): Promise<BridgeSpawnResult> {
+  private async spawnChecked(input: BridgeSpawnInput, approved?: {roleId:string;parentId:string;guidance?:string;current?:()=>boolean}): Promise<BridgeSpawnResult> {
     const parent = this.deps.parent()
     const want = String(input.role ?? '').trim()
     const choice = this.deps.bridged.find((b) => {
@@ -396,7 +396,7 @@ export class BridgedSessions {
       const lease = await parent.prepareAssignment({ roleId:role.id, brief:input.brief, parentId:parentAgentId })
       try {
         if (lease.denial) throw new Error(lease.denial)
-        const result = await this.spawnChecked(input, {roleId:role.id,parentId:parentAgentId,guidance:lease.guidance})
+        const result = await this.spawnChecked(input, {roleId:role.id,parentId:parentAgentId,guidance:lease.guidance,current:lease.current})
         lease.release(result.agentId)
         return result
       } finally { lease.release() }
@@ -445,6 +445,8 @@ export class BridgedSessions {
     this.children.set(agentId, child)
 
     const ctx = this.childContext(child, conn, childRoles, approved?.guidance ? {...input,brief:input.brief+approved.guidance} : input, childLimits)
+    const childCurrent = ctx.assignmentCurrent
+    ctx.assignmentCurrent = () => approved?.current?.() !== false && childCurrent?.() !== false
     // The agent exists on the canvas at once, before the child's first turn.
     const now = Date.now()
     const first: AgentInstance = {

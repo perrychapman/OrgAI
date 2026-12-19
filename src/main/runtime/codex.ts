@@ -364,6 +364,7 @@ function describePermission(toolName: string, input: unknown): string {
 interface ReportFirstTurn {
   authorize(): void
   accepted: boolean
+  onAccepted?: () => void
 }
 
 interface ThreadInfo {
@@ -373,7 +374,7 @@ interface ThreadInfo {
   server: CodexServerLike
   /** Present for an acknowledged isolated thread, even when it has no tools. */
   isolatedTools?: readonly string[]
-  /** Tracks the first turn/start until its RPC settles. */
+  /** Tracks the first turn/start through the RPC and timeout reconciliation. */
   firstTurn?: ReportFirstTurn
 }
 
@@ -587,6 +588,7 @@ class CodexSession implements RuntimeSession {
   private foreignInterrupted = new Set<string>()
   /** Reports the user stopped one by one (stopAgent) whose interrupted turn is still to complete: agent id -> tell its parent. */
   private userStopped = new Map<string, boolean>()
+  private spawnStops = new Map<string, { generation: number; pending: number }>()
   /** Native multi-agent items seen this run (Phase 3 wires it into the run summary). */
   private nativeItems = 0
   /** Strikes per agent: turns in which it used Codex's built-in multi-agent tools. */
@@ -807,44 +809,55 @@ class CodexSession implements RuntimeSession {
       tree.push(id)
     }
     visit(agentId, 0)
-    for (const id of tree) {
-      const a = this.agents.get(id)
-      if (!a || a.state === 'done' || a.state === 'error') continue
-      const threadId = threadOf(id)
-      if (!threadId) continue
-      const turnId = this.activeTurn.get(threadId)
-      if (turnId) {
-        this.userStopped.set(id, id === agentId)
-        try {
-          await this.server.request(METHOD.turnInterrupt, { threadId, turnId })
-        } catch (e) {
-          this.userStopped.delete(id)
-          this.log('warn', `Could not stop ${a.handle ?? a.name ?? id}: ${(e as Error).message}`)
-          if (id === agentId) return false
+    const fences = tree.map((id) => {
+      const fence = this.spawnStops.get(id) ?? { generation: 0, pending: 0 }
+      fence.generation++
+      fence.pending++
+      this.spawnStops.set(id, fence)
+      return fence
+    })
+    try {
+      for (const id of tree) {
+        const a = this.agents.get(id)
+        if (!a || a.state === 'done' || a.state === 'error') continue
+        const threadId = threadOf(id)
+        if (!threadId) continue
+        const turnId = this.activeTurn.get(threadId)
+        if (turnId) {
+          this.userStopped.set(id, id === agentId)
+          try {
+            await this.server.request(METHOD.turnInterrupt, { threadId, turnId })
+          } catch (e) {
+            this.userStopped.delete(id)
+            this.log('warn', `Could not stop ${a.handle ?? a.name ?? id}: ${(e as Error).message}`)
+            if (id === agentId) return false
+          }
+          continue
         }
-        continue
+        // No turn running (waiting for its own reports): nothing to interrupt, so end it here.
+        const isolated = this.retireStoppedIsolatedThread(threadId, id)
+        this.ctx.delegation?.ended(id)
+        this.heldReports.delete(id)
+        this.finishAgent(id)
+        this.wakeReportWaiters(a.parentId ?? ROOT_AGENT_ID, isolated ? 'interrupted' : 'changed')
+        a.state = 'done'
+        a.activity = STOPPED_ACTIVITY
+        a.endedAt = Date.now()
+        this.upsert(a)
+        this.noteActivity('report')
+        if (isolated) {
+          this.holdStoppedIsolatedReport(a)
+        } else if (id === agentId) {
+          this.tellParentStopped(a)
+          this.recheckParent(a)
+        }
+        this.recheckLead(a.parentId)
       }
-      // No turn running (waiting for its own reports): nothing to interrupt, so end it here.
-      const isolated = this.retireStoppedIsolatedThread(threadId, id)
-      this.ctx.delegation?.ended(id)
-      this.heldReports.delete(id)
-      this.finishAgent(id)
-      this.wakeReportWaiters(a.parentId ?? ROOT_AGENT_ID, isolated ? 'interrupted' : 'changed')
-      a.state = 'done'
-      a.activity = STOPPED_ACTIVITY
-      a.endedAt = Date.now()
-      this.upsert(a)
-      this.noteActivity('report')
-      if (isolated) {
-        this.holdStoppedIsolatedReport(a)
-      } else if (id === agentId) {
-        this.tellParentStopped(a)
-        this.recheckParent(a)
-      }
-      this.recheckLead(a.parentId)
+      this.log('info', `${target.handle ?? target.name ?? agentId} was stopped${tree.length > 1 ? ` with ${tree.length - 1} report${tree.length === 2 ? '' : 's'} under it` : ''}.`)
+      return true
+    } finally {
+      for (const fence of fences) fence.pending--
     }
-    this.log('info', `${target.handle ?? target.name ?? agentId} was stopped${tree.length > 1 ? ` with ${tree.length - 1} report${tree.length === 2 ? '' : 's'} under it` : ''}.`)
-    return true
   }
 
   /** Tell a stopped report's parent it will not report (the user stopped it), as a harness message. */
@@ -1472,6 +1485,17 @@ class CodexSession implements RuntimeSession {
       } catch (e) {
         // Codex may have applied the override even though OrgAI saw a failure (a timeout): unknown until one succeeds.
         if (Object.keys(override).length > 0) this.policyUnknown(threadId, sentMode)
+        if (firstTurn && !firstTurn.accepted && e instanceof Error && !(e instanceof CodexRpcError) &&
+            /^turn\/start timed out after \d+ s$/.test(e.message)) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 1000)
+            firstTurn.onAccepted = () => {
+              clearTimeout(timer)
+              resolve()
+            }
+          })
+          delete firstTurn.onAccepted
+        }
         throw e
       } finally {
         if (info && firstTurn) delete info.firstTurn
@@ -1985,7 +2009,10 @@ class CodexSession implements RuntimeSession {
       if (u.type === 'turnStarted' && u.turnId) {
         this.activeTurn.set(u.threadId, u.turnId)
         const firstTurn = this.threads.get(u.threadId)?.firstTurn
-        if (firstTurn) firstTurn.accepted = true
+        if (firstTurn) {
+          firstTurn.accepted = true
+          firstTurn.onAccepted?.()
+        }
       } else if (u.type === 'turnCompleted') {
         if (u.turnId) this.completedTurns.add(u.turnId)
         if (this.activeTurn.get(u.threadId) === u.turnId || !u.turnId) this.activeTurn.delete(u.threadId)
@@ -3160,13 +3187,17 @@ class CodexSession implements RuntimeSession {
   private async spawnChild(req: SpawnRequest): Promise<{ staffing?: string; note?: string; pack?: string }> {
     const roleAtStart = req.role
     if (req.isolated) req = { ...req, role: structuredClone(req.role) }
-    if (!this.ctx.prepareAssignment) return this.spawnStaffedChild(req)
+    const stopGeneration = this.spawnStops.get(req.parentId)?.generation ?? 0
+    let assignment: import('./recoveryPolicy').Reservation | undefined
     const generation = this.interruptGeneration
     const server = this.server
     const slug = req.role.slug
     const assertAvailable = (): void => {
       if (this.ending || this.limited || this.restarting || server !== this.server) throw SEND_ENDED
       if (generation !== this.interruptGeneration || this.continuation.isHeld() || this.reportStopped(req.parentId)) throw SEND_INTERRUPTED
+      const stop = this.spawnStops.get(req.parentId)
+      if (stop?.pending || (stop?.generation ?? 0) !== stopGeneration ||
+          this.ctx.callerCurrent?.(req.parentId) === false || assignment?.current?.() === false) throw SEND_INTERRUPTED
       const parent = this.net.roleOf(req.parentId)
       const role = this.ctx.roles.find((r) => r.id === req.role.id)
       if (role !== roleAtStart || role.slug !== slug || !parent?.canSpawn || !parent.spawnable.includes(role.id) ||
@@ -3176,18 +3207,21 @@ class CodexSession implements RuntimeSession {
       const denial = this.ctx.planSpawnRefusal?.()
       if (denial) throw new Error(denial)
     }
-    const assignment = await this.ctx.prepareAssignment({
-      roleId: req.role.id,
-      brief: req.brief,
-      ...(req.parentId !== ROOT_AGENT_ID ? { parentId: req.parentId } : {})
-    })
+    assertAvailable()
+    if (this.ctx.prepareAssignment) {
+      assignment = await this.ctx.prepareAssignment({
+        roleId: req.role.id,
+        brief: req.brief,
+        ...(req.parentId !== ROOT_AGENT_ID ? { parentId: req.parentId } : {})
+      })
+    }
     let started = false
     try {
-      if (assignment.denial) throw new Error(assignment.denial)
+      if (assignment?.denial) throw new Error(assignment.denial)
       assertAvailable()
-      return await this.spawnStaffedChild(req, assignment.guidance, assertAvailable, () => { started = true })
+      return await this.spawnStaffedChild(req, assignment?.guidance, assertAvailable, () => { started = true })
     } finally {
-      assignment.release(started ? req.id : undefined)
+      assignment?.release(started ? req.id : undefined)
     }
   }
 

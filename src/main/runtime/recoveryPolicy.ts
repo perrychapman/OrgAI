@@ -35,7 +35,7 @@ export const remedies: Record<Failure,string> = {
   unknown: 'Inspect the previous evidence and change strategy before trying again.'
 }
 export interface AssignmentInput { roleId: string; brief: string; parentId?: string }
-export interface Reservation { release(agentId?:string): void; denial?: string; guidance?: string }
+export interface Reservation { release(agentId?:string): void; current?(): boolean; denial?: string; guidance?: string }
 const refused = (denial:string):Reservation => ({ denial, release() {} })
 const marker = '\n\n[OrgAI recovery] '
 const identity = (brief:string) => brief.split(marker)[0].trim()
@@ -49,12 +49,15 @@ export class AssignmentGuard {
     agents(): AgentInstance[]
     autonomy: Autonomy
     current(parentId?:string): boolean
+    epoch?(parentId?:string): number
     approve(roleId:string, reason:string,parentId?:string):Promise<boolean>
     note(message:string):void
     sleep?(ms:number):Promise<void>
   }) {}
   async prepare(input:AssignmentInput):Promise<Reservation> {
     const d = this.deps
+    const epoch = d.epoch?.(input.parentId)
+    const current = () => d.epoch?.(input.parentId) === epoch && d.current(input.parentId)
     const brief = identity(input.brief)
     const key = createHash('sha256').update(JSON.stringify([input.roleId,brief])).digest('hex')
     if (!brief) return refused(remedies.brief)
@@ -80,10 +83,10 @@ export class AssignmentGuard {
     }
     let reserved = false
     try {
-      if (!d.current(input.parentId)) return refused('Run changed before assignment.')
+      if (!current()) return refused('Run changed before assignment.')
       if (d.autonomy === 'ask' && !await d.approve(input.roleId, remedy || 'Start this assignment?',input.parentId)) return refused('Assignment declined.')
       if (reason === 'transient') await (d.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve,ms))))(500)
-      if (!d.current(input.parentId)) return refused('Run changed before assignment.')
+      if (!current()) return refused('Run changed before assignment.')
       try {
         if (!statSync(d.path).isDirectory()) return refused(remedies.workspace)
       } catch { return refused(remedies.workspace) }
@@ -93,7 +96,7 @@ export class AssignmentGuard {
         d.note('Recovery for ' + reason + '. ' + remedy)
       }
       reserved = true
-      return { release, ...(remedy ? { guidance: marker + remedy } : {}) }
+      return { release, current, ...(remedy ? { guidance: marker + remedy } : {}) }
     } finally {
       if (!reserved) release()
     }
