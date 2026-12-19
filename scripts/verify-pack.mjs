@@ -7,7 +7,7 @@
 //   node scripts/verify-pack.mjs --release <dir>         check another release folder
 //
 // Checks, each printed as one ok / fail line; exit 0 only when all pass:
-//   (a) the app binary exists
+//   (a) the app binary exists and Windows/macOS branding matches the committed artwork
 //   (b) no `out/cli` inside app.asar and none in app.asar.unpacked
 //   (c) no `bin/orgai` or `bin/orgai.cmd` launcher in the app's resources
 //   (d) the desktop's own runtime packages (Claude Agent SDK, Codex, zod) are unpacked beside app.asar
@@ -225,6 +225,22 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   log(`Checking the packaged app in ${paths.unpackedDir}`)
 
   report('(a) app binary', fs.existsSync(paths.appBinary), fs.existsSync(paths.appBinary) ? 'there' : `missing (${paths.appBinary})`)
+  if (platform === 'win32' || platform === 'darwin') {
+    const file = platform === 'win32' ? 'icon.ico' : 'icon.icns'
+    const packed = path.join(paths.resourcesDir, file)
+    const matches = fs.existsSync(packed) && fs.readFileSync(packed).equals(fs.readFileSync(path.join(root, 'build', file)))
+    report('(a) app icon', matches, matches ? file : `missing or different: ${packed}`)
+    if (platform === 'darwin') {
+      const plist = path.join(paths.resourcesDir, '..', 'Info.plist')
+      for (const [key, expected] of Object.entries({
+        CFBundleIdentifier: 'com.orgai.app', CFBundleName: 'OrgAI', CFBundleDisplayName: 'OrgAI', CFBundleIconFile: file
+      })) {
+        const result = spawnSync('/usr/bin/plutil', ['-extract', key, 'raw', '-o', '-', plist], { encoding: 'utf8' })
+        const actual = result.stdout?.trim()
+        report(`(a) ${key}`, result.status === 0 && actual === expected, actual || 'missing')
+      }
+    }
+  }
 
   // (b) no CLI bundle in or beside app.asar
   const asarFile = path.join(paths.resourcesDir, 'app.asar')

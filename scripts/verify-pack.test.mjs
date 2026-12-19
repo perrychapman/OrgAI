@@ -123,6 +123,17 @@ function fakeRelease({ unpacked = ['@anthropic-ai/claude-agent-sdk', '@openai/co
   fs.mkdirSync(path.dirname(p.appBinary), { recursive: true })
   fs.writeFileSync(p.appBinary, '')
   fs.mkdirSync(p.resourcesDir, { recursive: true })
+  for (const file of ['icon.ico', 'icon.icns']) {
+    fs.copyFileSync(path.join(ROOT, 'build', file), path.join(p.resourcesDir, file))
+  }
+  if (process.platform === 'darwin') {
+    fs.writeFileSync(path.join(p.resourcesDir, '..', 'Info.plist'), `<plist version="1.0"><dict>
+      <key>CFBundleIdentifier</key><string>com.orgai.app</string>
+      <key>CFBundleName</key><string>OrgAI</string>
+      <key>CFBundleDisplayName</key><string>OrgAI</string>
+      <key>CFBundleIconFile</key><string>icon.icns</string>
+    </dict></plist>`)
+  }
   fs.writeFileSync(path.join(p.resourcesDir, 'app.asar'), '')
   for (const pkg of unpacked) {
     const dir = path.join(p.resourcesDir, 'app.asar.unpacked', 'node_modules', ...pkg.split('/'))
@@ -168,6 +179,15 @@ test('main: a plain desktop package passes every check', async () => {
   const r = await runMain(fakeRelease(), CLEAN_ASAR)
   assert.equal(r.code, 0, r.out)
   assert.match(r.out, /All checks passed/)
+})
+
+test('main: rejects replacement artwork', { skip: !['win32', 'darwin'].includes(process.platform) }, async () => {
+  const fake = fakeRelease()
+  const { resourcesDir } = packagedPaths(process.platform, process.arch, fake.release)
+  fs.writeFileSync(path.join(resourcesDir, process.platform === 'win32' ? 'icon.ico' : 'icon.icns'), 'wrong')
+  const r = await runMain(fake, CLEAN_ASAR)
+  assert.equal(r.code, 1)
+  assert.match(r.out, /fail +\(a\) app icon/)
 })
 
 test('main: out/cli inside app.asar fails (b)', async () => {

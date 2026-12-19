@@ -309,6 +309,9 @@ function createWindow(scope?: FocusRunTarget): BrowserWindow {
   const width = scope ? 1280 : 1440
   const height = scope ? 840 : 920
   const placement = windowPlacementFor(width, height)
+  // Windows can use Electron's fallback for a running window even with a branded shortcut.
+  // Leave packaged macOS icons to the native app bundle.
+  const icon = process.platform === 'win32' || !app.isPackaged ? appIconPath() : undefined
   const win = new BrowserWindow({
     width,
     height,
@@ -320,8 +323,7 @@ function createWindow(scope?: FocusRunTarget): BrowserWindow {
     autoHideMenuBar: false,
     backgroundColor: windowBackground(host?.settings.get().appearance.theme ?? 'dark', nativeTheme.shouldUseDarkColors),
     title: 'OrgAI',
-    // Packaged builds take the icon from the executable; in development use the generated ICO (Windows) or PNG.
-    ...(app.isPackaged ? {} : { icon: join(app.getAppPath(), 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png') }),
+    ...(icon ? { icon } : {}),
     webPreferences: {
       // The preload is built as CommonJS (out/preload/index.cjs, electron.vite.config.ts; cli-spec 7(1)) with the
       // shared code bundled in, so it requires only 'electron' and runs in the sandboxed renderer.
