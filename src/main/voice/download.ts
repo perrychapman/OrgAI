@@ -11,7 +11,7 @@ export interface ModelAsset {
   contents: { members: readonly ModelMember[] } | { filename: string }
 }
 
-export interface ModelMember { filename: string; maxBytes: number }
+export interface ModelMember { filename: string; maxBytes: number; sha256: string }
 
 const allowedHosts = new Set(['github.com', 'release-assets.githubusercontent.com'])
 

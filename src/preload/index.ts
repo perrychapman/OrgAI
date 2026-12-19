@@ -46,6 +46,19 @@ const scheduleTargetArg = (target: ScheduleTarget | undefined): ScheduleTarget |
   return { kind: target.kind, ...(target.folder !== undefined ? { folder: target.folder } : {}), ...(target.allowEdits !== undefined ? { allowEdits: target.allowEdits } : {}) } as ScheduleTarget
 }
 
+// Only the trusted click dispatch (including keyboard activation) can request a microphone grant.
+let dictationClick = false
+// The preload is compiled with the Node tsconfig, without browser globals.
+type CaptureClick = { isTrusted: boolean; target?: { closest?(selector: string): unknown } }
+const frame = globalThis as unknown as {
+  addEventListener(type: 'click', listener: (event: CaptureClick) => void, capture: true): void
+}
+frame.addEventListener('click', event => {
+  dictationClick = event.isTrusted &&
+    !!event.target?.closest?.('button[data-testid="voice-dictate"]:not([aria-disabled="true"])')
+  if (dictationClick) setTimeout(() => { dictationClick = false }, 0)
+}, true)
+
 const api: OrgAIApi = {
   projects: {
     list: () => ipcRenderer.invoke(IPC.projectsList),
@@ -456,7 +469,11 @@ const api: OrgAIApi = {
     status: () => ipcRenderer.invoke(VOICE_IPC.status),
     install: () => ipcRenderer.invoke(VOICE_IPC.install),
     remove: () => ipcRenderer.invoke(VOICE_IPC.remove),
-    arm: () => ipcRenderer.invoke(VOICE_IPC.arm),
+    arm: () => {
+      if (!dictationClick) return Promise.reject(new Error('Choose Dictate message to use the microphone.'))
+      dictationClick = false
+      return ipcRenderer.invoke(VOICE_IPC.arm)
+    },
     cancel: () => ipcRenderer.invoke(VOICE_IPC.cancel),
     transcribe: samples => ipcRenderer.invoke(VOICE_IPC.transcribe, samples),
     speak: input => ipcRenderer.invoke(VOICE_IPC.speak, input)

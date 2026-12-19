@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
-import { createWriteStream } from 'node:fs'
+import { createReadStream, createWriteStream } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { Transform } from 'node:stream'
@@ -88,7 +89,30 @@ export function createModelStore(
   const modelDirectory = join(root, MODEL_FOLDER)
   const downloadBytes = assets.reduce((total, asset) => total + asset.bytes, 0)
   const pinSet = assets.map(asset => asset.sha256).join('\n')
-  const files = assets.flatMap(({ contents }) => 'filename' in contents ? [contents.filename] : contents.members.map(member => member.filename))
+  const pins = assets.flatMap(({ contents, sha256, bytes }) => 'filename' in contents
+    ? [{ filename: contents.filename, sha256, maxBytes: bytes }] : [...contents.members])
+  const files = pins.map(pin => pin.filename)
+  const verified = new Map<string, string>()
+
+  // Hash every model before its first use and again on any file identity or metadata change.
+  async function verifyFiles(folder: string, signal?: AbortSignal): Promise<boolean> {
+    if (!await expectedFilesPresent(folder, files)) return false
+    for (const pin of pins) {
+      const file = modelPath(folder, pin.filename)
+      const identity = async () => {
+        const stat = await lstat(file, { bigint: true })
+        if (!stat.isFile() || stat.size > pin.maxBytes) throw new Error('Invalid installed voice model.')
+        return [stat.dev, stat.ino, stat.size, stat.ctimeNs, stat.mtimeNs].join('/')
+      }
+      const before = await identity()
+      if (verified.get(pin.filename) === before) continue
+      const hash = createHash('sha256')
+      for await (const bytes of createReadStream(file, { signal, end: pin.maxBytes })) hash.update(bytes)
+      if (hash.digest('hex') !== pin.sha256 || before !== await identity()) return false
+      verified.set(pin.filename, before)
+    }
+    return true
+  }
   let canonicalParent: string | undefined
 
   async function checkRoot(): Promise<boolean> {
@@ -111,8 +135,9 @@ export function createModelStore(
 
   async function ready(): Promise<boolean> {
     try {
-      if (!assets.length || !await checkRoot() || !await expectedFilesPresent(modelDirectory, [...files, MARKER])) return false
-      return await readFile(join(modelDirectory, MARKER), 'utf8') === pinSet
+      if (!assets.length || !await checkRoot() || !await expectedFilesPresent(modelDirectory, [MARKER])) return false
+      const marker = join(modelDirectory, MARKER)
+      return (await lstat(marker)).size === pinSet.length && await readFile(marker, 'utf8') === pinSet && await verifyFiles(modelDirectory)
     } catch {
       return false
     }
@@ -144,7 +169,7 @@ export function createModelStore(
           await rm(destination)
         }
       }
-      if (!await expectedFilesPresent(models, files)) throw new Error('Voice model files are incomplete.')
+      if (!await verifyFiles(models, signal)) throw new Error('Voice model files are incomplete.')
       await writeFile(join(models, MARKER), pinSet, { flag: 'wx', mode: 0o600 })
       signal.throwIfAborted()
       if (!await checkRoot()) throw new Error('Invalid voice model directory.')

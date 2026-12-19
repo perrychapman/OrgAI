@@ -60,12 +60,16 @@ export function DictationControl({ owner, disabled, onResult, onError }: {
         onResult(result, !!controls.current?.contains(document.activeElement))
         say('Dictation added to your draft.')
       } else {
-        onError('No speech was detected. Try recording again.')
+        const message = 'No speech was detected. Try recording again.'
+        onError(message)
+        say(message)
         await cancelVoice(owner)
       }
     } catch (err) {
       if (!signal.aborted) {
-        onError(cleanIpcError(err, 'Could not transcribe the recording.'))
+        const message = cleanIpcError(err, 'Could not transcribe the recording.')
+        onError(message)
+        say(message)
         await cancelVoice(owner).catch(() => {})
       }
     } finally {

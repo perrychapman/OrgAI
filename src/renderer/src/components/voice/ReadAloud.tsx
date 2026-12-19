@@ -45,7 +45,8 @@ export function ReadAloud({ text, projectId, state, onSetup }: {
       <div className="voice-reply-message" ref={message}>
         <Markdown copyCode text={text} mediaProject={projectId} />
       </div>
-      {error && <p className="voice-reply-error" role={announce ? undefined : 'status'}>{error}</p>}
+      {!announce && <span className="sr-only" role="status">{error}</span>}
+      {error && <p className="voice-reply-error">{error}</p>}
     </div>
   )
 }

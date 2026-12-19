@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -6,11 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ModelAsset, ModelMember } from './download'
 import { createModelStore } from './modelStore'
 
+const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 const assets: ModelAsset[] = [{
   url: 'https://github.com/test/archive', bytes: 10, sha256: 'test-archive',
-  contents: { members: [{ filename: 'models/voice', maxBytes: 20 }] }
+  contents: { members: [{ filename: 'models/voice', maxBytes: 20, sha256: digest('model') }] }
 }, {
-  url: 'https://github.com/test/lexicon', bytes: 10, sha256: 'test-lexicon',
+  url: 'https://github.com/test/lexicon', bytes: 10, sha256: digest('fixture'),
   contents: { filename: 'lexicon' }
 }]
 
@@ -48,6 +50,15 @@ describe('voice model store', () => {
     expect(await readdir(directory)).toEqual([])
   })
 
+  it('rejects a same-size substitution despite an intact install marker', async () => {
+    const store = createModelStore(directory, assets, download, unpack)
+    await store.install(new AbortController().signal, vi.fn())
+    expect(await store.ready()).toBe(true)
+    await writeFile(join(store.modelDirectory, 'models/voice'), 'other')
+    expect(await store.ready()).toBe(false)
+    expect(await createModelStore(directory, assets).ready()).toBe(false)
+  })
+
   it('cleans an aborted install and permits a retry', async () => {
     const abort = new AbortController()
     const verify = vi.fn<typeof download>().mockImplementationOnce(async (...args) => {
@@ -82,7 +93,7 @@ describe('voice model store', () => {
     expect(archive.status, archive.stderr?.toString()).toBe(0)
     const downloadFixture = async (_asset: ModelAsset, destination: string) => { await copyFile(fixture, destination) }
     const set = (maxBytes: number): ModelAsset[] => [{
-      ...assets[0], contents: { members: [{ filename: 'voice', maxBytes }] }
+      ...assets[0], contents: { members: [{ filename: 'voice', maxBytes, sha256: digest('fixture sample') }] }
     }]
     const rejected = createModelStore(join(directory, 'rejected'), set(5), downloadFixture)
     await expect(rejected.install(new AbortController().signal, vi.fn())).rejects.toThrow('size limit')

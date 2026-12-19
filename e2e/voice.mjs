@@ -1,14 +1,48 @@
 // Token-free. Never open a physical microphone, fetch models or send to a live provider.
-import { check, finish, launch, sleep, t } from './lib.mjs'
+import { cpSync } from 'node:fs'
+import { join } from 'node:path'
+import { DATA_DIR, check, finish, launch, setThemeAndWait, setWindowSize, sleep, t } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
-const { app, page } = await launch({ shotPrefix: 'voice' })
+const fixture = process.env.ORGAI_VOICE_MODEL_FIXTURE
+if (fixture) {
+  if (process.env.E2E_DATA_DIR) throw Error('Use a fresh temporary app for the native fixture')
+  cpSync(fixture, join(DATA_DIR, 'data', 'voice', 'voice-models-v1'), { recursive: true, force: false, errorOnExist: true })
+}
+const { app, page, shot } = await launch({ shotPrefix: 'voice', fakeMedia: true })
 const by = id => page.getByTestId('voice-' + id)
 const field = page.locator('[data-testid=assistant-start-quick] .composer textarea')
 page.setDefaultTimeout(t(15000))
 try {
   const initial = await page.evaluate(() => window.orgai.voice.status())
-  check(['missing', 'unsupported'].includes(initial.phase), 'Fresh app has no voice packs')
+  if (fixture) {
+    check(initial.phase === 'ready', 'Electron found the installed models')
+    const result = await page.evaluate(async () => {
+      const audio = await window.orgai.voice.speak({ text: 'Hello world. This is a local speech test.', speaker: 0, speed: 1 })
+      const pcm = new Float32Array(Math.floor(audio.samples.length * 2 / 3))
+      for (let i = 0; i < pcm.length; i++) pcm[i] = Math.max(-1, Math.min(1, audio.samples[Math.floor(i * 1.5)]))
+      return window.orgai.voice.transcribe(pcm)
+    })
+    check(/hello world/i.test(result), 'Real offline speech round trip through the Electron bridge', result)
+    await app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('ask-about-orgai').click())
+    await field.waitFor()
+    const refused = video => page.evaluate(async video => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video })
+        stream.getTracks().forEach(track => track.stop())
+        return false
+      } catch { return true }
+    }, video)
+    check(await page.evaluate(() => window.orgai.voice.arm().then(() => false, () => true)), 'Programmatic arming refused')
+    check(await refused(false) && await refused(true), 'Unarmed microphone and camera requests denied')
+    await by('dictate').press('Enter')
+    await page.getByRole('button', { name: 'Stop recording', exact: true }).waitFor()
+    check(await refused(false), 'The fake microphone grant is single-use')
+    await by('dictation-cancel').click()
+    await page.evaluate(() => window.orgai.voice.remove())
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await page.getByRole('button', { name: 'Set up voice dictation' }).waitFor()
+  } else check(initial.phase === 'missing', 'Fresh app has the native runtime and no voice packs')
   await app.evaluate(({ ipcMain, Menu }) => {
     const state = { phase: 'missing', downloadBytes: 1000, progress: 0, speakers: [{ id: 0, name: 'A' }, { id: 1, name: 'B' }] }
     const calls = globalThis.voiceTest = { spoken: [], recordings: 0 }
@@ -16,6 +50,7 @@ try {
       ipcMain.removeHandler('voice:' + operation)
       ipcMain.handle('voice:' + operation, fn)
     }
+    mock('arm', () => {})
     mock('status', () => state)
     mock('install', () => { state.phase = 'ready'; state.progress = 1 })
     mock('remove', () => { state.phase = 'missing'; state.progress = 0 })
@@ -46,9 +81,26 @@ try {
       return destination.stream
     }
   })
-  await by('dictate').click()
-  await by('install').click()
+  await by('dictate').press('Enter')
+  await by('install').press('Enter')
   await by('speaker').waitFor()
+  if (process.env.ORGAI_VOICE_LAYOUT === '1') {
+    for (const [width, height] of [[1024, 640], [1600, 1000]]) {
+      for (const theme of ['light', 'dark']) {
+        await setWindowSize(app, page, width, height)
+        await setThemeAndWait(page, theme)
+        await by('speaker').focus()
+        await page.keyboard.press('Tab')
+        check(await by('speed').evaluate(el => el === document.activeElement), 'Keyboard reaches speed from speaker')
+        const size = await by('preview').evaluate(el => {
+          const rect = el.getBoundingClientRect()
+          return [innerWidth, innerHeight, rect.bottom <= innerHeight && rect.right <= innerWidth]
+        })
+        check(size[2], 'Preview fits ' + theme + ' ' + size.slice(0, 2).join('x'))
+        await shot('setup-' + theme + '-' + width)
+      }
+    }
+  }
   await by('speaker').selectOption({ index: 1 })
   await by('speed').press('Home')
   await by('volume').press('End')

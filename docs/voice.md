@@ -8,7 +8,7 @@ Use **Voice setup** beside the microphone to choose a speaker, change speed and 
 
 ## Installation and use
 
-The voice installer uses only fixed HTTPS release assets from the upstream sherpa-onnx project. Each download must match its pinned SHA-256 and byte count before extraction. The service reports the total download size through `downloadBytes` and reports fractional progress through `progress`. The final portion of progress covers verification and publication. An incomplete or failed install leaves no usable model set. The installer stages files in the configured user data directory and publishes the full set by renaming a directory. The installed model directory is treated as trusted app data.
+The installer uses fixed HTTPS releases from sherpa-onnx. It checks each download against its pinned SHA-256 and size, then verifies individual model files before publishing the set under the agent-protected `data/voice` directory. It verifies files again on first use and after file identity or metadata changes.
 
 Only one install or inference job runs at a time. Cancel stops the download or terminates the active inference process. Remove waits for cleanup and deletes the model set and any staging remnants. Configure the service with a directory under the desktop app's user data path. The install uses the OS tar executable and fails if it is unavailable. GitHub's public release assets are required during install. The installed files are sufficient for inference to run offline.
 

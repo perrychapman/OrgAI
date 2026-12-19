@@ -63,7 +63,10 @@ export function createVoiceController(service: Service, mic: ReturnType<typeof m
       if (!senderFrame || senderFrame !== wc.mainFrame || !mic.trusted(wc, senderFrame.url)) throw new Error('Voice requires an OrgAI window.')
       switch (operation) {
         case 'status': return service.status()
-        case 'arm': return mic.arm(wc)
+        case 'arm':
+          if (owner || (await service.status()).phase !== 'ready' || owner || wc.isDestroyed() ||
+              senderFrame !== wc.mainFrame || !mic.trusted(wc, senderFrame.url)) throw new Error('Voice is unavailable.')
+          return mic.arm(wc)
         case 'cancel':
           if (owner === wc) cancelPending?.()
           return cancel(wc)

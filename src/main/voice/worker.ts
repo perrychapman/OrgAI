@@ -11,15 +11,14 @@ interface OfflineRecognizer {
 }
 
 interface OfflineTts {
-  generate(args: { text: string; generationConfig: unknown }): { samples: Float32Array; sampleRate: number }
+  generate(args: { text: string; generationConfig: unknown; enableExternalBuffer: false }): { samples: Float32Array; sampleRate: number }
 }
 
-const require = createRequire(import.meta.url)
+const loadNative = createRequire(import.meta.url)
 const directory = process.argv[2]
 const engine = resolveVoiceEngine()
 if (!engine) throw new Error('Local voice native engine unavailable.')
-const sherpa = require(engine)
-sherpa.setExternalBufferEnabled(false)
+const sherpa = loadNative(engine)
 let recognizer: OfflineRecognizer | undefined
 let tts: OfflineTts | undefined
 
@@ -63,7 +62,7 @@ function speak({ input }: Extract<VoiceRequest, { kind: 'speak' }>): VoiceReply 
     ruleFsts: join(directory, KOKORO.rules)
   }) as OfflineTts
   const generationConfig = new sherpa.GenerationConfig({ sid: input.speaker, speed: input.speed })
-  const audio = tts.generate({ text: input.text, generationConfig })
+  const audio = tts.generate({ text: input.text, generationConfig, enableExternalBuffer: false })
   if (!(audio.samples instanceof Float32Array) || !audio.samples.length || audio.sampleRate !== 24_000) {
     throw new Error('Invalid generated audio.')
   }

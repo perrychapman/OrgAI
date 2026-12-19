@@ -137,6 +137,7 @@ export const SURFACE_TARGETS: Readonly<Record<AtlasSurfaceId, NavTarget>> = {
   'run-knowledge': { kind: 'run', sideTab: 'knowledge' },
   'run-decision-tray': { kind: 'run' },
   'run-composer': { kind: 'run', composer: true },
+  'voice-setup': { kind: 'run', composer: true },
   'run-conversation': { kind: 'run' },
   'menu-file': { kind: 'menu' },
   'menu-view': { kind: 'menu' },

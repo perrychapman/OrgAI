@@ -40,7 +40,11 @@ export function refreshVoice(): Promise<void> {
 }
 
 export function useVoiceState(): VoiceState | null {
-  useEffect(() => { void refreshVoice() }, [])
+  useEffect(() => {
+    void refreshVoice()
+    window.addEventListener('focus', refreshVoice)
+    return () => window.removeEventListener('focus', refreshVoice)
+  }, [])
   return useSyncExternalStore(subscribe, () => status)
 }
 
