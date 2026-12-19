@@ -63,7 +63,7 @@ export function LivePreferences({ run, project, goal, plan, catalog, onRunChange
       setBusy(false)
     }
   }
-  return <>
+  return <div className="run-setting run-setting--goal">
     <span className="sr-only" role="status">{status}</span>
     <Button size="sm" variant="ghost" testId="run-goal-readonly" disabled={busy}
       title={run.status === 'idle' ? 'Change run preference and continue' : 'Wait for the reply to finish to change preferences'}
@@ -101,5 +101,5 @@ export function LivePreferences({ run, project, goal, plan, catalog, onRunChange
       {error ? <p role="alert">{error} Close and reopen preferences to try again.</p> :
         (stale || !consentId) && !busy && <p role="status">Reopen preferences after the current reply finishes.</p>}
     </Dialog>
-  </>
+  </div>
 }

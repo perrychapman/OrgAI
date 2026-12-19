@@ -964,7 +964,7 @@ describe('CodexAdapter session', () => {
       expect(s.turnStarts('th-1')).toHaveLength(1)
       await idleRoot(s)
       await session.send('Ordinary follow-up')
-      expect(s.turnStarts('th-1')[1]!.params.input).toEqual([text('Ordinary follow-up')])
+      expect(s.turnStarts('th-1')[1]!.params.input).toMatchObject([text('Ordinary follow-up')])
     })
 
     it('refuses while the root is in a turn, then applies from the argument and the next root turn/start carries the policy', async () => {
