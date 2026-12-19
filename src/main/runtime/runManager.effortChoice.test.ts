@@ -143,9 +143,10 @@ describe('team preferences', () => {
     const run = await r.m.start({project,prompt:'work'})
     const ctx = r.ctx()
     const agents = r.runsMap().get(run.id)!.record.agents
-    agents.rep = {id:'rep',parentId:'root',roleId:'r-eng',roleSlug:'engineer',name:'Engineer',
+    const parent = {id:'rep',parentId:'root',roleId:'r-eng',roleSlug:'engineer',name:'Engineer',
       spawnToolUseId:null,state:'thinking',activity:'Working',inputTokens:0,outputTokens:0,costUsd:0,startedAt:Date.now()}
-    agents.child = {...agents.rep,id:'child',parentId:'rep'}
+    agents.rep = parent
+    agents.child = {...parent,id:'child',parentId:'rep'}
     const pending: Array<(result:boolean)=>void> = []
     r.started[0].session.stopAgent = () => new Promise<boolean>(resolve => pending.push(resolve))
     const input = {roleId:'r-rev',parentId:'child',brief:'review'}
