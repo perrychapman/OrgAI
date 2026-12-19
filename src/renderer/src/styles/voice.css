@@ -1,3 +1,21 @@
+.voice-mode-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: var(--text-small);
+}
+
+.voice-live-preview {
+  padding: var(--space-2);
+  background: var(--accent-soft);
+  overflow-wrap: anywhere;
+  max-block-size: 5lh;
+  overflow: auto;
+}
+
+.voice-live-preview strong {
+  color: var(--accent-text);
+}
+
 .voice-mic-controls {
   display: inline-flex;
   align-items: center;

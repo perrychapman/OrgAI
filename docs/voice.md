@@ -2,9 +2,9 @@
 
 OrgAI runs English dictation with Whisper Tiny.en INT8 and generates speech with Kokoro English v0.19, which has eleven voices. The desktop application owns the models and the renderer owns capture and playback. Voice inference works on CPU and does not send audio, text or transcripts over the network.
 
-Choose the microphone in a Chat or run composer and select **Install voice models**. The one-time download is about 444 MB. After setup, use the microphone to dictate and Stop recording to append words to your draft. Review the text before sending. Cancel discards the recording. Sending a message shares the text with your configured provider as usual.
+Choose the microphone in a Chat or run composer and select **Install voice models**. The one-time download is about 444 MB. With **Live dictation** enabled, click the microphone to start. The draft shows an interim preview while you speak. Pause briefly to add a phrase. The microphone stays on through pauses and sends in the same composer. Stop finishes the current phrase. Cancel discards pending speech and keeps words already added. Leaving the composer stops capture. Nothing sends automatically. Turn off Live dictation in Voice setup to record one clip of up to 30 seconds and add it on Stop. Sending a message shares the text with your configured provider as usual.
 
-Use **Voice setup** beside the microphone to choose a speaker, change speed and volume, preview the result or remove the models. Choose **Read aloud** beside a completed assistant reply to hear it. The same button stops playback.
+Use **Voice setup** beside the microphone to choose a speaker, change speed and volume, preview the result or remove the models. **British assistant** selects George at 0.9× and keeps your volume. Choose **Read aloud** beside a completed assistant reply to hear it. The same button stops playback.
 
 ## Installation and use
 
@@ -12,7 +12,7 @@ The installer uses fixed HTTPS releases from sherpa-onnx. It checks each downloa
 
 Only one install or inference job runs at a time. Cancel stops the download or terminates the active inference process. Remove waits for cleanup and deletes the model set and any staging remnants. Configure the service with a directory under the desktop app's user data path. The install uses the OS tar executable and fails if it is unavailable. GitHub's public release assets are required during install. The installed files are sufficient for inference to run offline.
 
-Dictation accepts 16 kHz mono floating-point samples for up to 30 seconds. Speech accepts up to 400 UTF-16 code units per request at 0.7–1.4× speed and returns 24 kHz mono audio. The English pronunciation lexicon can omit unfamiliar words. The normalization model handles common forms such as dates, times and numbers.
+Dictation accepts 16 kHz mono floating-point samples for up to 30 seconds per request. Live mode uses 12-second windows at most, checks for pauses after 550 ms of quiet and requests partial text about every 850 ms when the local worker is available. Recognition time varies with CPU speed. Speech accepts up to 400 UTF-16 code units per request at 0.7–1.4× speed and returns 24 kHz mono audio. The English pronunciation lexicon can omit unfamiliar words. The normalization model handles common forms such as dates, times and numbers.
 
 ## Dependencies and notices
 

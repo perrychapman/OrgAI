@@ -68,7 +68,7 @@ describe('learning request validation', () => {
   it('requires an explicit adaptive, automatic, typed and capped approval and clears it on a mode change', () => {
     const approved = { connection: 'local-codex', model: 'provider/model@2026', maxUsd: 3 }
     for (const patch of [
-      { autonomy: 'automatic', approved },
+      { mode: 'shadow', autonomy: 'automatic', approved },
       { mode: 'adaptive', approved },
       ...[NaN, Infinity, 0, -1, '3'].map((maxUsd) => ({
         mode: 'adaptive', autonomy: 'automatic', approved: { ...approved, maxUsd }
@@ -78,7 +78,7 @@ describe('learning request validation', () => {
     ]) {
       expect(() => setPolicy('project', patch as Partial<LearningPolicy>)).toThrow('Invalid learning request')
     }
-    expect(read().policy).toEqual(DEFAULT_LEARNING)
+    expect(read().policy).toEqual({ mode: 'adaptive', autonomy: 'guided', shareStats: false })
     expect(setPolicy('project', { mode: 'adaptive', autonomy: 'automatic', approved }).policy.approved).toEqual(approved)
     expect(setPolicy('project', { mode: 'shadow', autonomy: 'automatic' }).policy.approved).toBeUndefined()
     expect(setPolicy('project', { mode: 'adaptive', autonomy: 'automatic' }).policy.approved).toBeUndefined()

@@ -18,7 +18,7 @@ export interface LearningPolicy {
   approved?: { connection: string; model: string; maxUsd: number }
   shareStats: boolean
 }
-export const DEFAULT_LEARNING: LearningPolicy = { mode: 'shadow', autonomy: 'guided', shareStats: false }
+export const DEFAULT_LEARNING: LearningPolicy = { mode: 'adaptive', autonomy: 'guided', shareStats: false }
 export function approvedModel(policy:LearningPolicy | undefined, connection:string, model:string, cap?:number):boolean {
   const entry = policy?.approved
   return policy?.mode === 'adaptive' && policy.autonomy === 'automatic' && !!entry &&

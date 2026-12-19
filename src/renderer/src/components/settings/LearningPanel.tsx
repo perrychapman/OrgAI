@@ -18,13 +18,13 @@ const DAY_MS = 86_400_000
 const RUN_LIMIT = 20
 const modes = [
   { value: 'off', label: 'Off' },
-  { value: 'shadow', label: 'Shadow' },
-  { value: 'adaptive', label: 'Adaptive' }
+  { value: 'shadow', label: 'Record only' },
+  { value: 'adaptive', label: 'Use past results' }
 ] satisfies { value: LearningPolicy['mode']; label: string }[]
 const autonomyOptions = [
-  { value: 'ask', label: 'Ask' },
-  { value: 'guided', label: 'Guided' },
-  { value: 'automatic', label: 'Automatic' }
+  { value: 'ask', label: 'Ask each time' },
+  { value: 'guided', label: 'Standard checks' },
+  { value: 'automatic', label: 'Preapproved model' }
 ] satisfies { value: LearningPolicy['autonomy']; label: string }[]
 const goals = [
   { value: 'all', label: 'Any preference' },
@@ -102,7 +102,7 @@ export function policyFromDraft({ connection, model, maxUsd, ...policy }: Policy
   model = model.trim()
   maxUsd = maxUsd.trim()
   if (policy.autonomy !== 'automatic' || !(connection || model || maxUsd)) return { policy }
-  if (policy.mode !== 'adaptive') return {field:'model', error:'Select Adaptive to preapprove a model, or clear the three approval fields.'}
+  if (policy.mode !== 'adaptive') return {field:'model', error:'Choose Use past results to preapprove a model, or clear the three approval fields.'}
   if (!connection) return { field: 'connection', error: 'Enter the exact connection ID.' }
   if (!model) return { field: 'model', error: 'Enter the exact model ID.' }
   const cap = Number(maxUsd)
@@ -291,7 +291,7 @@ function ProjectLearningPanel({ projectId }: { projectId: string }): ReactElemen
       id="settings-section-learning"
       title="Run learning"
       testId="learning-panel"
-      action={<Button inert={busy} onClick={() => void request({ action: 'read' })}>Refresh learning</Button>}
+      action={error && <Button inert={busy} onClick={() => void request({ action: 'read' })}>Refresh learning</Button>}
     >
       <div className="settings-rows-live settings-block-hint" role="status" ref={feedbackRef} tabIndex={-1}>
         {pending === 'read' ? 'Loading learning data…' : pending === 'save' ? 'Saving learning settings…' : pending ? 'Updating learning data…' : notice}
@@ -301,18 +301,29 @@ function ProjectLearningPanel({ projectId }: { projectId: string }): ReactElemen
         <>
           <SettingRow
             id={row('mode')}
-            title="Learning mode"
-            description="Off pauses learning. Shadow records suggestions. Adaptive can apply lessons to eligible runs."
+            title="Learn from runs"
+            description={policy.mode === 'adaptive'
+              ? 'Use successful runs to choose a team and avoid repeating mistakes. Your model choices, approvals and spending limits still apply.'
+              : policy.mode === 'shadow' ? 'Keep project results for comparison without changing how new runs start.'
+              : 'Stop recording and using results. Existing history stays available.'}
             width="select"
-            control={<Select label="Learning mode" describedBy={settingDescId(row('mode'))} options={modes} value={policy.mode} disabled={busy}
-              onChange={(value) => patch({ mode: modes.find((mode) => mode.value === value)?.value ?? policy.mode })} />}
+            control={<Select label="Learn from runs" describedBy={settingDescId(row('mode'))} options={modes} value={policy.mode} disabled={busy}
+              onChange={value => {
+                const mode = modes.find(option => option.value === value)?.value
+                if (!mode) return
+                if (draft || snapshot.policy.approved) patch({ mode })
+                else void request({ action: 'save', policy: { ...snapshot.policy, mode } })
+              }} />}
           />
+          <details className="setting-row-more" open={validation ? true : undefined}>
+            <summary>Approvals and data sharing</summary>
+            <div className="setting-row-more-body">
           <SettingRow
             id={row('autonomy')}
-            title="Recovery autonomy"
-            description="Ask confirms each report. Guided checks assignments and limits retries. Automatic also allows preapproved model choices at startup. Saving Ask or Guided removes the saved preapproval."
+            title="Assignment approvals"
+            description="Standard checks limit retries. Ask each time requires your approval for each assignment. Changing away from a preapproved model removes that approval when saved."
             width="select"
-            control={<Select label="Recovery autonomy" describedBy={settingDescId(row('autonomy'))} options={autonomyOptions} value={policy.autonomy} disabled={busy}
+            control={<Select label="Assignment approvals" describedBy={settingDescId(row('autonomy'))} options={autonomyOptions} value={policy.autonomy} disabled={busy}
               onChange={(value) => {
                 const autonomy = autonomyOptions.find((option) => option.value === value)?.value ?? policy.autonomy
                 patch({ autonomy })
@@ -321,8 +332,8 @@ function ProjectLearningPanel({ projectId }: { projectId: string }): ReactElemen
           {policy.autonomy === 'automatic' && (
             <div className="settings-rows-group">
               <p className="settings-block-hint" id={`${uid}-approval-help`}>
-                In Adaptive mode, Recommend a model can start a new run on this exact model and connection without another confirmation. Enter the maximum run limit you accept.
-                Fill in all three fields to preapprove a model or clear all three to remove preapproval. Saving Ask or Guided removes preapproval.
+                With Use past results, you can allow this model to start eligible runs without asking again.
+                Fill in all three fields to preapprove a model or clear all three to remove preapproval.
               </p>
               {approvalFields.map(({ field, label }) => {
                 const invalid = validation?.field === field
@@ -345,11 +356,15 @@ function ProjectLearningPanel({ projectId }: { projectId: string }): ReactElemen
             control={<Switch label="Share anonymized statistics" describedBy={settingDescId(row('shared'))} checked={policy.shareStats} disabled={busy}
               onChange={(shareStats) => patch({ shareStats })} />}
           />
-          <SettingRow title="Learning settings" description={draft ? 'You have unsaved changes.' : undefined}
-            control={<Button variant="primary" inert={busy || !draft} onClick={save}>Save learning settings</Button>} />
+            </div>
+          </details>
+          {draft && <SettingRow title="Unsaved changes" description={snapshot.policy.approved && policy.mode !== 'adaptive' ? 'Clear the model approval under Approvals and data sharing before saving.' : undefined}
+            control={<Button variant="primary" inert={busy || !draft} onClick={save}>Save learning settings</Button>} />}
 
+          <details className="setting-row-more">
+            <summary>Results and history</summary>
+            <div className="setting-row-more-body">
           <div className="settings-rows-group">
-            <h3 className="settings-dialog-subtitle">Performance by task</h3>
             {([
               ['kind', 'Task kind', kinds],
               ['complexity', 'Task complexity', complexities],
@@ -362,7 +377,7 @@ function ProjectLearningPanel({ projectId }: { projectId: string }): ReactElemen
             {!comparison.recent.length && !comparison.previous.length && (
               <p className="settings-block-hint" role="status">No matching runs in the last 60 days.</p>
             )}
-            <PerformanceComparison comparison={comparison} />
+            {(comparison.recent.length > 0 || comparison.previous.length > 0) && <PerformanceComparison comparison={comparison} />}
           </div>
           <details className="setting-row-more">
             <summary>Lessons ({snapshot.lessons.length})</summary>
@@ -414,6 +429,8 @@ function ProjectLearningPanel({ projectId }: { projectId: string }): ReactElemen
           <SettingRow title="Shared learning history" control={
             <Button inert={busy} onClick={() => setConfirmation({ action: 'forgetShared' })}>Forget shared statistics</Button>
           } />
+            </div>
+          </details>
         </>
       )}
       <ConfirmDialog

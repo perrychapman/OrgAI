@@ -19,11 +19,11 @@ function run(runId: string, changes: Partial<Observation> = {}): Observation {
 }
 
 describe('LearningPanel', () => {
-  it('renders a labelled card and a refresh action before loading project data', () => {
+  it('keeps actions hidden until project data loads', () => {
     const html = renderToStaticMarkup(<LearningPanel projectId="demo" />)
     expect(html).toContain('data-testid="learning-panel"')
     expect(html).toContain('Run learning</h2>')
-    expect(html).toContain('Refresh learning</button>')
+    expect(html).not.toContain('Refresh learning</button>')
     expect(html).toContain('role="status"')
     expect(html).not.toContain('Save learning settings')
   })

@@ -15,8 +15,8 @@ import { cleanIpcError } from '../lib/ipcError'
 import { imageFilesFrom, pasteBelongsToBox, type PasteTargetLike } from '../lib/composerPaste'
 import { isStrayPrimaryClick, primaryButton, type ComposerForm, type ComposerStop } from './composerForm'
 import { DictationControl } from './voice/DictationControl'
-import { discardVoice } from './voice/voiceSession'
-import { appendDictation } from './voice/voiceText'
+import { continuousVoice, discardVoice } from './voice/voiceSession'
+import { appendDictation, restoreDraft } from './voice/voiceText'
 import '../styles/message-box.css'
 
 const HINT = 'Enter to send · Shift+Enter for a new line · paste or drop images'
@@ -171,6 +171,7 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
   const [dragOver, setDragOver] = useState(false)
   const [busy, setBusy] = useState(false)
   const voiceOwner = useMemo(() => ({}), [draftKey])
+  const [liveWords, setLiveWords] = useState<string | null>(null)
   // Notices (the ended-session line) enter only when they appear while the user is looking, never on mount (motion.md 3.20).
   const noticesAbsentBefore = useRef(false)
   if (!notices) noticesAbsentBefore.current = true
@@ -185,7 +186,7 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
   }, [announce, sendBlocked])
   const sendRef = useRef<HTMLSpanElement>(null)
   const Label = labelAs ?? 'span'
-  const canSend = !sendBlocked && (handoff || text.trim().length > 0 || images.length > 0) && !busy
+  const canSend = !sendBlocked && images.length <= MAX_IMAGES_PER_MESSAGE && (handoff || text.trim().length > 0 || images.length > 0) && !busy
   const primary = primaryButton({ primaryLabel, primaryVariant, canSend, stop })
   const asIcon = form === 'compact' && !!iconSend
   const trailed = form === 'compact' && !!actions
@@ -275,7 +276,7 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
 
   const submit = async (): Promise<void> => {
     if (!canSend) return
-    discardVoice(voiceOwner)
+    if (handoff || !continuousVoice(voiceOwner)) discardVoice(voiceOwner)
     if (handoff) {
       // Handing over: the draft stays where it is (the next page reads the same store draft).
       setNotice(null)
@@ -299,7 +300,7 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
     } catch (err) {
       // Keep the draft and attachments so nothing is lost on failure.
       const now = useAppStore.getState().composerDrafts[draftKey]
-      setDraft(draftKey, { text: now?.text || sentText, images: now && now.images.length > 0 ? now.images : sending })
+      setDraft(draftKey, restoreDraft({ text: sentText, images: sending }, now))
       if (!onFail?.(err)) setNotice({ text: cleanIpcError(err, 'Could not send the message.'), tone: 'danger' })
     } finally {
       setBusy(false)
@@ -396,10 +397,14 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
             {notice.text}
           </Banner>
         )}
+        {images.length > MAX_IMAGES_PER_MESSAGE && <Banner tone="warning">Remove extra images before sending. Maximum {MAX_IMAGES_PER_MESSAGE} per message.</Banner>}
         <ComposerImages
           images={images}
           onRemove={(i) => setDraft(draftKey, { text, images: images.filter((_, j) => j !== i) })}
         />
+        {liveWords !== null && <div className="voice-live-preview" data-testid="voice-live-preview">
+          <strong>Mic on</strong> {liveWords || 'Listening… Pause to add words to your draft.'}
+        </div>}
         <div className="composer-row">
           <input
             ref={fileRef}
@@ -444,7 +449,7 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
         </div>
         <div className="composer-foot composer-actions">
           <IconButton icon={Paperclip} label="Attach images" size="sm" onClick={() => fileRef.current?.click()} />
-          <DictationControl key={draftKey} owner={voiceOwner} disabled={busy}
+          <DictationControl key={draftKey} owner={voiceOwner} disabled={busy} onPreview={setLiveWords}
             onResult={(result, focus) => {
               const now = useAppStore.getState().composerDrafts[draftKey]
               setDraft(draftKey, { text: appendDictation(now?.text ?? '', result), images: now?.images ?? [] })

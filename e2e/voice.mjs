@@ -44,7 +44,7 @@ try {
     await page.getByRole('button', { name: 'Set up voice dictation' }).waitFor()
   } else check(initial.phase === 'missing', 'Fresh app has the native runtime and no voice packs')
   await app.evaluate(({ ipcMain, Menu }) => {
-    const state = { phase: 'missing', downloadBytes: 1000, progress: 0, speakers: [{ id: 0, name: 'A' }, { id: 1, name: 'B' }] }
+    const state = { phase: 'missing', downloadBytes: 1000, progress: 0, speakers: [{ id: 0, name: 'A' }, { id: 1, name: 'B' }, { id: 9, name: 'George' }] }
     const calls = globalThis.voiceTest = { spoken: [], recordings: 0 }
     const mock = (operation, fn) => {
       ipcMain.removeHandler('voice:' + operation)
@@ -74,6 +74,7 @@ try {
     window.denyVoice = true
     const ctx = new AudioContext()
     const oscillator = ctx.createOscillator()
+    window.voiceOscillator = oscillator
     oscillator.start()
     navigator.mediaDevices.getUserMedia = async constraints => {
       if (!constraints.audio || constraints.video) throw Error('Expected audio only')
@@ -105,6 +106,13 @@ try {
       }
     }
   }
+  await by('british-assistant').click()
+  check(await by('speaker').inputValue() === '9' && await by('speed').inputValue() === '0.9', 'British assistant selects George and measured speed')
+  await by('live').click()
+  await page.keyboard.press('Escape')
+  await by('setup').click()
+  check(await by('live').getAttribute('aria-checked') === 'false', 'Live switch survives reopening')
+  await by('live').click()
   await by('speaker').selectOption({ index: 1 })
   await by('speed').press('Home')
   await by('volume').press('End')
@@ -127,9 +135,14 @@ try {
   check(await field.inputValue() === 'Keep this', 'Cancel releases mic and preserves draft')
   await by('dictate').click()
   await by('dictation-cancel').waitFor()
-  await sleep(1200)
-  await by('dictate').click()
+  check(await app.evaluate(() => globalThis.voiceTest.recordings === 0), 'Cancelled early capture did not transcribe')
+  await by('live-preview').filter({ hasText: 'dictated words' }).waitFor()
+  check(await field.inputValue() === 'Keep this', 'Provisional speech is visible before Stop without replacing typed text')
+  await page.evaluate(() => window.voiceOscillator.stop())
   await page.waitForFunction(() => document.querySelector('[data-testid=assistant-start-quick] textarea')?.value.includes('dictated words'))
+  check(await page.evaluate(() => window.voiceTrack.readyState === 'live'), 'A pause commits text while listening continues')
+  await by('dictate').click()
+  await by('dictation-cancel').waitFor({ state: 'hidden' })
   check((await field.inputValue()).includes('Keep this') && await page.evaluate(() => window.voiceTrack.readyState === 'ended'),
     'Dictation releases mic and stays in editable draft until explicitly sent')
   await field.press('Enter')
@@ -137,7 +150,7 @@ try {
   await read.click()
   await sleep(400)
   const calls = await app.evaluate(() => globalThis.voiceTest)
-  check(calls.recordings === 1 && calls.spoken.length >= 2 && calls.spoken.every(s => s.speaker === 1 && s.speed === 0.7),
+  check(calls.recordings >= 2 && calls.spoken.length >= 2 && calls.spoken.every(s => s.speaker === 1 && s.speed === 0.7),
     'Preview and reply use selected voice and rate, cancelled capture never transcribes')
   check(/stop/i.test(await read.getAttribute('aria-label')), 'Reply playback can be stopped')
   await read.click()

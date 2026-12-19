@@ -4,6 +4,7 @@ import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
 import { Select } from '../ui/Select'
+import { Switch } from '../ui/Switch'
 import { readVoice, saveVoicePreferences, voicePreferences, type VoicePreferences } from './voicePlayback'
 import { cancelVoiceInstall, changeVoiceModels, discardVoice, refreshVoice, useVoiceActivity, useVoiceOwner, useVoiceSetup, useVoiceState } from './voiceSession'
 import '../../styles/voice.css'
@@ -24,6 +25,7 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
   const speedId = useId()
   const volumeId = useId()
   const speakers = state?.speakers ?? []
+  const george = speakers.find(s => s.name === 'George')
   const preferences = voicePreferences(speakers)
   const selected = saved && speakers.some(s => s.id === saved.speaker) ? saved : preferences
   const update = (change: Partial<VoicePreferences>): void => {
@@ -85,6 +87,14 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
         )}
         {ready && speakers.length > 0 && (
           <div className="voice-preferences">
+            <span>Live dictation</span>
+            <Switch checked={selected.continuous !== false} label="Live dictation" testId="voice-live"
+              onChange={continuous => update({ continuous })} />
+            <p className="voice-mode-note">{selected.continuous !== false
+              ? 'The microphone stays on through pauses and sends in this composer until you stop it. Pause to add words to the draft.'
+              : 'Record up to 30 seconds. Stop to add the recording to your draft.'}</p>
+            {george && <Button size="sm" testId="voice-british-assistant" inert={previewing}
+              onClick={() => update({ speaker: george.id, speed: 0.9 })}>British assistant · George at 0.9×</Button>}
             <label htmlFor={speakerId}>Speaker</label>
             <Select id={speakerId} value={String(selected.speaker)} options={speakers.map(s => ({ value: String(s.id), label: s.name }))}
               testId="voice-speaker" onChange={value => update({ speaker: Number(value) })} />

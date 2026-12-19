@@ -5,6 +5,7 @@ import { claimVoice, finishVoice } from './voiceSession'
 import { speechChunks } from './voiceText'
 
 export interface VoicePreferences {
+  continuous?: boolean
   speaker: number
   speed: number
   volume: number
@@ -22,6 +23,7 @@ export function voicePreferences(speakers: VoiceState['speakers']): VoicePrefere
   const speed = saved?.speed ?? 1
   const volume = saved?.volume ?? 100
   return {
+    continuous: saved?.continuous !== false,
     speaker: speakers.find(speaker => speaker.id === saved?.speaker)?.id ?? speakers[0]?.id ?? 0,
     speed: Number.isFinite(speed) ? Math.max(0.7, Math.min(1.4, speed)) : 1,
     volume: Number.isFinite(volume) ? Math.max(0, Math.min(100, volume)) : 100

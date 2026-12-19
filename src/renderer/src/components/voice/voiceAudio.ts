@@ -1,4 +1,6 @@
 import type { VoiceAudio } from '@shared/types'
+import { liveDictation } from './liveDictation'
+import processorUrl from './captureProcessor.js?url&no-inline'
 
 const CAPTURE_SECONDS = 30
 const SAMPLE_RATE = 16_000
@@ -78,11 +80,59 @@ function record(
   })
 }
 
+async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: () => void) => void,
+  onStop: () => void, preview: (text: string) => void, commit: (text: string) => void): Promise<string> {
+  const context = new AudioContext({ sampleRate: SAMPLE_RATE })
+  const track = stream.getAudioTracks()[0]
+  let node: AudioWorkletNode | undefined
+  const close = (): void => {
+    stopTracks(stream)
+    node?.port.close()
+    node?.disconnect()
+    if (context.state !== 'closed') void context.close().catch(() => {})
+  }
+  signal.addEventListener('abort', close, { once: true })
+  try {
+    await context.audioWorklet.addModule(processorUrl)
+    await context.resume()
+    signal.throwIfAborted()
+    const capture = new AudioWorkletNode(context, 'orgai-capture')
+    node = capture
+    const source = context.createMediaStreamSource(stream)
+    return await new Promise<string>((resolve, reject) => {
+      let ended = false
+      const fail = (err: unknown): void => {
+        ended = true
+        reject(err)
+      }
+      const session = liveDictation(signal, pcm => window.orgai.voice.transcribe(pcm), preview, commit, fail)
+      capture.port.onmessage = event => { if (!ended) session.push(event.data) }
+      capture.onprocessorerror = () => fail(new Error('Microphone processing stopped.'))
+      track.onended = () => fail(new Error('The microphone disconnected.'))
+      signal.addEventListener('abort', () => fail(signal.reason), { once: true })
+      source.connect(capture).connect(context.destination)
+      onStart(() => {
+        if (ended) return
+        ended = true
+        close()
+        onStop()
+        resolve(session.stop())
+      })
+    })
+  } finally {
+    signal.removeEventListener('abort', close)
+    track.onended = null
+    close()
+  }
+}
+
 export async function captureVoice(
   signal: AbortSignal,
   onStart: (stop: () => void) => void,
-  onStop: () => void
-): Promise<Float32Array> {
+  onStop: () => void,
+  preview?: (text: string) => void,
+  commit?: (text: string) => void
+): Promise<string> {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('This window cannot access the microphone.')
   await window.orgai.voice.arm()
   signal.throwIfAborted()
@@ -94,13 +144,15 @@ export async function captureVoice(
   }
   try {
     signal.throwIfAborted()
+    if (preview && commit) return await listen(stream, signal, onStart, onStop, preview, commit)
     const clip = await record(stream, signal, onStart, onStop)
     signal.throwIfAborted()
-    if (!clip.size) return new Float32Array()
+    if (!clip.size) return ''
     const decoder = new OfflineAudioContext(1, 1, SAMPLE_RATE)
     const buffer = await decoder.decodeAudioData(await clip.arrayBuffer())
     signal.throwIfAborted()
-    return monoSamples(Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i)))
+    const pcm = monoSamples(Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i)))
+    return pcm.length ? (await window.orgai.voice.transcribe(pcm)).trim() : ''
   } finally {
     stopTracks(stream)
   }

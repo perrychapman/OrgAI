@@ -20,6 +20,14 @@ export function* speechChunks(text: string): Generator<string> {
   }
 }
 
+/** Preserve both drafts when new input arrives during a failed send. */
+export function restoreDraft<T>(sent: { text: string; images: T[] }, incoming?: { text: string; images: T[] }) {
+  return {
+    text: [sent.text, incoming?.text].filter(Boolean).join('\n'),
+    images: [...sent.images, ...(incoming?.images ?? [])]
+  }
+}
+
 export function appendDictation(draft: string, result: string): string {
   const words = result.trim()
   if (!words) return draft

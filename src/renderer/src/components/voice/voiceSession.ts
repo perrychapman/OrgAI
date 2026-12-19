@@ -6,6 +6,7 @@ import { cleanIpcError } from '../../lib/ipcError'
 type VoiceOwner = object
 type Kind = 'dictation' | 'playback' | 'install' | 'remove'
 interface VoiceJob {
+  continuous: boolean
   owner: VoiceOwner
   kind: Kind
   controller: AbortController
@@ -53,9 +54,13 @@ export function useVoiceActivity(owner: VoiceOwner): 'own' | 'busy' | 'idle' {
     !job ? 'idle' : job.owner === owner && !job.controller.signal.aborted ? 'own' : 'busy')
 }
 
-export function claimVoice(owner: VoiceOwner, kind: Kind): VoiceJob | null {
+export function continuousVoice(owner: VoiceOwner): boolean {
+  return job?.owner === owner && job.continuous && !job.controller.signal.aborted
+}
+
+export function claimVoice(owner: VoiceOwner, kind: Kind, continuous = false): VoiceJob | null {
   if (job || (kind !== 'install' && status?.phase !== 'ready')) return null
-  job = { owner, kind, controller: new AbortController() }
+  job = { owner, kind, continuous, controller: new AbortController() }
   publish()
   return job
 }

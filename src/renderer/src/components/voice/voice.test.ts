@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { captureVoice, monoSamples } from './voiceAudio'
 import { cancelVoice, claimVoice, finishVoice, refreshVoice } from './voiceSession'
-import { appendDictation, speechChunks } from './voiceText'
+import { appendDictation, restoreDraft, speechChunks } from './voiceText'
 
 afterEach(() => vi.unstubAllGlobals())
 
 describe('voice payloads', () => {
+  it('restores the failed send before newly dictated words and preserves both sets of images', () => {
+    expect(restoreDraft({ text: 'First', images: ['a'] }, { text: 'Second', images: ['b'] }))
+      .toEqual({ text: 'First\nSecond', images: ['a', 'b'] })
+  })
   it('prefers sentence breaks and bounds every chunk without splitting a surrogate pair', () => {
     const first = 'Hello '.repeat(57).trim() + '.'
     expect([...speechChunks(first + ' ' + 'Next '.repeat(40))][0]).toBe(first)

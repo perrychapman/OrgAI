@@ -1,4 +1,5 @@
-import { useRef, useState, type ReactElement } from 'react'
+import { useRef, useState, useLayoutEffect, type ReactElement } from 'react'
+import { voicePreferences } from './voicePlayback'
 import { AudioLines, Mic, Settings2, Square, X } from 'lucide-react'
 import { cleanIpcError } from '../../lib/ipcError'
 import { useFrameAnnounce } from '../layout/frameAnnounce'
@@ -14,7 +15,8 @@ const STAGE_LABEL: Record<Stage, string> = {
   transcribing: 'Transcribing recording'
 }
 
-export function DictationControl({ owner, disabled, onResult, onError }: {
+export function DictationControl({ owner, disabled, onResult, onError, onPreview }: {
+  onPreview: (text: string | null) => void
   owner: object
   disabled: boolean
   onResult: (text: string, focus: boolean) => void
@@ -31,6 +33,11 @@ export function DictationControl({ owner, disabled, onResult, onError }: {
   const stop = useRef<(() => void) | null>(null)
   const announce = useFrameAnnounce()
   useVoiceOwner(owner, active, controls)
+  const live = voicePreferences(state?.speakers ?? []).continuous !== false
+  useLayoutEffect(() => {
+    if (!active) onPreview(null)
+    return () => onPreview(null)
+  }, [active, onPreview])
 
   const say = (message: string): void => {
     if (announce) announce(message)
@@ -38,28 +45,36 @@ export function DictationControl({ owner, disabled, onResult, onError }: {
   }
 
   const start = async (): Promise<void> => {
-    const current = claimVoice(owner, 'dictation')
+    const current = claimVoice(owner, 'dictation', live)
     if (!current) return
     const { signal } = current.controller
     stop.current = null
     setStage('starting')
     say(STAGE_LABEL.starting)
     try {
-      const samples = await captureVoice(signal, complete => {
+      let added = false
+      const result = await captureVoice(signal, complete => {
         stop.current = complete
         setStage('recording')
-        say(STAGE_LABEL.recording)
+        if (live) onPreview('')
+        say(live ? 'Listening. Pause to add words. Stop to turn off the microphone.' : STAGE_LABEL.recording)
       }, () => {
         stop.current = null
+        onPreview(null)
         setStage('transcribing')
         say(STAGE_LABEL.transcribing)
-      })
-      signal.throwIfAborted()
-      const result = samples.length ? (await window.orgai.voice.transcribe(samples)).trim() : ''
+      }, live ? onPreview : undefined, live ? phrase => {
+        if (!phrase || signal.aborted) return
+        added = true
+        onResult(phrase, false)
+        say('Phrase added to the draft.')
+      } : undefined)
       signal.throwIfAborted()
       if (result) {
         onResult(result, !!controls.current?.contains(document.activeElement))
         say('Dictation added to your draft.')
+      } else if (added) {
+        say('Microphone off. Dictation added to your draft.')
       } else {
         const message = 'No speech was detected. Try recording again.'
         onError(message)
@@ -80,7 +95,7 @@ export function DictationControl({ owner, disabled, onResult, onError }: {
 
   const cancel = (): void => {
     stop.current = null
-    say('Dictation cancelled.')
+    say(live ? 'Microphone off. Pending speech discarded. Added words are unchanged.' : 'Dictation cancelled.')
     discardVoice(owner)
   }
 
@@ -110,10 +125,10 @@ export function DictationControl({ owner, disabled, onResult, onError }: {
         }}
       />
       {(ready || active) && (
-        <IconButton icon={active ? X : Settings2} label={active ? 'Cancel dictation' : 'Voice setup'} size="sm"
+        <IconButton icon={active ? X : Settings2} label={active ? (live ? 'Cancel pending speech and stop listening' : 'Cancel dictation') : 'Voice setup'} size="sm"
           testId={active ? 'voice-dictation-cancel' : 'voice-setup'} onClick={active ? cancel : () => setSetup(true)} />
       )}
-      {!announce && <span className="sr-only" role="status">{notice}</span>}
+      {!announce && notice && <span className="sr-only" role="status">{notice}</span>}
       {setup && <VoiceSetup open={setup} onClose={() => {
         setSetup(false)
         if (!ready || action === 'remove') requestAnimationFrame(() => controls.current?.querySelector('button')?.focus())
