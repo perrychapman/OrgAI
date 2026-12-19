@@ -2,7 +2,9 @@
 
 OrgAI runs English dictation with Whisper Tiny.en INT8 and generates speech with Kokoro English v0.19, which has eleven voices. The desktop application owns the models and the renderer owns capture and playback. Voice inference works on CPU and does not send audio, text or transcripts over the network.
 
-The interim runtime reports `unsupported` until the signed-off model byte counts and SHA-256 pins and the native package are available.
+Choose the microphone in a Chat or run composer and select **Install voice models**. The one-time download is about 444 MB. After setup, use the microphone to dictate and Stop recording to append words to your draft. Review the text before sending. Cancel discards the recording. Sending a message shares the text with your configured provider as usual.
+
+Use **Voice setup** beside the microphone to choose a speaker, change speed and volume, preview the result or remove the models. Choose **Read aloud** beside a completed assistant reply to hear it. The same button stops playback.
 
 ## Installation and use
 
@@ -29,5 +31,7 @@ The Electron build emits `out/main/voice-worker.js`. Keep the addon loader, plat
 ## Verification
 
 Voice unit tests use fake model files and simulated download responses to check progress, integrity rejection, redirect restrictions, removal and cancellation. A subprocess fixture checks cancellation while the child is blocked and verifies typed-array IPC after a restart.
+
+To test a fresh installation, set `ORGAI_VOICE_INSTALL_FIXTURE=1` for that test file. This downloads the public models into a new temporary directory and prints the path for the offline fixture. Unset the install flag before the offline test.
 
 Build the app, set `ORGAI_VOICE_MODEL_FIXTURE` to an absolute path to an installed `voice-models-v1` directory, and run `npx vitest run src/main/voice/workerClient.test.ts` for the CPU-only fixture. It generates a sentence with two Kokoro voices and feeds the first result back into Whisper. The native fixture is skipped by default.

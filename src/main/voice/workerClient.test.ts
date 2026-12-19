@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createWorkerClient } from './workerClient'
+import { createModelStore } from './modelStore'
 
 describe('voice child process', () => {
   let directory: string | undefined
@@ -49,6 +50,13 @@ describe('voice child process', () => {
 })
 
 const fixture = process.env.ORGAI_VOICE_MODEL_FIXTURE
+
+it.skipIf(process.env.ORGAI_VOICE_INSTALL_FIXTURE !== '1')('installs the verified public release assets in a fresh fixture', async () => {
+  const store = createModelStore(await mkdtemp(join(tmpdir(), 'orgai-voice-models-')))
+  await store.install(new AbortController().signal, () => {})
+  expect(await store.ready()).toBe(true)
+  console.log('Verified offline fixture', store.modelDirectory)
+}, 930_000)
 
 it.skipIf(!fixture)('speaks with two real Kokoro voices and transcribes the result with Whisper offline', async () => {
   const worker = createWorkerClient(resolve(fixture!), resolve('out/main/voice-worker.js'))
