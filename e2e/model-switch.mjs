@@ -228,9 +228,24 @@ try {
       await draft.fill('Keep this unsent message while changing models.')
       const rowBefore = await settledRowGeometry()
       const { next, connection: pickerConnection } = await openPicker(primary)
-      const bounds = await view.locator('[data-testid=live-model-picker]').boundingBox()
-      check(bounds.y >= 0 && bounds.y + bounds.height <= height, `${kind} expanded picker bounded ${width} ${theme}`)
-      const footer = await view.locator('[data-testid=live-model-pending]').boundingBox()
+      // Search focus can precede ResizeObserver placement and the opening transform. Sample the
+      // panel and footer together after layout settles, regardless of whether the bounds pass.
+      const picker = view.locator('[data-testid=live-model-picker][data-placed=true]')
+      await picker.waitFor({ state: 'visible', timeout: t(5000) })
+      const { bounds, footer, viewport } = await picker.evaluate(async panel => {
+        await document.fonts.ready
+        const frame = () => new Promise(resolve => requestAnimationFrame(() => resolve()))
+        await frame()
+        await Promise.allSettled(panel.getAnimations().map(animation => animation.finished))
+        await frame()
+        await frame()
+        return {
+          bounds: panel.getBoundingClientRect().toJSON(),
+          footer: panel.querySelector('[data-testid=live-model-pending]')?.getBoundingClientRect().toJSON(),
+          viewport: [innerWidth, innerHeight]
+        }
+      }, undefined, { timeout: t(5000) })
+      check(bounds.y >= 0 && bounds.y + bounds.height <= height, `${kind} expanded picker bounded ${width} ${theme}`, JSON.stringify({ bounds, viewport }))
       check(footer && footer.y >= bounds.y && footer.y + footer.height <= bounds.y + bounds.height + 1, `${kind} the picker footer is inside the panel, not clipped ${width} ${theme}`, JSON.stringify({ footer, bounds }))
       check((await view.locator('[data-testid=live-model-apply], [data-testid=live-model-cancel]').count()) === 0, `${kind} the picker has no apply or cancel button ${width} ${theme}`)
       await view.screenshot({ path: `e2e/shots/model-switch-picker-${kind}-${width}-${theme}.png` })
