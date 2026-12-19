@@ -198,6 +198,7 @@ const api: OrgAIApi = {
     setEffort: (input) => ipcRenderer.invoke(OVERHAUL_IPC.runsSetEffort, { runId: input?.runId, expectedRunId: input?.expectedRunId, effort: input?.effort }),
     applyPreferences: (input) => ipcRenderer.invoke(OVERHAUL_IPC.runsApplyPreferences, input),
     beginPreferences: (runId) => ipcRenderer.invoke(OVERHAUL_IPC.runsBeginPreferences, runId),
+    learning: (input) => ipcRenderer.invoke(OVERHAUL_IPC.runsLearning, input),
     cancelAutoResume: (runId: string) => ipcRenderer.invoke(IPC.runsCancelAutoResume, runId),
     listLive: () => ipcRenderer.invoke(IPC.runsListLive),
     pendingCards: (runId: string) => ipcRenderer.invoke(IPC.runsPendingCards, runId),

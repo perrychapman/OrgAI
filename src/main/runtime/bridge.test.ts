@@ -135,6 +135,33 @@ afterEach(() => {
 // ---------- tests ----------
 
 describe('BridgedSessions.spawn', () => {
+  it('refuses the child if its caller stopped while approval was open',async()=>{
+    const r=rig()
+    const caller=agentOf({id:'rep',roleId:'r-oa',roleSlug:'oa',parentId:ROOT_AGENT_ID,state:'thinking'})
+    r.agents.set('rep',caller)
+    const release=vi.fn()
+    r.parent.prepareAssignment=async()=>{caller.state='error';return {release}}
+    await expect(r.b.spawn({role:'oa2',brief:'verify',parentAgentId:'rep'})).rejects.toThrow('stopped')
+    expect(release).toHaveBeenCalled()
+    expect(r.codex.sessions).toHaveLength(0)
+  })
+  it('checks caller authority before asking and forwards the nested child identity',async()=>{
+    const r=rig()
+    const check=vi.fn(async ({roleId}:{roleId:string})=>({release:vi.fn(),denial:roleId==='r-oa2'?'Declined':undefined}))
+    r.parent.prepareAssignment=check
+    await expect(r.b.spawn({role:'oa2',brief:'unreachable'})).rejects.toThrow()
+    expect(check).not.toHaveBeenCalled()
+    const done=r.b.spawn({role:'oa',brief:'review'})
+    await tick()
+    const child=r.codex.ctx
+    const result=await child.prepareAssignment!({roleId:'r-oa2',brief:'nested'})
+    expect(result.denial).toBe('Declined')
+    expect(check).toHaveBeenLastCalledWith({roleId:'r-oa2',brief:'nested',parentId:child.bridgedChild!.agentId})
+    result.release()
+    r.codex.sessions[0]!.text(ROOT_AGENT_ID,'done')
+    r.codex.sessions[0]!.status('finished')
+    await done
+  })
   it('shows the agent at once, calls onStarted synchronously and builds a clean child context', async () => {
     const r = rig()
     let started: { agentId: string; handle: string } | undefined
@@ -280,7 +307,7 @@ describe('BridgedSessions.spawn', () => {
     lead.spawnable = ['r-oa']
     r3.agents.set('a1', agentOf({ id: 'a1', parentId: ROOT_AGENT_ID, state: 'done' }))
     r3.agents.set('a2', agentOf({ id: 'a2', parentId: 'a1', state: 'done' }))
-    r3.agents.set('a3', agentOf({ id: 'a3', parentId: 'a2', roleId: 'r-lead', state: 'done' }))
+    r3.agents.set('a3', agentOf({ id: 'a3', parentId: 'a2', roleId: 'r-lead', state: 'thinking' }))
     await expect(r3.b.spawn({ role: 'oa', brief: 'b', parentAgentId: 'a3', parentRoleId: 'r-lead' })).rejects.toThrow('nest reports 4 deep; the limit is 3')
     // Concurrency: three live non-root agents (native and bridged) fill the limit.
     const r4 = rig()

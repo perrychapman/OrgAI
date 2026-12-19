@@ -30,6 +30,7 @@ import { PermissionModeRefusal } from './permissionModeRefusal'
 import { buildRolePrompt, LIST_AGENTS_TOOL, MESSAGE_TOOL, todosText } from './prompts'
 import { RESUME_TEXT } from './runManager'
 import { harnessToolsFor } from './harnessTools'
+import { StopUnconfirmed } from './recoveryPolicy'
 import { withRepoLock } from './worktrees'
 import { isQuickSessionEditGrant } from '../quick/sessionEdits'
 import { QUICK_SESSION_EDIT_LABEL } from './quickEditCard'
@@ -523,7 +524,7 @@ describe('CodexAdapter session', () => {
     })
 
     it.each([
-      'response after local Stop',
+      'response after pending Stop',
       'response after interrupted completion',
       'timeout before interrupted completion'
     ] as const)('keeps the spawn and stopped receipts with first turn/start %s', async (order) => {
@@ -549,10 +550,14 @@ describe('CodexAdapter session', () => {
       const pending = spawn(s)
       await vi.waitFor(() => expect(s.turnStarts('th-2')).toHaveLength(1))
       const [agentId] = noteSpawn.mock.calls[0]!
-      const turnKnown = order !== 'response after local Stop'
+      const turnKnown = order !== 'response after pending Stop'
       if (turnKnown) s.push('turn/started', { threadId: 'th-2', turn })
 
-      expect(await session!.stopAgent!(agentId)).toBe(true)
+      if (turnKnown) expect(await session!.stopAgent!(agentId)).toBe(true)
+      else {
+        await expect(session!.stopAgent!(agentId)).rejects.toBeInstanceOf(StopUnconfirmed)
+        s.overrides['turn/interrupt'] = () => { throw new Error('Refused') }
+      }
       expect(s.of('turn/interrupt')).toEqual(turnKnown ? [{ method: 'turn/interrupt', params: { threadId: 'th-2', turnId: turn.id } }] : [])
       if (order === 'timeout before interrupted completion') {
         rejectTurn(new Error('Codex did not answer turn/start within 30 s'))
@@ -561,6 +566,18 @@ describe('CodexAdapter session', () => {
         acknowledgeTurn()
       }
       const spawned = await pending
+      if (!turnKnown) {
+        const interrupts = () => s.of('turn/interrupt').filter(({ params }) => params.threadId === 'th-2')
+        expect(interrupts()).toHaveLength(1)
+        expect(await call(s, 'th-2', 'list_team')).toMatchObject({ success: false })
+        delete s.overrides['turn/interrupt']
+        await expect(session!.stopAgent!(agentId)).rejects.toBeInstanceOf(StopUnconfirmed)
+        expect(interrupts()).toHaveLength(2)
+        expect(interrupts()[1]).toEqual(interrupts()[0])
+        expect(s.of('thread/unsubscribe')).toHaveLength(0)
+        expect(ended).not.toHaveBeenCalled()
+        s.push('turn/completed', turnDone('th-2', turn.id, 'interrupted'))
+      }
       const handle = 'reviewer-1'
       expect(spawned.success).toBe(true)
       expect(receipts(spawned.contentItems[0].text)).toEqual([
@@ -3481,6 +3498,68 @@ describe('CodexAdapter session', () => {
     const NOTICE = `Harness: Codex's built-in multi-agent tools are not available in OrgAI and their agents do not count. Delegate with spawn_report (role exactly as listed); the harness records only those reports. ${NATIVE_RULE_NOTE}`
     const childId = (ctx: ReturnType<typeof fakeCtx>) => ctx.events.find((e): e is Extract<RunEvent, { type: 'agent.upsert' }> => e.type === 'agent.upsert' && e.agent.handle === 'engineer-1')!.agent.id
     const lastOf = (ctx: ReturnType<typeof fakeCtx>, id: string): AgentInstance => ctx.events.filter((e): e is Extract<RunEvent, { type: 'agent.upsert' }> => e.type === 'agent.upsert' && e.agent.id === id).at(-1)!.agent
+    it('interrupts an ordinary report started after Stop while its first turn/start is pending', async () => {
+      const { adapter, servers } = setup()
+      const ctx = ctxFor({
+        autoContinue: false,
+        connection: {
+          connection: 'litellm', adapter: 'codex', codexAuth: 'apiKey', apiKey: 'k',
+          openaiBaseUrl: 'http://localhost:4000/v1', env: { CODEX_HOME: '/data/codex' },
+          pricing: { 'gpt-test': { inputPerToken: 1e-6, outputPerToken: 1e-5 } }
+        }
+      })
+      session = await adapter.start(ctx)
+      await vi.waitFor(() => expect(servers[0]?.turnStarts('th-1')).toHaveLength(1), { timeout: 5000 })
+      const s = servers[0]!
+
+      let acknowledge!: () => void
+      s.overrides['turn/start'] = () => new Promise((resolve) => {
+        acknowledge = () => resolve({ turn: { id: 'tu-late' } })
+      })
+      const spawning = s.ask('item/tool/call', {
+        threadId: 'th-1', turnId: 'tu-1', callId: 'spawn', namespace: null,
+        tool: 'spawn_report', arguments: { role: 'engineer', brief: 'Build it' }
+      })
+      await vi.waitFor(() => expect(s.turnStarts('th-2')).toHaveLength(1))
+      const id = childId(ctx)
+      await expect(session!.stopAgent!(id)).rejects.toBeInstanceOf(StopUnconfirmed)
+      await expect(session!.stopAgent!(id)).rejects.toBeInstanceOf(StopUnconfirmed)
+      expect(interrupts(s, 'th-2')).toHaveLength(0)
+      const call = () => s.ask('item/tool/call', {
+        threadId: 'th-2', turnId: 'tu-late', callId: 'late', namespace: null,
+        tool: 'list_team', arguments: {}
+      })
+      expect(await call()).toMatchObject({ success: false })
+      let acknowledgeInterrupt!: () => void
+      s.overrides['turn/interrupt'] = () => new Promise((resolve) => {
+        acknowledgeInterrupt = () => resolve({})
+      })
+      s.push('turn/started', turnStart('th-2', 'tu-late'))
+      await vi.waitFor(() => expect(interrupts(s, 'th-2')).toEqual([
+        { method: 'turn/interrupt', params: { threadId: 'th-2', turnId: 'tu-late' } }
+      ]))
+      await expect(session!.stopAgent!(id)).rejects.toBeInstanceOf(StopUnconfirmed)
+      expect(interrupts(s, 'th-2')).toHaveLength(1)
+      const pendingActivity = lastOf(ctx, id).activity
+      s.push('thread/tokenUsage/updated', {
+        threadId: 'th-2', turnId: 'tu-late',
+        tokenUsage: {
+          total: { inputTokens: 1000, outputTokens: 100, cachedInputTokens: 0 },
+          last: {}, modelContextWindow: null
+        }
+      })
+      expect(lastOf(ctx, id)).toMatchObject({ inputTokens: 1000, outputTokens: 100, activity: pendingActivity })
+      expect(lastOf(ctx, id).costUsd).toBeCloseTo(0.002, 12)
+      const costs = ctx.events.flatMap((e) => e.type === 'run.cost' ? [e.totalCostUsd] : [])
+      expect(costs.at(-1)).toBeCloseTo(0.002, 12)
+      expect(await call()).toMatchObject({ success: false })
+      acknowledgeInterrupt()
+      s.push('turn/completed', turnDone('th-2', 'tu-late', 'interrupted'))
+      acknowledge()
+      await spawning
+      expect(await call()).toMatchObject({ success: false })
+    })
+
     async function withChild(over: Partial<RuntimeContext> = {}) {
       const { adapter, servers } = setup()
       const ctx = ctxFor({ autoContinue: false, ...over })

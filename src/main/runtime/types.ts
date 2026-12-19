@@ -337,6 +337,7 @@ export interface RuntimeContext {
   /** GitHub origin pinned by main before the root adapter starts. */
   ciOrigin?: Promise<string | undefined>
   publishCi?(watch: import('@shared/types').CiWatchStatus): void
+  previousCi?(): import('@shared/types').CiWatchStatus | undefined
   run: RunSummary
   project: Project
   /**
@@ -645,7 +646,12 @@ export interface RuntimeContext {
    * runs); bridged child sessions never get it. Adapters feed it to their StaffingBook (profileDefaultsFor) and the
    * root's first message (withRootStaffingBrief). Missing (fakes, older callers) = no profile.
    */
+  retryEscalation?(agentId:string): boolean
   staffingProfile?(): StaffingProfile | undefined
+  assignmentCurrent?(): boolean
+  callerCurrent?(agentId:string):boolean
+  prepareAssignment?(input: import('./recoveryPolicy').AssignmentInput): Promise<import('./recoveryPolicy').Reservation>
+  learnedStaffing?(roleId:string, title:string | undefined, models:Partial<Record<ModelTier,string>>): { tier: ModelTier; effort: Effort } | undefined
   /** Cards waiting for the user: pending permissions, proposals, questions and merge reviews. */
   pendingInteractions(): number
   /**
@@ -992,7 +998,7 @@ export interface RuntimeSession {
    * true when the adapter stopped it (its agent.upsert follows with a final state), false when it cannot (already ended,
    * or the provider has no per-agent stop). Never throws for an unknown id (false). Absent = not supported.
    */
-  stopAgent?(agentId: string): Promise<boolean>
+  stopAgent?(agentId: string, onStopped?: (id: string) => void): Promise<boolean>
   /**
    * Change the live session's permission mode (RunManager.setPermissionMode, desktop runs:setPermissionMode only).
    * `mode` is already validated by RunManager (runPermissionModeChoices, never on setup-like or exec runs). The adapter

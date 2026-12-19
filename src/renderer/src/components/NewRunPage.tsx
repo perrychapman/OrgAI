@@ -20,6 +20,7 @@ import { navBack, useNavState } from '../lib/useNavHistory'
 import { Button } from './ui/Button'
 import { Checkbox } from './ui/Checkbox'
 import { recommendRun } from '../lib/recommendRun'
+import { approvedModel, type LearningSnapshot } from '@shared/learning'
 import { Card } from './ui/Card'
 import { EmptyState } from './ui/EmptyState'
 import { Page } from './ui/Page'
@@ -131,6 +132,16 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
   const [pickedGoal, setPickedGoal] = useState<StaffingGoal | null>(null)
   const [extra, setExtra] = useState<boolean | null>(null)
   const [suggest, setSuggest] = useState(false)
+  const [history, setHistory] = useState<{id:string; data:LearningSnapshot}>()
+  const learning = history?.id === project.id ? history.data : undefined
+  useEffect(() => {
+    if (!canChooseMode || !window.orgai.runs.learning) return
+    let current = true
+    void window.orgai.runs.learning({action:'read',projectId:project.id}).then(data => {
+      if (current) setHistory({id:project.id,data})
+    }).catch(() => { if (current) setHistory(undefined) })
+    return () => { current=false }
+  }, [project.id,canChooseMode])
   const [modelPick, setPickedModel] = useState<RunModel | null>(null)
   const pickedModel = !runProvider || modelPick?.connection === runProvider ? modelPick : null
   const [pickedEffort, setPickedEffort] = useState<Effort | null>(null)
@@ -405,9 +416,11 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
               const sendGoal = goalToSend(project, ask, pickedGoal)
               const teamRun = canChooseMode && !ask
               const proposal = showGoal && suggest && defaultModel && !pickedModel && !pickedEffort
-                ? recommendRun({ text, goal, current: defaultModel, effort: defaultEffort, catalog: [...(catalog ?? [])], tierModels })
+                ? recommendRun({ text, goal, current: defaultModel, effort: defaultEffort, catalog: [...(catalog ?? [])], tierModels, learning })
                 : null
-              if (proposal && defaultModel) {
+              const useModelApproval = proposal && approvedModel(learning?.policy,proposal.model.connection,
+                proposal.model.model,limit.ok && limit.usd !== null ? limit.usd : project.maxBudgetUsd)
+              if (proposal && defaultModel && !useModelApproval) {
                 const inherited = runProject.roles.filter((r) => r.reportsTo !== null && r.model === 'inherit' && !excluded.includes(r.id))
                 const accepted = await confirm({
                   title: 'Use the recommended model for this run?',
@@ -438,11 +451,12 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
               const shownBefore = useAppStore.getState().activeRunByProject[project.id]
               await startRun(text, {
                 ...preview,
+                ...(useModelApproval ? {useModelApproval:true} : {}),
                 ...(images ? { images } : {}),
                 ...(ask ? { team: 'single' as const } : {}),
                 ...(sendGoal ? { goal: sendGoal } : {}),
                 ...(teamRun && extra !== null ? { extraVerification: extra } : {}),
-                ...(proposal ? { modelSelection: { model: proposal.model.model, connection: proposal.model.connection }, effort: proposal.effort } : {}),
+                ...(proposal ? { recommendedModel:true, modelSelection: { model: proposal.model.model, connection: proposal.model.connection }, effort: proposal.effort } : {}),
                 ...(proposal || (canChooseMode && pickedMode) ? {
                   expectedPermissionMode: project.permissionMode, expectedProjectUpdatedAt: project.updatedAt } : {}),
                 ...(canChooseMode && !ask && excluded.length > 0 ? { excludeRoleIds: excluded } : {}),
@@ -462,8 +476,10 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
                 title="Ask the team to check its highest-risk assumption a second way." />
               {showGoal && defaultModel && !pickedModel && !pickedEffort && (
                 <Checkbox label="Recommend a model" checked={suggest} onChange={setSuggest} testId="recommend-model"
-                  title="Check this task locally when you start. You approve any change before the run starts." />
+                  title="Check the task locally at start. Changes require confirmation unless you approved this model and spending limit in advance." />
               )}
+              {showGoal && suggest && learning?.policy.mode === 'adaptive' && learning.policy.autonomy === 'automatic' && learning.policy.approved &&
+                <small>Preapproved {learning.policy.approved.model} with a run limit up to ${learning.policy.approved.maxUsd}.</small>}
             </div>
           )}
           {todoDrafted && <TodoDraftNote id={todoNoteId} sendLabel={ask ? 'Ask' : needsSetup ? 'Start without setup' : startLabel} />}

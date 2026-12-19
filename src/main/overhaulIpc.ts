@@ -229,6 +229,12 @@ export function registerOverhaulIpc(
     requireWindow(e)
     return runs.setEffort(setEffortArgs(raw))
   })
+  handle(OVERHAUL_IPC.runsLearning, (e, raw: unknown) => {
+    requireWindow(e)
+    const request = obj<import('../shared/learning').LearningRequest>(raw)
+    const project = projectOf(request.projectId)
+    return runs.learning({ ...request, projectId: project.id })
+  })
   handle(OVERHAUL_IPC.runsBeginPreferences, (e, runId: unknown): string => {
     requireWindow(e)
     return runs.beginPreferences(idArg(runId, 'run id'))

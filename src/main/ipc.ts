@@ -220,6 +220,7 @@ export const DESKTOP_CHANNEL_MUTATES: Readonly<Record<string, boolean>> = {
   [OVERHAUL_IPC.runsSetEffort]: true,
   [OVERHAUL_IPC.runsApplyPreferences]: true,
   [OVERHAUL_IPC.runsBeginPreferences]: true,
+  [OVERHAUL_IPC.runsLearning]: true,
   // App redesign F5 A3 / A5: a draft spends tokens, so it is leased like any mutation (a quit waits for it or stops it),
   // although it saves nothing. Cancelling stops an in-memory call and changes no stored state.
   [OVERHAUL_IPC.draftsSchedule]: true,

@@ -6,6 +6,7 @@ import { EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, OUTPUT_TOOLS, READ_DOCUMENT_
 import { effectiveSubagentLimits, effortOptionsFor, isolateWritersOn, newId, projectKindOf, settingTier, staffingGoalOf } from '@shared/defaults'
 import { validModelId } from '../connections/codexAccount'
 import { PermissionModeRefusal } from './permissionModeRefusal'
+import { StopUnconfirmed } from './recoveryPolicy'
 import { PeerDeliveryHeld, ROOT_AGENT_ID, isSetupLikeRun, type BridgeSpawnResult,type BridgedRole, type CompletionInput, type PeerMessage, type RunConnection, type RuntimeAdapter, type RuntimeContext, type RuntimeSession, type RootTurnEnd, type SessionSettlement, type ExecActivityReason } from './types'
 import { CodexAppServer, CodexRpcError, codexExitMessage, codexStartLockKey, maskKeyLike, redactSecrets, withCodexStartLock, type CodexAppServerOptions } from './codexAppServer'
 import { catalogStartFailure, nativeAgentsCatalogConfig, rejectNativeCatalog, type NativeCatalogInput, type NativeCatalogResult } from './codexNativeCatalog'
@@ -361,20 +362,42 @@ function describePermission(toolName: string, input: unknown): string {
   return describeTool(toolName, input)
 }
 
-interface IsolatedFirstTurn {
+interface ReportFirstTurn {
   authorize(): void
   accepted: boolean
+  onAccepted?: () => void
+}
+
+interface StoppingTurn {
+  awaitingEnd?: boolean
+  interruptInFlight?: boolean
+  tellParent: boolean
+  acknowledged: boolean
+  onStopped?: (id: string) => void
+}
+
+interface RetiredReportThread {
+  server: CodexServerLike
+  unsubscribed: boolean
+  interrupts: Set<string>
+}
+
+class ReportStopPending extends Error {
+  constructor(readonly settled: Promise<void>) {
+    super('A report Stop request is pending.')
+  }
 }
 
 interface ThreadInfo {
+  startUnconfirmed?: boolean
   agentId: string
   policy: PolicyChoice
   /** The app-server that acknowledged loading this thread. */
   server: CodexServerLike
   /** Present for an acknowledged isolated thread, even when it has no tools. */
   isolatedTools?: readonly string[]
-  /** Tracks the first turn/start until its RPC settles. */
-  firstTurn?: IsolatedFirstTurn
+  /** Tracks the first turn/start through the RPC and timeout reconciliation. */
+  firstTurn?: ReportFirstTurn
 }
 
 const ISOLATED_POLICY: PolicyChoice = { approvalPolicy: 'never', sandbox: 'read-only', autoAcceptEdits: false, denyApprovals: true }
@@ -410,7 +433,8 @@ const SEND_ENDED = new Error('The Codex session has ended.')
 type ParkedSend = { dispatch: (threadId: string) => void; cancel: (held: boolean) => void; restartPriority?: boolean }
 type HeldDelivery = { parentId: string; text: string; onDelivered?: () => void }
 type ThreadSendOptions = {
-  firstTurn?: IsolatedFirstTurn
+  agentMessage?: boolean
+  firstTurn?: ReportFirstTurn
   beforeRestart?: boolean
   kind?: 'user' | 'peer'
   hostNotes?: boolean
@@ -586,7 +610,9 @@ class CodexSession implements RuntimeSession {
   /** Foreign threads whose turn was already interrupted. */
   private foreignInterrupted = new Set<string>()
   /** Reports the user stopped one by one (stopAgent) whose interrupted turn is still to complete: agent id -> tell its parent. */
-  private userStopped = new Map<string, boolean>()
+  private userStopped = new Map<string, StoppingTurn>()
+  private spawnStops = new Map<string, { generation: number; pending: number; settled?: Promise<void> }>()
+  private retiredReportThreads = new Map<string, RetiredReportThread>()
   /** Native multi-agent items seen this run (Phase 3 wires it into the run summary). */
   private nativeItems = 0
   /** Strikes per agent: turns in which it used Codex's built-in multi-agent tools. */
@@ -790,13 +816,20 @@ class CodexSession implements RuntimeSession {
    * UI overhaul runs:stopAgent: stop one running report and the reports under it. Never the root; false for an unknown,
    * bridged (no thread here) or ended agent, or when the app-server refuses the interrupt of the target's turn. A
    * report in a turn gets turn/interrupt (its turn then completes as interrupted and the usual path ends it, "Stopped by
-   * you", its ledger entry and staffing slot closed, branch neither merged nor held); one waiting for its own reports
-   * (no turn) is settled here. The parent is told once with a harness message, so it does not wait for a report that
+   * you", its ledger entry and staffing slot closed, branch neither merged nor held). A report waiting on its children
+   * is settled here if no turn start is outstanding. The parent is told once so it does not wait for a report that
    * will not come.
    */
-  async stopAgent(agentId: string): Promise<boolean> {
+  async stopAgent(agentId: string, onStopped?: (id: string) => void): Promise<boolean> {
     if (typeof agentId !== 'string' || agentId === ROOT_AGENT_ID || this.ending || !this.server) return false
     const target = this.agents.get(agentId)
+    const pendingStop = this.userStopped.get(agentId)
+    if (pendingStop?.awaitingEnd) {
+      const threadId = this.agentThread.get(agentId)
+      const turnId = threadId && this.activeTurn.get(threadId)
+      if (threadId && turnId) void this.interruptPendingStop(threadId, turnId, pendingStop)
+      throw new StopUnconfirmed()
+    }
     if (!target || target.state === 'done' || target.state === 'error' || this.userStopped.has(agentId)) return false
     const threadOf = (id: string): string | undefined => [...this.threads].find(([, t]) => t.agentId === id)?.[0]
     if (!threadOf(agentId)) return false
@@ -807,44 +840,98 @@ class CodexSession implements RuntimeSession {
       tree.push(id)
     }
     visit(agentId, 0)
+    if (tree.some((id) => this.stopPending(id))) return false
     for (const id of tree) {
       const a = this.agents.get(id)
-      if (!a || a.state === 'done' || a.state === 'error') continue
       const threadId = threadOf(id)
-      if (!threadId) continue
-      const turnId = this.activeTurn.get(threadId)
-      if (turnId) {
-        this.userStopped.set(id, id === agentId)
-        try {
-          await this.server.request(METHOD.turnInterrupt, { threadId, turnId })
-        } catch (e) {
-          this.userStopped.delete(id)
-          this.log('warn', `Could not stop ${a.handle ?? a.name ?? id}: ${(e as Error).message}`)
-          if (id === agentId) return false
-        }
-        continue
-      }
-      // No turn running (waiting for its own reports): nothing to interrupt, so end it here.
-      const isolated = this.retireStoppedIsolatedThread(threadId, id)
-      this.ctx.delegation?.ended(id)
-      this.heldReports.delete(id)
-      this.finishAgent(id)
-      this.wakeReportWaiters(a.parentId ?? ROOT_AGENT_ID, isolated ? 'interrupted' : 'changed')
-      a.state = 'done'
-      a.activity = STOPPED_ACTIVITY
-      a.endedAt = Date.now()
-      this.upsert(a)
-      this.noteActivity('report')
-      if (isolated) {
-        this.holdStoppedIsolatedReport(a)
-      } else if (id === agentId) {
-        this.tellParentStopped(a)
-        this.recheckParent(a)
-      }
-      this.recheckLead(a.parentId)
+      if (!a || a.state === 'done' || a.state === 'error' || this.userStopped.has(id) ||
+          !threadId || !this.threads.get(threadId)?.startUnconfirmed || this.activeTurn.has(threadId)) continue
+      this.userStopped.set(id, { awaitingEnd: true, acknowledged: false, tellParent: true, onStopped })
+      this.setState(id, a.state, 'Stop pending…')
     }
-    this.log('info', `${target.handle ?? target.name ?? agentId} was stopped${tree.length > 1 ? ` with ${tree.length - 1} report${tree.length === 2 ? '' : 's'} under it` : ''}.`)
-    return true
+    if (tree.some((id) => this.userStopped.get(id)?.awaitingEnd)) throw new StopUnconfirmed()
+    let release!: () => void
+    const settled = new Promise<void>((resolve) => { release = resolve })
+    const fences = tree.map((id) => {
+      const fence = this.spawnStops.get(id) ?? { generation: 0, pending: 0, settled: undefined }
+      fence.generation++
+      fence.pending++
+      fence.settled = settled
+      this.spawnStops.set(id, fence)
+      return fence
+    })
+    try {
+      for (const id of tree) {
+        let a = this.agents.get(id)
+        if (!a || a.state === 'done' || a.state === 'error' || this.userStopped.has(id)) continue
+        const threadId = threadOf(id)
+        if (!threadId) continue
+        const turnId = this.activeTurn.get(threadId)
+        if (turnId) {
+          const stop: StoppingTurn = { tellParent: id === agentId, acknowledged: false, onStopped }
+          this.userStopped.set(id, stop)
+          try {
+            await this.server.request(METHOD.turnInterrupt, { threadId, turnId })
+          } catch (e) {
+            if (this.agents.get(id)?.activity === STOPPED_ACTIVITY) continue
+            this.userStopped.delete(id)
+            this.log('warn', `Could not stop ${a.handle ?? a.name ?? id}: ${(e as Error).message}`)
+            if (id === agentId) return false
+            continue
+          }
+          if (this.userStopped.get(id) === stop) {
+            stop.acknowledged = true
+            onStopped?.(id)
+            continue
+          }
+          a = this.agents.get(id)
+          if (a?.activity === STOPPED_ACTIVITY) continue
+          if (!a || a.state === 'done' || a.state === 'error') {
+            if (id === agentId) return false
+            continue
+          }
+        }
+        this.settleStoppedReport(threadId, a, id === agentId, onStopped)
+      }
+      if (!this.reportStopped(agentId)) return false
+      this.log('info', `${target.handle ?? target.name ?? agentId} was stopped${tree.length > 1 ? ` with ${tree.length - 1} report${tree.length === 2 ? '' : 's'} under it` : ''}.`)
+      return true
+    } finally {
+      for (const fence of fences) {
+        fence.pending--
+        delete fence.settled
+      }
+      release()
+      void settled.then(() => {
+        for (const id of tree) this.recheckLead(id)
+      })
+      void this.maybeRestartForMcp()
+    }
+  }
+
+  private stopPending(agentId: string): Promise<void> | undefined {
+    return this.spawnStops.get(agentId)?.settled
+  }
+
+  private settleStoppedReport(threadId: string, child: AgentInstance, tellParent: boolean, onStopped?: (id: string) => void): void {
+    const isolated = this.retireStoppedReportThread(threadId, child.id)
+    this.partial.clear(child.id)
+    this.ctx.delegation?.ended(child.id)
+    this.heldReports.delete(child.id)
+    this.finishAgent(child.id)
+    child.state = 'done'
+    child.activity = STOPPED_ACTIVITY
+    child.endedAt = Date.now()
+    onStopped?.(child.id)
+    this.upsert(child)
+    this.noteActivity('report')
+    this.wakeReportWaiters(child.parentId ?? ROOT_AGENT_ID, isolated ? 'interrupted' : 'changed')
+    if (isolated) this.holdStoppedIsolatedReport(child)
+    else {
+      if (tellParent) this.tellParentStopped(child)
+      this.recheckParent(child)
+    }
+    this.recheckLead(child.parentId)
   }
 
   /** Tell a stopped report's parent it will not report (the user stopped it), as a harness message. */
@@ -1239,7 +1326,7 @@ class CodexSession implements RuntimeSession {
    * While a start is in flight, requests for an unbound thread wait until the adapter has checked the response.
    */
   private async threadForRequest(threadId: string): Promise<ThreadInfo | undefined> {
-    while (!this.threads.has(threadId) && this.threadStarts > 0) await new Promise<void>((resolve) => this.bindWaiters.push(resolve))
+    while (!this.retiredReportThreads.has(threadId) && !this.threads.has(threadId) && this.threadStarts > 0) await new Promise<void>((resolve) => this.bindWaiters.push(resolve))
     const info = this.threads.get(threadId)
     if (info && info.server === this.server && !this.ending) return info
     this.log('warn', `Refused a request from thread ${threadId}: it is not part of this run's org chart.`)
@@ -1282,6 +1369,8 @@ class CodexSession implements RuntimeSession {
    */
   private busyWith(agentId: string): string | null {
     if (agentId === ROOT_AGENT_ID || this.ended) return null
+    if (this.reportStopped(agentId)) return 'the report was stopped'
+    if (this.stopPending(agentId)) return 'a Stop request is pending'
     const parts: string[] = []
     let reports = 0
     for (const a of this.agents.values()) if (a.parentId === agentId && a.id !== ROOT_AGENT_ID && a.state !== 'done' && a.state !== 'error') reports++
@@ -1380,6 +1469,14 @@ class CodexSession implements RuntimeSession {
     for (const queue of sends.values()) for (const send of queue) send.cancel(held)
   }
 
+  private reportWorkBlocked(agentId: string): boolean {
+    return this.ending || this.reportStopped(agentId) || this.stopPending(agentId) !== undefined
+  }
+
+  private requestThreadCurrent(threadId: string, info: ThreadInfo): boolean {
+    return info.server === this.server && this.threads.get(threadId) === info && !this.reportWorkBlocked(info.agentId)
+  }
+
   private reportStopped(agentId: string): boolean {
     return this.userStopped.has(agentId) || this.agents.get(agentId)?.activity === STOPPED_ACTIVITY
   }
@@ -1401,11 +1498,19 @@ class CodexSession implements RuntimeSession {
     }
     const check = (): void => {
       if (this.ending) throw SEND_ENDED
+      if (info) {
+        const pending = this.stopPending(info.agentId)
+        if (pending) {
+          if (opts.agentMessage) throw SEND_INTERRUPTED
+          throw new ReportStopPending(pending)
+        }
+        if (this.reportStopped(info.agentId)) throw SEND_INTERRUPTED
+      }
       if (held()) throw heldError()
       if (!info || this.threads.get(threadId) !== info) throw new Error('The Codex thread is no longer available.')
       if (info.agentId !== ROOT_AGENT_ID) {
         const target = this.agents.get(info.agentId)
-        if (!target || target.state === 'error' || this.reportStopped(info.agentId) || this.copyGone(info.agentId)) {
+        if (!target || target.state === 'error' || this.copyGone(info.agentId)) {
           throw new Error(isolated ? 'The isolated report thread is no longer available.' : 'The report thread is no longer available.')
         }
       }
@@ -1440,7 +1545,7 @@ class CodexSession implements RuntimeSession {
           await this.server.request(METHOD.turnSteer, { threadId, input, expectedTurnId: turnId })
           return
         } catch (e) {
-          if (this.ending || held() || (info && this.reportStopped(info.agentId))) throw e
+          if (this.ending || held()) throw e
           check()
           this.log('info', `Could not steer the running turn (${(e as Error).message}).`)
         }
@@ -1465,25 +1570,50 @@ class CodexSession implements RuntimeSession {
       firstTurn?.authorize()
       opts.checkDelivery?.()
       const input = prepareInput()
-      if (isolated && firstTurn) isolated.firstTurn = firstTurn
+      if (info && firstTurn) info.firstTurn = firstTurn
       submitted = true
+      const server = this.server
+      if (info) info.startUnconfirmed = true
       try {
-        res = await this.server.request(METHOD.turnStart, { threadId, input, ...(staffedEffort ? { effort: staffedEffort } : {}), ...extra, ...rootEffort, ...override, ...(threadId === this.rootThreadId && this.rootModelOverride ? { model: this.rootModelOverride } : {}) })
+        res = await server.request(METHOD.turnStart, { threadId, input, ...(staffedEffort ? { effort: staffedEffort } : {}), ...extra, ...rootEffort, ...override, ...(threadId === this.rootThreadId && this.rootModelOverride ? { model: this.rootModelOverride } : {}) })
       } catch (e) {
+        const retired = this.retiredReportThreads.get(threadId)
+        if (e instanceof CodexRpcError && info) {
+          info.startUnconfirmed = false
+          if (this.userStopped.get(info.agentId)?.awaitingEnd && !this.activeTurn.has(threadId)) this.userStopped.delete(info.agentId)
+          if (retired?.server === server && retired.interrupts.size === 0) this.unsubscribeRetiredReport(threadId, retired)
+        }
+        if (retired?.server === server) throw SEND_INTERRUPTED
         // Codex may have applied the override even though OrgAI saw a failure (a timeout): unknown until one succeeds.
         if (Object.keys(override).length > 0) this.policyUnknown(threadId, sentMode)
+        if (firstTurn && !firstTurn.accepted && e instanceof Error && !(e instanceof CodexRpcError) &&
+            /^turn\/start timed out after \d+ s$/.test(e.message)) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 1000)
+            firstTurn.onAccepted = () => {
+              clearTimeout(timer)
+              resolve()
+            }
+          })
+          delete firstTurn.onAccepted
+        }
         throw e
       } finally {
-        if (isolated && firstTurn) delete isolated.firstTurn
+        if (info && firstTurn) delete info.firstTurn
+      }
+      const id = parseTurnId(res)
+      const retired = this.retiredReportThreads.get(threadId)
+      if (retired?.server === server) {
+        if (id) this.cancelRetiredTurn(threadId, id, retired)
+        throw SEND_INTERRUPTED
       }
       if (isolated && (this.ending || isolated.server !== this.server || this.threads.get(threadId) !== isolated)) {
         throw new Error('The isolated report thread is no longer available.')
       }
       if (pending && target) this.settlePolicy(threadId, target, sentMode)
-      const id = parseTurnId(res)
-      if (id && !this.completedTurns.has(id)) this.activeTurn.set(threadId, id)
+      if (id) this.trackTurnStart(threadId, id)
       // A report runs again: a lead waiting in 'waiting-children' is active again and merges at its next finish.
-      this.noteResumed(this.agentOf(threadId))
+      if (info && !this.reportStopped(info.agentId)) this.noteResumed(info.agentId)
     }
     const attempt = async (): Promise<void> => {
       let deferred: Promise<void> | undefined
@@ -1503,9 +1633,21 @@ class CodexSession implements RuntimeSession {
         this.restartSends.set(threadId, sends)
         return true
       }
-      check()
-      if (this.restarting && defer()) return deferred
-      await this.serialized(threadId, () => submit(defer))
+      if (this.restarting && !this.stopPending(info?.agentId ?? ROOT_AGENT_ID)) {
+        check()
+        if (defer()) return deferred
+      }
+      await this.serialized(threadId, async () => {
+        for (;;) {
+          try {
+            await submit(defer)
+            return
+          } catch (e) {
+            if (!(e instanceof ReportStopPending)) throw e
+            await e.settled
+          }
+        }
+      })
       return deferred
     }
     return attempt().then(() => {
@@ -1547,8 +1689,32 @@ class CodexSession implements RuntimeSession {
     return this.sendToThread(this.rootThreadId, text, undefined, {}, { ...opts, activity })
   }
 
+  private trackTurnStart(threadId: string, turnId: string): void {
+    if (this.completedTurns.has(turnId)) return
+    this.activeTurn.set(threadId, turnId)
+    const info = this.threads.get(threadId)
+    if (!info?.startUnconfirmed) return
+    info.startUnconfirmed = false
+    const stop = this.userStopped.get(info.agentId)
+    if (!this.ending && stop?.awaitingEnd) void this.interruptPendingStop(threadId, turnId, stop)
+  }
+
+  private async interruptPendingStop(threadId: string, turnId: string, stop: StoppingTurn): Promise<void> {
+    if (stop.interruptInFlight) return
+    stop.interruptInFlight = true
+    try {
+      await this.server.request(METHOD.turnInterrupt, { threadId, turnId })
+    } catch (e) {
+      this.log('warn', `Report stop still pending: ${(e as Error).message}`)
+    } finally {
+      delete stop.interruptInFlight
+    }
+  }
+
   private async interruptAll(): Promise<void> {
     if (!this.server) return
+    if (!this.ending && [...this.userStopped.values()].some((stop) => stop.awaitingEnd))
+      this.log('warn', 'A report stop is still pending.')
     const pending = [...this.activeTurn].map(([threadId, turnId]) =>
       Promise.race([this.server.request(METHOD.turnInterrupt, { threadId, turnId }).catch((e: Error) => this.log('warn', `Interrupt failed: ${e.message}`)), new Promise((r) => setTimeout(r, 2000))])
     )
@@ -1682,9 +1848,9 @@ class CodexSession implements RuntimeSession {
     const parsed = parseThreadResult(res)
     if (!parsed) throw new Error(`${method} returned no thread id`)
     if (resuming && parsed.threadId !== params.threadId) throw new Error('Codex returned a different thread during resume.')
-    if (!resuming && this.threads.has(parsed.threadId)) throw new Error('Codex returned an already bound thread during startup.')
+    if (!resuming && (this.threads.has(parsed.threadId) || this.retiredReportThreads.has(parsed.threadId))) throw new Error('Codex returned an already bound thread during startup.')
     if (isolated && !confirmsIsolatedThread(res)) {
-      this.unsubscribeIsolatedThread(this.server, parsed.threadId)
+      this.unsubscribeReportThread(this.server, parsed.threadId)
       throw new Error('Codex did not confirm the isolated thread policy. The report was not started.')
     }
     return parsed
@@ -1841,7 +2007,9 @@ class CodexSession implements RuntimeSession {
   }
 
   private wire(server: CodexServerLike): void {
-    this.unsubscribers.push(server.onNotification((method, params) => this.onNotification(method, params)))
+    this.unsubscribers.push(server.onNotification((method, params) => {
+      if (server === this.server && !this.ending) this.onNotification(method, params)
+    }))
     server.onServerRequest(async (method, params) => {
       if (server !== this.server || this.ending) throw new Error('This Codex server is no longer active.')
       return this.onServerRequest(method, params)
@@ -1952,7 +2120,12 @@ class CodexSession implements RuntimeSession {
 
       const effort = this.turnEffort(this.root.effort)
       try {
-        await this.sendToThread(started.threadId, firstMessage, ctx.images, effort, { beforeRestart: true }, generation)
+        await this.sendToThread(started.threadId, firstMessage, ctx.images, effort, {
+          beforeRestart: true,
+          checkDelivery: () => {
+            if (ctx.assignmentCurrent?.() === false) throw new Error('The assignment was cancelled before the report could start.')
+          }
+        }, generation)
       } catch (e) {
         if (e !== SEND_INTERRUPTED) throw e
         if (this.continuation.isHeld()) this.setState(ROOT_AGENT_ID, 'idle', INTERRUPTED_ACTIVITY)
@@ -1975,13 +2148,33 @@ class CodexSession implements RuntimeSession {
 
   private apply(u: CodexUpdate, replayed = false): void {
     if (u.type === 'log') return this.log(u.level, u.message)
+    const retired = this.retiredReportThreads.get(u.threadId)
+    if (retired) {
+      if (retired.server === this.server) {
+        if (u.type === 'turnStarted' && u.turnId) this.cancelRetiredTurn(u.threadId, u.turnId, retired)
+        else if (u.type === 'turnCompleted' && u.turnId) {
+          this.completedTurns.add(u.turnId)
+          if (retired.interrupts.has(u.turnId)) this.unsubscribeRetiredReport(u.threadId, retired)
+        }
+      }
+      return
+    }
     // Turn tracking first, for any thread (a replayed update was tracked when it first arrived).
     if (!replayed) {
       if (u.type === 'turnStarted' && u.turnId) {
-        this.activeTurn.set(u.threadId, u.turnId)
         const firstTurn = this.threads.get(u.threadId)?.firstTurn
-        if (firstTurn) firstTurn.accepted = true
+        if (firstTurn) {
+          firstTurn.accepted = true
+          firstTurn.onAccepted?.()
+        }
+        this.trackTurnStart(u.threadId, u.turnId)
       } else if (u.type === 'turnCompleted') {
+        const info = this.threads.get(u.threadId)
+        if (info && this.userStopped.get(info.agentId)?.awaitingEnd) {
+          const active = this.activeTurn.get(u.threadId)
+          if (!u.turnId || this.completedTurns.has(u.turnId) || (active && active !== u.turnId)) return
+          info.startUnconfirmed = false
+        }
         if (u.turnId) this.completedTurns.add(u.turnId)
         if (this.activeTurn.get(u.threadId) === u.turnId || !u.turnId) this.activeTurn.delete(u.threadId)
       }
@@ -1996,6 +2189,7 @@ class CodexSession implements RuntimeSession {
       this.applyForeign(u)
       return
     }
+    if (this.reportStopped(agentId) && u.type !== 'turnCompleted' && u.type !== 'tokens') return
     const agent = this.agents.get(agentId)
     // Output after a retried error is the next successful answer: one `ok` ends the streak.
     if (this.providerRetryAttempt > 0 && (u.type === 'text' || u.type === 'partial' || u.type === 'thinking' || u.type === 'toolUse' || (u.type === 'turnCompleted' && u.status === 'completed'))) {
@@ -2090,7 +2284,7 @@ class CodexSession implements RuntimeSession {
         if (tag) {
           this.nativeTag.delete(u.threadId)
           // A failed turn is the ordinary failure path; an interrupted or finished one was cut short by the strike.
-          if (u.status !== 'failed') {
+          if (u.status !== 'failed' && !this.userStopped.has(agentId)) {
             this.nativeStrikeEnded(agentId, tag.strike, u)
             void this.maybeRestartForMcp()
             return
@@ -2273,25 +2467,30 @@ class CodexSession implements RuntimeSession {
   private childTurnCompleted(agentId: string, u: Extract<CodexUpdate, { type: 'turnCompleted' }>): void {
     const child = this.agents.get(agentId)
     if (!child) return
-    // A stop that lost the race to a normal end counts for nothing (read once per turn end).
-    const stoppedByUser = this.userStopped.get(agentId)
+    const stop = this.userStopped.get(agentId)
     this.userStopped.delete(agentId)
+    if (stop && (stop.awaitingEnd || u.status === 'interrupted' || stop.acknowledged)) {
+      const threadId = this.agentThread.get(agentId)
+      if (threadId) {
+        if (u.result && u.status === 'interrupted') child.result = u.result
+        this.settleStoppedReport(threadId, child, stop.tellParent, stop.acknowledged ? undefined : stop.onStopped)
+        return
+      }
+    }
     if (u.status === 'completed' && this.ctx.delegation && !this.ending) {
       this.evaluateChild(child, u.result)
       return
     }
     // Interrupted or failed: no accepted completion.
     const threadId = this.agentThread.get(agentId)
-    const isolatedStopped = u.status === 'interrupted' && stoppedByUser !== undefined &&
-      threadId !== undefined && this.retireStoppedIsolatedThread(threadId, agentId)
     if (u.status !== 'completed') this.ctx.delegation?.ended(agentId)
     this.heldReports.delete(agentId)
     this.finishAgent(agentId, u.status === 'failed')
-    this.wakeReportWaiters(child.parentId ?? ROOT_AGENT_ID, isolatedStopped ? 'interrupted' : 'changed')
+    this.wakeReportWaiters(child.parentId ?? ROOT_AGENT_ID, 'changed')
     if (u.result) child.result = u.result
     if (u.status === 'interrupted') {
       child.state = 'done'
-      child.activity = stoppedByUser === undefined ? INTERRUPTED_ACTIVITY : STOPPED_ACTIVITY
+      child.activity = INTERRUPTED_ACTIVITY
     } else if (u.status === 'failed') {
       child.state = 'error'
       child.activity = this.redact(u.error?.message ?? 'Failed').slice(0, 80)
@@ -2304,14 +2503,9 @@ class CodexSession implements RuntimeSession {
     this.noteActivity('report')
     if (u.status === 'completed') void this.integrator.onSubagentFinished(child.id)
     if (u.status === 'interrupted') {
-      if (isolatedStopped) {
-        this.holdStoppedIsolatedReport(child)
-      } else {
-        if (stoppedByUser) this.tellParentStopped(child)
-        const awaitingRestart = threadId && this.threads.get(threadId)?.isolatedTools &&
-          (this.mcpRestartPending || this.rosterRestartPending)
-        if (!awaitingRestart) this.recheckParent(child)
-      }
+      const awaitingRestart = threadId && this.threads.get(threadId)?.isolatedTools &&
+        (this.mcpRestartPending || this.rosterRestartPending)
+      if (!awaitingRestart) this.recheckParent(child)
       this.recheckLead(child.parentId)
       return
     }
@@ -2378,6 +2572,12 @@ class CodexSession implements RuntimeSession {
     if (!parentId || this.ending) return
     const held = this.heldReports.get(parentId)
     if (!held?.waiting) return
+    const pending = this.stopPending(parentId)
+    if (pending) {
+      void pending.then(() => this.recheckParent(child))
+      return
+    }
+    if (this.reportStopped(parentId)) return
     const running = [...this.agents.values()].some((a) => a.parentId === parentId && a.id !== child.id && a.state !== 'done' && a.state !== 'error') || [...this.bridgedLive.values()].some((b) => b.parentId === parentId)
     if (running) return
     const parent = this.agents.get(parentId)
@@ -2392,7 +2592,18 @@ class CodexSession implements RuntimeSession {
    * messages (report hand-offs) get a harness row; `agentMessage` deliveries (send_message) carry another
    * agent's words and stay unmarked.
    */
-  private deliverTo(agentId: string, text: string, opts: ThreadSendOptions & { agentMessage?: boolean; correction?: boolean; transcript?: boolean } = {}): Promise<void> {
+  private deliverTo(agentId: string, text: string, opts: ThreadSendOptions & { correction?: boolean; transcript?: boolean } = {}, generation = this.interruptGeneration): Promise<void> {
+    if (this.ending) return Promise.reject(SEND_ENDED)
+    const pending = this.stopPending(agentId)
+    if (pending) {
+      if (opts.agentMessage) return Promise.reject(SEND_INTERRUPTED)
+      return pending.then(() => this.deliverTo(agentId, text, opts, generation))
+    }
+    if (this.reportStopped(agentId)) return Promise.reject(SEND_INTERRUPTED)
+    if (generation !== this.interruptGeneration || (agentId !== ROOT_AGENT_ID && this.continuation.isHeld())) {
+      opts.onHeld?.()
+      return Promise.reject(SEND_INTERRUPTED)
+    }
     if (this.agents.get(agentId)?.state === 'error') {
       this.log('warn', `Did not deliver a message to ${this.agents.get(agentId)?.handle ?? agentId}: it ended with an error.`)
       return Promise.resolve()
@@ -2407,9 +2618,6 @@ class CodexSession implements RuntimeSession {
     if (!threadId || !target) {
       this.net.finish(agentId)
       return Promise.reject(new Error(`${agentId} has no thread`))
-    }
-    if (this.reportStopped(agentId)) {
-      return Promise.reject(new Error('The report thread is no longer available.'))
     }
     // The report runs again: a lead waiting in 'waiting-children' (or whose merge has not reached git yet) is active again
     // before this message can start its turn. A copy already merged, removed or being merged is never woken: a new turn
@@ -2434,7 +2642,7 @@ class CodexSession implements RuntimeSession {
       target.endedAt = undefined
       this.setState(agentId, 'thinking', 'Reading a message…')
     }
-    return this.sendToThread(threadId, text, undefined, {}, opts)
+    return this.sendToThread(threadId, text, undefined, {}, opts, generation)
   }
 
   private async onUsageLimit(threadId: string): Promise<void> {
@@ -2479,7 +2687,7 @@ class CodexSession implements RuntimeSession {
     const call = parseToolCall(params)
     if (!call) return toolResponse('Malformed tool call.', false)
     const info = await this.threadForRequest(call.threadId)
-    if (!info) return toolResponse("This thread is not part of this run's org chart.", false)
+    if (!info || !this.requestThreadCurrent(call.threadId, info)) return toolResponse('This report thread is unavailable.', false)
     const { agentId, isolatedTools } = info
     if (isolatedTools) {
       const namespace = (params as { namespace?: unknown }).namespace
@@ -2628,6 +2836,7 @@ class CodexSession implements RuntimeSession {
       ? { suggestions, ruleLabels: suggestionLabels(suggestions) }
       : quickEditCard(this.ctx.run, toolName, input, this.integrator.worktreeOf(agentId)?.path ?? this.ctx.project.path, suggestions)
     try {
+      const stopGeneration = this.spawnStops.get(agentId)?.generation
       const decision = await this.ctx.requestPermission({
         agentId,
         // The desktop hides the summary on Bash cards. Put the permission change in the title as well.
@@ -2639,6 +2848,9 @@ class CodexSession implements RuntimeSession {
         ...(card.suggestions.length ? { suggestions: card.suggestions, ruleLabels: card.ruleLabels } : {}),
         ...(referenceFolder ? { referenceFolder } : {})
       })
+      if (this.reportWorkBlocked(agentId) || this.spawnStops.get(agentId)?.generation !== stopGeneration) {
+        return { decision: { behavior: 'deny' as const }, granted: false }
+      }
       let granted = false
       if (decision.behavior === 'allow' && callOpts) {
         // Never write rules into an untrusted folder: a 'project' grant becomes a run grant (RunManager downgrades first).
@@ -2690,7 +2902,7 @@ class CodexSession implements RuntimeSession {
     const req = parseCommandApproval(params)
     if (!req) return { decision: 'decline' }
     const info = await this.threadForRequest(req.threadId)
-    if (!info || info.isolatedTools) return { decision: 'decline' }
+    if (!info || info.isolatedTools || !this.requestThreadCurrent(req.threadId, info)) return { decision: 'decline' }
     const { agentId } = info
     // Containment first: a report whose copy is merged, removed or being merged, or whose folder is no longer a git
     // worktree, is declined (git would walk up to another checkout). The root is never refused here.
@@ -2813,7 +3025,7 @@ class CodexSession implements RuntimeSession {
     const req = parseFileApproval(params)
     if (!req) return { decision: 'decline' }
     const info = await this.threadForRequest(req.threadId)
-    if (!info || info.isolatedTools) return { decision: 'decline' }
+    if (!info || info.isolatedTools || !this.requestThreadCurrent(req.threadId, info)) return { decision: 'decline' }
     const { agentId } = info
     // Containment first (see onCommandApproval).
     if (this.toolRefused(agentId, req.threadId)) return { decision: 'decline' }
@@ -2893,7 +3105,7 @@ class CodexSession implements RuntimeSession {
     const req = parsePermissionsApproval(params)
     if (!req) return { permissions: {}, scope: 'turn' }
     const info = await this.threadForRequest(req.threadId)
-    if (!info || info.isolatedTools) return { permissions: {}, scope: 'turn' }
+    if (!info || info.isolatedTools || !this.requestThreadCurrent(req.threadId, info)) return { permissions: {}, scope: 'turn' }
     const { agentId } = info
     // Containment first (see onCommandApproval).
     if (this.toolRefused(agentId, req.threadId)) return { permissions: {}, scope: 'turn' }
@@ -2918,8 +3130,9 @@ class CodexSession implements RuntimeSession {
     const answers: Record<string, { answers: string[] }> = {}
     if (!req) return { answers }
     const info = await this.threadForRequest(req.threadId)
-    if (!info || info.isolatedTools) return { answers }
+    if (!info || info.isolatedTools || !this.requestThreadCurrent(req.threadId, info)) return { answers }
     const { agentId } = info
+    const stopGeneration = this.spawnStops.get(agentId)?.generation
     for (const q of req.questions) {
       this.setState(agentId, 'waiting', 'Asking you a question…')
       const answer = await this.ctx.requestQuestion({
@@ -2929,6 +3142,7 @@ class CodexSession implements RuntimeSession {
         allowMultiple: false,
         allowFreeText: q.isOther || q.options.length < 2
       })
+      if (!this.requestThreadCurrent(req.threadId, info) || this.spawnStops.get(agentId)?.generation !== stopGeneration) return { answers: {} }
       answers[q.id] = { answers: [...answer.selected, ...(answer.text?.trim() ? [answer.text.trim()] : [])] }
     }
     const a = this.agents.get(agentId)
@@ -3134,6 +3348,13 @@ class CodexSession implements RuntimeSession {
   }
 
   private holdReport(parentId: string, text: string, summary: string): void {
+    if (this.ending) return
+    const pending = this.stopPending(parentId)
+    if (pending) {
+      void pending.then(() => { if (!this.ending) this.holdReport(parentId, text, summary) })
+      return
+    }
+    if (this.reportStopped(parentId)) return
     this.heldDeliveries.push({ parentId, text })
     this.transcript(this.agents.has(parentId) ? parentId : ROOT_AGENT_ID, { kind: 'system', text: summary, detail: text }, { source: 'harness' })
   }
@@ -3141,7 +3362,7 @@ class CodexSession implements RuntimeSession {
   /** Queue a handback, retaining it for the next user message if interrupted before dispatch. */
   private deliverReport(delivery: HeldDelivery, opts: { transcript?: boolean; restartPriority?: boolean } = {}): void {
     const { parentId, text, onDelivered } = delivery
-    if (this.ending || this.reportStopped(parentId)) return
+    if (this.ending) return
     void this.deliverTo(parentId, text, { ...opts, onHeld: () => this.heldDeliveries.push(delivery) }).then(onDelivered).catch((e: Error) => {
       if (e !== SEND_INTERRUPTED) this.log('warn', `Could not deliver a report to ${this.agents.get(parentId)?.handle ?? parentId}: ${e.message}`)
     })
@@ -3153,7 +3374,52 @@ class CodexSession implements RuntimeSession {
   }
 
   private async spawnChild(req: SpawnRequest): Promise<{ staffing?: string; note?: string; pack?: string }> {
+    const roleAtStart = req.role
     if (req.isolated) req = { ...req, role: structuredClone(req.role) }
+    const stopGeneration = this.spawnStops.get(req.parentId)?.generation ?? 0
+    let assignment: import('./recoveryPolicy').Reservation | undefined
+    const generation = this.interruptGeneration
+    const server = this.server
+    const slug = req.role.slug
+    const assertAvailable = (): void => {
+      if (this.ending || this.limited || this.restarting || server !== this.server) throw SEND_ENDED
+      if (generation !== this.interruptGeneration || this.continuation.isHeld() || this.reportStopped(req.parentId)) throw SEND_INTERRUPTED
+      const stop = this.spawnStops.get(req.parentId)
+      if (stop?.pending || (stop?.generation ?? 0) !== stopGeneration ||
+          this.ctx.callerCurrent?.(req.parentId) === false || assignment?.current?.() === false) throw SEND_INTERRUPTED
+      const parent = this.net.roleOf(req.parentId)
+      const role = this.ctx.roles.find((r) => r.id === req.role.id)
+      if (role !== roleAtStart || role.slug !== slug || !parent?.canSpawn || !parent.spawnable.includes(role.id) ||
+          this.copyGone(req.parentId) || this.bridgedRoles().some((r) => r.roleId === role.id)) {
+        throw new Error('The parent is no longer authorized to start this report.')
+      }
+      const denial = this.ctx.planSpawnRefusal?.()
+      if (denial) throw new Error(denial)
+    }
+    assertAvailable()
+    if (this.ctx.prepareAssignment) {
+      assignment = await this.ctx.prepareAssignment({
+        roleId: req.role.id,
+        brief: req.brief,
+        ...(req.parentId !== ROOT_AGENT_ID ? { parentId: req.parentId } : {})
+      })
+    }
+    let started = false
+    try {
+      if (assignment?.denial) throw new Error(assignment.denial)
+      assertAvailable()
+      return await this.spawnStaffedChild(req, assignment?.guidance, assertAvailable, () => { started = true })
+    } finally {
+      assignment?.release(started ? req.id : undefined)
+    }
+  }
+
+  private async spawnStaffedChild(
+    req: SpawnRequest,
+    guidance?: string,
+    assertAvailable?: () => void,
+    onStarted?: () => void
+  ): Promise<{ staffing?: string; note?: string; pack?: string }> {
     const parent = this.agents.get(req.parentId)
     const parentRole = this.net.roleOf(req.parentId) ?? this.root
     // Run staffing: bind to the plan step and resolve tier / effort before anything is created (cancelled below on failure).
@@ -3186,9 +3452,10 @@ class CodexSession implements RuntimeSession {
     try {
       // `started` runs only once the first message was accepted, so a spawn that did not start leaves no row and no attempt.
       pack = await this.spawnChildNow(req, parent, parentRole, { model: staffedModel, effort: staffedEffort }, () => {
+        onStarted?.()
         const row = this.staffing.started(req.id, req.id, Date.now())
         if (row) recordStaffing(this.ctx, row).catch((e: Error) => this.log('warn', `Could not record the staffing of ${req.handle}: ${e.message}`))
-      })
+      }, guidance, assertAvailable)
     } catch (e) {
       this.staffing.cancel(req.id)
       this.threadEffort.delete(this.agentThread.get(req.id) ?? '')
@@ -3240,12 +3507,22 @@ class CodexSession implements RuntimeSession {
     parent: AgentInstance | undefined,
     parentRole: Role,
     staffed: { model?: string; effort?: string },
-    onStarted: () => void
+    onStarted: () => void,
+    guidance?: string,
+    assertAvailable?: () => void
   ): Promise<ContextPack> {
     const server = this.server
-    const authorize = req.isolated ? () => this.authorizeIsolatedSpawn(req, parentRole.id, server) : undefined
+    const authorize = (): void => {
+      assertAvailable?.()
+      if (req.isolated) {
+        this.authorizeIsolatedSpawn(req, parentRole.id, server)
+      } else {
+        const caller = this.agents.get(req.parentId)
+        if (!caller || caller.state === 'error' || this.reportStopped(req.parentId)) throw SEND_INTERRUPTED
+      }
+    }
     if (req.isolated && this.setupLike) throw new Error('Isolated reports are unavailable for this kind of run.')
-    authorize?.()
+    authorize()
     // Writing reports get their own worktree when their parent is the orchestrator or is itself isolated.
     const parentWt = req.parentId === ROOT_AGENT_ID ? undefined : this.integrator.worktreeOf(req.parentId)
     const parentIsolated = req.parentId === ROOT_AGENT_ID || !!parentWt
@@ -3276,7 +3553,7 @@ class CodexSession implements RuntimeSession {
       this.startRoles.set(req.id, structuredClone(req.role))
       const started = await this.startThread(params)
       startedThreadId = started.threadId
-      authorize?.()
+      authorize()
       this.bindThread(started.threadId, req.id, policy, isolatedSpecs?.map((spec) => spec.name))
       if (staffed.model) this.staffedModel.set(req.id, staffed.model)
       if (staffed.effort) this.threadEffort.set(started.threadId, staffed.effort)
@@ -3297,29 +3574,28 @@ class CodexSession implements RuntimeSession {
       this.transcript(req.id, { kind: 'user', text: req.brief })
       const effort = staffed.effort ? { effort: staffed.effort } : this.turnEffort(req.role.effort)
       // After newAgent, so the "Added N known items" row lands on the report; the block stays out of its transcript entry.
-      const brief = req.isolated ? req.brief : withSpawnKnowledge(req.brief, spawnKnowledge(this.ctx, req.brief, req.id, (m) => this.log('warn', m)))
+      const prompt = guidance ? `${req.brief}\n\n${guidance}` : req.brief
+      const brief = req.isolated ? prompt : withSpawnKnowledge(prompt, spawnKnowledge(this.ctx, req.brief, req.id, (m) => this.log('warn', m)))
       // Context pack: the lead's paths resolve against its own working folder; the block stays out of the transcript entry.
       const pack = this.contextPackFor(req.files, parentWt?.path ?? this.ctx.project.path, cwd)
-      const firstTurn = authorize && { authorize, accepted: false }
+      const firstTurn = { authorize, accepted: false }
       try {
         await this.sendToThread(started.threadId, withContextPack(childFirstMessage(parentLabel, brief), pack), undefined, effort, { firstTurn, beforeRestart: true })
       } catch (e) {
-        // A matching turn/started confirms the brief was accepted. Leave terminal settlement to the turn lifecycle.
-        if (!firstTurn?.accepted) {
-          // Stop can also settle the published report locally before Codex confirms the turn.
-          if (req.isolated && !this.agentThread.has(req.id) && this.agents.get(req.id)?.activity === STOPPED_ACTIVITY) return pack
-          throw e
-        }
+        if (this.retiredReportThreads.has(started.threadId)) return pack
+        if (!firstTurn.accepted) throw e
       }
+      if (this.retiredReportThreads.has(started.threadId)) return pack
       onStarted()
       return pack
     } catch (e) {
+      if (this.userStopped.get(req.id)?.awaitingEnd) throw e
       if (req.isolated) {
         const threadId = this.agentThread.get(req.id)
-        if (threadId) this.detachIsolatedThread(threadId, req.id)
+        if (threadId) this.detachReportThread(threadId, req.id)
         else this.startRoles.delete(req.id)
         if (startedThreadId && !this.threads.has(startedThreadId)) {
-          this.unsubscribeIsolatedThread(server, startedThreadId)
+          this.unsubscribeReportThread(server, startedThreadId)
         }
       }
       if (this.agents.delete(req.id)) this.emit({ type: 'agent.remove', runId: this.ctx.run.id, agentId: req.id })
@@ -3335,7 +3611,7 @@ class CodexSession implements RuntimeSession {
     }
   }
 
-  private detachIsolatedThread(threadId: string, agentId: string): void {
+  private detachReportThread(threadId: string, agentId: string): void {
     this.threads.delete(threadId)
     this.agentThread.delete(agentId)
     this.agentCwd.delete(agentId)
@@ -3346,18 +3622,42 @@ class CodexSession implements RuntimeSession {
     this.activeTurn.delete(threadId)
   }
 
-  private unsubscribeIsolatedThread(server: CodexServerLike, threadId: string): void {
+  private unsubscribeReportThread(server: CodexServerLike, threadId: string): void {
     void server.request(METHOD.threadUnsubscribe, { threadId }).catch(() => undefined)
   }
 
-  private retireStoppedIsolatedThread(threadId: string, agentId: string): boolean {
+  private retireStoppedReportThread(threadId: string, agentId: string): boolean {
     const info = this.threads.get(threadId)
-    if (!info?.isolatedTools) return false
-    this.detachIsolatedThread(threadId, agentId)
-    // A Stop before the first turn is acknowledged also releases the pending staffing decision.
+    if (!info) return false
+    const retired: RetiredReportThread = { server: info.server, unsubscribed: false, interrupts: new Set() }
+    this.retiredReportThreads.set(threadId, retired)
+    this.detachReportThread(threadId, agentId)
     this.staffing.cancel(agentId)
-    this.unsubscribeIsolatedThread(info.server, threadId)
-    return true
+    if (!info.startUnconfirmed) this.unsubscribeRetiredReport(threadId, retired)
+    return !!info.isolatedTools
+  }
+
+  private unsubscribeRetiredReport(threadId: string, retired: RetiredReportThread): void {
+    if (retired.unsubscribed) return
+    retired.unsubscribed = true
+    this.unsubscribeReportThread(retired.server, threadId)
+  }
+
+  private cancelRetiredTurn(threadId: string, turnId: string, retired: RetiredReportThread): void {
+    if (retired.server !== this.server || this.ending) return
+    if (this.completedTurns.has(turnId)) {
+      this.unsubscribeRetiredReport(threadId, retired)
+      return
+    }
+    if (retired.interrupts.has(turnId)) return
+    retired.interrupts.add(turnId)
+    void retired.server.request(METHOD.turnInterrupt, { threadId, turnId }).then(
+      () => this.unsubscribeRetiredReport(threadId, retired),
+      (e: Error) => {
+        retired.interrupts.delete(turnId)
+        this.log('warn', `Could not interrupt a late turn on stopped thread ${threadId}: ${e.message}`)
+      }
+    )
   }
 
   /** Record terminal handbacks as soon as the old server is retired, even if the replacement fails to start. */
@@ -3365,7 +3665,7 @@ class CodexSession implements RuntimeSession {
     const deliveries: { parentId: string; text: string }[] = []
     for (const [threadId, info] of this.threads) {
       if (!info.isolatedTools) continue
-      this.detachIsolatedThread(threadId, info.agentId)
+      this.detachReportThread(threadId, info.agentId)
       const child = this.agents.get(info.agentId)
       // An interrupted report can take a later message, but has not sent a terminal handback yet.
       if (!child || child.state === 'error' || (child.state === 'done' && child.activity !== INTERRUPTED_ACTIVITY)) continue
@@ -3693,7 +3993,8 @@ class CodexSession implements RuntimeSession {
   }
 
   private async maybeRestartForMcp(): Promise<void> {
-    if (!(this.mcpRestartPending || this.rosterRestartPending) || this.restarting || this.ending || this.activeTurn.size > 0 || this.threadStarts > 0 || this.queues.size > 0) return
+    if ([...this.userStopped.values()].some((stop) => stop.awaitingEnd)) return
+    if ([...this.spawnStops.values()].some((stop) => stop.pending > 0) || !(this.mcpRestartPending || this.rosterRestartPending) || this.restarting || this.ending || this.activeTurn.size > 0 || this.threadStarts > 0 || this.queues.size > 0) return
     // A roster-only restart that an earlier restart already covered (the root was resumed with the live roster): no
     // restart, just the message the tool promised.
     if (!this.mcpRestartPending && !this.rootInstructionsStale()) {

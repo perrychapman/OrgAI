@@ -59,6 +59,14 @@ function setup(steps: PlanStep[] | undefined, over: Partial<StaffingBookDeps> = 
   return { book, box, patch, replace, runOnce }
 }
 
+it('holds tier and effort on a failed infrastructure attempt',()=>{
+  const {runOnce}=setup([step('s','dev')],{retryEscalation:()=>false})
+  const initial=runOnce({role:DEV,onCall:{tier:'everyday',effort:'medium'}})
+  const next=runOnce({role:DEV})
+  expect(next.resolved.tier).toBe(initial.resolved.tier)
+  expect(next.resolved.effort).toBe(initial.resolved.effort)
+})
+
 /** Internal sizes, for the bounded-memory tests only. */
 function sizes(book: StaffingBook) {
   const b = book as unknown as {

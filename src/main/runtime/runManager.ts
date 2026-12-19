@@ -227,6 +227,11 @@ import { newFolderOfferState, recordAndOffer, recordDecline, type FolderOfferSta
 import { projectRulesFile, readEngagementDocument } from '../store/projectData'
 import { allowCountKey, allowCountOf, bumpAllowCount } from './allowCounter'
 import { readStaffingProfile, recordRunInStaffingProfile, staffingProfileApplies } from '../store/staffingProfile'
+import { learningRequest, recordLearning, sharedLearning } from '../store/learningStore'
+import { runObservations } from './learningObservations'
+import { AssignmentGuard, classifyFailure, recoveryMemory, StopUnconfirmed } from './recoveryPolicy'
+import { approvedModel, type LearningRequest, type LearningSnapshot } from '@shared/learning'
+import { classifyTask, learnedPick, teamAdvice } from '@shared/learningRouter'
 import { preferenceBrief } from './runPreference'
 import { isStaffingGoal, type ApplyPreferencesInput, type PreferenceResult } from '@shared/types'
 import { cleanFolderConfigTrust, folderConfigStateOf, folderConfigWarning, presentConfigPaths } from './folderConfigTrust'
@@ -493,6 +498,9 @@ export function quitEndedWhile(status: RunSummary['status'], openDecision: boole
 }
 
 interface ActiveRun {
+  stoppedCallers?: Set<string>
+  callerStops?: Map<string, { epoch: number; pending: number }>
+  assignmentCards?: Map<AbortController,string>
   applyingPreferences?: boolean
   preferenceConsent?: { id: string; state: string }
   modelChanging?: boolean
@@ -1204,6 +1212,8 @@ function findPendingCard(cards: PendingCardMaps, id: string): { kind: CardKind; 
 
 export interface StartInput {
   approvalBaseline?: { permissionMode: Project['permissionMode']; updatedAt?: string }
+  useModelApproval?: boolean
+  recommendedModel?: boolean
   project: Project
   prompt: string
   kind?: RunKind
@@ -1579,6 +1589,10 @@ export function refreshRoleGrants(running: Role[], saved: readonly Role[]): void
 const EVOLVE_PASSES_KEPT = 50
 
 export class RunManager {
+  learning(request:LearningRequest):LearningSnapshot {
+    if (!this.options.dataDir) throw new Error('Local learning is unavailable.')
+    return learningRequest(this.options.dataDir, request)
+  }
   private runs = new Map<string, ActiveRun>()
   /** Run id -> its post-run evolve pass (bounded; startEvolvePass / awaitEvolvePass). */
   private evolvePasses = new Map<string, Promise<EvolvePostRunResult | undefined>>()
@@ -2149,6 +2163,8 @@ export class RunManager {
     allowWidening,
     userChoice,
     approvalBaseline,
+    useModelApproval,
+    recommendedModel,
     schedule,
     evolve: rawEvolve,
     evolveWindowRuns,
@@ -2262,6 +2278,20 @@ export class RunManager {
     const bridging = this.resolveBridged(project, choice, kind, { quick, team, buildWorkspace })
     const connection = this.options.resolveConnection?.(project, choice)
     const effectiveConnection = connection?.connection ?? choice.connection
+    let learning: LearningSnapshot | undefined
+    if (this.options.dataDir && kind === 'work' && !quick && !buildWorkspace && team !== 'single' &&
+        !overrides?.execMode && !isVirtualProjectId(project.id)) {
+      try { learning = this.learning({ action:'read', projectId:project.id }) }
+      catch {
+        log.warn('Learning history unavailable. Assignment approval is required.')
+        learning = { policy:{mode:'off',autonomy:'ask',shareStats:false}, entries:[], lessons:[], shared:0 }
+      }
+    }
+    if (useModelApproval && (!approvalBaseline || !chosen?.modelSelection || !approvalBaseline.updatedAt ||
+        !approvedModel(learning?.policy, effectiveConnection, chosen.modelSelection.model, projectBudgetUsd(project)) ||
+        !this.modelIsPriced(chosen.modelSelection.model, choice.connection, connection))) {
+      throw new Error('Model approval or spending limit changed. Review the model before starting.')
+    }
     if (carried && (carried.route.connection !== choice.connection || carried.route.adapter !== choice.adapter ||
       carried.route.connection !== effectiveConnection || (connection && carried.route.adapter !== connection.adapter))) {
       throw new Error('The provider route changed while preparing this continuation. Try again.')
@@ -2330,8 +2360,22 @@ export class RunManager {
     if (kind === 'work' && !quick && !buildWorkspace && team !== 'single' && !overrides?.execMode) {
       const extra = overrides?.extraVerification ?? (project.extraVerification === true)
       if (extra && overrides?.extraVerification === undefined) overrides = { ...overrides, extraVerification: true }
-      if (chosen?.modelSelection || chosen?.effort || carried?.modelPinned) summary.modelPinned = true
+      if (carried?.modelPinned || ((chosen?.modelSelection || chosen?.effort) && !(recommendedModel && approvalBaseline && chosen.modelSelection))) summary.modelPinned = true
       const brief = preferenceBrief(staffingGoalOf(project, overrides?.goal), extra)
+      if (learning) {
+        const task = classifyTask(prompt)
+        const goal = staffingGoalOf(project, overrides?.goal)
+        const adaptive = learning.policy.mode === 'adaptive'
+        let shared: typeof learning.entries = []
+        if (adaptive && learning.policy.shareStats && this.options.dataDir) {
+          try { shared = sharedLearning(this.options.dataDir, project.id) } catch { /* optional evidence */ }
+        }
+        const advice = teamAdvice(adaptive ? [...learning.entries, ...shared] : [], task, goal)
+        hiddenContext = [hiddenContext, advice,
+          'Use only allowed roles. Keep required reports. Compare startup, duplicated context, integration and review against parallel time saved. Reuse verified checks only for unchanged inputs and revisions. On failure identify the cause before retrying. Do not repeat an identical failed approach.',
+          adaptive ? recoveryMemory(learning.entries.filter(e => e.task.kind === task.kind), Date.now()) : ''
+        ].filter(Boolean).join('\n')
+      }
       hiddenContext = [hiddenContext, brief].filter(Boolean).join('\n\n')
     }
     if (schedule && kind === 'work') {
@@ -2490,6 +2534,10 @@ export class RunManager {
       if (outcome || (e.type === 'run.status' && e.status === 'paused')) this.cancelCards(active)
       // Revision requests this run never answered are closed (a paused run may still answer; only an outcome ends them).
       if (outcome) this.outputsRunEnded(active)
+      if ((e.type==='agent.upsert' && !isLiveAgent(e.agent)) || e.type==='agent.remove') {
+        const id=e.type==='agent.remove'?e.agentId:e.agent.id
+        for (const [controller,parent] of active.assignmentCards ?? []) if (parent===id) controller.abort()
+      }
       if (e.type === 'agent.upsert') {
         let agent = e.agent
         if (active.outcome) {
@@ -2614,18 +2662,24 @@ export class RunManager {
       const roleOn = new Map(bridging.bridged.map((b) => [b.roleId, b.connection]))
       for (const l of runModelLogs({ roles: project.roles, connectionOf: (id) => roleOn.get(id) ?? choice.connection, catalog: () => this.options.catalog?.() ?? [], connectionName: (id) => connectionName(id, this.options.appSettings?.()), modelsError: this.options.modelsError })) emit({ type: 'log', runId: summary.id, ...l })
     }
+    if (learning) {
+      const task = classifyTask(prompt)
+      emit({type:'log',runId:summary.id,level:'info',message:'Task assessment: ' + task.complexity + ' ' + task.kind +
+        '. ' + teamAdvice(learning.policy.mode==='adaptive' ? learning.entries : [],task,staffingGoalOf(project,overrides?.goal))})
+      if (useModelApproval) emit({type:'log',runId:summary.id,level:'info',message:'Used a preapproved model within the current run limit.'})
+    }
     for (const line of carried?.logs ?? []) emit({ type: 'log', runId: summary.id, level: line.level, message: line.message })
     if (droppedEffort) emit({ type: 'log', runId: summary.id, level: 'warn', message: `This model does not take the ${droppedEffort} effort level, so the run uses its default effort.` })
     // A continued run carries its plan with the approval it had, because it is the plan the user approved; a replacing set_plan asks again.
     if (carriedPlan && kind === 'work') emit({ type: 'plan.updated', runId: summary.id, plan: { ...structuredClone(carriedPlan), autoContinues: 0 } })
     // Advisory title from the fast model; never awaited, never fails the run.
     // The harness's own resume message is never titled (the continued run's title is carried instead).
-    if (kind === 'work' && exec && !summary.title && prompt.trim() && prompt.trim() !== RESUME_TEXT.trim()) {
+    if (kind === 'work' && (exec || useModelApproval) && !summary.title && prompt.trim() && prompt.trim() !== RESUME_TEXT.trim()) {
       // A headless exec run is never titled by a model call (no spend, nothing for the finalizer to wait on): its title
       // is the first line of its prompt, bounded.
       const first = prompt.trim().split(/\r?\n/)[0].replace(/\s+/g, ' ').trim()
       summary.title = first.length > RUN_TITLE_MAX_CHARS ? `${first.slice(0, RUN_TITLE_MAX_CHARS - 1).trimEnd()}…` : first
-    } else if (kind === 'work' && !summary.title && prompt.trim() && prompt.trim() !== RESUME_TEXT.trim()) {
+    } else if (kind === 'work' && !useModelApproval && !summary.title && prompt.trim() && prompt.trim() !== RESUME_TEXT.trim()) {
       const titleModel = this.options.fastModel?.(project, choice)
       // Advisory completions are outside run usage. Do not spend beyond a projected run's cap.
       if (!projectRunProvider || choice.adapter === 'mock' || (!periodCap && budget === undefined)) {
@@ -3182,20 +3236,68 @@ export class RunManager {
       active.bridge = bridge
       const gate = kind === 'work' && !summary.quick && summary.team !== 'single' ? this.createDelegation(active, project, choice.adapter, bridging.bridged.map((b) => b.roleId)) : undefined
       // The project's staffing profile, read once: a snapshot for the life of the run (spec 4.5).
-      const staffingProfile = this.options.dataDir && staffingProfileApplies(summary, runProject) ? readStaffingProfile(this.options.dataDir, summary.projectId) : undefined
+      const staffingProfile = this.options.dataDir && learning?.policy.mode !== 'off' && staffingProfileApplies(summary, runProject) ? readStaffingProfile(this.options.dataDir, summary.projectId) : undefined
+      let lastWatchAt = 0
+      const callerCurrent = (id:string=ROOT_AGENT_ID) => id===ROOT_AGENT_ID ||
+        (!active.callerStops?.get(id)?.pending && !active.stoppedCallers?.has(id) && !!active.record.agents[id] && isLiveAgent(active.record.agents[id]))
+      const guard = learning && new AssignmentGuard({
+        epoch: (id = ROOT_AGENT_ID) => active.callerStops?.get(id)?.epoch ?? 0,
+        path:runProject.path, agents:() => Object.values(active.record.agents), autonomy:learning.policy.autonomy,
+        current:(parentId) => {
+          if (!callerCurrent(parentId)) return false
+          if (this.delegationHold(active) || active.finalizing || active.spendStopped || active.tornDown) return false
+          const budget = this.runBudgetView(active)
+          if (budget && budget.spentUsd >= budget.limitUsd) return false
+          try {
+            this.assertSpendAllowed(this.liveCapProject(summary.projectId,false,active.liveProject?.() ?? runProject) ?? runProject,false)
+            return true
+          } catch { return false }
+        },
+        approve:async (roleId,reason,parentId=ROOT_AGENT_ID) => {
+          const role = active.ctx?.roles.find(r => r.id === roleId)
+          if (!role) return false
+          const controller = new AbortController()
+          active.assignmentCards ??= new Map()
+          active.assignmentCards.set(controller,parentId)
+          try {
+            const answer = await this.requestQuestion(active, {agentId:parentId,
+              question:'Assign work to ' + role.name + '? ' + reason, options:[{label:'Allow once'},{label:'Decline'}],
+              allowFreeText:false,allowMultiple:false},{signal:controller.signal})
+            return !controller.signal.aborted && answer.selected.length === 1 && answer.selected[0] === 'Allow once'
+          } finally { active.assignmentCards.delete(controller) }
+        },
+        note:message => emit({ type:'log', runId:summary.id, level:'info', message })
+      })
       // Snapshot the bytes now, but only watch_ci waits for the parser. Never suspend startup here.
       let pinnedOrigin: string | undefined
       const ciOrigin = kind === 'work' && !restricted && choice.adapter !== 'mock' && projectKindOf(project) === 'code'
         ? projectCiOrigin(project.path).then(origin => { pinnedOrigin = origin; return origin }) : undefined
       const ctx: RuntimeContext = {
         ...(ciOrigin ? { ciOrigin } : {}),
+        previousCi: () => lastWatchAt && Date.now()-lastWatchAt < 30000 ? active.record.ciWatch : undefined,
         publishCi: (watch) => {
           if (!pinnedOrigin || watch.repo.toLowerCase() !== pinnedOrigin || (!isWorkingRunStatus(summary.status) && summary.status !== 'idle')) return
           const event: RunEvent = { type: 'run.ci', runId: summary.id, watch }
+          lastWatchAt = Date.now()
           this.recordEvent(active, event)
           this.broadcast(event)
         },
         ...(staffingProfile ? { staffingProfile: () => staffingProfile } : {}),
+        callerCurrent,
+        ...(guard ? { prepareAssignment: (input) => guard.prepare(input) } : {}),
+        ...(guard ? { retryEscalation: (agentId:string) => {
+          const agent = active.record.agents[agentId]
+          const cause = classifyFailure(agent?.result || agent?.activity || '')
+          return cause === 'reasoning' || cause === 'unknown'
+        } } : {}),
+        ...(learning?.policy.mode === 'adaptive' && staffingProfileApplies(summary,runProject) ? {
+          learnedStaffing: (roleId,title,models) => {
+            const pick = learnedPick(learning.entries,classifyTask(title || prompt),roleId,effectiveConnection,
+              ctx.staffingGoal ?? 'balanced',Date.now(),Object.values(models))
+            if (!pick || models[pick.tier] !== pick.model || pick.tier === 'top') return undefined
+            return {tier:pick.tier,effort:pick.effort}
+          }
+        } : {}),
         run: summary,
         project: runProject,
         ...(gate ? { delegation: gate } : {}),
@@ -5236,7 +5338,29 @@ export class RunManager {
     }
     this.flush(active)
     // The run's assignments go into its project's staffing profile (spec 4.5); never throws, once per run id.
-    if (active.ctx) recordRunInStaffingProfile(this.options.dataDir, active.record, active.ctx.project, (m) => log.warn(m))
+    if (active.ctx && this.options.dataDir && active.ctx.prepareAssignment) {
+      try {
+        const snapshot = this.learning({action:'read',projectId:active.summary.projectId})
+        if (snapshot.policy.mode !== 'off') {
+          const rows = runObservations(active.record, Date.now())
+          const models = active.ctx.connection?.tierModels ?? {}
+          for (const row of rows) {
+            row.goal = active.ctx.staffingGoal ?? row.goal
+            const match = Object.entries(models).find(([,id]) => id === row.model)
+            if (!row.tier && match) row.tier = match[0] as ModelTier
+            if (row.roleId === 'root') {
+              row.tier ??= this.options.catalog?.().find(m=>m.connection===row.connection && m.id===row.model)?.tier
+              row.effort ??= active.ctx.roles.find(r=>r.reportsTo===null)?.effort
+            }
+            const pick = learnedPick(snapshot.entries.filter(e => e.at < active.summary.startedAt),
+              row.task,row.roleId,row.connection,row.goal,active.summary.startedAt)
+            if (pick) row.shadow = pick.tier + ' / ' + pick.effort
+          }
+          recordLearning(this.options.dataDir,active.summary.projectId,rows)
+          recordRunInStaffingProfile(this.options.dataDir, active.record, active.ctx.project, (m) => log.warn(m))
+        }
+      } catch { log.warn('Local learning could not be updated.') }
+    } else if (active.ctx) recordRunInStaffingProfile(this.options.dataDir, active.record, active.ctx.project, (m) => log.warn(m))
     this.runs.delete(runId)
     this.store.prune(this.keepRunsFor)
   }
@@ -6899,7 +7023,7 @@ export class RunManager {
       if (root) root.model = input.model
       active.priceChecked.clear()
     }
-    const updated = this.patchSummary(run.id, { modelSelection: selection, modelPinned: true })!
+    const updated = this.patchSummary(run.id, { modelSelection: selection, modelPinned: !owner })!
     this.broadcast({ type: 'run.model', runId: run.id, selection })
     return { run: updated, applied: !active || ['finished', 'error', 'paused'].includes(run.status) ? false : true, ...(!active || ['finished', 'error', 'paused'].includes(run.status) ? { reason: 'Model will be used when the run continues.' } : {}) }
   }
@@ -7158,11 +7282,35 @@ export class RunManager {
     if (agent.id === ROOT_AGENT_ID || agent.parentId === null) return { stopped: false, reason: 'The orchestrator cannot be stopped on its own. End the session instead.' }
     const session = active.session
     if (!session?.stopAgent) return { stopped: false, reason: 'This provider cannot stop one agent; interrupt the run instead.' }
+    // Invalidate the entire subtree before the provider starts interrupting descendants.
+    // A failed stop admits new requests but never revives an earlier approval.
+    const subtree = new Set([agent.id])
+    const agents = Object.values(active.record.agents)
+    for (const id of subtree) for (const child of agents) if (child.parentId === id) subtree.add(child.id)
+    const stops = active.callerStops ??= new Map()
+    for (const id of subtree) {
+      const stop = stops.get(id) ?? { epoch: 0, pending: 0 }
+      stop.epoch++
+      stop.pending++
+      stops.set(id, stop)
+    }
+    for (const [controller,parent] of active.assignmentCards ?? []) if (subtree.has(parent)) controller.abort()
     try {
-      return (await session.stopAgent(agent.id)) ? { stopped: true } : { stopped: false, reason: 'That agent has already finished or cannot be stopped now.' }
+      // A provider may interrupt the target but fail to stop one of its descendants.
+      const markStopped = (id: string) => {
+        if (subtree.has(id)) (active.stoppedCallers ??= new Set()).add(id)
+      }
+      if (!await session.stopAgent(agent.id, markStopped)) return { stopped: false, reason: 'That agent has already finished or cannot be stopped now.' }
+      markStopped(agent.id)
+      return { stopped: true }
     } catch (e) {
+      if (e instanceof StopUnconfirmed) {
+        return { stopped: false, reason: 'Stop is pending for a report that was starting. Work and charges may continue. Check the team and retry Stop, or end the session to stop all work.' }
+      }
       log.warn(`Run ${active.summary.id}: stopping agent ${logText(agent.id)} failed: ${(e as Error)?.message ?? e}`)
       return { stopped: false, reason: 'The provider could not stop that agent.' }
+    } finally {
+      for (const id of subtree) stops.get(id)!.pending--
     }
   }
 
