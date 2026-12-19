@@ -20,6 +20,8 @@ asarUnpack:
   - node_modules/@anthropic-ai/claude-agent-sdk/**
   - node_modules/@openai/codex/**
   - node_modules/zod/**
+  # Keep the speech addon and its adjacent shared libraries on disk.
+  - node_modules/sherpa-onnx-*/**
 # The icon files must exist outside the asar: Windows reads IconUri / appIconPath from disk (src/main/appIdentity.ts
 # registers them for the portable build, which has no Start Menu shortcut) and Linux notifications take a PNG path.
 extraResources:
@@ -83,6 +85,8 @@ mac:
   gatekeeperAssess: false
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
+  extendInfo:
+    NSMicrophoneUsageDescription: OrgAI uses the microphone when you dictate text locally.
   # Unsigned build: run with CSC_IDENTITY_AUTO_DISCOVERY=false (or uncomment `identity: null`); the release workflow
   # does this when the CSC_LINK secret is absent. The app then needs right-click > Open the first time. For a
   # distributable build set CSC_LINK/CSC_KEY_PASSWORD and the notarization variables (APPLE_ID,
