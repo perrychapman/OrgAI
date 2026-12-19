@@ -120,7 +120,8 @@ describe('team preferences', () => {
     const run=await r.m.start({project,prompt:'work'})
     const ctx=r.ctx()
     const active=r.runsMap().get(run.id)!
-    active.record.agents.rep={id:'rep',parentId:'root',roleId:'r-eng',state:'thinking'}
+    active.record.agents.rep={id:'rep',parentId:'root',roleId:'r-eng',roleSlug:'engineer',name:'Engineer',
+      spawnToolUseId:null,state:'thinking',activity:'Working',inputTokens:0,outputTokens:0,costUsd:0,startedAt:Date.now()}
     let stopped!: (value:boolean)=>void
     r.started[0].session.stopAgent=()=>new Promise<boolean>(resolve=>{stopped=resolve})
     const pending=ctx.prepareAssignment!({roleId:'r-rev',parentId:'rep',brief:'review'})
@@ -131,6 +132,9 @@ describe('team preferences', () => {
     expect((await pending).denial).toBeDefined()
     stopped(true)
     expect(await end).toMatchObject({stopped:true})
+    finish(ctx)
+    r.settle[0]()
+    await vi.waitFor(()=>expect(r.runsMap().size).toBe(0))
   })
   it('still asks before assigning when the learning policy cannot be read',async()=>{
     const r=rig()
