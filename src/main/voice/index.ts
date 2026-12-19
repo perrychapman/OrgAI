@@ -122,7 +122,8 @@ export function makeVoiceService(
         !Number.isFinite(input.speed) || input.speed < 0.7 || input.speed > 1.4) {
         throw new Error('Invalid text, speaker or speed for local voice.')
       }
-      const reply = await infer({ kind: 'speak', input })
+      const { text, speaker, speed } = input
+      const reply = await infer({ kind: 'speak', input: { text, speaker, speed } })
       if (reply.kind !== 'speak') throw new Error('Local speech generation failed.')
       return reply.audio
     }

@@ -2,6 +2,8 @@
 
 OrgAI runs English dictation with Whisper Tiny.en INT8 and generates speech with Kokoro English v0.19, which has eleven voices. The desktop application owns the models and the renderer owns capture and playback. Voice inference works on CPU and does not send audio, text or transcripts over the network.
 
+The interim runtime reports `unsupported` until the signed-off model byte counts and SHA-256 pins and the native package are available.
+
 ## Installation and use
 
 The voice installer uses only fixed HTTPS release assets from the upstream sherpa-onnx project. Each download must match its pinned SHA-256 and byte count before extraction. The service reports the total download size through `downloadBytes` and reports fractional progress through `progress`. The final portion of progress covers verification and publication. An incomplete or failed install leaves no usable model set. The installer stages files in the configured user data directory and publishes the full set by renaming a directory. The installed model directory is treated as trusted app data.

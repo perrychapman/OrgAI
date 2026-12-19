@@ -18,6 +18,10 @@ describe('voice child process', () => {
       const { writeFileSync } = require('node:fs')
       const { join } = require('node:path')
       process.on('message', request => {
+        if (request.input?.text === 'malformed') {
+          process.send({ kind: 'speak', audio: { sampleRate: 24000, samples: [0] } })
+          return
+        }
         if (request.input?.text === 'block') {
           writeFileSync(join(process.argv[2], 'started'), String(process.pid))
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)
@@ -36,6 +40,8 @@ describe('voice child process', () => {
       expect(() => process.kill(pid, 0)).toThrow()
       await expect(worker.run({ kind: 'transcribe', samples: new Float32Array([0, 1]) }, new AbortController().signal))
         .resolves.toEqual({ kind: 'transcribe', text: 'typed' })
+      await expect(worker.run({ kind: 'speak', input: { text: 'malformed', speaker: 0, speed: 1 } }, new AbortController().signal))
+        .rejects.toThrow('Local voice processing failed')
     } finally {
       await worker.stop()
     }

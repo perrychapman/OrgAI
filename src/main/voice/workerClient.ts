@@ -15,6 +15,18 @@ export type VoiceReply =
 
 const TIMEOUT_MS = 120_000
 const IDLE_MS = 30_000
+const TTS_SAMPLE_RATE = 24_000
+const MAX_GENERATED_SAMPLES = TTS_SAMPLE_RATE * 120
+
+function validReply(value: unknown, request: VoiceRequest): value is VoiceReply {
+  if (!value || typeof value !== 'object') return false
+  const reply = value as Partial<{ kind: string; text: unknown; audio: Partial<VoiceAudio> }>
+  if (reply.kind !== request.kind) return false
+  if (request.kind === 'transcribe') return typeof reply.text === 'string' && reply.text.length <= 16_000
+  const audio = reply.audio
+  return audio?.sampleRate === TTS_SAMPLE_RATE && audio.samples instanceof Float32Array &&
+    audio.samples.length > 0 && audio.samples.length <= MAX_GENERATED_SAMPLES && audio.samples.every(Number.isFinite)
+}
 
 export function createWorkerClient(
   directory: string,
@@ -64,8 +76,8 @@ export function createWorkerClient(
       const reply = await new Promise<VoiceReply>((resolve, reject) => {
         const onFailure = () => reject(new Error('Local voice processing failed.'))
         const onAbort = () => reject(signal.reason)
-        const onMessage = (message: VoiceReply) => {
-          if (message.kind !== request.kind) onFailure()
+        const onMessage = (message: unknown) => {
+          if (!validReply(message, request)) onFailure()
           else resolve(message)
         }
         const timeout = setTimeout(onFailure, TIMEOUT_MS)

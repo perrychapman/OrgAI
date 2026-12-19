@@ -8,8 +8,10 @@ export interface ModelAsset {
   bytes: number
   sha256: string
   // Archive members, or a single local destination for a raw file.
-  contents: { members: readonly string[] } | { filename: string }
+  contents: { members: readonly ModelMember[] } | { filename: string }
 }
+
+export interface ModelMember { filename: string; maxBytes: number }
 
 const allowedHosts = new Set(['github.com', 'release-assets.githubusercontent.com'])
 
