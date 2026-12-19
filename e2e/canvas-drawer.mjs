@@ -156,21 +156,24 @@ try {
   check((await page.locator(T('canvas-drawer-toggle')).getAttribute('aria-expanded')) === 'true', 'Space expands the drawer again')
 
   // ---- Dock hidden: the Run details popover lists every fact with a label; status stays in the drawer.
-  const hide = page.locator('[data-testid=run-dock] .live-tabs-end button').first()
+  const hide = page.locator(T('dock-hide'))
   if ((await hide.count()) > 0) {
     await hide.click()
-    await page.locator(T('run-details')).waitFor({ timeout: t(5000) }).catch(() => {})
+    // Run details is visible in both states. LiveDock moves focus to Conversation on the next frame.
+    // Let that handoff finish before sending Enter, or it can reopen the dock.
+    await page.locator(`.live-split[data-dock="hidden"] ${T('dock-show')}`).waitFor({ timeout: t(5000) })
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
     check(await page.locator(T('run-details')).isVisible(), 'with the dock hidden the drawer offers Run details')
-    await page.locator(T('run-details')).focus()
-    await page.keyboard.press('Enter')
+    await page.locator(T('run-details')).press('Enter')
     const panel = page.locator(T('run-details-panel'))
-    await panel.waitFor({ timeout: t(5000) }).catch(() => {})
-    const text = (await panel.innerText().catch(() => '')).replace(/\s+/g, ' ')
+    await panel.locator(T('run-details-list')).waitFor({ timeout: t(5000) })
+    const text = (await panel.innerText()).replace(/\s+/g, ' ')
     check(/Model\b/.test(text) && /Permission\b/.test(text) && /agent/.test(text) && /(Running|Open|Ran) for/.test(text), 'the popover lists model, permission, time and agents with labels (the composer is hidden)', text)
     check((await panel.locator(T('run-meta-more')).count()) === 0, 'nothing folds in the popover')
     await shot('1600-details-popover')
     await page.keyboard.press('Escape')
-    await sleep(200)
+    await panel.waitFor({ state: 'hidden', timeout: t(5000) })
+    await page.locator(`${T('run-details')}:focus`).waitFor({ timeout: t(5000) })
     check(await page.locator(T('run-details')).evaluate((el) => el === document.activeElement), 'Escape closes the popover and focus returns to Run details')
     // Collapsed with the dock hidden: the handle still carries the way back to the conversation (review F1).
     await page.locator(T('canvas-drawer-toggle')).click()
