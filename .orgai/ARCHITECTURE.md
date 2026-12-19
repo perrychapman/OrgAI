@@ -580,6 +580,10 @@ it runs (2026-11-12; spec `docs/design/schedules.md`, notes `docs/agent-notes/sc
 
 ### Preload bridge
 
+Desktop voice uses window.orgai.voice and VOICE_IPC. Only the trusted app frame can arm audio capture or invoke local model management and inference. The renderer owns playback, editable dictation drafts and voice preferences. The main process owns verified model files and isolated CPU inference. Audio never enters the host dispatcher, agent tools or a remote speech service.
+
+`src/main/voice/` owns the model install transaction and the single speech job slot. The Electron build emits a separate speech child entry. Cancellation terminates that process and waits for it to close before removing models. See [offline voice](../docs/voice.md) for artifacts and verification.
+
 The contextBridge API window.orgai and its typings (index.d.ts types window.orgai as OrgAIApi). window.orgai.app.info() returns AppInfo. window.orgai.onSettingsChanged subscribes to the settings:changed push. window.orgai.projects.checkPath(path) returns ProjectPathCheck. window.orgai.notifications.setEnabled is deprecated (see Shared contracts). `runs:pendingCards` (`window.orgai.runs.pendingCards(runId)`) returns a live run's open decision cards as `PendingCards` (the same secret-free objects its `*.request` events carried), or empty arrays for an unknown or ended run. window.orgai.runs.listLive() returns every live run across projects; window.orgai.window.openRun({ projectId, runId }) opens a run-scoped window. window.orgai.projects.scanAgents / previewImport / applyImport / exportOrg are the agent importer (see Shared contracts).
 
 - `src/preload/`

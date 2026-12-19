@@ -15,6 +15,10 @@ import { appUrlMatcher, isExternalWebUrl, scopedWindow, shouldBlockNavigation } 
 import { applyShellPath } from './shellEnv'
 import { stopSystemCertRead, trustSystemCertificates } from './systemCerts'
 import { installAppMenu, menuActionSender, navigateSender } from './appMenu'
+import { session } from 'electron'
+import { createVoiceService } from './voice'
+import { createVoiceController } from './voiceIpc'
+import { microphonePermissions } from './voicePermissions'
 import { registerIpc } from './ipc'
 import { Notifier, notifyCategoryEnabled } from './notifications'
 import { AppBehaviour, closeActionFor } from './appBehaviour'
@@ -100,6 +104,7 @@ let booted = false
 let quitting = false
 /** The orgai command installer, set once the app booted (the quit handlers cancel a running install). */
 let cliInstallForStatus: CliInstallService | undefined
+let voiceController: ReturnType<typeof createVoiceController> | undefined
 /** Clones started from a window (desktop only); cancelled when the quit goes ahead. */
 let repoClone: RepoCloneService | undefined
 /** The desktop updater, once booted (before-quit cancels its install when the shutdown fails). */
@@ -577,6 +582,7 @@ app.whenReady().then(async () => {
       repoClone?.dispose()
       // A running install holds a mutation lease; cancel it now so the drain does not wait for npm.
       cliInstallForStatus?.cancel()
+      voiceController?.dispose()
     },
     // At the hard limit (writers still in flight after 60 s, descendants killed): leave now; the exit hook releases.
     exitAtHardLimit: () => {
@@ -731,7 +737,13 @@ app.whenReady().then(async () => {
   app.on('quit', (_e, exitCode) => updates.onAppQuit(exitCode))
   app.once('will-quit', () => updates.dispose())
   // `events` given: registerIpc leaves forwarding the bus to windows to the listener above.
-  registerIpc({ ...h.services, openRunWindow, events: h.events, dispatcher: h.dispatcher, cliInstall, repoClone: clones, updates })
+  const isRenderer = appUrlMatcher(process.env.ELECTRON_RENDERER_URL, pathToFileURL(join(__dirname, '../renderer/index.html')).href)
+  const microphone = microphonePermissions(session.defaultSession, (contents, url) =>
+    liveWindowScopes().some(([win]) => win.webContents === contents) && isRenderer(url) && isRenderer(contents.getURL()))
+  const voice = createVoiceController(createVoiceService(join(dataDir, 'voice')), microphone)
+  voiceController = voice
+  app.once('will-quit', () => voice.dispose())
+  registerIpc({ ...h.services, openRunWindow, events: h.events, dispatcher: h.dispatcher, cliInstall, repoClone: clones, updates, voice })
   installAppMenu(
     menuActionSender(() => BrowserWindow.getFocusedWindow(), liveWindowScopes, () => createWindow()),
     { checkForUpdates: () => void updates.check() }
@@ -780,6 +792,7 @@ app.on(
     quitting: () => quitting,
     markQuitting: () => {
       quitting = true
+      voiceController?.dispose()
     },
     reason: () => quitReason,
     stopCertRead: () => stopSystemCertRead(),

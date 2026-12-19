@@ -103,6 +103,7 @@ export const ATLAS_SURFACE_IDS = [
   'run-knowledge',
   'run-decision-tray',
   'run-composer',
+  'voice-setup',
   'run-conversation',
   'menu-file',
   'menu-view',
@@ -1263,6 +1264,18 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     summary: 'Type to the running agent, attach images, or continue an ended conversation with its memory.',
     reach: [{ via: 'button', label: 'Composer', on: 'project-live' }],
     testIds: ['composer-cut-notice', 'go-to-latest']
+  },
+  {
+    id: 'voice-setup',
+    label: 'Voice setup',
+    path: ['Composer', 'Voice setup'],
+    kind: 'dialog',
+    scope: 'run',
+    summary: 'Install or remove local English speech models, choose a speaker, adjust speed and volume, and preview the voice.',
+    reach: [{ via: 'button', label: 'Set up voice dictation', on: 'run-composer' },
+      { via: 'button', label: 'Voice setup', on: 'run-composer' },
+      { via: 'button', label: 'Read aloud', on: 'run-conversation' }],
+    testIds: ['voice-setup-dialog', 'voice-dictate', 'voice-setup', 'voice-read-aloud']
   },
   {
     id: 'run-conversation',

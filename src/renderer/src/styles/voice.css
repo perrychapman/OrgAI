@@ -1,0 +1,81 @@
+.voice-mic-controls {
+  display: inline-flex;
+  align-items: center;
+}
+
+.voice-mic-controls[data-active] > :first-child,
+.voice-reply[data-active] > .icon-btn {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+/* The completed reply already has a 32px gutter. Use it for playback, keeping
+   text in its original column and letting the existing row size to its content. */
+.voice-reply {
+  display: grid;
+  grid-template-columns: calc(var(--space-4) * 2) minmax(0, 1fr);
+  align-items: start;
+}
+
+.voice-reply-message,
+.voice-reply-error {
+  grid-column: 2;
+  min-width: 0;
+}
+
+.voice-reply-error {
+  color: var(--danger-text);
+  font-size: var(--text-small);
+}
+
+.voice-setup-body,
+.voice-model-actions {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+}
+
+.voice-model-actions,
+.voice-progress,
+.voice-preferences {
+  width: 100%;
+}
+
+.voice-progress,
+.voice-range {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.voice-progress > progress,
+.voice-range > input {
+  flex: 1 1 auto;
+  min-width: 0;
+  accent-color: var(--accent);
+}
+
+.voice-range > span,
+.voice-progress > span {
+  min-inline-size: 4ch;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.voice-preferences {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.voice-preferences > .btn,
+.voice-preferences > .banner {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+.voice-range > input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}

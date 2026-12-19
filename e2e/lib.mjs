@@ -423,11 +423,12 @@ export function appEnv({ window: windowMode = 'hidden' } = {}) {
  * Launch the built app and wait until the renderer is up. Returns { app, page, shot }.
  * Dialogs (confirm()) are accepted automatically; renderer console errors are logged.
  */
-export async function launch({ shotPrefix = 'shot', clearPrefs = true, welcome = false, window: windowMode = 'hidden' } = {}) {
+export async function launch({ shotPrefix = 'shot', clearPrefs = true, welcome = false, window: windowMode = 'hidden', fakeMedia = false } = {}) {
   if (!fs.existsSync(path.join(APP_DIR, 'out', 'main', 'index.js'))) throw new Error('out/main/index.js missing. Run `npm run build` first.')
   fs.mkdirSync(SHOTS_DIR, { recursive: true })
   // process.env is read here, so flags a script sets before launching (ORGAI_MOCK=1) still reach the app.
-  const app = await electron.launch({ executablePath: electronBinary(), args: ['--use-mock-keychain', APP_DIR], cwd: APP_DIR, timeout: t(60_000), env: appEnv({ window: windowMode }) })
+  const args = ['--use-mock-keychain', ...(fakeMedia ? ['--use-fake-device-for-media-stream'] : []), APP_DIR]
+  const app = await electron.launch({ executablePath: electronBinary(), args, cwd: APP_DIR, timeout: t(60_000), env: appEnv({ window: windowMode }) })
   // Before anything is awaited on a window: the scale covers this window and every one the app opens later.
   scaleApp(app)
   const page = await app.firstWindow()

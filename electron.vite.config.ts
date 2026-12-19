@@ -5,7 +5,15 @@ import { resolve } from 'node:path'
 export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin()],
-    resolve: { alias: { '@shared': resolve('src/shared') } }
+    resolve: { alias: { '@shared': resolve('src/shared') } },
+    build: {
+      rollupOptions: {
+        input: {
+          index: resolve('src/main/index.ts'),
+          'voice-worker': resolve('src/main/voice/worker.ts')
+        }
+      }
+    }
   },
   // The preload is CommonJS (out/preload/index.cjs, cli-spec 7(1)) so the windows can run sandboxed: a sandboxed
   // preload cannot be an ES module and may require only 'electron'. '@shared' is aliased, so it is bundled in.

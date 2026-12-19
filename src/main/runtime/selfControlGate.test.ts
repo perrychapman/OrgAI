@@ -40,11 +40,12 @@ describe('controlProtectedPaths', () => {
     const data = join(base, 'data')
     mkdirSync(data)
     const paths = controlProtectedPaths(data)
-    expect(paths).toEqual([join(data, 'run'), join(data, 'secrets.json'), join(data, 'codex'), join(data, 'settings.json'), join(data, 'auth-cwd'), join(data, 'evolution')])
+    expect(paths).toEqual([join(data, 'run'), join(data, 'secrets.json'), join(data, 'codex'), join(data, 'settings.json'), join(data, 'auth-cwd'), join(data, 'evolution'), join(data, 'voice')])
     expect(paths).toContain(join(data, 'settings.json'))
     expect(paths).toContain(join(data, 'auth-cwd'))
     // agents cannot write into or replace the auth probe's folder
     const ctx: SelfControlContext = { protectedPaths: paths, cwd: base } as SelfControlContext
+    expect(checkSelfControlDenial('Write', { file_path: join(data, 'voice', 'model.onnx'), content: 'changed' }, ctx)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
     expect(checkSelfControlDenial('Write', { file_path: join(data, 'auth-cwd', '.claude', 'settings.json'), content: '{}' }, ctx)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
     expect(checkSelfControlDenial('Read', { file_path: join(data, 'auth-cwd') }, ctx)).toBe(SELF_CONTROL_DENIAL_MESSAGE)
     const rt = join(base, 'rt')
@@ -58,7 +59,7 @@ describe('controlProtectedPaths', () => {
     mkdirSync(data)
     const key = join(base, 'keys', 'orgai.key')
     const paths = controlProtectedPaths(data, undefined, { vaultKeyFiles: [key, ''] })
-    expect(paths).toEqual([join(data, 'run'), join(data, 'secrets.json'), join(data, 'codex'), join(data, 'settings.json'), join(data, 'auth-cwd'), join(data, 'evolution'), key])
+    expect(paths).toEqual([join(data, 'run'), join(data, 'secrets.json'), join(data, 'codex'), join(data, 'settings.json'), join(data, 'auth-cwd'), join(data, 'evolution'), join(data, 'voice'), key])
     expect(controlProtectedPaths(data, undefined, { vaultKeyFiles: [] })).toEqual(controlProtectedPaths(data))
   })
 
@@ -98,7 +99,7 @@ describe('controlProtectedPaths', () => {
       expect(paths).toContain(join(real, p))
     }
     expect(new Set(paths).size).toBe(paths.length)
-    expect(paths).toHaveLength(12)
+    expect(paths).toHaveLength(14)
   })
 
   it('never includes the data dir itself, quick/, project-skills/ or skills/', () => {

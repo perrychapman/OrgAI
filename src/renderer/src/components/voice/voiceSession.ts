@@ -1,0 +1,145 @@
+import { useEffect, useLayoutEffect, useSyncExternalStore, type RefObject } from 'react'
+import type { VoiceState } from '@shared/types'
+import { cleanIpcError } from '../../lib/ipcError'
+
+// cancel is window-wide on the bridge. Keep the slot until the cancellation IPC settles.
+type VoiceOwner = object
+type Kind = 'dictation' | 'playback' | 'install' | 'remove'
+interface VoiceJob {
+  owner: VoiceOwner
+  kind: Kind
+  controller: AbortController
+}
+
+let job: VoiceJob | null = null
+let status: VoiceState | null = null
+let statusRequest: Promise<void> | undefined
+let setupError = ''
+const listeners = new Set<() => void>()
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
+function publish(): void {
+  listeners.forEach(listener => listener())
+}
+
+export function refreshVoice(): Promise<void> {
+  if (statusRequest) return statusRequest
+  statusRequest = (async () => {
+    try {
+      status = await window.orgai.voice.status()
+      publish()
+    } catch {
+      // The desktop voice host may be absent or temporarily unavailable.
+    }
+  })().finally(() => { statusRequest = undefined })
+  return statusRequest
+}
+
+export function useVoiceState(): VoiceState | null {
+  useEffect(() => {
+    void refreshVoice()
+    window.addEventListener('focus', refreshVoice)
+    return () => window.removeEventListener('focus', refreshVoice)
+  }, [])
+  return useSyncExternalStore(subscribe, () => status)
+}
+
+export function useVoiceActivity(owner: VoiceOwner): 'own' | 'busy' | 'idle' {
+  return useSyncExternalStore(subscribe, () =>
+    !job ? 'idle' : job.owner === owner && !job.controller.signal.aborted ? 'own' : 'busy')
+}
+
+export function claimVoice(owner: VoiceOwner, kind: Kind): VoiceJob | null {
+  if (job || (kind !== 'install' && status?.phase !== 'ready')) return null
+  job = { owner, kind, controller: new AbortController() }
+  publish()
+  return job
+}
+
+export function finishVoice(current: VoiceJob): void {
+  if (job !== current || current.controller.signal.aborted) return
+  job = null
+  publish()
+}
+
+export async function cancelVoice(owner: VoiceOwner): Promise<void> {
+  const current = job
+  if (!current || current.owner !== owner || current.kind === 'remove' || current.controller.signal.aborted) return
+  current.controller.abort()
+  publish()
+  try {
+    await window.orgai.voice.cancel()
+  } finally {
+    job = null
+    publish()
+  }
+}
+
+export function discardVoice(owner: VoiceOwner): void {
+  void cancelVoice(owner).catch(() => {})
+}
+
+/** A mounted dock can be hidden. Release its local media as soon as the active control loses its box. */
+export function useVoiceOwner(owner: VoiceOwner, active: boolean, ref: RefObject<HTMLElement | null>): void {
+  useLayoutEffect(() => () => discardVoice(owner), [owner])
+  useLayoutEffect(() => {
+    const node = ref.current
+    if (!active || !node) return
+    const check = (): void => {
+      if (document.hidden || !node.getClientRects().length) discardVoice(owner)
+    }
+    const observer = new ResizeObserver(check)
+    observer.observe(node)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      observer.disconnect()
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [active, owner, ref])
+}
+
+const setupOwner = {}
+
+export function useVoiceSetup(): { action: 'install' | 'remove' | null; error: string; cancelling: boolean; busy: boolean } {
+  const action = useSyncExternalStore(subscribe, () => job?.owner === setupOwner ? job.kind as 'install' | 'remove' : null)
+  const error = useSyncExternalStore(subscribe, () => setupError)
+  const cancelling = useSyncExternalStore(subscribe, () => job?.owner === setupOwner && job.controller.signal.aborted)
+  const activity = useVoiceActivity(setupOwner)
+  return { action, error, cancelling, busy: activity === 'busy' }
+}
+
+export async function changeVoiceModels(action: 'install' | 'remove'): Promise<void> {
+  if (status?.phase !== (action === 'install' ? 'missing' : 'ready')) return
+  const current = claimVoice(setupOwner, action)
+  if (!current) return
+  setupError = ''
+  publish()
+  const timer = action === 'install' ? setInterval(() => void refreshVoice(), 500) : undefined
+  try {
+    await window.orgai.voice[action]()
+  } catch (err) {
+    if (!current.controller.signal.aborted) setupError = cleanIpcError(err, 'Could not update voice models.')
+  } finally {
+    clearInterval(timer)
+    // Wait for any outstanding poll before reading the settled installation state.
+    await statusRequest
+    await refreshVoice()
+    finishVoice(current)
+  }
+}
+
+export async function cancelVoiceInstall(): Promise<void> {
+  try {
+    await cancelVoice(setupOwner)
+  } catch (err) {
+    setupError = cleanIpcError(err, 'Could not cancel the installation.')
+    publish()
+  } finally {
+    await statusRequest
+    await refreshVoice()
+  }
+}

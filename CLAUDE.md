@@ -137,6 +137,7 @@ feature notes to the matching file there (or a new one listed here), not to CLAU
   kind, consent and install-through-quit, security bounds, release metadata, `ORGAI_UPDATE_MOCK`, what is verified.
 - `docs/agent-notes/platform-ci.md`: macOS (untested on a Mac), dev app name, icon, system certificates, shell PATH,
   window placement, `ORGAI_DATA_DIR`, CI runners and open CI items.
+- `docs/voice.md`: desktop-only offline speech, pinned model files, isolated CPU worker and verification.
 
 <!-- orgai:architecture -->
 ## Architecture and conventions

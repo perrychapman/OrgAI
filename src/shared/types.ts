@@ -10793,6 +10793,30 @@ export const UPDATE_MOCK_MODES = ['up-to-date', 'available', 'download-error', '
 export type UpdateMockMode = (typeof UPDATE_MOCK_MODES)[number]
 export const UPDATE_MOCK_VERSION = '99.0.0'
 
+/** Desktop-only local speech. PCM is transferred directly through Electron, outside the host JSON codec. */
+export interface VoiceState {
+  phase: 'missing' | 'installing' | 'ready' | 'unsupported'
+  progress: number // 0 to 1
+  downloadBytes: number
+  speakers: { id: number; name: string }[]
+}
+export interface VoiceSpeech { text: string; speaker: number; speed: number }
+export interface VoiceAudio { samples: Float32Array; sampleRate: number }
+export interface VoiceApi {
+  status(): Promise<VoiceState>
+  install(): Promise<void>
+  remove(): Promise<void>
+  arm(): Promise<void>
+  cancel(): Promise<void>
+  transcribe(samples: Float32Array): Promise<string>
+  speak(input: VoiceSpeech): Promise<VoiceAudio>
+}
+export interface OrgAIApi { voice: VoiceApi }
+export const VOICE_IPC = {
+  status: 'voice:status', install: 'voice:install', remove: 'voice:remove', arm: 'voice:arm',
+  cancel: 'voice:cancel', transcribe: 'voice:transcribe', speak: 'voice:speak'
+} as const
+
 /** Channels of this section. Not spread into IPC (IPC is declared earlier in the file); jsonCodec.allChannels lists it. */
 export const UPDATES_IPC = {
   /** () -> UpdateState. Desktop only, read-only. */
