@@ -571,8 +571,9 @@ describe('CodexAdapter session', () => {
         expect(interrupts()).toHaveLength(1)
         expect(await call(s, 'th-2', 'list_team')).toMatchObject({ success: false })
         delete s.overrides['turn/interrupt']
-        await session!.interrupt()
+        await expect(session!.stopAgent!(agentId)).rejects.toBeInstanceOf(StopUnconfirmed)
         expect(interrupts()).toHaveLength(2)
+        expect(interrupts()[1]).toEqual(interrupts()[0])
         expect(s.of('thread/unsubscribe')).toHaveLength(0)
         expect(ended).not.toHaveBeenCalled()
         s.push('turn/completed', turnDone('th-2', turn.id, 'interrupted'))
@@ -3499,10 +3500,17 @@ describe('CodexAdapter session', () => {
     const lastOf = (ctx: ReturnType<typeof fakeCtx>, id: string): AgentInstance => ctx.events.filter((e): e is Extract<RunEvent, { type: 'agent.upsert' }> => e.type === 'agent.upsert' && e.agent.id === id).at(-1)!.agent
     it('interrupts an ordinary report started after Stop while its first turn/start is pending', async () => {
       const { adapter, servers } = setup()
-      const ctx = ctxFor({ autoContinue: false })
+      const ctx = ctxFor({
+        autoContinue: false,
+        connection: {
+          connection: 'litellm', adapter: 'codex', codexAuth: 'apiKey', apiKey: 'k',
+          openaiBaseUrl: 'http://localhost:4000/v1', env: { CODEX_HOME: '/data/codex' },
+          pricing: { 'gpt-test': { inputPerToken: 1e-6, outputPerToken: 1e-5 } }
+        }
+      })
       session = await adapter.start(ctx)
+      await vi.waitFor(() => expect(servers[0]?.turnStarts('th-1')).toHaveLength(1), { timeout: 5000 })
       const s = servers[0]!
-      await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
 
       let acknowledge!: () => void
       s.overrides['turn/start'] = () => new Promise((resolve) => {
@@ -3515,16 +3523,37 @@ describe('CodexAdapter session', () => {
       await vi.waitFor(() => expect(s.turnStarts('th-2')).toHaveLength(1))
       const id = childId(ctx)
       await expect(session!.stopAgent!(id)).rejects.toBeInstanceOf(StopUnconfirmed)
+      await expect(session!.stopAgent!(id)).rejects.toBeInstanceOf(StopUnconfirmed)
+      expect(interrupts(s, 'th-2')).toHaveLength(0)
       const call = () => s.ask('item/tool/call', {
         threadId: 'th-2', turnId: 'tu-late', callId: 'late', namespace: null,
         tool: 'list_team', arguments: {}
       })
       expect(await call()).toMatchObject({ success: false })
+      let acknowledgeInterrupt!: () => void
+      s.overrides['turn/interrupt'] = () => new Promise((resolve) => {
+        acknowledgeInterrupt = () => resolve({})
+      })
       s.push('turn/started', turnStart('th-2', 'tu-late'))
       await vi.waitFor(() => expect(interrupts(s, 'th-2')).toEqual([
         { method: 'turn/interrupt', params: { threadId: 'th-2', turnId: 'tu-late' } }
       ]))
+      await expect(session!.stopAgent!(id)).rejects.toBeInstanceOf(StopUnconfirmed)
+      expect(interrupts(s, 'th-2')).toHaveLength(1)
+      const pendingActivity = lastOf(ctx, id).activity
+      s.push('thread/tokenUsage/updated', {
+        threadId: 'th-2', turnId: 'tu-late',
+        tokenUsage: {
+          total: { inputTokens: 1000, outputTokens: 100, cachedInputTokens: 0 },
+          last: {}, modelContextWindow: null
+        }
+      })
+      expect(lastOf(ctx, id)).toMatchObject({ inputTokens: 1000, outputTokens: 100, activity: pendingActivity })
+      expect(lastOf(ctx, id).costUsd).toBeCloseTo(0.002, 12)
+      const costs = ctx.events.flatMap((e) => e.type === 'run.cost' ? [e.totalCostUsd] : [])
+      expect(costs.at(-1)).toBeCloseTo(0.002, 12)
       expect(await call()).toMatchObject({ success: false })
+      acknowledgeInterrupt()
       s.push('turn/completed', turnDone('th-2', 'tu-late', 'interrupted'))
       acknowledge()
       await spawning

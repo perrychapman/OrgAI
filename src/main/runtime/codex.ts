@@ -370,6 +370,7 @@ interface ReportFirstTurn {
 
 interface StoppingTurn {
   awaitingEnd?: boolean
+  interruptInFlight?: boolean
   tellParent: boolean
   acknowledged: boolean
   onStopped?: (id: string) => void
@@ -822,7 +823,13 @@ class CodexSession implements RuntimeSession {
   async stopAgent(agentId: string, onStopped?: (id: string) => void): Promise<boolean> {
     if (typeof agentId !== 'string' || agentId === ROOT_AGENT_ID || this.ending || !this.server) return false
     const target = this.agents.get(agentId)
-    if (this.userStopped.get(agentId)?.awaitingEnd) throw new StopUnconfirmed()
+    const pendingStop = this.userStopped.get(agentId)
+    if (pendingStop?.awaitingEnd) {
+      const threadId = this.agentThread.get(agentId)
+      const turnId = threadId && this.activeTurn.get(threadId)
+      if (threadId && turnId) void this.interruptPendingStop(threadId, turnId, pendingStop)
+      throw new StopUnconfirmed()
+    }
     if (!target || target.state === 'done' || target.state === 'error' || this.userStopped.has(agentId)) return false
     const threadOf = (id: string): string | undefined => [...this.threads].find(([, t]) => t.agentId === id)?.[0]
     if (!threadOf(agentId)) return false
@@ -1688,9 +1695,19 @@ class CodexSession implements RuntimeSession {
     const info = this.threads.get(threadId)
     if (!info?.startUnconfirmed) return
     info.startUnconfirmed = false
-    if (!this.ending && this.userStopped.get(info.agentId)?.awaitingEnd) {
-      void this.server.request(METHOD.turnInterrupt, { threadId, turnId })
-        .catch((e: Error) => this.log('warn', `Report stop still pending: ${e.message}`))
+    const stop = this.userStopped.get(info.agentId)
+    if (!this.ending && stop?.awaitingEnd) void this.interruptPendingStop(threadId, turnId, stop)
+  }
+
+  private async interruptPendingStop(threadId: string, turnId: string, stop: StoppingTurn): Promise<void> {
+    if (stop.interruptInFlight) return
+    stop.interruptInFlight = true
+    try {
+      await this.server.request(METHOD.turnInterrupt, { threadId, turnId })
+    } catch (e) {
+      this.log('warn', `Report stop still pending: ${(e as Error).message}`)
+    } finally {
+      delete stop.interruptInFlight
     }
   }
 
@@ -2172,7 +2189,7 @@ class CodexSession implements RuntimeSession {
       this.applyForeign(u)
       return
     }
-    if (this.reportStopped(agentId) && u.type !== 'turnCompleted') return
+    if (this.reportStopped(agentId) && u.type !== 'turnCompleted' && u.type !== 'tokens') return
     const agent = this.agents.get(agentId)
     // Output after a retried error is the next successful answer: one `ok` ends the streak.
     if (this.providerRetryAttempt > 0 && (u.type === 'text' || u.type === 'partial' || u.type === 'thinking' || u.type === 'toolUse' || (u.type === 'turnCompleted' && u.status === 'completed'))) {
