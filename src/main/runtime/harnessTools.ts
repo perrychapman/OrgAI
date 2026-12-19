@@ -1463,6 +1463,11 @@ const watchCi = defineTool({
         projectKindOf(ctx.project) !== 'code' || ctx.getPlan()?.status !== 'active' || ctx.planSpawnRefusal?.())
       return 'CI watch requires an active code project plan and its root agent.'
     try {
+      const prior = ctx.previousCi?.()
+      if (prior?.state === 'success' && prior.runId === runId && prior.repo.toLowerCase() === repo.toLowerCase() &&
+          prior.sha === sha.toLowerCase() && await ctx.ciOrigin === repo.toLowerCase()) {
+        return 'Previously observed success for this exact run and commit. No duplicate watch started. Check for a new attempt if the workflow was rerun.'
+      }
       const poll = await prepareCiWatch(ctx, repo, runId, sha.toLowerCase())
       return typeof poll === 'string' ? poll : hooks.watchCi(runId, poll)
     } catch {

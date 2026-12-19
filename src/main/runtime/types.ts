@@ -337,6 +337,7 @@ export interface RuntimeContext {
   /** GitHub origin pinned by main before the root adapter starts. */
   ciOrigin?: Promise<string | undefined>
   publishCi?(watch: import('@shared/types').CiWatchStatus): void
+  previousCi?(): import('@shared/types').CiWatchStatus | undefined
   run: RunSummary
   project: Project
   /**
@@ -645,7 +646,10 @@ export interface RuntimeContext {
    * runs); bridged child sessions never get it. Adapters feed it to their StaffingBook (profileDefaultsFor) and the
    * root's first message (withRootStaffingBrief). Missing (fakes, older callers) = no profile.
    */
+  retryEscalation?(agentId:string): boolean
   staffingProfile?(): StaffingProfile | undefined
+  prepareAssignment?(input: import('./recoveryPolicy').AssignmentInput): Promise<import('./recoveryPolicy').Reservation>
+  learnedStaffing?(roleId:string, title:string | undefined, models:Partial<Record<ModelTier,string>>): { tier: ModelTier; effort: Effort } | undefined
   /** Cards waiting for the user: pending permissions, proposals, questions and merge reviews. */
   pendingInteractions(): number
   /**

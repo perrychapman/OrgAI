@@ -227,6 +227,11 @@ import { newFolderOfferState, recordAndOffer, recordDecline, type FolderOfferSta
 import { projectRulesFile, readEngagementDocument } from '../store/projectData'
 import { allowCountKey, allowCountOf, bumpAllowCount } from './allowCounter'
 import { readStaffingProfile, recordRunInStaffingProfile, staffingProfileApplies } from '../store/staffingProfile'
+import { learningRequest, recordLearning, sharedLearning } from '../store/learningStore'
+import { runObservations } from './learningObservations'
+import { AssignmentGuard, classifyFailure, recoveryMemory } from './recoveryPolicy'
+import { approvedModel, type LearningRequest, type LearningSnapshot } from '@shared/learning'
+import { classifyTask, learnedPick, teamAdvice } from '@shared/learningRouter'
 import { preferenceBrief } from './runPreference'
 import { isStaffingGoal, type ApplyPreferencesInput, type PreferenceResult } from '@shared/types'
 import { cleanFolderConfigTrust, folderConfigStateOf, folderConfigWarning, presentConfigPaths } from './folderConfigTrust'
@@ -1204,6 +1209,7 @@ function findPendingCard(cards: PendingCardMaps, id: string): { kind: CardKind; 
 
 export interface StartInput {
   approvalBaseline?: { permissionMode: Project['permissionMode']; updatedAt?: string }
+  useModelApproval?: boolean
   project: Project
   prompt: string
   kind?: RunKind
@@ -1579,6 +1585,10 @@ export function refreshRoleGrants(running: Role[], saved: readonly Role[]): void
 const EVOLVE_PASSES_KEPT = 50
 
 export class RunManager {
+  learning(request:LearningRequest):LearningSnapshot {
+    if (!this.options.dataDir) throw new Error('Local learning is unavailable.')
+    return learningRequest(this.options.dataDir, request)
+  }
   private runs = new Map<string, ActiveRun>()
   /** Run id -> its post-run evolve pass (bounded; startEvolvePass / awaitEvolvePass). */
   private evolvePasses = new Map<string, Promise<EvolvePostRunResult | undefined>>()
@@ -2149,6 +2159,7 @@ export class RunManager {
     allowWidening,
     userChoice,
     approvalBaseline,
+    useModelApproval,
     schedule,
     evolve: rawEvolve,
     evolveWindowRuns,
@@ -2262,6 +2273,17 @@ export class RunManager {
     const bridging = this.resolveBridged(project, choice, kind, { quick, team, buildWorkspace })
     const connection = this.options.resolveConnection?.(project, choice)
     const effectiveConnection = connection?.connection ?? choice.connection
+    let learning: LearningSnapshot | undefined
+    if (this.options.dataDir && kind === 'work' && !quick && !buildWorkspace && team !== 'single' &&
+        !overrides?.execMode && !isVirtualProjectId(project.id)) {
+      try { learning = this.learning({ action:'read', projectId:project.id }) }
+      catch { log.warn('Learning history unavailable. No adaptive decisions for this run.') }
+    }
+    if (useModelApproval && (!approvalBaseline || !chosen?.modelSelection || !approvalBaseline.updatedAt ||
+        !approvedModel(learning?.policy, effectiveConnection, chosen.modelSelection.model, projectBudgetUsd(project)) ||
+        !this.modelIsPriced(chosen.modelSelection.model, choice.connection, connection))) {
+      throw new Error('Model approval or spending limit changed. Review the model before starting.')
+    }
     if (carried && (carried.route.connection !== choice.connection || carried.route.adapter !== choice.adapter ||
       carried.route.connection !== effectiveConnection || (connection && carried.route.adapter !== connection.adapter))) {
       throw new Error('The provider route changed while preparing this continuation. Try again.')
@@ -2332,6 +2354,20 @@ export class RunManager {
       if (extra && overrides?.extraVerification === undefined) overrides = { ...overrides, extraVerification: true }
       if (chosen?.modelSelection || chosen?.effort || carried?.modelPinned) summary.modelPinned = true
       const brief = preferenceBrief(staffingGoalOf(project, overrides?.goal), extra)
+      if (learning) {
+        const task = classifyTask(prompt)
+        const goal = staffingGoalOf(project, overrides?.goal)
+        const adaptive = learning.policy.mode === 'adaptive'
+        let shared: typeof learning.entries = []
+        if (adaptive && learning.policy.shareStats && this.options.dataDir) {
+          try { shared = sharedLearning(this.options.dataDir, project.id) } catch { /* optional evidence */ }
+        }
+        const advice = teamAdvice(adaptive ? [...learning.entries, ...shared] : [], task, goal)
+        hiddenContext = [hiddenContext, advice,
+          'Use only allowed roles. Keep required reports. Compare startup, duplicated context, integration and review against parallel time saved. Reuse verified checks only for unchanged inputs and revisions. On failure identify the cause before retrying. Do not repeat an identical failed approach.',
+          adaptive ? recoveryMemory(learning.entries.filter(e => e.task.kind === task.kind), Date.now()) : ''
+        ].filter(Boolean).join('\n')
+      }
       hiddenContext = [hiddenContext, brief].filter(Boolean).join('\n\n')
     }
     if (schedule && kind === 'work') {
@@ -2613,6 +2649,12 @@ export class RunManager {
     if (kind === 'work' && choice.adapter !== 'mock') {
       const roleOn = new Map(bridging.bridged.map((b) => [b.roleId, b.connection]))
       for (const l of runModelLogs({ roles: project.roles, connectionOf: (id) => roleOn.get(id) ?? choice.connection, catalog: () => this.options.catalog?.() ?? [], connectionName: (id) => connectionName(id, this.options.appSettings?.()), modelsError: this.options.modelsError })) emit({ type: 'log', runId: summary.id, ...l })
+    }
+    if (learning) {
+      const task = classifyTask(prompt)
+      emit({type:'log',runId:summary.id,level:'info',message:'Task assessment: ' + task.complexity + ' ' + task.kind +
+        '. ' + teamAdvice(learning.policy.mode==='adaptive' ? learning.entries : [],task,staffingGoalOf(project,overrides?.goal))})
+      if (useModelApproval) emit({type:'log',runId:summary.id,level:'info',message:'Used a preapproved model within the current run limit.'})
     }
     for (const line of carried?.logs ?? []) emit({ type: 'log', runId: summary.id, level: line.level, message: line.message })
     if (droppedEffort) emit({ type: 'log', runId: summary.id, level: 'warn', message: `This model does not take the ${droppedEffort} effort level, so the run uses its default effort.` })
@@ -3182,20 +3224,58 @@ export class RunManager {
       active.bridge = bridge
       const gate = kind === 'work' && !summary.quick && summary.team !== 'single' ? this.createDelegation(active, project, choice.adapter, bridging.bridged.map((b) => b.roleId)) : undefined
       // The project's staffing profile, read once: a snapshot for the life of the run (spec 4.5).
-      const staffingProfile = this.options.dataDir && staffingProfileApplies(summary, runProject) ? readStaffingProfile(this.options.dataDir, summary.projectId) : undefined
+      const staffingProfile = this.options.dataDir && learning?.policy.mode !== 'off' && staffingProfileApplies(summary, runProject) ? readStaffingProfile(this.options.dataDir, summary.projectId) : undefined
+      let lastSuccessAt = 0
+      const guard = learning && new AssignmentGuard({
+        path:runProject.path, agents:() => Object.values(active.record.agents), autonomy:learning.policy.autonomy,
+        current:() => {
+          if (this.delegationHold(active) || active.finalizing || active.spendStopped || active.tornDown) return false
+          const budget = this.runBudgetView(active)
+          if (budget && budget.spentUsd >= budget.limitUsd) return false
+          try {
+            this.assertSpendAllowed(this.liveCapProject(summary.projectId,false,active.liveProject?.() ?? runProject) ?? runProject,false)
+            return true
+          } catch { return false }
+        },
+        approve:async (roleId,reason) => {
+          const role = active.ctx?.roles.find(r => r.id === roleId)
+          if (!role) return false
+          const answer = await this.requestQuestion(active, {agentId:ROOT_AGENT_ID,
+            question:'Assign work to ' + role.name + '? ' + reason, options:[{label:'Allow once'},{label:'Decline'}],
+            allowFreeText:false,allowMultiple:false})
+          return answer.selected.length === 1 && answer.selected[0] === 'Allow once'
+        },
+        note:message => emit({ type:'log', runId:summary.id, level:'info', message })
+      })
       // Snapshot the bytes now, but only watch_ci waits for the parser. Never suspend startup here.
       let pinnedOrigin: string | undefined
       const ciOrigin = kind === 'work' && !restricted && choice.adapter !== 'mock' && projectKindOf(project) === 'code'
         ? projectCiOrigin(project.path).then(origin => { pinnedOrigin = origin; return origin }) : undefined
       const ctx: RuntimeContext = {
         ...(ciOrigin ? { ciOrigin } : {}),
+        previousCi: () => lastSuccessAt && Date.now()-lastSuccessAt < 30000 ? active.record.ciWatch : undefined,
         publishCi: (watch) => {
           if (!pinnedOrigin || watch.repo.toLowerCase() !== pinnedOrigin || (!isWorkingRunStatus(summary.status) && summary.status !== 'idle')) return
           const event: RunEvent = { type: 'run.ci', runId: summary.id, watch }
+          lastSuccessAt = watch.state === 'success' ? Date.now() : 0
           this.recordEvent(active, event)
           this.broadcast(event)
         },
         ...(staffingProfile ? { staffingProfile: () => staffingProfile } : {}),
+        ...(guard ? { prepareAssignment: (input) => guard.prepare(input) } : {}),
+        ...(guard ? { retryEscalation: (agentId:string) => {
+          const agent = active.record.agents[agentId]
+          const cause = classifyFailure(agent?.result || agent?.activity || '')
+          return cause === 'reasoning' || cause === 'unknown'
+        } } : {}),
+        ...(learning?.policy.mode === 'adaptive' && staffingProfileApplies(summary,runProject) ? {
+          learnedStaffing: (roleId,title,models) => {
+            const pick = learnedPick(learning.entries,classifyTask(title || prompt),roleId,effectiveConnection,
+              ctx.staffingGoal ?? 'balanced',Date.now(),Object.values(models))
+            if (!pick || models[pick.tier] !== pick.model || pick.tier === 'top') return undefined
+            return {tier:pick.tier,effort:pick.effort}
+          }
+        } : {}),
         run: summary,
         project: runProject,
         ...(gate ? { delegation: gate } : {}),
@@ -3221,7 +3301,15 @@ export class RunManager {
         ...(kind === 'work' && !quick && !buildWorkspace && team !== 'single' ? { planSpawnRefusal: () => planApprovalRefusal(active.summary.planning, active.record.plan) } : {}),
         ...(bridge
           ? {
-              bridge: { roles: () => bridge.roles(), spawn: (input) => bridge.spawn(input) },
+              bridge: { roles: () => bridge.roles(), spawn: async (input) => {
+                const role = ctx.roles.find(r => r.slug === input.role || r.id === input.role)
+                if (!guard || !role) return bridge.spawn(input)
+                const lease = await guard.prepare({roleId:role.id,brief:input.brief,parentId:input.parentAgentId})
+                try {
+                  if (lease.denial) throw new Error(lease.denial)
+                  return await bridge.spawn({...input,brief:input.brief + (lease.guidance ?? '')})
+                } finally { lease.release() }
+              } },
               spawnCapAgents: () => bridge.spawnCapAgents(),
               spawnCapPending: (read: () => readonly (string | undefined)[]) => bridge.registerRootPending(read),
               agentConnection: (roleId: string) => {
@@ -5236,7 +5324,29 @@ export class RunManager {
     }
     this.flush(active)
     // The run's assignments go into its project's staffing profile (spec 4.5); never throws, once per run id.
-    if (active.ctx) recordRunInStaffingProfile(this.options.dataDir, active.record, active.ctx.project, (m) => log.warn(m))
+    if (active.ctx && this.options.dataDir && active.ctx.prepareAssignment) {
+      try {
+        const snapshot = this.learning({action:'read',projectId:active.summary.projectId})
+        if (snapshot.policy.mode !== 'off') {
+          const rows = runObservations(active.record, Date.now())
+          const models = active.ctx.connection?.tierModels ?? {}
+          for (const row of rows) {
+            row.goal = active.ctx.staffingGoal ?? row.goal
+            const match = Object.entries(models).find(([,id]) => id === row.model)
+            if (!row.tier && match) row.tier = match[0] as ModelTier
+            if (row.roleId === 'root') {
+              row.tier ??= this.options.catalog?.().find(m=>m.connection===row.connection && m.id===row.model)?.tier
+              row.effort ??= active.ctx.roles.find(r=>r.reportsTo===null)?.effort
+            }
+            const pick = learnedPick(snapshot.entries.filter(e => e.at < active.summary.startedAt),
+              row.task,row.roleId,row.connection,row.goal,active.summary.startedAt)
+            if (pick) row.shadow = pick.tier + ' / ' + pick.effort
+          }
+          recordLearning(this.options.dataDir,active.summary.projectId,rows)
+          recordRunInStaffingProfile(this.options.dataDir, active.record, active.ctx.project, (m) => log.warn(m))
+        }
+      } catch { log.warn('Local learning could not be updated.') }
+    } else if (active.ctx) recordRunInStaffingProfile(this.options.dataDir, active.record, active.ctx.project, (m) => log.warn(m))
     this.runs.delete(runId)
     this.store.prune(this.keepRunsFor)
   }

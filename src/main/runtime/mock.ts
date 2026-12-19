@@ -3702,18 +3702,71 @@ export class MockSession implements RuntimeSession {
       return
     }
     const capRole = this.roleBySlug(slug)
-    const capDenial = !this.agents.has(step.id) && capRole ? spawnCapRefusal({ project: this.ctx.project, roles: this.ctx.roles, roleId: capRole.id, agents: this.agents.values(), extraAgents: this.ctx.spawnCapAgents?.() ?? [] }) : undefined
+    const capRefusal = () => !this.agents.has(step.id) && capRole ? spawnCapRefusal({ project: this.ctx.project, roles: this.ctx.roles, roleId: capRole.id, agents: this.agents.values(), extraAgents: this.ctx.spawnCapAgents?.() ?? [] }) : undefined
+    const capDenial = capRefusal()
     if (capDenial) {
       this.log('warn', `Blocked spawn: ${parent.roleSlug} -> ${slug} (spawn cap)`)
       this.transcript(parentId, { kind: 'tool_result', toolUseId, content: capDenial, isError: true })
       this.deniedSpawns.add(step.id)
       return
     }
+    const role = capRole
+    if (!role || this.agents.has(step.id) || !this.ctx.prepareAssignment) {
+      await this.startScriptedReport(step, parentId, toolUseId, input, role)
+      if (role) await this.skillStep(step.id, role)
+      return
+    }
+    const refuse = (reason: string): void => {
+      this.transcript(parentId, { kind: 'tool_result', toolUseId, content: reason, isError: true })
+      this.deniedSpawns.add(step.id)
+    }
+    const cancelled = () => this.stopped || this.interrupted || this.deniedSpawns.has(parentId)
+    const cancelledReason = 'This report spawn was interrupted or its session ended.'
+    let release: (() => void) | undefined
+    try {
+      let guidance: string | undefined
+      try {
+        const assignment = await this.ctx.prepareAssignment({
+          roleId: role.id,
+          brief,
+          ...(parentId !== ROOT_AGENT_ID ? { parentId } : {})
+        })
+        release = assignment.release
+        const denial = assignment.denial ?? (cancelled() ? cancelledReason : undefined) ??
+          this.rosterSpawnDenial(slug) ?? bridgedSpawnDenial(this.ctx, slug) ?? this.ctx.planSpawnRefusal?.() ?? capRefusal()
+        if (denial || this.roleBySlug(slug) !== role) {
+          refuse(denial ?? 'The org chart no longer authorizes this report spawn.')
+          return
+        }
+        guidance = assignment.guidance
+      } catch {
+        refuse('OrgAI could not check this report assignment.')
+        return
+      }
+      const started = await this.startScriptedReport(step, parentId, toolUseId, input, role, guidance, cancelled)
+      if (!started) {
+        refuse(cancelledReason)
+        return
+      }
+    } finally {
+      release?.()
+    }
+    await this.skillStep(step.id, role)
+  }
+
+  private async startScriptedReport(
+    step: Extract<MockStep, { type: 'spawn' }>,
+    parentId: string,
+    toolUseId: string,
+    input: { subagent_type: string; description: string; prompt: string; name: string },
+    role: Role | undefined,
+    guidance?: string,
+    cancelled?: () => boolean
+  ): Promise<boolean> {
+    const { subagent_type: slug, prompt: brief, name: handle } = input
     this.setState(parentId, 'delegating', describeTool(SPAWN_TOOL, input))
     this.spawnToolUse.set(step.id, toolUseId)
     if (!this.agents.has(step.id)) this.noteActivity('subagent')
-    const role = this.roleBySlug(slug)
-    // Run staffing: bind to the plan step and resolve before the report exists; apply only an override.
     const onCall = step.tier || step.effort ? { ...(step.tier ? { tier: step.tier } : {}), ...(step.effort ? { effort: step.effort } : {}) } : undefined
     // Project.askBeforeStrongerModel, like the real adapters: a stronger-than-the-role result waits for the answer; "keep" re-decides on the role's tier.
     const parentTier = parentId !== ROOT_AGENT_ID ? this.staffing.tierOf(parentId) : (this.root.tier ?? settingTier(this.root.model))
@@ -3731,6 +3784,10 @@ export class MockSession implements RuntimeSession {
           log: (level, text) => this.log(level, text)
         })
       : undefined
+    if (cancelled?.()) {
+      this.staffing.cancel(step.id)
+      return false
+    }
     const staffedModel = decision?.resolved.tierChanged && decision.resolved.model && decision.resolved.model !== 'inherit' ? decision.resolved.model : undefined
     if (decision?.resolved.overrides) this.staffed.set(step.id, { ...(staffedModel ? { model: staffedModel } : {}), ...(decision.resolved.effortChanged && decision.resolved.effort ? { effort: decision.resolved.effort } : {}) })
     else this.staffed.delete(step.id)
@@ -3761,7 +3818,8 @@ export class MockSession implements RuntimeSession {
     this.promptKnowledgeBriefs.push({ agentId: step.id, brief: this.ctx.knowledgeBrief?.() })
     // Context pack (split-execution 3.2), as on Codex: the same read checks, the block appended to the first message.
     const pack = step.files?.length ? this.contextPackFor(step.files) : undefined
-    const first = withSpawnKnowledge(brief, spawnKnowledge(this.ctx, brief, step.id, (m) => this.log('warn', m)))
+    const prompt = guidance ? `${brief}\n\n${guidance}` : brief
+    const first = withSpawnKnowledge(prompt, spawnKnowledge(this.ctx, brief, step.id, (m) => this.log('warn', m)))
     this.deliveredMessages.push({ agentId: step.id, text: pack ? withContextPack(first, pack) : first })
     // What Codex's spawn_report result would carry (the mock's spawn has no result until the report finishes): the pack
     // line and the one-report-and-waiting note, as harness rows on the spawning agent and in spawnNotes.
@@ -3770,7 +3828,7 @@ export class MockSession implements RuntimeSession {
       this.spawnNotes.push({ agentId: parentId, reportId: step.id, text })
       this.transcript(parentId, { kind: 'system', text }, { source: 'harness' })
     }
-    if (role) await this.skillStep(step.id, role)
+    return true
   }
 
   /** The spawn results' extra lines (context pack, waiting note) in order, for tests. */

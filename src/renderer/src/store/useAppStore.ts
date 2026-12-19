@@ -587,7 +587,7 @@ interface AppState {
   applyTemplate(projectId: string, template: Pick<OrgTemplateInfo, 'id' | 'name'>): Promise<void>
 
   /** `team: 'single'` starts an Ask run (one assistant, conversation layout). */
-  startRun(prompt: string, opts?: { scaffold?: boolean; images?: ImageAttachment[]; team?: RunTeam; goal?: StaffingGoal; extraVerification?: boolean } & Pick<StartRunInput, 'expectedPermissionMode' | 'expectedProjectUpdatedAt' | 'expectedRunProvider' | 'expectedProjectConnection' | 'modelSelection' | 'effort' | 'permissionMode' | 'excludeRoleIds' | 'maxBudgetUsd' | 'planning'>): Promise<void>
+  startRun(prompt: string, opts?: { scaffold?: boolean; images?: ImageAttachment[]; team?: RunTeam; goal?: StaffingGoal; extraVerification?: boolean } & Pick<StartRunInput, 'useModelApproval' | 'expectedPermissionMode' | 'expectedProjectUpdatedAt' | 'expectedRunProvider' | 'expectedProjectConnection' | 'modelSelection' | 'effort' | 'permissionMode' | 'excludeRoleIds' | 'maxBudgetUsd' | 'planning'>): Promise<void>
   /**
    * One-shot: the Team / Ask mode the next New run page opens in (set by a caller such as Home's Start, read once by
    * NewRunPage on open via takeNewRunMode, then cleared). Never persisted; the page's sticky mode is left alone.
@@ -2031,6 +2031,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       prompt,
       scaffold: opts?.scaffold,
       expectedRunProvider: opts?.expectedRunProvider,
+      ...(opts?.useModelApproval ? { useModelApproval:true } : {}),
       ...(opts?.expectedPermissionMode ? { expectedPermissionMode: opts.expectedPermissionMode, expectedProjectUpdatedAt: opts.expectedProjectUpdatedAt } : {}),
       expectedProjectConnection: opts?.expectedProjectConnection,
       images: opts?.images,

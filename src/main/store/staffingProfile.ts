@@ -537,10 +537,12 @@ export function profileDefaultsFor(
 
 /** The `profile` dependency of a run's StaffingBook (profileDefaultsFor), or nothing. Spread into StaffingBookDeps. */
 export function staffingProfileDep(
-  ctx: Pick<RuntimeContext, 'staffingProfile' | 'staffingGoal' | 'project' | 'run'>
-): { profile?: (roleId: string) => StaffingRequest | undefined } {
+  ctx: Pick<RuntimeContext, 'staffingProfile' | 'staffingGoal' | 'project' | 'run' | 'learnedStaffing' | 'retryEscalation'>
+): { profile?: (roleId: string) => StaffingRequest | undefined; learnedStaffing?: RuntimeContext['learnedStaffing']; retryEscalation?:RuntimeContext['retryEscalation'] } {
+  const recovery = ctx.retryEscalation ? {retryEscalation:ctx.retryEscalation} : {}
+  if (ctx.learnedStaffing) return { ...recovery, learnedStaffing: ctx.learnedStaffing }
   const profile = profileDefaultsFor(ctx)
-  return profile ? { profile } : {}
+  return profile ? { ...recovery,profile } : recovery
 }
 
 /**

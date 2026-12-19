@@ -19,6 +19,12 @@ export interface LearningPolicy {
   shareStats: boolean
 }
 export const DEFAULT_LEARNING: LearningPolicy = { mode: 'shadow', autonomy: 'guided', shareStats: false }
+export function approvedModel(policy:LearningPolicy | undefined, connection:string, model:string, cap?:number):boolean {
+  const entry = policy?.approved
+  return policy?.mode === 'adaptive' && policy.autonomy === 'automatic' && !!entry &&
+    entry.connection === connection && entry.model === model && Number.isFinite(entry.maxUsd) &&
+    cap !== undefined && Number.isFinite(cap) && cap > 0 && cap <= entry.maxUsd
+}
 export const failures = ['transient','context','dependency','workspace','permission','brief','reasoning','conflict','model','budget','ambiguous','unknown'] as const
 export type Failure = typeof failures[number]
 export type Outcome = 'passed' | 'failed' | 'unknown' | 'corrected'

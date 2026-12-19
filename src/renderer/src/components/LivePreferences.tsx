@@ -25,13 +25,14 @@ export function LivePreferences({ run, project, goal, plan, catalog, onRunChange
   const [status, setStatus] = useState('')
   const [consentId, setConsentId] = useState('')
   const [busy, setBusy] = useState(false)
+  const [learning, setLearning] = useState<import('@shared/learning').LearningSnapshot>()
   const sending = useRef(false)
   const selected = draft?.goal ?? goal
   const current = run.modelSelection
   const pending = plan?.steps.filter((s) => s.status === 'pending' || s.status === 'in_progress') ?? []
   const suggestion = draft && !run.modelPinned && current && run.modelAdapter && plan?.status === 'active' && pending.length
     ? recommendRun({
-        text: pending.map((s) => s.title).join(' '), goal: selected,
+        text: pending.map((s) => s.title).join(' '), goal: selected, learning,
         current: { ...current, adapter: run.modelAdapter, label: current.model }, catalog: [...(catalog ?? [])]
       })
     : null
@@ -75,7 +76,10 @@ export function LivePreferences({ run, project, goal, plan, catalog, onRunChange
         if (run.status !== 'idle') return
         setBusy(true)
         try {
-          setConsentId(await window.orgai.runs.beginPreferences(run.id))
+          const [token, snapshot] = await Promise.all([window.orgai.runs.beginPreferences(run.id),
+            window.orgai.runs.learning?.({action:'read',projectId:project.id}).catch(() => undefined)])
+          setLearning(snapshot)
+          setConsentId(token)
         } catch (e) {
           setError(cleanIpcError(e))
         } finally {

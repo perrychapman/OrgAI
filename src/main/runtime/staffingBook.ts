@@ -44,6 +44,8 @@ export interface StaffingBookDeps {
   plan(): RunPlan | undefined
   /** The project profile's default for a role (spec 4.5, phase 4 supplies it; absent today). */
   profile?(roleId: string): StaffingRequest | undefined
+  retryEscalation?(agentId:string):boolean
+  learnedStaffing?(roleId:string, title:string | undefined, models:Partial<Record<ModelTier,string>>): StaffingRequest | undefined
   /** The run's staffing goal (RuntimeContext.staffingGoal over the project's), read live at each decision. Absent = balanced. */
   goal?(): StaffingGoal | undefined
 }
@@ -199,7 +201,9 @@ export class StaffingBook {
         retry = true
         const lastTier = last?.resolved.tier
         const lastEffort = last?.resolved.effort
-        if ((this.escalations.get(again.id) ?? 0) < STAFFING_ESCALATIONS_MAX) {
+        if (last?.agentId && this.deps.retryEscalation?.(last.agentId) === false) {
+          requested = req(lastTier,lastEffort)
+        } else if ((this.escalations.get(again.id) ?? 0) < STAFFING_ESCALATIONS_MAX) {
           escalatedFrom = req(lastTier, lastEffort) ?? {}
           const staffNow = again.staff
           const edited = req(
@@ -235,7 +239,7 @@ export class StaffingBook {
       project: this.deps.project,
       parentTier,
       requested,
-      profile: this.deps.profile?.(role.id),
+      profile: this.deps.learnedStaffing ? this.deps.learnedStaffing(role.id, step?.title, this.deps.tierModels()) : this.deps.profile?.(role.id),
       ...(this.deps.goal?.() ? { goal: this.deps.goal() } : {}),
       tierModels: this.deps.tierModels(),
       adapterEfforts: this.deps.adapterEfforts,

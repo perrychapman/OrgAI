@@ -15,6 +15,7 @@ import { SegmentedControl } from '../ui/SegmentedControl'
 import { SettingRow, settingDescId } from '../ui/SettingRow'
 import { Switch } from '../ui/Switch'
 import { SettingsRowsCard } from '../settingsFrame/SettingsBlocks'
+import { LearningPanel } from './LearningPanel'
 
 /**
  * Models > Run staffing (ProjectSettings.md 3.2): whether the harness picks each report's tier and effort, what it
@@ -27,7 +28,7 @@ export function StaffingSettings({ project, patch }: { project: Project; patch: 
   const view = projectStaffingView(project)
   const row = (name: string): string => `${uid}-${name}-row`
   return (
-    <SettingsRowsCard id="settings-section-staffing" title="Run staffing">
+    <><SettingsRowsCard id="settings-section-staffing" title="Run staffing">
       <SettingRow
         id={row('staffing')}
         title="Staffing"
@@ -82,5 +83,6 @@ export function StaffingSettings({ project, patch }: { project: Project; patch: 
         }
       />
     </SettingsRowsCard>
+    <LearningPanel key={project.id} projectId={project.id} /></>
   )
 }

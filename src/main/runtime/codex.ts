@@ -3153,7 +3153,43 @@ class CodexSession implements RuntimeSession {
   }
 
   private async spawnChild(req: SpawnRequest): Promise<{ staffing?: string; note?: string; pack?: string }> {
+    const roleAtStart = req.role
     if (req.isolated) req = { ...req, role: structuredClone(req.role) }
+    if (!this.ctx.prepareAssignment) return this.spawnStaffedChild(req)
+    const generation = this.interruptGeneration
+    const server = this.server
+    const slug = req.role.slug
+    const assertAvailable = (): void => {
+      if (this.ending || this.limited || this.restarting || server !== this.server) throw SEND_ENDED
+      if (generation !== this.interruptGeneration || this.continuation.isHeld() || this.reportStopped(req.parentId)) throw SEND_INTERRUPTED
+      const parent = this.net.roleOf(req.parentId)
+      const role = this.ctx.roles.find((r) => r.id === req.role.id)
+      if (role !== roleAtStart || role.slug !== slug || !parent?.canSpawn || !parent.spawnable.includes(role.id) ||
+          this.copyGone(req.parentId) || this.bridgedRoles().some((r) => r.roleId === role.id)) {
+        throw new Error('The parent is no longer authorized to start this report.')
+      }
+      const denial = this.ctx.planSpawnRefusal?.()
+      if (denial) throw new Error(denial)
+    }
+    const assignment = await this.ctx.prepareAssignment({
+      roleId: req.role.id,
+      brief: req.brief,
+      ...(req.parentId !== ROOT_AGENT_ID ? { parentId: req.parentId } : {})
+    })
+    try {
+      if (assignment.denial) throw new Error(assignment.denial)
+      assertAvailable()
+      return await this.spawnStaffedChild(req, assignment.guidance, assertAvailable)
+    } finally {
+      assignment.release()
+    }
+  }
+
+  private async spawnStaffedChild(
+    req: SpawnRequest,
+    guidance?: string,
+    assertAvailable?: () => void
+  ): Promise<{ staffing?: string; note?: string; pack?: string }> {
     const parent = this.agents.get(req.parentId)
     const parentRole = this.net.roleOf(req.parentId) ?? this.root
     // Run staffing: bind to the plan step and resolve tier / effort before anything is created (cancelled below on failure).
@@ -3184,11 +3220,12 @@ class CodexSession implements RuntimeSession {
     const staffedEffort = resolved.effortChanged ? resolved.effort : undefined
     let pack: ContextPack | undefined
     try {
+      assertAvailable?.()
       // `started` runs only once the first message was accepted, so a spawn that did not start leaves no row and no attempt.
       pack = await this.spawnChildNow(req, parent, parentRole, { model: staffedModel, effort: staffedEffort }, () => {
         const row = this.staffing.started(req.id, req.id, Date.now())
         if (row) recordStaffing(this.ctx, row).catch((e: Error) => this.log('warn', `Could not record the staffing of ${req.handle}: ${e.message}`))
-      })
+      }, guidance)
     } catch (e) {
       this.staffing.cancel(req.id)
       this.threadEffort.delete(this.agentThread.get(req.id) ?? '')
@@ -3240,7 +3277,8 @@ class CodexSession implements RuntimeSession {
     parent: AgentInstance | undefined,
     parentRole: Role,
     staffed: { model?: string; effort?: string },
-    onStarted: () => void
+    onStarted: () => void,
+    guidance?: string
   ): Promise<ContextPack> {
     const server = this.server
     const authorize = req.isolated ? () => this.authorizeIsolatedSpawn(req, parentRole.id, server) : undefined
@@ -3297,7 +3335,8 @@ class CodexSession implements RuntimeSession {
       this.transcript(req.id, { kind: 'user', text: req.brief })
       const effort = staffed.effort ? { effort: staffed.effort } : this.turnEffort(req.role.effort)
       // After newAgent, so the "Added N known items" row lands on the report; the block stays out of its transcript entry.
-      const brief = req.isolated ? req.brief : withSpawnKnowledge(req.brief, spawnKnowledge(this.ctx, req.brief, req.id, (m) => this.log('warn', m)))
+      const prompt = guidance ? `${req.brief}\n\n${guidance}` : req.brief
+      const brief = req.isolated ? prompt : withSpawnKnowledge(prompt, spawnKnowledge(this.ctx, req.brief, req.id, (m) => this.log('warn', m)))
       // Context pack: the lead's paths resolve against its own working folder; the block stays out of the transcript entry.
       const pack = this.contextPackFor(req.files, parentWt?.path ?? this.ctx.project.path, cwd)
       const firstTurn = authorize && { authorize, accepted: false }

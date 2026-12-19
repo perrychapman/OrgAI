@@ -35,6 +35,7 @@ const CATALOG: ProviderModel[] = [model('claude-opus-4-5', 'anthropic', 'claude'
 
 /** Recording adapters, one per provider id. `control.setEffort` (when set) becomes each new session's setEffort. */
 function rig(options: RunManagerOptions = {}) {
+  const settle: (() => void)[] = []
   const started: { adapter: ProviderId; ctx: RuntimeContext; session: RuntimeSession }[] = []
   const control: { setEffort?: RuntimeSession['setEffort'] } = {}
   const make = (id: ProviderId): RuntimeAdapter => ({
@@ -46,7 +47,7 @@ function rig(options: RunManagerOptions = {}) {
         send: vi.fn(async () => {}),
         interrupt: async () => {},
         stop: async () => {},
-        finished: new Promise<void>(() => {}),
+        finished: new Promise<void>((resolve) => { settle.push(resolve) }),
         ...(control.setEffort ? { setEffort: control.setEffort } : {})
       }
       started.push({ adapter: id, ctx, session })
@@ -62,7 +63,7 @@ function rig(options: RunManagerOptions = {}) {
     ...options
   })
   const runsMap = (): Map<string, Record<string, unknown> & { pendingQuestions: Map<string, unknown>; record: { agents: Record<string, unknown> } }> => Reflect.get(m, 'runs')
-  return { m, store, started, control, runsMap, ctx: (i = 0) => started[i].ctx }
+  return { m, store, started, control, runsMap, settle, ctx: (i = 0) => started[i].ctx }
 }
 
 const folder = (name = 'work'): string => {
@@ -90,6 +91,43 @@ const helper = (kind: 'mcp-assist' | 'skill-assist'): { project: Project; kind: 
 const SEL = { model: 'claude-opus-4-5', connection: 'anthropic' }
 
 describe('team preferences', () => {
+  it('only accepts the approved model and connection under the saved run cap',async()=>{
+    const r=rig()
+    const project=makeProject({path:folder(),maxBudgetUsd:4,provider:{id:'claude',label:'Claude',auth:{kind:'subscription'}}})
+    const input={project,prompt:'work',useModelApproval:true,userChoice:{modelSelection:SEL},
+      approvalBaseline:{permissionMode:project.permissionMode,updatedAt:project.updatedAt}}
+    await expect(r.m.start(input)).rejects.toThrow(/approval/)
+    const policy={mode:'adaptive' as const, autonomy:'automatic' as const,shareStats:false}
+    for (const approved of [{...SEL,maxUsd:3},{...SEL,maxUsd:4,connection:'openai'},{...SEL,maxUsd:4,model:'another'}]) {
+      r.m.learning({projectId:project.id,action:'save',policy:{...policy,approved}})
+      await expect(r.m.start(input)).rejects.toThrow(/approval/)
+    }
+    expect(r.started).toHaveLength(0)
+    r.m.learning({projectId:project.id,action:'save',policy:{...policy,approved:{...SEL,maxUsd:4}}})
+    const run=await r.m.start(input)
+    expect(run.modelSelection?.model).toBe(SEL.model)
+    expect(r.ctx().prepareAssignment).toBeDefined()
+    expect(r.ctx().learnedStaffing).toBeDefined()
+  })
+  it('captures run evidence, permits correction and respects opt out',async()=>{
+    const r=rig()
+    const project=makeProject({path:folder()})
+    const read=()=>r.m.learning({projectId:project.id,action:'read'})
+    const run=await r.m.start({project,prompt:'Implement the settings dashboard'})
+    expect(r.ctx().learnedStaffing).toBeUndefined()
+    finish(r.ctx())
+    r.settle[0]()
+    await vi.waitFor(()=>expect(read().entries[0]?.runId).toBe(run.id))
+    expect(read().entries[0].task.kind).toBe('implementation')
+    r.m.learning({projectId:project.id,action:'correct',runId:run.id})
+    expect(read().entries[0].outcome).toBe('corrected')
+    r.m.learning({projectId:project.id,action:'save',policy:{...read().policy,mode:'off'}})
+    await r.m.start({project,prompt:'A second assignment'})
+    finish(r.ctx(1))
+    r.settle[1]()
+    await vi.waitFor(()=>expect(r.runsMap().size).toBe(0))
+    expect(read().entries).toHaveLength(1)
+  })
   it('checks the approved permission baseline after refreshing team files', async () => {
     const project = makeProject({ path: folder(), permissionMode: 'acceptEdits' })
     const r = rig({ teamFiles: { beforeRun: () => ({ project: { ...project, permissionMode: 'plan' } }) } })
