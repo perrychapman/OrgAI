@@ -98,6 +98,8 @@ export function cleanRunOverrides(v: unknown): RunOverrides | undefined {
   }
   if (v.strictDelegation === true) out.strictDelegation = true
   if (isStaffingGoal(v.goal)) out.goal = v.goal
+  if (typeof v.extraVerification === 'boolean') out.extraVerification = v.extraVerification
+  if (typeof v.targetMinutes === 'number' && Number.isInteger(v.targetMinutes) && v.targetMinutes >= 1 && v.targetMinutes <= 1440) out.targetMinutes = v.targetMinutes
   const mac = v.maxAutoContinues
   if (typeof mac === 'number' && Number.isInteger(mac) && mac >= 0 && mac <= MAX_AUTO_CONTINUES_LIMIT) out.maxAutoContinues = mac
   if (isNonNegative(v.maxBudgetUsd)) out.maxBudgetUsd = v.maxBudgetUsd
@@ -199,6 +201,8 @@ export function normalizeCrashedRunSummary(input: RunSummary, now: number = Date
   if (r.execOutcome !== undefined && !EXEC_OUTCOMES.includes(r.execOutcome as ExecOutcome)) delete r.execOutcome
   // Per-run choices (untrusted file): a known effort and mode only; the "chosen" flag is exactly true and needs a mode.
   if (r.rootEffort !== undefined && !isEffort(r.rootEffort)) delete r.rootEffort
+  if (r.modelPinned !== true) delete r.modelPinned
+  if (typeof r.targetAt !== 'number' || !Number.isSafeInteger(r.targetAt) || r.targetAt <= 0 || r.targetAt > 8.64e15) delete r.targetAt
   if (r.permissionMode !== undefined && !isPermissionMode(r.permissionMode)) delete r.permissionMode
   if (r.permissionModeChosen !== undefined && ((r.permissionModeChosen as unknown) !== true || r.permissionMode === undefined)) delete r.permissionModeChosen
   // A session's "accept edits" grant ended with the session: never on a loaded run (unless its session still runs).

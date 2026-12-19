@@ -82,9 +82,9 @@ describe('planningGroups and goalGroups', () => {
     // The name of a permission mode never appears as a planning name.
     expect(o.some((x) => /plan only|plan mode/i.test(`${x.label} ${x.description}`))).toBe(false)
   })
-  it('goal has Balanced, Faster and Cheaper with the goal help', () => {
+  it('goal has Balanced, Finish sooner and Spend less with the goal help', () => {
     const o = flattenGroups(goalGroups())
-    expect(o.map((x) => x.label)).toEqual(['Balanced', 'Faster', 'Cheaper'])
+    expect(o.map((x) => x.label)).toEqual(['Balanced', 'Finish sooner', 'Spend less'])
     for (const x of o) {
       expect(x.label).toBe(GOAL_LABEL[x.value as never])
       expect(x.description).toBe(GOAL_HELP[x.value as never])
@@ -107,7 +107,7 @@ describe('static settings (a value that cannot change in this run)', () => {
   it('the goal chip says it cannot change during a run', () => {
     const html = inBar(dock, <GoalReadOnly goal="speed" />)
     expect(html).toContain('data-testid="run-goal-readonly"')
-    expect(html).toContain('Faster')
+    expect(html).toContain('Finish sooner')
     expect(html).toContain('cannot change during a run')
     expect(html).not.toContain('<button')
   })
@@ -163,7 +163,7 @@ describe('the start selectors render as Selectors with their test ids', () => {
     expect(inBar(row, <PlanningControl value="thorough" onChange={() => undefined} />)).toContain('data-testid="new-run-planning"')
     const goal = inBar(row, <GoalControl goal="cost"isDefault={false} onChange={() => undefined} />)
     expect(goal).toContain('data-testid="new-run-goal"')
-    expect(goal).toContain('>Cheaper<')
+    expect(goal).toContain('>Spend less<')
     expect(goal).toContain('>Changed<')
   })
 })

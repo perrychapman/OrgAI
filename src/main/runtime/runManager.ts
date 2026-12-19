@@ -227,6 +227,8 @@ import { newFolderOfferState, recordAndOffer, recordDecline, type FolderOfferSta
 import { projectRulesFile, readEngagementDocument } from '../store/projectData'
 import { allowCountKey, allowCountOf, bumpAllowCount } from './allowCounter'
 import { readStaffingProfile, recordRunInStaffingProfile, staffingProfileApplies } from '../store/staffingProfile'
+import { preferenceBrief } from './runPreference'
+import { isStaffingGoal, type ApplyPreferencesInput } from '@shared/types'
 import { cleanFolderConfigTrust, folderConfigStateOf, folderConfigWarning, presentConfigPaths } from './folderConfigTrust'
 
 /**
@@ -491,6 +493,7 @@ export function quitEndedWhile(status: RunSummary['status'], openDecision: boole
 }
 
 interface ActiveRun {
+  applyingPreferences?: boolean
   /** Invalidate pending peer stop cards when the user starts new work in this session. */
   userTurn?: number
   summary: RunSummary
@@ -1280,6 +1283,8 @@ export interface StartUserChoice {
 const CARRIED_CHOICES = Symbol('carriedChoices')
 
 interface CarriedChoices {
+  targetAt?: number
+  modelPinned?: boolean
   /** Route used to decide whether the continuation needs a transcript handoff and a remaining budget. */
   route: Pick<AdapterChoice, 'connection' | 'adapter'>
   /** Retire paused predecessors only after the successor passes start preflight. */
@@ -1411,7 +1416,7 @@ export interface ContinueRunOptions {
 }
 
 /** Narrowing overrides a continuation always keeps (goal never widens: picks stay inside the roles' ceilings). */
-const NARROWING_KEYS = ['permissionMode', 'maxBudgetUsd', 'autoContinue', 'maxAutoContinues', 'strictDelegation', 'goal'] as const
+const NARROWING_KEYS = ['permissionMode', 'maxBudgetUsd', 'autoContinue', 'maxAutoContinues', 'strictDelegation', 'goal', 'targetMinutes', 'extraVerification'] as const
 /** Exec fields a continuation keeps only with `exec` or on the automatic resume. */
 const EXEC_KEYS = ['execMode', 'execChainId', 'waitForReset', 'decisionPolicy', 'allowUnmerged', 'allowUnpricedBudget', 'execStallTimeoutMs', 'allowPeerMessages'] as const
 
@@ -2314,6 +2319,15 @@ export class RunManager {
     if (quick) summary.quick = { ...quick }
     if (buildWorkspace) summary.buildWorkspace = buildWorkspace
     if (team === 'single') summary.team = 'single'
+    if (kind === 'work' && !quick && !buildWorkspace && team !== 'single' && !overrides?.execMode) {
+      const extra = overrides?.extraVerification ?? (project.extraVerification === true)
+      if (extra && overrides?.extraVerification === undefined) overrides = { ...overrides, extraVerification: true }
+      const minutes = overrides?.targetMinutes
+      if (minutes) summary.targetAt = carried?.targetAt ?? summary.startedAt + minutes * 60_000
+      if (chosen?.modelSelection || chosen?.effort || carried?.modelPinned) summary.modelPinned = true
+      const brief = preferenceBrief(staffingGoalOf(project, overrides?.goal), extra, summary.targetAt)
+      hiddenContext = [hiddenContext, brief].filter(Boolean).join('\n\n')
+    }
     if (schedule && kind === 'work') {
       summary.scheduleId = schedule.id
       summary.scheduleName = schedule.name
@@ -6869,7 +6883,7 @@ export class RunManager {
       if (root) root.model = input.model
       active.priceChecked.clear()
     }
-    const updated = this.patchSummary(run.id, { modelSelection: selection })!
+    const updated = this.patchSummary(run.id, { modelSelection: selection, modelPinned: true })!
     this.broadcast({ type: 'run.model', runId: run.id, selection })
     return { run: updated, applied: !active || ['finished', 'error', 'paused'].includes(run.status) ? false : true, ...(!active || ['finished', 'error', 'paused'].includes(run.status) ? { reason: 'Model will be used when the run continues.' } : {}) }
   }
@@ -7580,6 +7594,45 @@ export class RunManager {
     return `${hold.reason} The run has ended, so it cannot take a message. ${tail}`
   }
 
+  /** Desktop user action. Only an idle, unchanged plan can authorize a model change and one follow-up. */
+  async applyPreferences(input: ApplyPreferencesInput): Promise<RunSummary> {
+    this.refuseWhileQuitting()
+    const { runId, goal, extraVerification, model } = input
+    if (!isStaffingGoal(goal) || typeof extraVerification !== 'boolean' ||
+        (model !== undefined && (typeof model !== 'string' || !model.trim()))) throw new Error('Invalid run preference.')
+    const a = this.runs.get(runId)
+    if (!a?.ctx || !a.session || a.summary.kind !== 'work' || a.summary.quick || a.summary.buildWorkspace ||
+        a.summary.team === 'single' || a.summary.overrides?.execMode || a.applyingPreferences) throw new Error('This run cannot change preferences now.')
+    const turn = a.userTurn
+    const revision = a.holdRevision
+    const ready = (): boolean => this.runs.get(runId) === a && a.summary.status === 'idle' && !pendingCount(a) &&
+      !a.held && !a.limitHold && !a.effortChanging && !a.userStopped && !a.finalizing && !a.spendStopped &&
+      a.userTurn === turn && a.holdRevision === revision && a.record.plan?.updatedAt === input.planUpdatedAt &&
+      !Object.values(a.record.agents).some((agent) => agent.id !== ROOT_AGENT_ID && isLiveAgent(agent))
+    if (!ready() || a.summary.modelSelection?.model !== input.expectedModel) throw new Error('Wait for an idle run with no open decisions, then reopen preferences.')
+    if (a.execBudget !== undefined && a.chainPriorCostUsd + (a.summary.usage?.costUsd ?? a.summary.totalCostUsd) >= a.execBudget) throw new Error('The conversation budget is spent.')
+    a.applyingPreferences = true
+    try {
+      if (model) {
+        if (a.summary.modelPinned || a.record.plan?.status !== 'active' || model === input.expectedModel || !a.summary.connection) throw new Error('Reopen the plan before switching models.')
+        const result = await this.switchModel({ runId, expectedRunId: runId, connection: a.summary.connection, model })
+        if (!result.applied) throw new Error(result.reason ?? 'Model switch failed.')
+        if (!ready() || a.summary.modelSelection?.model !== model) throw new Error('The run changed during the switch. Check the active model before continuing.')
+      }
+      const overrides = { ...a.summary.overrides, goal, extraVerification }
+      const updated = this.patchSummary(runId, { overrides })
+      if (!updated) throw new Error('This run has ended.')
+      a.ctx.staffingGoal = goal
+      a.ctx.run.overrides = overrides
+      const message = preferenceBrief(goal, extraVerification, a.summary.targetAt)
+      await this.send(runId, 'Continue unfinished work with these updated preferences. ' + message +
+        (extraVerification ? '' : ' The optional extra check is off. Keep all required checks.'))
+      return a.summary
+    } finally {
+      delete a.applyingPreferences
+    }
+  }
+
   async send(runId: string, text: string, rawImages?: ImageAttachment[]): Promise<void> {
     this.refuseWhileQuitting()
     const active = this.runs.get(runId)
@@ -7905,6 +7958,8 @@ export class RunManager {
       }
     }
     if (target.rootEffort && isEffort(target.rootEffort)) carried.rootEffort = target.rootEffort
+    if (target.targetAt) carried.targetAt = target.targetAt
+    if (target.modelPinned) carried.modelPinned = true
     if (target.permissionModeChosen && target.permissionMode && isPermissionMode(target.permissionMode) && !handedToExec) {
       const chosenMode = target.permissionMode
       const allowed = runPermissionModeChoices(target).includes(chosenMode)

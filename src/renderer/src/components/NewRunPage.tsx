@@ -18,6 +18,9 @@ import { promptLine, runTag } from '../lib/runLabels'
 import { displayRunName, isOrgChangeRun } from '../lib/orgChange'
 import { navBack, useNavState } from '../lib/useNavHistory'
 import { Button } from './ui/Button'
+import { Checkbox } from './ui/Checkbox'
+import { Input } from './ui/Input'
+import { recommendRun } from '../lib/recommendRun'
 import { Card } from './ui/Card'
 import { EmptyState } from './ui/EmptyState'
 import { Page } from './ui/Page'
@@ -127,6 +130,9 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
   }
   // Run settings for this draft only: not remembered across starts or projects, kept when a start is refused.
   const [pickedGoal, setPickedGoal] = useState<StaffingGoal | null>(null)
+  const [extra, setExtra] = useState<boolean | null>(null)
+  const [target, setTarget] = useState('')
+  const [suggest, setSuggest] = useState(false)
   const [modelPick, setPickedModel] = useState<RunModel | null>(null)
   const pickedModel = !runProvider || modelPick?.connection === runProvider ? modelPick : null
   const [pickedEffort, setPickedEffort] = useState<Effort | null>(null)
@@ -157,6 +163,9 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
   const resetPicks = (): void => {
     setPlanning('quick')
     setPickedGoal(null)
+    setExtra(null)
+    setTarget('')
+    setSuggest(false)
     setPickedModel(null)
     setPickedEffort(null)
     setOffGroups([])
@@ -394,6 +403,32 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
               // A limit that cannot apply is refused here, with its reason and the draft kept (main would only narrow it silently).
               if (canChooseMode && !limit.ok) throw new Error(limit.problem)
               const sendGoal = goalToSend(project, ask, pickedGoal)
+              const teamRun = canChooseMode && !ask
+              const minutes = teamRun && target.trim() ? Number(target) : undefined
+              if (minutes !== undefined && (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440)) {
+                throw new Error('Enter a time target of 1 to 1440 whole minutes or leave it blank.')
+              }
+              const proposal = showGoal && suggest && defaultModel && !pickedModel && !pickedEffort
+                ? recommendRun({ text, goal, current: defaultModel, effort: defaultEffort, catalog: [...(catalog ?? [])], tierModels })
+                : null
+              if (proposal && defaultModel) {
+                const inherited = runProject.roles.filter((r) => r.reportsTo !== null && r.model === 'inherit' && !excluded.includes(r.id))
+                const accepted = await confirm({
+                  title: 'Use the recommended model for this run?',
+                  body: <>
+                    <p>{proposal.reason}</p>
+                    <p>{defaultModel.model} ({defaultEffort ?? 'default effort'}) → {proposal.model.model} ({proposal.effort}) on {providerLabel || proposal.model.connection}.</p>
+                    {inherited.length > 0 && <p>Roles that inherit their parent’s model may change too: {inherited.map((r) => r.name).join(', ')}.</p>}
+                    <p>Cost may change. Your spending limits still apply. Cancel to keep editing or turn off recommendations.</p>
+                  </>,
+                  confirmLabel: 'Switch and start',
+                  confirmTestId: 'accept-run-recommendation'
+                })
+                if (!accepted) {
+                  setSuggest(false)
+                  throw new DeclinedStart()
+                }
+              }
               // Setup pending and virtual projects show no settings row, so nothing of the draft applies there.
               const choices = canChooseMode
                 ? startChoicesToSend(
@@ -409,6 +444,9 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
                 ...(images ? { images } : {}),
                 ...(ask ? { team: 'single' as const } : {}),
                 ...(sendGoal ? { goal: sendGoal } : {}),
+                ...(teamRun && extra !== null ? { extraVerification: extra } : {}),
+                ...(minutes ? { targetMinutes: minutes } : {}),
+                ...(proposal ? { modelSelection: { model: proposal.model.model, connection: proposal.model.connection }, effort: proposal.effort } : {}),
                 ...(canChooseMode && !ask && excluded.length > 0 ? { excludeRoleIds: excluded } : {}),
                 ...(canChooseMode && limit.ok && limit.usd !== null ? { maxBudgetUsd: limit.usd } : {}),
                 ...planningToSend(planning, showPlanning),
@@ -420,6 +458,19 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
               return shown !== shownBefore ? shown : undefined
             }, (runId) => runId)}
           />
+          {canChooseMode && !ask && (
+            <div className="nr-preferences">
+              <Checkbox label="Extra verification" testId="extra-verification" checked={extra ?? project.extraVerification === true} onChange={setExtra}
+                title="Ask the team to check its highest-risk assumption a second way." />
+              {showGoal && defaultModel && !pickedModel && !pickedEffort && (
+                <Checkbox label="Recommend a model" checked={suggest} onChange={setSuggest} testId="recommend-model"
+                  title="Check this task locally when you start. You approve any change before the run starts." />
+              )}
+              <label>Time target (min)
+                <Input type="number" min={1} max={1440} step={1} placeholder="Optional" value={target} onChange={setTarget} data-testid="run-target-minutes" />
+              </label>
+            </div>
+          )}
           {todoDrafted && <TodoDraftNote id={todoNoteId} sendLabel={ask ? 'Ask' : needsSetup ? 'Start without setup' : startLabel} />}
         </div>
 

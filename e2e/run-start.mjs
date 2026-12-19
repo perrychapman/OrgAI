@@ -264,7 +264,7 @@ try {
     await page.locator(T('run-goal-change')).click()
     await page.locator(T('run-goal-picker')).waitFor({ state: 'visible' })
     const goals = await page.locator(`${T('run-goal-picker')} [role=option] .ui-opt-name`).allTextContents()
-    check(JSON.stringify(goals.map((g) => g.trim())) === JSON.stringify(['Balanced', 'Faster', 'Cheaper']), '1 goal options are Balanced / Faster / Cheaper', goals.join('|'))
+    check(JSON.stringify(goals.map((g) => g.trim())) === JSON.stringify(['Balanced', 'Finish sooner', 'Spend less']), '1 goal options are Balanced / Finish sooner / Spend less', goals.join('|'))
     const goalSel = await menuText(page, `${T('run-goal-picker')} [role=option][aria-selected=true] .ui-opt-name`)
     const goalFoot = await menuText(page, T('new-run-goal-help'))
     check(goalSel === 'Balanced' && goalFoot.includes('project default'), '1 the shown goal is the selected option and the footer says it is the project default', `${goalSel} | ${goalFoot}`)
@@ -640,9 +640,11 @@ try {
     check((await page.locator(T('run-permission-confirm')).count()) === 0, '2 no confirmation for a narrowing mode')
     // Goal by mouse.
     await page.locator(T('run-goal-change')).click()
-    await page.locator(`${T('run-goal-picker')} [role=option]`, { hasText: 'Faster' }).click()
+    await page.locator(`${T('run-goal-picker')} [role=option]`, { hasText: 'Finish sooner' }).click()
     await page.locator(T('run-goal-picker')).waitFor({ state: 'hidden' })
-    check((await text(page, T('run-goal-current'))) === 'Faster', '2 Goal chip shows Faster', await text(page, T('run-goal-current')))
+    check((await text(page, T('run-goal-current'))) === 'Finish sooner', '2 Goal chip shows Finish sooner', await text(page, T('run-goal-current')))
+    await page.locator(T('extra-verification')).check()
+    await page.locator(T('run-target-minutes')).fill('15')
     await shot('picked')
 
     await page.locator('.composer textarea').fill(`${IDLE_MARK} start with chosen settings`)
@@ -658,6 +660,7 @@ try {
     const s = rec.summary
     check(s.modelSelection?.model === 'claude-sonnet-5-5' && s.modelSelection?.connection === gatewayA, '2 runs.get summary.modelSelection is the picked model', JSON.stringify(s.modelSelection))
     check(s.rootEffort === 'medium', '2 summary.rootEffort is medium', String(s.rootEffort))
+    check(s.overrides?.goal === 'speed' && s.overrides?.extraVerification === true && s.targetAt === s.startedAt + 900000, '2 preference, extra check and advisory target reach main', JSON.stringify(s.overrides))
     check(s.permissionMode === 'plan' && s.permissionModeChosen === true, '2 summary.permissionMode is plan and permissionModeChosen is true', `${s.permissionMode} ${s.permissionModeChosen}`)
     check(JSON.stringify(rec.transcript).includes('Mock root model: claude-sonnet-5-5'), '2 the mock root ran on the picked model', JSON.stringify(rec.transcript.map((t) => t.block?.text).filter(Boolean)).slice(0, 200))
 
@@ -669,7 +672,7 @@ try {
     // A work run's effort is a selector now (LiveEffortControl); the static chip is for a headless run only.
     check((await text(page, `${LIVE_ROW} ${T('run-effort-current')}`)) === 'Medium' && (await page.locator(T('run-effort-readonly')).count()) === 0, '2 (live row) the live effort selector says Medium', await text(page, `${LIVE_ROW} ${T('run-effort-current')}`))
     check((await text(page, T('run-permission-current'))) === LIVE_MODE.plan, '2 (live row) the live permission selector says Plan', await text(page, T('run-permission-current')))
-    check((await text(page, T('run-goal-readonly'))).includes('Faster'), '2 (live row) run-goal-readonly says Faster', await text(page, T('run-goal-readonly')))
+    check((await text(page, T('run-goal-readonly'))).includes('Finish sooner'), '2 (live row) run-goal-readonly says Finish sooner', await text(page, T('run-goal-readonly')))
     // RunMeta omits the mode chip while the composer's settings row shows it, so the row carries the mode.
     check((await text(page, T('run-permission-current'))) === LIVE_MODE.plan && (await page.locator(LIVE_ROW).count()) === 1, '2 (live row) the composer settings row shows Plan (RunMeta omits the mode chip there)')
     await shot('live-after-start')

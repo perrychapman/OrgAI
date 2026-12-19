@@ -41,14 +41,20 @@ export function StaffingSettings({ project, patch }: { project: Project; patch: 
       />
       <SettingRow
         id={row('goal')}
-        title="Goal"
+        title="Run preference"
         description={projectGoalText(view.goal)}
         width="select"
         control={
           <div data-testid="project-staffing-goal" aria-describedby={settingDescId(row('goal'))}>
-            <SegmentedControl<StaffingGoal> label="Goal" value={view.goal} options={PROJECT_GOAL_OPTIONS} onChange={(v) => patch(projectStaffingPatch('staffingGoal', v))} />
+            <SegmentedControl<StaffingGoal> label="Run preference" value={view.goal} options={PROJECT_GOAL_OPTIONS} onChange={(v) => patch(projectStaffingPatch('staffingGoal', v))} />
           </div>
         }
+      />
+      <SettingRow
+        id={row('verify')}
+        title="Extra verification"
+        description="Ask the team to check the riskiest assumption a second way. Required checks always apply."
+        control={<Switch checked={project.extraVerification === true} label="Extra verification" describedBy={settingDescId(row('verify'))} onChange={(v) => patch({ extraVerification: v || undefined })} />}
       />
       <SettingRow
         id={row('review')}

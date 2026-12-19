@@ -346,9 +346,9 @@ export function reviewPolicyText(policy: ReviewPolicy = 'risk'): string {
 export function staffingText(goal: StaffingGoal = 'balanced', onCall = false): string {
   const line =
     goal === 'speed'
-      ? ' This run favours speed: treat every step as on the longest path.'
+      ? ' This run favours speed: prioritize work that shortens the total wait.'
       : goal === 'cost'
-        ? ' This run favours cost: treat no step as on the longest path; one well-specified piece may go to a single report on a cheaper tier.'
+        ? ' This run favours cost: minimize total spend including retries and context. Delegate one clear piece to a cheaper role when it saves work.'
         : ''
   return (
     (onCall

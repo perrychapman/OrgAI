@@ -174,8 +174,8 @@ export const PROJECT_STAFFING_OPTIONS: ProjectChoice<StaffingMode>[] = [
 ]
 export const PROJECT_GOAL_OPTIONS: ProjectChoice<StaffingGoal>[] = [
   { value: 'balanced', label: 'Balanced' },
-  { value: 'speed', label: 'Speed' },
-  { value: 'cost', label: 'Cost' }
+  { value: 'speed', label: 'Finish sooner' },
+  { value: 'cost', label: 'Spend less' }
 ]
 export const PROJECT_REVIEW_OPTIONS: ProjectChoice<ReviewPolicy>[] = [
   { value: 'risk', label: 'By risk' },
@@ -191,10 +191,10 @@ export function projectStaffingText(mode: StaffingMode): string {
 }
 export function projectGoalText(goal: StaffingGoal): string {
   return goal === 'speed'
-    ? 'Higher tiers sooner, at a higher cost.'
+    ? 'Shorten the wait for verified work. This may cost more.'
     : goal === 'cost'
-      ? 'The cheapest tier that does the job.'
-      : 'Spends more only on the steps that set the run’s length.'
+      ? 'Reduce total spend, including retries. This may take longer.'
+      : 'Balance time and cost against the risk of rework.'
 }
 export function projectReviewText(policy: ReviewPolicy): string {
   return policy === 'always'

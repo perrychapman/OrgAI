@@ -108,6 +108,7 @@ export function desktopOnlyProjectChanges(stored: Project, incoming: Project): s
   // Branch naming and the staffing question change what the user sees and what runs spend: window only, any change.
   if (now.branchNamePattern !== was.branchNamePattern) refused.push('branchNamePattern')
   if ((now.askBeforeStrongerModel === true) !== (was.askBeforeStrongerModel === true)) refused.push('askBeforeStrongerModel')
+  if ((now.extraVerification === true) !== (was.extraVerification === true)) refused.push('extraVerification')
   return refused
 }
 
@@ -133,10 +134,11 @@ export function guardedFieldsOf(project: Project): string[] {
     mainBranch: _mb,
     branchNamePattern: _bp,
     askBeforeStrongerModel: _q,
+    extraVerification: _verify,
     schedulesNearPlanLimit: _n,
     ...rest
   } = project
-  void [_b, _d, _m, _a, _depth, _conc, _s, _t, _c, _mb, _bp, _q, _n]
+  void [_b, _d, _m, _a, _depth, _conc, _s, _t, _c, _mb, _bp, _q, _verify, _n]
   const roles = (Array.isArray(project.roles) ? project.roles : []).map((r) => {
     const { maxConcurrent: _mc, knowledgeWrite: _kw, ...kept } = r
     void [_mc, _kw]

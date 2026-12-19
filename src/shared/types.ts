@@ -846,6 +846,8 @@ export interface Project {
    * any other value on read and save.
    */
   staffingGoal?: StaffingGoal
+  /** Desktop work runs can request an independent check of the main risk. */
+  extraVerification?: boolean
   /**
    * When the orchestrator asks for review (docs/design/orchestration-efficiency.md 4.4). Missing = 'risk'. Not `review`:
    * `teamReview` and `reviewMerges` already mean other things. Required reports always win. Read it through defaults.ts
@@ -3731,7 +3733,20 @@ export interface SwitchRunModelResult {
   reason?: string
 }
 
+export interface ApplyPreferencesInput {
+  runId: string
+  goal: StaffingGoal
+  extraVerification: boolean
+  expectedModel?: string
+  planUpdatedAt?: number
+  model?: string
+}
+
 export interface RunSummary {
+  /** Explicit desktop selection suppresses subsequent model suggestions. */
+  modelPinned?: boolean
+  /** Absolute advisory target retained across continuations. */
+  targetAt?: number
   /** Desktop runs:list only. Main owns the bounded history, scoped to this run. */
   answeredDecisions?: AnsweredDecision[]
   /** The provider routing chosen for the whole run. Continuations keep it even after the app setting changes. */
@@ -5930,6 +5945,7 @@ export interface OrgAIApi {
      * boundary, else saved for the next continuation or refused. See SetRunEffortResult. Never sends.
      */
     setEffort(input: SetRunEffortInput): Promise<SetRunEffortResult>
+    applyPreferences(input: ApplyPreferencesInput): Promise<RunSummary>
     /** A paused run: keep it paused; the user continues it by hand. */
     cancelAutoResume(runId: string): Promise<void>
     /**
@@ -7779,6 +7795,9 @@ export interface RunOverrides {
    * ceilings, so any scope may set it (no overridesWidening rule). Continuations keep it like strictDelegation.
    */
   goal?: StaffingGoal
+  extraVerification?: boolean
+  /** Advisory duration from the original start, in whole minutes. */
+  targetMinutes?: number
   /** Overrides Project.permissionMode. Under 'operate' scope, must satisfy canNarrowPermissionMode(projectMode, overrideMode). */
   permissionMode?: PermissionMode
   /** Overrides Project.autoContinue for this run (under 'operate', cannot change false -> true). */
@@ -11269,6 +11288,7 @@ export const OVERHAUL_IPC = {
   maintDeleteBranch: 'maintenance:deleteBranch',
   /** App redesign F5 A2: window.orgai.runs.setEffort (SetRunEffortInput). */
   runsSetEffort: 'runs:setEffort',
+  runsApplyPreferences: 'runs:applyPreferences',
   /** App redesign F5 A3: window.orgai.drafts.schedule (ScheduleDraftInput). Spends; saves nothing. */
   draftsSchedule: 'drafts:schedule',
   /** App redesign F5 A5: window.orgai.drafts.todos (TodoBreakDownInput). Spends; saves nothing. */

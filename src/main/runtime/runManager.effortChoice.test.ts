@@ -89,6 +89,38 @@ const helper = (kind: 'mcp-assist' | 'skill-assist'): { project: Project; kind: 
 
 const SEL = { model: 'claude-opus-4-5', connection: 'anthropic' }
 
+describe('team preferences', () => {
+  it('keeps verification separate from speed and carries the absolute time target', async () => {
+    const r = rig()
+    const project = makeProject({ path: folder(), extraVerification: true })
+    const run = await r.m.start({ project, prompt: 'check this', kind: 'work', overrides: { goal: 'speed', targetMinutes: 15 } })
+    expect(r.ctx().hiddenContext).toContain('Finish sooner')
+    expect(r.ctx().hiddenContext).toContain('Extra verification requested')
+    expect(run.targetAt).toBe(run.startedAt + 900000)
+    finish(r.ctx())
+    const next = await r.m.continueRun(project, run.id, 'resume')
+    expect(next.targetAt).toBe(run.targetAt)
+    expect(next.overrides).toMatchObject({ extraVerification: true, goal: 'speed' })
+  })
+
+  it('rejects busy and stale actions and continues only once on a confirmed preference change', async () => {
+    const r = rig()
+    const project = makeProject({ path: folder(), extraVerification: true })
+    const run = await r.m.start({ project, prompt: 'work', kind: 'work', overrides: { extraVerification: false } })
+    expect(r.ctx().hiddenContext).not.toContain('Extra verification requested')
+    const input = { runId: run.id, goal: 'cost' as const, extraVerification: true, expectedModel: run.modelSelection?.model }
+    await expect(r.m.applyPreferences(input)).rejects.toThrow(/idle/)
+    idle(r.ctx())
+    await expect(r.m.applyPreferences({ ...input, planUpdatedAt: 42 })).rejects.toThrow(/idle/)
+    await expect(r.m.applyPreferences({ ...input, model: 'other' })).rejects.toThrow(/plan/)
+    const first = r.m.applyPreferences(input)
+    await expect(r.m.applyPreferences(input)).rejects.toThrow()
+    expect((await first).overrides).toMatchObject({ goal: 'cost', extraVerification: true })
+    expect(r.ctx().staffingGoal).toBe('cost')
+    expect(r.started[0].session.send).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('F5 A1: a Chat run takes model, effort and permission mode before the first message', () => {
   it('records all three, puts them on the root and ctx.project, and the stored quick project is not touched', async () => {
     const r = rig()

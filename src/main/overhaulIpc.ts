@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { dirname } from 'node:path'
 import {
   AGENT_MESSAGE_MAX_CHARS,
+  type ApplyPreferencesInput,
   OVERHAUL_IPC,
   RUN_ADD_BUDGET_MAX_USD,
   type AddRunBudgetInput,
@@ -227,6 +228,11 @@ export function registerOverhaulIpc(
   handle(OVERHAUL_IPC.runsSetEffort, (e, raw: unknown): Promise<SetRunEffortResult> => {
     requireWindow(e)
     return runs.setEffort(setEffortArgs(raw))
+  })
+  handle(OVERHAUL_IPC.runsApplyPreferences, (e, raw: unknown): Promise<RunSummary> => {
+    requireWindow(e)
+    const i = obj<ApplyPreferencesInput>(raw)
+    return runs.applyPreferences({ ...i, runId: idArg(i.runId, 'run id') })
   })
 
   // ---- App redesign F5 A3 / A5 / A7: drafts and team suggestions ----

@@ -499,7 +499,7 @@ export function decisionOpts(ctx: InvokeContext, input: { expectedRevision?: num
 }
 
 /**
- * Headless run overrides at the RPC boundary (cli-spec 2 item 2, 6.2(1)). The desktop surface may set only `goal`; the
+ * Headless run overrides at the RPC boundary (cli-spec 2 item 2, 6.2(1)). The desktop may set run preferences only. The
  * rest are dropped there. From a socket / inproc client every widening field needs the
  * 'configure' scope ('operate', the channel's own scope, may only narrow): without it the call is refused as
  * scope_denied naming the fields. `allowWidening` tells RunManager whether a widening value may apply.
@@ -510,8 +510,13 @@ export function checkRunOverrides(
   overrides: RunOverrides | undefined
 ): { overrides?: RunOverrides; allowWidening: boolean } {
   if (!overrides) return { allowWidening: false }
-  // The desktop sets only the run goal (it never widens: picks stay inside the roles' ceilings); every other override is dropped.
-  if (ctx.surface === 'desktop') return overrides.goal ? { overrides: { goal: overrides.goal }, allowWidening: false } : { allowWidening: false }
+  if (ctx.surface === 'desktop') {
+    const preferences: RunOverrides = {}
+    if (overrides.goal) preferences.goal = overrides.goal
+    if (overrides.extraVerification !== undefined) preferences.extraVerification = overrides.extraVerification
+    if (overrides.targetMinutes !== undefined) preferences.targetMinutes = overrides.targetMinutes
+    return Object.keys(preferences).length ? { overrides: preferences, allowWidening: false } : { allowWidening: false }
+  }
   const configure = !!ctx.grantedScopes?.includes('configure')
   if (!configure) {
     const widening = overridesWidening(project, overrides)

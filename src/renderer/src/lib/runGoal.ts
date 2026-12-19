@@ -2,14 +2,14 @@ import type { Project, StaffingGoal } from '@shared/types'
 import { STAFFING_GOALS } from '@shared/types'
 import { staffingGoalOf, staffingModeOf } from '@shared/defaults'
 
-/** Names read as what the run is optimised for: "Optimise for Faster". */
-export const GOAL_LABEL: Record<StaffingGoal, string> = { balanced: 'Balanced', speed: 'Faster', cost: 'Cheaper' }
+/** Names read as what the run is optimised for: "Optimise for Finish sooner". */
+export const GOAL_LABEL: Record<StaffingGoal, string> = { balanced: 'Balanced', speed: 'Finish sooner', cost: 'Spend less' }
 
 /** One line per goal, in plain words (docs/design/orchestration-efficiency.md 4.3). */
 export const GOAL_HELP: Record<StaffingGoal, string> = {
-  balanced: 'Weighs speed and cost together.',
-  speed: 'Treats every step as urgent and may spend more on side work.',
-  cost: 'Prefers the cheaper tier everywhere and accepts a slower run.'
+  balanced: 'Weighs speed and cost against the risk of rework.',
+  speed: 'Favor a shorter wait for a verified result. This may cost more.',
+  cost: 'Favor lower total spend, including retries. This may take longer.'
 }
 
 export const GOAL_OPTIONS: { value: StaffingGoal; label: string; title: string }[] = STAFFING_GOALS.map((g) => ({ value: g, label: GOAL_LABEL[g], title: GOAL_HELP[g] }))

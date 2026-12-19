@@ -15,7 +15,7 @@ import { storeSyncFor } from './shared/storeSync'
  * resolver and a one-line brief for the orchestrator. Stored at `<data>/staffing/<projectId>.json`. Electron-free.
  */
 
-/** Entries kept per project. */
+/** Maximum entries kept per project. */
 export const STAFFING_PROFILE_MAX_ENTRIES = 200
 /** A cell needs this many assignments before it can supply a default. */
 export const PROFILE_MIN_ASSIGNMENTS = 3
@@ -37,6 +37,8 @@ export interface StaffingProfileEntry {
   firstOfStep: boolean
   /** Bound to a step, the step's only assignment, the step done, and a valid delegation receipt. */
   passedFirstTime: boolean
+  /** Whether the first-pass outcome is supported by evidence; absent on older profiles. */
+  outcomeKnown?: boolean
   /** The assignment's source was 'escalated'. */
   escalated: boolean
   /** The agent's wall time in ms, when known. */
@@ -61,6 +63,7 @@ export interface StaffingProfileCell {
   tier?: ModelTier
   effort?: Effort
   assignments: number
+  observed: number
   firstPasses: number
   escalations: number
   medianWallMs?: number
@@ -110,6 +113,7 @@ export function profileEntriesFromRun(run: RunRecord): StaffingProfileEntry[] {
       ...(runId ? { runId } : {}),
       firstOfStep: !!a.stepId && firstOfStep.get(a.stepId) === a.agentId,
       passedFirstTime: false,
+      outcomeKnown: false,
       escalated: a.source === 'escalated',
       at: a.at
     }
@@ -123,10 +127,15 @@ export function profileEntriesFromRun(run: RunRecord): StaffingProfileEntry[] {
     const wrote = firstWrite.get(a.agentId)
     if (agent && wrote !== undefined && finiteNonNeg(agent.startedAt)) entry.reportStartMs = Math.max(0, wrote - agent.startedAt)
     if (finiteNonNeg(afterLast)) entry.afterLastReportMs = afterLast
-    if (a.stepId && stepCount.get(a.stepId) === 1 && steps.get(a.stepId)?.status === 'done') {
-      entry.passedFirstTime = receipts.some(
-        (r) => r.childId === a.agentId && r.delivered && r.verdict !== 'failed' && r.reportChars > 0
-      )
+    const ownReceipts = receipts.filter((r) => r.childId === a.agentId)
+    const hasStep = !!a.stepId && steps.has(a.stepId)
+    const failed = hasStep && ownReceipts.some((r) => r.verdict === 'failed')
+    const retry = hasStep && entry.firstOfStep && assignments.some((other) => other.stepId === a.stepId && other.source === 'escalated' && other !== a)
+    if (failed || retry) entry.outcomeKnown = true
+    else if (a.stepId && stepCount.get(a.stepId) === 1 && steps.get(a.stepId)?.status === 'done' &&
+      ownReceipts.some((r) => r.delivered && (r.verdict === 'ok' || r.verdict === 'adaptive') && r.reportChars > 0)) {
+      entry.outcomeKnown = true
+      entry.passedFirstTime = true
     }
     out.push(entry)
   }
@@ -166,6 +175,7 @@ export function profileCells(profile: StaffingProfile): StaffingProfileCell[] {
     const cell: StaffingProfileCell = {
       roleId: first.roleId,
       assignments: g.length,
+      observed: g.filter((e) => e.outcomeKnown !== false).length,
       firstPasses: g.filter((e) => e.passedFirstTime).length,
       escalations: g.filter((e) => e.escalated).length
     }
@@ -217,6 +227,8 @@ function cmpOn(field: 'medianCostUsd' | 'medianWallMs') {
   return (a: StaffingProfileCell, b: StaffingProfileCell): number => {
     const x = a[field]
     const y = b[field]
+    if (x === undefined && y !== undefined) return 1
+    if (x !== undefined && y === undefined) return -1
     if (x !== undefined && y !== undefined && x !== y) return x - y
     return byTierThenEffort(a, b)
   }
@@ -224,24 +236,30 @@ function cmpOn(field: 'medianCostUsd' | 'medianWallMs') {
 
 /**
  * The profile's default pick for a role: among its cells with at least PROFILE_MIN_ASSIGNMENTS assignments and at
- * least PROFILE_MIN_FIRST_PASS first passes, the cheapest (balanced, cost) or the fastest (speed). When the compared
- * figure is unknown on either side or equal, the lower tier wins, then the lower effort. A cell on tier 'top' or on
+ * least PROFILE_MIN_FIRST_PASS first passes, selected by cost, speed, or normalized cost and time for balanced.
+ * Known figures rank ahead of unknown figures; ties use the lower tier, then lower effort. A cell on tier 'top' or on
  * effort 'xhigh' or 'max' is never returned, and a cell with neither tier nor effort has nothing to offer. Pure.
  */
 export function profileDefault(profile: StaffingProfile, roleId: string, goal: StaffingGoal): StaffingRequest | undefined {
   const ok = profileCells(profile).filter(
     (c) =>
       c.roleId === roleId &&
-      c.assignments >= PROFILE_MIN_ASSIGNMENTS &&
-      c.firstPasses / c.assignments >= PROFILE_MIN_FIRST_PASS &&
+      c.observed >= PROFILE_MIN_ASSIGNMENTS &&
+      c.firstPasses / c.observed >= PROFILE_MIN_FIRST_PASS &&
       c.tier !== 'top' &&
       c.effort !== 'xhigh' &&
       c.effort !== 'max' &&
       (c.tier !== undefined || c.effort !== undefined)
   )
   if (ok.length === 0) return undefined
-  const cmp = cmpOn(goal === 'speed' ? 'medianWallMs' : 'medianCostUsd')
-  const best = ok.reduce((a, b) => (cmp(b, a) < 0 ? b : a))
+  const complete = ok.filter((c) => c.medianCostUsd !== undefined && c.medianWallMs !== undefined)
+  const candidates = goal === 'balanced' && complete.length ? complete : ok
+  const maxCost = Math.max(0, ...complete.map((c) => c.medianCostUsd ?? 0))
+  const maxWall = Math.max(0, ...complete.map((c) => c.medianWallMs ?? 0))
+  const cmp = goal === 'balanced' && complete.length
+    ? (a: StaffingProfileCell, b: StaffingProfileCell) => ((a.medianCostUsd ?? 0) / (maxCost || 1) + (a.medianWallMs ?? 0) / (maxWall || 1)) - ((b.medianCostUsd ?? 0) / (maxCost || 1) + (b.medianWallMs ?? 0) / (maxWall || 1)) || byTierThenEffort(a, b)
+    : cmpOn(goal === 'speed' ? 'medianWallMs' : 'medianCostUsd')
+  const best = candidates.reduce((a, b) => (cmp(b, a) < 0 ? b : a))
   const out: StaffingRequest = {}
   if (best.tier) out.tier = best.tier
   if (best.effort) out.effort = best.effort
@@ -286,7 +304,7 @@ export function staffingBrief(
     const mine = cells.filter((c) => c.roleId === role.id)
     if (mine.length === 0) continue
     const main = mine.reduce((a, b) => (b.assignments > a.assignments || (b.assignments === a.assignments && byTierThenEffort(b, a) < 0) ? b : a))
-    let text = `${name}: ${cellLabel(main)} passed ${main.firstPasses} of ${main.assignments}`
+    let text = `${name}: ${cellLabel(main)} passed ${main.firstPasses} of ${main.observed}`
     if (main.medianWallMs !== undefined) text += `, median ${duration(main.medianWallMs)}`
     if (main.medianCostUsd !== undefined) text += `, $${main.medianCostUsd.toFixed(main.medianCostUsd < 0.1 ? 3 : 2)}`
     const esc = new Map<ModelTier, number>()
@@ -381,6 +399,10 @@ function cleanEntry(x: unknown): StaffingProfileEntry | undefined {
     passedFirstTime: r.passedFirstTime,
     escalated: r.escalated,
     at: r.at
+  }
+  if (r.outcomeKnown !== undefined) {
+    if (typeof r.outcomeKnown !== 'boolean' || (r.outcomeKnown === false && r.passedFirstTime)) return undefined
+    e.outcomeKnown = r.outcomeKnown
   }
   if (r.runId !== undefined) {
     if (typeof r.runId !== 'string' || !isSafeId(r.runId)) return undefined

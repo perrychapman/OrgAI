@@ -73,3 +73,14 @@
 /* RunMeta's permission item: a permissive mode is warning-toned with a ShieldAlert icon and its name. */
 .run-meta-permission[data-tone='warning'] { color: var(--warning-text); }
 .run-meta-permission[data-tone='danger'] { color: var(--danger-text); }
+/* The target and verification choice stay outside the horizontal settings bar. */
+.nr-preferences {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  padding-block: 10px;
+  font-size: 13px;
+}
+.nr-preferences > label { display: inline-flex; align-items: center; gap: 8px; }
+.nr-preferences .input { width: 9em; }

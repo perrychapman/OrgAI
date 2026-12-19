@@ -86,6 +86,20 @@ describe('profileEntriesFromRun', () => {
   it('handles a run with no staffing', () => {
     expect(profileEntriesFromRun({ agents: {} } as unknown as RunRecord)).toEqual([])
   })
+  it('distinguishes missing and shared evidence from a failure while retaining cost', () => {
+    const entries = profileEntriesFromRun(run({
+      assignments: [{ agentId: 'a1', stepId: 'p' }, { agentId: 'a2', stepId: 'p' }, { agentId: 'a3' }],
+      steps: [{ id: 'p', status: 'done' }], receipts: [receipt('a1'), receipt('a2')],
+      agents: { a3: { usage: { costUsd: 2 } } }
+    }))
+    expect(entries.map((e) => e.outcomeKnown)).toEqual([false, false, false])
+    expect(profileCells(prof(entries))[0]).toMatchObject({ assignments: 3, observed: 0, medianCostUsd: 2 })
+    expect(profileDefault(prof(entries), 'impl', 'balanced')).toBeUndefined()
+    const retry = profileEntriesFromRun(run({ assignments: [{ agentId: 'a1', stepId: 'p' }, { agentId: 'a2', stepId: 'p', source: 'escalated' }], steps: [{ id: 'p', status: 'done' }] }))
+    expect(retry.map((e) => e.outcomeKnown)).toEqual([true, false])
+    const failure = profileEntriesFromRun(run({ assignments: [{ agentId: 'a1', stepId: 'p' }], steps: [{ id: 'p', status: 'done' }], receipts: [receipt('a1', { verdict: 'failed' })] }))
+    expect(failure[0]).toMatchObject({ outcomeKnown: true, passedFirstTime: false })
+  })
 })
 
 describe('mergeProfile', () => {
@@ -131,16 +145,16 @@ describe('profileDefault', () => {
   it('ignores other roles', () => {
     expect(profileDefault(prof(many(5)), 'rev', 'balanced')).toBeUndefined()
   })
-  it('cost and balanced pick the cheapest, speed the fastest', () => {
+  it('balanced trades cost against time, cost picks cheapest and speed fastest', () => {
     const p = prof([
       ...many(5, { tier: 'everyday', effort: 'medium', costUsd: 0.5, wallMs: 1000 }),
       ...many(5, { tier: 'deep', effort: 'low', costUsd: 0.2, wallMs: 9000 })
     ])
-    expect(profileDefault(p, 'impl', 'balanced')).toEqual({ tier: 'deep', effort: 'low' })
+    expect(profileDefault(p, 'impl', 'balanced')).toEqual({ tier: 'everyday', effort: 'medium' })
     expect(profileDefault(p, 'impl', 'cost')).toEqual({ tier: 'deep', effort: 'low' })
     expect(profileDefault(p, 'impl', 'speed')).toEqual({ tier: 'everyday', effort: 'medium' })
   })
-  it('breaks ties by lower tier, then lower effort; unknown cost counts as a tie', () => {
+  it('breaks ties by lower tier, then lower effort; known cost precedes unknown', () => {
     const tie = prof([
       ...many(5, { tier: 'deep', effort: 'low', costUsd: 1 }),
       ...many(5, { tier: 'everyday', effort: 'high', costUsd: 1 }),
@@ -148,7 +162,7 @@ describe('profileDefault', () => {
     ])
     expect(profileDefault(tie, 'impl', 'cost')).toEqual({ tier: 'everyday', effort: 'low' })
     const unknown = prof([...many(5, { tier: 'deep', effort: 'low', costUsd: 0.1 }), ...many(5, { tier: 'fast', effort: 'high' })])
-    expect(profileDefault(unknown, 'impl', 'cost')).toEqual({ tier: 'fast', effort: 'high' })
+    expect(profileDefault(unknown, 'impl', 'cost')).toEqual({ tier: 'deep', effort: 'low' })
     const speedTie = prof([...many(5, { tier: 'deep', wallMs: 5 }), ...many(5, { tier: 'everyday', wallMs: 5 })])
     expect(profileDefault(speedTie, 'impl', 'speed')?.tier).toBe('everyday')
   })
@@ -340,7 +354,7 @@ describe('run lifecycle', () => {
     const profile = prof([...many(5, { roleId: 'impl', tier: 'fast', effort: 'low', costUsd: 0.1, wallMs: 100 }), ...many(5, { roleId: 'impl', tier: 'everyday', effort: 'low', costUsd: 0.5, wallMs: 1 })])
     const roles = [{ ...makeProject().roles[0]!, id: 'impl', name: 'Implementer' }]
     const base = fakeCtx({ project: makeProject(), roles, staffingProfile: () => profile })
-    expect(profileDefaultsFor(base)?.('impl')).toEqual({ tier: 'fast', effort: 'low' })
+    expect(profileDefaultsFor(base)?.('impl')).toEqual({ tier: 'everyday', effort: 'low' })
     expect(profileDefaultsFor({ ...base, staffingGoal: 'speed' })?.('impl')).toEqual({ tier: 'everyday', effort: 'low' })
     expect(profileDefaultsFor({ ...base, project: makeProject({ staffing: 'fixed' }) })).toBeUndefined()
     expect(profileDefaultsFor({ ...base, staffingProfile: undefined })).toBeUndefined()

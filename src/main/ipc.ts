@@ -218,6 +218,7 @@ export const DESKTOP_CHANNEL_MUTATES: Readonly<Record<string, boolean>> = {
   [OVERHAUL_IPC.maintDeleteBranch]: true,
   // App redesign F5 A2: changes the run's root effort (RunSummary.rootEffort), live or saved for the continuation.
   [OVERHAUL_IPC.runsSetEffort]: true,
+  [OVERHAUL_IPC.runsApplyPreferences]: true,
   // App redesign F5 A3 / A5: a draft spends tokens, so it is leased like any mutation (a quit waits for it or stops it),
   // although it saves nothing. Cancelling stops an in-memory call and changes no stored state.
   [OVERHAUL_IPC.draftsSchedule]: true,

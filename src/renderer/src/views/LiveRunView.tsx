@@ -96,6 +96,7 @@ import { LiveModelSwitch } from '../components/LiveModelSwitch'
 import { RunSettingsRow } from '../components/runSettings/RunSettingsRow'
 import { LiveEffortControl } from '../components/runSettings/LiveEffortControl'
 import { GoalReadOnly } from '../components/runSettings/GoalControl'
+import { LivePreferences } from '../components/LivePreferences'
 import { LivePermissionMode } from '../components/runSettings/LivePermissionMode'
 import { liveGoal } from '../lib/runSettings'
 import { VOLUME, initials, layoutCanvas, leadTally, usesVolumeLayout, volumeLayout, volumeRoles, type LayoutItem } from '../lib/layout'
@@ -1118,7 +1119,9 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       <LiveModelSwitch key={`model:${runId}`} inRow run={run.summary} onRunChanged={onLiveRunChanged} />
       {sendMode !== 'new' && <LiveEffortControl key={`effort:${runId}`} run={run.summary} project={project} onRunChanged={onLiveRunChanged} />}
       {sendMode !== 'new' && <LivePermissionMode key={`permission:${runId}`} run={run.summary} project={project} onRunChanged={onLiveRunChanged} />}
-      {liveGoalShown && <GoalReadOnly goal={liveGoalShown} />}
+      {liveGoalShown && (sendMode === 'reply' && !run.summary.overrides?.execMode
+        ? <LivePreferences key={runId} goal={liveGoalShown} run={run.summary} project={project} plan={run.plan} catalog={routing.catalog} onRunChanged={onLiveRunChanged} />
+        : <GoalReadOnly goal={liveGoalShown} />)}
     </RunSettingsRow>
   )
 

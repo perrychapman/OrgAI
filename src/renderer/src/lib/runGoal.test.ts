@@ -3,8 +3,8 @@ import { GOAL_LABEL, GOAL_OPTIONS, goalToSend, selectedGoal, showsGoalChoice } f
 
 describe('run goal choice', () => {
   it('names the goals by what the run is optimised for', () => {
-    expect(GOAL_LABEL).toEqual({ balanced: 'Balanced', speed: 'Faster', cost: 'Cheaper' })
-    expect(GOAL_OPTIONS.map((o) => o.label)).toEqual(['Balanced', 'Faster', 'Cheaper'])
+    expect(GOAL_LABEL).toEqual({ balanced: 'Balanced', speed: 'Finish sooner', cost: 'Spend less' })
+    expect(GOAL_OPTIONS.map((o) => o.label)).toEqual(['Balanced', 'Finish sooner', 'Spend less'])
   })
   it('shows only for team runs of an automatic-staffing project', () => {
     expect(showsGoalChoice({}, false)).toBe(true)

@@ -1124,16 +1124,16 @@ describe('staffing paragraph', () => {
   it('goal lines: balanced adds none, speed treats every step as on the longest path, cost none and allows one cheaper report', () => {
     expect(staffingText('balanced')).toBe(staffingText())
     expect(staffingText('balanced')).not.toContain('This run favours')
-    expect(staffingText('speed')).toBe(`${staffingText()} This run favours speed: treat every step as on the longest path.`)
+    expect(staffingText('speed')).toBe(`${staffingText()} This run favours speed: prioritize work that shortens the total wait.`)
     expect(staffingText('cost')).toBe(
-      `${staffingText()} This run favours cost: treat no step as on the longest path; one well-specified piece may go to a single report on a cheaper tier.`
+      `${staffingText()} This run favours cost: minimize total spend including retries and context. Delegate one clear piece to a cheaper role when it saves work.`
     )
   })
 
   it('stays within its budget (the numbers are pinned so growth is deliberate)', () => {
     expect(staffingText('balanced').length).toBe(851)
-    expect(staffingText('speed').length).toBe(916)
-    expect(staffingText('cost').length).toBe(982)
+    expect(staffingText('speed').length).toBe(921)
+    expect(staffingText('cost').length).toBe(989)
     expect(staffingText('balanced').length).toBeLessThanOrEqual(900)
     for (const goal of ['balanced', 'speed', 'cost'] as const) {
       const t = staffingText(goal)

@@ -13,7 +13,7 @@ import '../../styles/run-selectors.css'
 export function GoalReadOnly({ goal }: { goal: StaffingGoal }): ReactElement {
   return (
     <StaticSetting
-      label="Goal"
+      label="Run preference"
       value={GOAL_LABEL[goal]}
       title={`${GOAL_HELP[goal]} Set when the run started.`}
       testId="run-goal-readonly"
@@ -34,7 +34,7 @@ export function GoalControl({ goal, isDefault, onChange }: { goal: StaffingGoal;
   return (
     <span ref={attrs} className="run-setting run-setting--goal" data-testid="new-run-goal">
       <Selector
-        label="Goal"
+        label="Run preference"
         icon={Target}
         compact={dock}
         value={goal}
@@ -45,7 +45,7 @@ export function GoalControl({ goal, isDefault, onChange }: { goal: StaffingGoal;
         testId="run-goal-change"
         menuTestId="run-goal-picker"
         groups={goalGroups()}
-        footer={<span data-testid="new-run-goal-help">What the lead optimises staffing for. {isDefault ? 'This is the project default.' : 'Changed for this run only.'}</span>}
+        footer={<span data-testid="new-run-goal-help">Required checks always apply. {isDefault ? 'This is the project default.' : 'Changed for this run only.'}</span>}
         onChange={(value) => onChange(value as StaffingGoal)}
       />
     </span>

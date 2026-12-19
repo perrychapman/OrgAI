@@ -182,6 +182,7 @@ export function cleanProjectLimits(project: Project): Project {
     ['testCommand', cleanTestCommand],
     ['keepFailedBranchesDays', (v) => intInRange(v, 1, 365)],
     ['askBeforeStrongerModel', (v) => (typeof v === 'boolean' ? v : undefined)],
+    ['extraVerification', (v) => (typeof v === 'boolean' ? v : undefined)],
     ['branchNamePattern', cleanBranchNamePattern]
   ]
   let next: Record<string, unknown> | null = null

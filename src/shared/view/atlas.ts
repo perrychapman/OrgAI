@@ -1638,6 +1638,11 @@ export const PROJECT_SETTING_DOCS: Readonly<Record<keyof Project, AtlasSettingDo
     surface: 'project-settings-models',
     control: 'user'
   },
+  extraVerification: {
+    summary: 'Ask the team to verify the main risk a second way. A run may override this default.',
+    surface: 'project-settings-models',
+    control: 'user'
+  },
   reviewPolicy: {
     summary: 'When the lead asks for review: always, by risk (the default) or never; required reports always win. In Models, under Run staffing.',
     surface: 'project-settings-models',
