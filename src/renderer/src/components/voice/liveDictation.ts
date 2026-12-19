@@ -9,7 +9,8 @@ export function liveDictation(
   recognize: (pcm: Float32Array) => Promise<string>,
   preview: (text: string) => void,
   commit: (text: string) => void,
-  fail: (error: unknown) => void
+  fail: (error: unknown) => void,
+  overload: () => void
 ) {
   const buffer = new Float32Array(RATE * 12)
   let size = 0
@@ -42,7 +43,8 @@ export function liveDictation(
 
   function boundary() {
     if (pending >= 3) {
-      fail(new Error('Transcription cannot keep up. Please stop and try a shorter phrase.'))
+      stopped = true
+      overload()
       return
     }
     generation++

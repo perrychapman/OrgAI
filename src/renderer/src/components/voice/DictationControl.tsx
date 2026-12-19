@@ -28,7 +28,9 @@ export function DictationControl({ owner, disabled, onResult, onError, onPreview
   const active = activity === 'own'
   const [stage, setStage] = useState<Stage>('starting')
   const [setup, setSetup] = useState(false)
-  const [notice, setNotice] = useState('')
+  const [notice, setNotice] = useState<string | null>(null)
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useLayoutEffect(() => () => clearTimeout(noticeTimer.current), [])
   const controls = useRef<HTMLDivElement>(null)
   const stop = useRef<(() => void) | null>(null)
   const announce = useFrameAnnounce()
@@ -41,7 +43,11 @@ export function DictationControl({ owner, disabled, onResult, onError, onPreview
 
   const say = (message: string): void => {
     if (announce) announce(message)
-    else setNotice(message)
+    else {
+      clearTimeout(noticeTimer.current)
+      setNotice('')
+      noticeTimer.current = setTimeout(() => setNotice(message), 80)
+    }
   }
 
   const start = async (): Promise<void> => {
@@ -128,7 +134,7 @@ export function DictationControl({ owner, disabled, onResult, onError, onPreview
         <IconButton icon={active ? X : Settings2} label={active ? (live ? 'Cancel pending speech and stop listening' : 'Cancel dictation') : 'Voice setup'} size="sm"
           testId={active ? 'voice-dictation-cancel' : 'voice-setup'} onClick={active ? cancel : () => setSetup(true)} />
       )}
-      {!announce && notice && <span className="sr-only" role="status">{notice}</span>}
+      {!announce && notice !== null && <span className="sr-only" role="status">{notice}</span>}
       {setup && <VoiceSetup open={setup} onClose={() => {
         setSetup(false)
         if (!ready || action === 'remove') requestAnimationFrame(() => controls.current?.querySelector('button')?.focus())

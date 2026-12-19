@@ -7,11 +7,12 @@ function session(decode = async (_samples: Float32Array) => 'words') {
   const commit = vi.fn()
   const fail = vi.fn()
   const recognize = vi.fn(decode)
-  const live = liveDictation(controller.signal, recognize, preview, commit, fail)
+  const overload = vi.fn()
+  const live = liveDictation(controller.signal, recognize, preview, commit, fail, overload)
   const feed = (count: number, amplitude = 0.2) => {
     for (let n = 0; n < count; n++) live.push(new Float32Array(1024).fill(amplitude))
   }
-  return { live, controller, preview, commit, fail, recognize, feed }
+  return { live, controller, preview, commit, fail, recognize, feed, overload }
 }
 
 it('previews speech, commits at a pause, and returns only the uncommitted tail', async () => {
@@ -34,10 +35,13 @@ it('bounds recognition windows and skips silence across a long recording', async
   expect(s.recognize.mock.calls.every(([pcm]) => pcm.length <= 16000 * 12)).toBe(true)
 })
 
-it('stops at the backlog limit without overflowing the capture buffer', () => {
-  const s = session(async () => new Promise<string>(() => {}))
+it('stops at the backlog limit and drains the accepted audio', async () => {
+  const s = session()
   expect(() => s.feed(562)).not.toThrow()
-  expect(s.fail).toHaveBeenCalledOnce()
+  expect(s.overload).toHaveBeenCalledOnce()
+  expect(await s.live.stop()).toBe('words')
+  expect(s.commit).toHaveBeenCalledTimes(2)
+  expect(s.fail).not.toHaveBeenCalled()
 })
 
 it('coalesces slow previews and discards late results on cancellation', async () => {

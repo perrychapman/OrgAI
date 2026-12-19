@@ -242,7 +242,11 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
   const addImages = async (files: File[]): Promise<void> => {
     const current = useAppStore.getState().composerDrafts[draftKey]
     const { images: added, notice: n } = await filesToImages(files, current?.images.length ?? 0)
-    if (added.length > 0) setDraft(draftKey, { text: useAppStore.getState().composerDrafts[draftKey]?.text ?? '', images: [...(current?.images ?? []), ...added].slice(0, MAX_IMAGES_PER_MESSAGE) })
+    if (added.length > 0) {
+      // A failed send may restore attachments while conversion is in progress.
+      const latest = useAppStore.getState().composerDrafts[draftKey]
+      setDraft(draftKey, { text: latest?.text ?? '', images: [...(latest?.images ?? []), ...added] })
+    }
     setNotice(n ? { text: n, tone: 'warning' } : null)
   }
   const addImagesRef = useRef(addImages)

@@ -105,7 +105,15 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
         ended = true
         reject(err)
       }
-      const session = liveDictation(signal, pcm => window.orgai.voice.transcribe(pcm), preview, commit, fail)
+      const session = liveDictation(signal, pcm => window.orgai.voice.transcribe(pcm), preview, commit, fail, () => {
+        ended = true
+        close()
+        onStop()
+        void session.stop().then(text => {
+          if (!signal.aborted && text) commit(text)
+          fail(new Error('The microphone stopped because transcription fell behind. Check your draft and repeat any missing words.'))
+        }, fail)
+      })
       capture.port.onmessage = event => { if (!ended) session.push(event.data) }
       capture.onprocessorerror = () => fail(new Error('Microphone processing stopped.'))
       track.onended = () => fail(new Error('The microphone disconnected.'))
