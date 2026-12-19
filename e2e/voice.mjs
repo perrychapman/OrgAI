@@ -137,6 +137,12 @@ try {
     'Preview and reply use selected voice and rate, cancelled capture never transcribes')
   check(/stop/i.test(await read.getAttribute('aria-label')), 'Reply playback can be stopped')
   await read.click()
+  await by('setup').click()
+  await by('remove').press('Enter')
+  await by('install').waitFor()
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'voice-dictate')
+  check(true, 'Closing after removal returns focus to the microphone')
 } finally {
   await app.close()
 }

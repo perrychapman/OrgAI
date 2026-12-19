@@ -11,7 +11,7 @@ const SPEAKERS = [
   'Emma', 'Isabella', 'George', 'Lewis'
 ].map((name, id) => ({ id, name }))
 
-type VoiceService = Omit<VoiceApi, 'arm'>
+type VoiceService = Omit<VoiceApi, 'arm' | 'status'> & { status(signal?: AbortSignal): Promise<VoiceState> }
 type JobKind = 'install' | VoiceRequest['kind']
 interface Job {
   kind: JobKind
@@ -64,16 +64,16 @@ export function makeVoiceService(
   function infer(request: VoiceRequest): Promise<VoiceReply> {
     return start(request.kind, async signal => {
       if (!supported()) throw new VoiceInputError('Local voice is unsupported on this computer.')
-      if (!await models.ready()) throw new VoiceInputError('Install local voice models first.')
+      if (!await models.ready(signal)) throw new VoiceInputError('Install local voice models first.')
       signal.throwIfAborted()
       return worker.run(request, signal)
     }, 'Local voice processing failed.')
   }
 
   return {
-    async status() {
+    async status(signal) {
       if (!supported()) return { phase: 'unsupported', progress: 0, downloadBytes: 0, speakers: [] }
-      const ready = !removing && active?.kind !== 'install' && await models.ready()
+      const ready = !removing && active?.kind !== 'install' && await models.ready(signal)
       const phase: VoiceState['phase'] = active?.kind === 'install' && !removing ? 'installing' :
         ready && !removing ? 'ready' : 'missing'
       return {
@@ -91,7 +91,7 @@ export function makeVoiceService(
       }
       if (!active && !removing) progress = 0
       await start('install', async signal => {
-        if (!await models.ready()) await models.install(signal, fraction => { progress = fraction })
+        if (!await models.ready(signal)) await models.install(signal, fraction => { progress = fraction })
       }, 'Could not install local voice models.')
     },
     async remove() {

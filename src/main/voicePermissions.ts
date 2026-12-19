@@ -5,9 +5,10 @@ type Trusted = (contents: WebContents, url: string) => boolean
 /** One short-lived permission per Dictate action. Never grant a camera or subframe request. */
 export function microphonePermissions(session: Session, trusted: Trusted) {
   const armed = new WeakMap<WebContents, number>()
+  let closed = false
   const observed = new WeakSet<WebContents>()
   const allowed = (wc: WebContents | null, main: boolean | undefined, url?: string): boolean =>
-    !!wc && main === true && !!url && trusted(wc, url) && Date.now() < (armed.get(wc) ?? 0)
+    !closed && !!wc && main === true && !!url && trusted(wc, url) && Date.now() < (armed.get(wc) ?? 0)
   // Preserve app features that use Chromium permissions, including copying text.
   const other = (permission: string) => ['clipboard-sanitized-write', 'fullscreen', 'notifications', 'openExternal', 'pointerLock'].includes(permission)
   session.setPermissionCheckHandler((wc, permission, _origin, details) => {
@@ -23,7 +24,9 @@ export function microphonePermissions(session: Session, trusted: Trusted) {
   })
   return {
     trusted,
+    dispose() { closed = true },
     arm(wc: WebContents) {
+      if (closed) throw new Error('Voice is shutting down.')
       if (!observed.has(wc)) {
         observed.add(wc)
         wc.on('did-start-loading', () => armed.delete(wc))

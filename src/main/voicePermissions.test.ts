@@ -36,4 +36,10 @@ it('requires a fresh audio-only main frame request in the same window', () => {
     vi.advanceTimersByTime(10001)
     expect(ask()).toBe(false)
   } finally { vi.useRealTimers() }
+  mic.arm(wc)
+  expect(can('audio')).toBe(true)
+  mic.dispose()
+  expect(can('audio')).toBe(false)
+  expect(ask()).toBe(false)
+  expect(() => mic.arm(wc)).toThrow()
 })

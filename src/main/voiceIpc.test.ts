@@ -15,7 +15,7 @@ function setup() {
     transcribe: vi.fn(async () => 'draft'), speak: vi.fn(async () => ({ samples: new Float32Array(1), sampleRate: 24000 })),
     install: vi.fn(async (): Promise<void> => {}), remove: vi.fn(), cancel: vi.fn(async () => {})
   }
-  const mic = { trusted: vi.fn(() => true), arm: vi.fn(), revoke: vi.fn() }
+  const mic = { trusted: vi.fn(() => true), arm: vi.fn(), revoke: vi.fn(), dispose: vi.fn() }
   const controller = createVoiceController(service, mic)
   return { service, mic, controller, invoke: controller.invoke, e: event() }
 }
@@ -46,6 +46,20 @@ it('bounds audio, text and voice parameters before inference', async () => {
   expect(await invoke(e, 'transcribe', Float32Array.of(0.1))).toBe('draft')
   await invoke(e, 'speak', { ...valid, path: 'untrusted' })
   expect(service.speak).toHaveBeenCalledWith(valid)
+})
+
+it.each(['cancel', 'navigate', 'quit'])('never grants a pending microphone request after %s', async action => {
+  const { controller, service, mic, invoke, e } = setup()
+  const ready = await service.status()
+  let finish!: () => void
+  service.status.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(ready) }))
+  const pending = invoke(e, 'arm')
+  if (action === 'cancel') await invoke(e, 'cancel')
+  else if (action === 'navigate') e.sender.emit('did-start-loading')
+  else controller.dispose()
+  finish()
+  await expect(pending).rejects.toThrow()
+  expect(mic.arm).not.toHaveBeenCalled()
 })
 
 it('isolates busy windows and cancels on renderer loss', async () => {

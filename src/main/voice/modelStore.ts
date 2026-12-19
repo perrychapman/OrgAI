@@ -98,6 +98,7 @@ export function createModelStore(
   async function verifyFiles(folder: string, signal?: AbortSignal): Promise<boolean> {
     if (!await expectedFilesPresent(folder, files)) return false
     for (const pin of pins) {
+      signal?.throwIfAborted()
       const file = modelPath(folder, pin.filename)
       const identity = async () => {
         const stat = await lstat(file, { bigint: true })
@@ -133,12 +134,14 @@ export function createModelStore(
     return true
   }
 
-  async function ready(): Promise<boolean> {
+  async function ready(signal?: AbortSignal): Promise<boolean> {
     try {
+      signal?.throwIfAborted()
       if (!assets.length || !await checkRoot() || !await expectedFilesPresent(modelDirectory, [MARKER])) return false
       const marker = join(modelDirectory, MARKER)
-      return (await lstat(marker)).size === pinSet.length && await readFile(marker, 'utf8') === pinSet && await verifyFiles(modelDirectory)
+      return (await lstat(marker)).size === pinSet.length && await readFile(marker, 'utf8') === pinSet && await verifyFiles(modelDirectory, signal)
     } catch {
+      signal?.throwIfAborted()
       return false
     }
   }

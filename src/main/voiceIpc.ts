@@ -3,7 +3,7 @@ import { VOICE_IPC, type VoiceApi, type VoiceSpeech } from '@shared/types'
 import type { microphonePermissions } from './voicePermissions'
 
 type Register = (channel: string, fn: (event: IpcMainInvokeEvent, input: unknown) => unknown) => void
-type Service = Omit<VoiceApi, 'arm'>
+type Service = Omit<VoiceApi, 'arm' | 'status'> & { status(signal?: AbortSignal): ReturnType<VoiceApi['status']> }
 export type VoiceController = ReturnType<typeof createVoiceController>
 
 function speech(input: unknown): VoiceSpeech {
@@ -25,6 +25,7 @@ function recording(input: unknown): Float32Array {
 
 export function createVoiceController(service: Service, mic: ReturnType<typeof microphonePermissions>) {
   let owner: WebContents | undefined
+  let closed = false
   async function cancel(wc: WebContents) {
     mic.revoke(wc)
     if (owner === wc) await service.cancel()
@@ -55,18 +56,25 @@ export function createVoiceController(service: Service, mic: ReturnType<typeof m
   let cancelPending: (() => void) | undefined
   return {
     dispose() {
+      if (closed) return
+      closed = true
+      mic.dispose()
       cancelPending?.()
       void service.cancel().catch(() => {})
     },
     async invoke(event: IpcMainInvokeEvent, operation: keyof VoiceApi, input?: unknown) {
       const { sender: wc, senderFrame } = event
+      if (closed) throw new Error('Voice is shutting down.')
       if (!senderFrame || senderFrame !== wc.mainFrame || !mic.trusted(wc, senderFrame.url)) throw new Error('Voice requires an OrgAI window.')
       switch (operation) {
         case 'status': return service.status()
-        case 'arm':
-          if (owner || (await service.status()).phase !== 'ready' || owner || wc.isDestroyed() ||
+        case 'arm': return run(wc, async signal => {
+          mic.revoke(wc)
+          const state = await service.status(signal)
+          if (signal.aborted || state.phase !== 'ready' || wc.isDestroyed() ||
               senderFrame !== wc.mainFrame || !mic.trusted(wc, senderFrame.url)) throw new Error('Voice is unavailable.')
-          return mic.arm(wc)
+          mic.arm(wc)
+        })
         case 'cancel':
           if (owner === wc) cancelPending?.()
           return cancel(wc)
@@ -80,7 +88,7 @@ export function createVoiceController(service: Service, mic: ReturnType<typeof m
         case 'speak': {
           const request = speech(input)
           return run(wc, async signal => {
-            const state = await service.status()
+            const state = await service.status(signal)
             if (signal.aborted || !state.speakers.some(s => s.id === request.speaker)) throw new Error('Voice unavailable.')
             return service.speak(request)
           })

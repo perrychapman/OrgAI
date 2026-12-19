@@ -113,7 +113,10 @@ export function DictationControl({ owner, disabled, onResult, onError }: {
           testId={active ? 'voice-dictation-cancel' : 'voice-setup'} onClick={active ? cancel : () => setSetup(true)} />
       )}
       {!announce && <span className="sr-only" role="status">{notice}</span>}
-      {setup && <VoiceSetup open={setup} onClose={() => setSetup(false)} />}
+      {setup && <VoiceSetup open={setup} onClose={() => {
+        setSetup(false)
+        if (!ready) requestAnimationFrame(() => controls.current?.querySelector('button')?.focus())
+      }} />}
     </div>
   )
 }
