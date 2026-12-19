@@ -15,12 +15,15 @@ interface Props {
   plan?: RunPlan
   catalog?: readonly ProviderModel[]
   onRunChanged: (summary: RunSummary) => void
+  onComplete: () => void
 }
 
-export function LivePreferences({ run, project, goal, plan, catalog, onRunChanged }: Props): ReactElement {
+export function LivePreferences({ run, project, goal, plan, catalog, onRunChanged, onComplete }: Props): ReactElement {
   const extra = run.overrides?.extraVerification ?? project.extraVerification === true
   const [draft, setDraft] = useState<{ goal: StaffingGoal; extra: boolean; revision?: number; model?: string }>()
   const [error, setError] = useState('')
+  const [status, setStatus] = useState('')
+  const [consentId, setConsentId] = useState('')
   const [busy, setBusy] = useState(false)
   const sending = useRef(false)
   const selected = draft?.goal ?? goal
@@ -35,17 +38,22 @@ export function LivePreferences({ run, project, goal, plan, catalog, onRunChange
   const changed = selected !== goal || draft?.extra !== extra
   const stale = draft?.revision !== plan?.updatedAt || draft?.model !== current?.model || run.status !== 'idle'
   const apply = async (model?: string): Promise<void> => {
-    if (!draft || stale || sending.current) return
+    if (!draft || stale || sending.current || !consentId) return
     sending.current = true
     setBusy(true)
+    setStatus('Applying run preference…')
     try {
       const result = await window.orgai.runs.applyPreferences({
-        runId: run.id, goal: selected, extraVerification: draft.extra,
+        runId: run.id, consentId, goal: selected, extraVerification: draft.extra,
         expectedModel: draft.model, planUpdatedAt: draft.revision, model
       })
       onRunChanged(result)
       setDraft(undefined)
+      setStatus('Run preference applied. Continuing work.')
+      onComplete()
     } catch (e) {
+      setConsentId('')
+      setStatus('')
       setError(cleanIpcError(e))
     } finally {
       sending.current = false
@@ -53,19 +61,30 @@ export function LivePreferences({ run, project, goal, plan, catalog, onRunChange
     }
   }
   return <>
-    <Button size="sm" variant="ghost" testId="run-goal-readonly" disabled={run.status !== 'idle'}
+    <span className="sr-only" role="status">{status}</span>
+    <Button size="sm" variant="ghost" testId="run-goal-readonly" disabled={busy}
       title={run.status === 'idle' ? 'Change run preference and continue' : 'Wait for the reply to finish to change preferences'}
-      onClick={() => {
+      onClick={async () => {
         setError('')
+        setConsentId('')
         setDraft({ goal, extra, revision: plan?.updatedAt, model: current?.model })
+        if (run.status !== 'idle') return
+        setBusy(true)
+        try {
+          setConsentId(await window.orgai.runs.beginPreferences(run.id))
+        } catch (e) {
+          setError(cleanIpcError(e))
+        } finally {
+          setBusy(false)
+        }
       }}>
       {GOAL_LABEL[goal]}{extra ? ' · Extra verification' : ''}
     </Button>
-    <Dialog open={!!draft} title="Run preference" onClose={() => { if (!busy) setDraft(undefined) }}
+    <Dialog open={!!draft} title="Run preference" testId="live-preferences" onClose={() => { if (!busy) setDraft(undefined) }}
       footer={<>
         <Button variant="ghost" disabled={busy} onClick={() => setDraft(undefined)}>Cancel</Button>
-        {suggestion && <Button disabled={busy || stale} onClick={() => void apply(suggestion.model.model)}>Switch and continue</Button>}
-        <Button variant="primary" disabled={busy || stale || (!changed && !suggestion)} onClick={() => void apply()}>
+        {suggestion && <Button disabled={!consentId || busy || stale} onClick={() => void apply(suggestion.model.model)}>Switch and continue</Button>}
+        <Button variant="primary" disabled={!consentId || busy || stale || (!changed && !suggestion)} onClick={() => void apply()}>
           {suggestion ? 'Keep model and continue' : 'Apply and continue'}
         </Button>
       </>}>
@@ -74,10 +93,10 @@ export function LivePreferences({ run, project, goal, plan, catalog, onRunChange
       <p>{GOAL_HELP[selected]}</p>
       <Checkbox label="Extra verification" checked={draft?.extra ?? extra} description="Check the main risk a second way. Required reviews always apply."
         onChange={(value) => draft && setDraft({ ...draft, extra: value })} />
-      {run.targetAt && <p>Time target: {new Date(run.targetAt).toLocaleString()}</p>}
       {suggestion && <p>Remaining plan steps suggest {current?.model} → {suggestion.model.model} on {current?.connection}. {suggestion.reason} Effort stays unchanged. Costs may change for the lead and roles inheriting its model.</p>}
       <p>Continuing sends one message to resume unfinished work. Completed work and spending limits carry over.</p>
-      {error ? <p role="alert">{error}</p> : stale && !busy && <p role="status">The run changed. Reopen preferences when idle.</p>}
+      {error ? <p role="alert">{error} Close and reopen preferences to try again.</p> :
+        (stale || !consentId) && !busy && <p role="status">Reopen preferences after the current reply finishes.</p>}
     </Dialog>
   </>
 }

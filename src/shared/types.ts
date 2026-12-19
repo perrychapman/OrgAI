@@ -3734,6 +3734,7 @@ export interface SwitchRunModelResult {
 }
 
 export interface ApplyPreferencesInput {
+  consentId: string
   runId: string
   goal: StaffingGoal
   extraVerification: boolean
@@ -3745,8 +3746,6 @@ export interface ApplyPreferencesInput {
 export interface RunSummary {
   /** Explicit desktop selection suppresses subsequent model suggestions. */
   modelPinned?: boolean
-  /** Absolute advisory target retained across continuations. */
-  targetAt?: number
   /** Desktop runs:list only. Main owns the bounded history, scoped to this run. */
   answeredDecisions?: AnsweredDecision[]
   /** The provider routing chosen for the whole run. Continuations keep it even after the app setting changes. */
@@ -5009,6 +5008,8 @@ export interface OrgExportResult {
 
 /** runs:start. `scaffold` marks a new project's first build run so the setup banner can step aside. */
 export interface StartRunInput {
+  expectedPermissionMode?: PermissionMode
+  expectedProjectUpdatedAt?: string
   /** Desktop preview guard only. Null means use saved project routing. Never selects a provider. */
   expectedRunProvider?: ConnectionId | null
   /** Connection shown in the desktop preview when using saved project routing. */
@@ -5946,6 +5947,7 @@ export interface OrgAIApi {
      */
     setEffort(input: SetRunEffortInput): Promise<SetRunEffortResult>
     applyPreferences(input: ApplyPreferencesInput): Promise<RunSummary>
+    beginPreferences(runId: string): Promise<string>
     /** A paused run: keep it paused; the user continues it by hand. */
     cancelAutoResume(runId: string): Promise<void>
     /**
@@ -7796,8 +7798,6 @@ export interface RunOverrides {
    */
   goal?: StaffingGoal
   extraVerification?: boolean
-  /** Advisory duration from the original start, in whole minutes. */
-  targetMinutes?: number
   /** Overrides Project.permissionMode. Under 'operate' scope, must satisfy canNarrowPermissionMode(projectMode, overrideMode). */
   permissionMode?: PermissionMode
   /** Overrides Project.autoContinue for this run (under 'operate', cannot change false -> true). */
@@ -11289,6 +11289,7 @@ export const OVERHAUL_IPC = {
   /** App redesign F5 A2: window.orgai.runs.setEffort (SetRunEffortInput). */
   runsSetEffort: 'runs:setEffort',
   runsApplyPreferences: 'runs:applyPreferences',
+  runsBeginPreferences: 'runs:beginPreferences',
   /** App redesign F5 A3: window.orgai.drafts.schedule (ScheduleDraftInput). Spends; saves nothing. */
   draftsSchedule: 'drafts:schedule',
   /** App redesign F5 A5: window.orgai.drafts.todos (TodoBreakDownInput). Spends; saves nothing. */

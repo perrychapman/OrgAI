@@ -1234,6 +1234,8 @@ export function startRunArgs(input: unknown): StartRunInput & { evolveWindowRuns
     prompt: text,
     ...(input.expectedRunProvider !== undefined ? { expectedRunProvider: input.expectedRunProvider === null ? null : connectionIdArg(input.expectedRunProvider) } : {}),
     ...(input.expectedProjectConnection !== undefined ? { expectedProjectConnection: connectionIdArg(input.expectedProjectConnection) } : {}),
+    ...(isPermissionMode(input.expectedPermissionMode) ? { expectedPermissionMode: input.expectedPermissionMode } : {}),
+    ...(typeof input.expectedProjectUpdatedAt === 'string' ? { expectedProjectUpdatedAt: input.expectedProjectUpdatedAt } : {}),
     ...(input.scaffold === true ? { scaffold: true } : {}),
     ...(images ? { images } : {}),
     ...(input.team === 'single' ? { team: 'single' as const } : {}),

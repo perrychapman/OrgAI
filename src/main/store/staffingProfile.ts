@@ -130,7 +130,7 @@ export function profileEntriesFromRun(run: RunRecord): StaffingProfileEntry[] {
     const ownReceipts = receipts.filter((r) => r.childId === a.agentId)
     const hasStep = !!a.stepId && steps.has(a.stepId)
     const failed = hasStep && ownReceipts.some((r) => r.verdict === 'failed')
-    const retry = hasStep && entry.firstOfStep && assignments.some((other) => other.stepId === a.stepId && other.source === 'escalated' && other !== a)
+    const retry = hasStep && entry.firstOfStep && stepCount.get(a.stepId!) === 2 && assignments.some((other) => other.stepId === a.stepId && other.source === 'escalated' && other !== a)
     if (failed || retry) entry.outcomeKnown = true
     else if (a.stepId && stepCount.get(a.stepId) === 1 && steps.get(a.stepId)?.status === 'done' &&
       ownReceipts.some((r) => r.delivered && (r.verdict === 'ok' || r.verdict === 'adaptive') && r.reportChars > 0)) {
@@ -175,7 +175,7 @@ export function profileCells(profile: StaffingProfile): StaffingProfileCell[] {
     const cell: StaffingProfileCell = {
       roleId: first.roleId,
       assignments: g.length,
-      observed: g.filter((e) => e.outcomeKnown !== false).length,
+      observed: g.filter((e) => e.outcomeKnown === true || e.passedFirstTime).length,
       firstPasses: g.filter((e) => e.passedFirstTime).length,
       escalations: g.filter((e) => e.escalated).length
     }
@@ -304,7 +304,7 @@ export function staffingBrief(
     const mine = cells.filter((c) => c.roleId === role.id)
     if (mine.length === 0) continue
     const main = mine.reduce((a, b) => (b.assignments > a.assignments || (b.assignments === a.assignments && byTierThenEffort(b, a) < 0) ? b : a))
-    let text = `${name}: ${cellLabel(main)} passed ${main.firstPasses} of ${main.observed}`
+    let text = `${name}: ${cellLabel(main)} ` + (main.observed ? `passed ${main.firstPasses} of ${main.observed}` : 'no verified outcomes')
     if (main.medianWallMs !== undefined) text += `, median ${duration(main.medianWallMs)}`
     if (main.medianCostUsd !== undefined) text += `, $${main.medianCostUsd.toFixed(main.medianCostUsd < 0.1 ? 3 : 2)}`
     const esc = new Map<ModelTier, number>()
@@ -532,8 +532,7 @@ export function profileDefaultsFor(
   if (staffingModeOf(ctx.project) !== 'auto') return undefined
   const profile = ctx.staffingProfile?.()
   if (!profile || profile.entries.length === 0) return undefined
-  const goal = ctx.staffingGoal ?? staffingGoalOf(ctx.project, ctx.run.overrides?.goal)
-  return (roleId) => profileDefault(profile, roleId, goal)
+  return (roleId) => profileDefault(profile, roleId, ctx.staffingGoal ?? staffingGoalOf(ctx.project, ctx.run.overrides?.goal))
 }
 
 /** The `profile` dependency of a run's StaffingBook (profileDefaultsFor), or nothing. Spread into StaffingBookDeps. */

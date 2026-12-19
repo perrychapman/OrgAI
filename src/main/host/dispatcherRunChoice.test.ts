@@ -75,6 +75,13 @@ async function failure(p: Promise<unknown>): Promise<InstanceType<typeof HostRpc
 const CHOICE = { modelSelection: { model: 'claude-opus', connection: 'anthropic' }, effort: 'high', permissionMode: 'plan' }
 
 describe('runs:start per-run root choices', () => {
+  it('refuses recommendations approved against stale project permissions before starting', async () => {
+    const { d, runs } = setup()
+    for (const baseline of [{ expectedPermissionMode: 'bypassPermissions' }, { expectedProjectUpdatedAt: 'stale' }]) {
+      await expect(d.invoke(IPC.runsStart, [{ projectId: 'proj_a', prompt: 'work', ...CHOICE, ...baseline }], DESKTOP)).rejects.toThrow('Project settings changed')
+    }
+    expect(runs.start).not.toHaveBeenCalled()
+  })
   it('refuses stale or missing previews before forwarding desktop prompts to an override', async () => {
     const { d, runs } = setup('openai')
     const input = { projectId: 'proj_a', prompt: 'private' }

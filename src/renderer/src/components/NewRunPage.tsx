@@ -19,7 +19,6 @@ import { displayRunName, isOrgChangeRun } from '../lib/orgChange'
 import { navBack, useNavState } from '../lib/useNavHistory'
 import { Button } from './ui/Button'
 import { Checkbox } from './ui/Checkbox'
-import { Input } from './ui/Input'
 import { recommendRun } from '../lib/recommendRun'
 import { Card } from './ui/Card'
 import { EmptyState } from './ui/EmptyState'
@@ -131,7 +130,6 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
   // Run settings for this draft only: not remembered across starts or projects, kept when a start is refused.
   const [pickedGoal, setPickedGoal] = useState<StaffingGoal | null>(null)
   const [extra, setExtra] = useState<boolean | null>(null)
-  const [target, setTarget] = useState('')
   const [suggest, setSuggest] = useState(false)
   const [modelPick, setPickedModel] = useState<RunModel | null>(null)
   const pickedModel = !runProvider || modelPick?.connection === runProvider ? modelPick : null
@@ -164,7 +162,6 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
     setPlanning('quick')
     setPickedGoal(null)
     setExtra(null)
-    setTarget('')
     setSuggest(false)
     setPickedModel(null)
     setPickedEffort(null)
@@ -184,6 +181,9 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
   )
   const defaultEffort = defaultRunEffort(runProject, ask)
   const runAdapter = (pickedModel ?? defaultModel)?.adapter ?? null
+  const routingNow = useRef('')
+  const routingKey = JSON.stringify([project.id, project.updatedAt, project.permissionMode, defaultModel, pickedModel, pickedEffort, pickedMode, goal, tierModels, catalog, suggest])
+  routingNow.current = routingKey
   const permissionChoices = useMemo(() => newRunPermissionChoices(), [])
   const shownMode = pickedMode ?? project.permissionMode
   // Latest values for a start whose confirm dialog stays open while the project's mode or the pick changes.
@@ -404,10 +404,6 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
               if (canChooseMode && !limit.ok) throw new Error(limit.problem)
               const sendGoal = goalToSend(project, ask, pickedGoal)
               const teamRun = canChooseMode && !ask
-              const minutes = teamRun && target.trim() ? Number(target) : undefined
-              if (minutes !== undefined && (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440)) {
-                throw new Error('Enter a time target of 1 to 1440 whole minutes or leave it blank.')
-              }
               const proposal = showGoal && suggest && defaultModel && !pickedModel && !pickedEffort
                 ? recommendRun({ text, goal, current: defaultModel, effort: defaultEffort, catalog: [...(catalog ?? [])], tierModels })
                 : null
@@ -430,6 +426,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
                 }
               }
               // Setup pending and virtual projects show no settings row, so nothing of the draft applies there.
+              if (proposal && routingNow.current !== routingKey) throw new Error('The model or project settings changed. Review your choices and try again.')
               const choices = canChooseMode
                 ? startChoicesToSend(
                     { ...EMPTY_RUN_SETTINGS, model: pickedModel ? { model: pickedModel.model, connection: pickedModel.connection } : null, effort: pickedEffort, permissionMode: pickedMode },
@@ -445,8 +442,8 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
                 ...(ask ? { team: 'single' as const } : {}),
                 ...(sendGoal ? { goal: sendGoal } : {}),
                 ...(teamRun && extra !== null ? { extraVerification: extra } : {}),
-                ...(minutes ? { targetMinutes: minutes } : {}),
-                ...(proposal ? { modelSelection: { model: proposal.model.model, connection: proposal.model.connection }, effort: proposal.effort } : {}),
+                ...(proposal ? { modelSelection: { model: proposal.model.model, connection: proposal.model.connection }, effort: proposal.effort,
+                  expectedPermissionMode: project.permissionMode, expectedProjectUpdatedAt: project.updatedAt } : {}),
                 ...(canChooseMode && !ask && excluded.length > 0 ? { excludeRoleIds: excluded } : {}),
                 ...(canChooseMode && limit.ok && limit.usd !== null ? { maxBudgetUsd: limit.usd } : {}),
                 ...planningToSend(planning, showPlanning),
@@ -466,9 +463,6 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
                 <Checkbox label="Recommend a model" checked={suggest} onChange={setSuggest} testId="recommend-model"
                   title="Check this task locally when you start. You approve any change before the run starts." />
               )}
-              <label>Time target (min)
-                <Input type="number" min={1} max={1440} step={1} placeholder="Optional" value={target} onChange={setTarget} data-testid="run-target-minutes" />
-              </label>
             </div>
           )}
           {todoDrafted && <TodoDraftNote id={todoNoteId} sendLabel={ask ? 'Ask' : needsSetup ? 'Start without setup' : startLabel} />}

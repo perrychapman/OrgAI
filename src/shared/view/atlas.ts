@@ -716,7 +716,7 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     scope: 'project',
     summary: 'Which provider and models this project\'s roles run on: the default connection, remapping the roles\' models when it changes, and the model-change notices with Undo. Run staffing (Automatic or Fixed, the goal, when the lead asks for review) and "Ask before using a more capable model" are here too.',
     reach: [{ via: 'deepLink', target: PROJECT_SETTINGS_PANES.models }],
-    settings: ['project.provider', 'project.staffing', 'project.staffingGoal', 'project.reviewPolicy', 'project.askBeforeStrongerModel'],
+    settings: ['project.provider', 'project.staffing', 'project.staffingGoal', 'project.extraVerification', 'project.reviewPolicy', 'project.askBeforeStrongerModel'],
     testIds: ['project-connection', 'project-connection-option']
   },
   {

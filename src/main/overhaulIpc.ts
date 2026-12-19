@@ -229,6 +229,10 @@ export function registerOverhaulIpc(
     requireWindow(e)
     return runs.setEffort(setEffortArgs(raw))
   })
+  handle(OVERHAUL_IPC.runsBeginPreferences, (e, runId: unknown): string => {
+    requireWindow(e)
+    return runs.beginPreferences(idArg(runId, 'run id'))
+  })
   handle(OVERHAUL_IPC.runsApplyPreferences, (e, raw: unknown): Promise<RunSummary> => {
     requireWindow(e)
     const i = obj<ApplyPreferencesInput>(raw)

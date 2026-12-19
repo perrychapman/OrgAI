@@ -1121,7 +1121,7 @@ describe('staffing paragraph', () => {
     expect(balancedRun).not.toContain('This run favours')
   })
 
-  it('goal lines: balanced adds none, speed treats every step as on the longest path, cost none and allows one cheaper report', () => {
+  it('goal lines: balanced adds none, speed minimizes delay, cost includes rework and context', () => {
     expect(staffingText('balanced')).toBe(staffingText())
     expect(staffingText('balanced')).not.toContain('This run favours')
     expect(staffingText('speed')).toBe(`${staffingText()} This run favours speed: prioritize work that shortens the total wait.`)

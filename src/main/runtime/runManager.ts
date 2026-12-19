@@ -494,6 +494,9 @@ export function quitEndedWhile(status: RunSummary['status'], openDecision: boole
 
 interface ActiveRun {
   applyingPreferences?: boolean
+  preferenceConsent?: { id: string; state: string }
+  modelChanging?: boolean
+  activityRevision?: number
   /** Invalidate pending peer stop cards when the user starts new work in this session. */
   userTurn?: number
   summary: RunSummary
@@ -1283,7 +1286,6 @@ export interface StartUserChoice {
 const CARRIED_CHOICES = Symbol('carriedChoices')
 
 interface CarriedChoices {
-  targetAt?: number
   modelPinned?: boolean
   /** Route used to decide whether the continuation needs a transcript handoff and a remaining budget. */
   route: Pick<AdapterChoice, 'connection' | 'adapter'>
@@ -1416,7 +1418,7 @@ export interface ContinueRunOptions {
 }
 
 /** Narrowing overrides a continuation always keeps (goal never widens: picks stay inside the roles' ceilings). */
-const NARROWING_KEYS = ['permissionMode', 'maxBudgetUsd', 'autoContinue', 'maxAutoContinues', 'strictDelegation', 'goal', 'targetMinutes', 'extraVerification'] as const
+const NARROWING_KEYS = ['permissionMode', 'maxBudgetUsd', 'autoContinue', 'maxAutoContinues', 'strictDelegation', 'goal', 'extraVerification'] as const
 /** Exec fields a continuation keeps only with `exec` or on the automatic resume. */
 const EXEC_KEYS = ['execMode', 'execChainId', 'waitForReset', 'decisionPolicy', 'allowUnmerged', 'allowUnpricedBudget', 'execStallTimeoutMs', 'allowPeerMessages'] as const
 
@@ -2322,10 +2324,8 @@ export class RunManager {
     if (kind === 'work' && !quick && !buildWorkspace && team !== 'single' && !overrides?.execMode) {
       const extra = overrides?.extraVerification ?? (project.extraVerification === true)
       if (extra && overrides?.extraVerification === undefined) overrides = { ...overrides, extraVerification: true }
-      const minutes = overrides?.targetMinutes
-      if (minutes) summary.targetAt = carried?.targetAt ?? summary.startedAt + minutes * 60_000
       if (chosen?.modelSelection || chosen?.effort || carried?.modelPinned) summary.modelPinned = true
-      const brief = preferenceBrief(staffingGoalOf(project, overrides?.goal), extra, summary.targetAt)
+      const brief = preferenceBrief(staffingGoalOf(project, overrides?.goal), extra)
       hiddenContext = [hiddenContext, brief].filter(Boolean).join('\n\n')
     }
     if (schedule && kind === 'work') {
@@ -2513,6 +2513,8 @@ export class RunManager {
       }
       const closing = e.type === 'run.status' && (e.status === 'finished' || e.status === 'error' || e.status === 'paused')
       if (e.type === 'run.status') {
+        active.activityRevision = (active.activityRevision ?? 0) + 1
+        delete active.preferenceConsent
         const now = Date.now()
         summary.status = e.status
         if (e.sessionId) summary.sessionId = e.sessionId
@@ -6853,6 +6855,10 @@ export class RunManager {
   }
 
   async switchModel(input: SwitchRunModelInput): Promise<SwitchRunModelResult> {
+    return this.switchRoot(input)
+  }
+
+  private async switchRoot(input: SwitchRunModelInput, owner?: ActiveRun): Promise<SwitchRunModelResult> {
     this.refuseWhileQuitting()
     if (!input || typeof input.runId !== 'string' || typeof input.model !== 'string' || !input.model || input.model.length > 200 || input.model.trim() !== input.model || /[\x00-\x1f\x7f]/.test(input.model)) throw new Error('Invalid model selection')
     if (input.expectedRunId !== undefined && !isValidId(input.expectedRunId)) throw new Error('Invalid expected run id')
@@ -6865,6 +6871,7 @@ export class RunManager {
     const model = (this.options.catalog?.() ?? []).find((m) => m.connection === connection && m.id === input.model)
     if (!model) throw new Error('Model is not available on this connection')
     const active = this.runs.get(run.id)
+    if (active?.modelChanging || (active?.applyingPreferences && owner !== active)) throw new Error('A run setting is changing.')
     if (active && (connection !== run.connection || (active.adapter !== 'mock' && model.adapter !== active.adapter)) && !['finished', 'error', 'paused'].includes(run.status)) return { run, applied: false, reason: 'End this session, then select the model and send a message to continue with a transcript handoff.' }
     const selection = { model: input.model, connection }
     // A daily / monthly cap is only enforceable on a priced model (the start refusal, M2): a live switch and a saved
@@ -6877,8 +6884,11 @@ export class RunManager {
         return { run, applied: false, reason: 'This model has no known price, so the budget cannot be enforced.' }
       }
       if (!active.session?.switchModel) return { run, applied: false, reason: 'This session cannot switch models.' }
+      active.modelChanging = true
+      delete active.preferenceConsent
       try { await active.session.switchModel({ model: input.model }) }
       catch (error) { return { run: this.summary(run.id) ?? run, applied: false, reason: (error as Error).message } }
+      finally { delete active.modelChanging }
       const root = active.ctx?.roles.find((r) => r.reportsTo === null) ?? active.ctx?.roles[0]
       if (root) root.model = input.model
       active.priceChecked.clear()
@@ -6908,6 +6918,7 @@ export class RunManager {
     run = this.chainOf(run).reduce((latest, item) => item.startedAt > latest.startedAt || (item.startedAt === latest.startedAt && item.resumedFrom === latest.id) ? item : latest, run)
     if (input.expectedRunId !== undefined && run.id !== input.expectedRunId) return { run, applied: false, reason: 'The conversation has continued; choose the effort again.' }
     if (run.overrides?.execMode) throw new Error('A headless run keeps the effort it was started with.')
+    if (this.runs.get(run.id)?.applyingPreferences) throw new Error('A run preference is changing.')
     const active = this.runs.get(run.id)
     const ended = !active || run.status === 'finished' || run.status === 'error' || run.status === 'paused'
     // The adapter that will take it: the live session's, else the one the saved model selection routes the continuation to.
@@ -6931,6 +6942,7 @@ export class RunManager {
     if (!session?.setEffort || !active.ctx) return { run, applied: false, reason: 'This session cannot change its effort. End the session, then choose the effort before you continue.' }
     if (active.effortChanging) return { run, applied: false, reason: 'Another effort change for this run is still in progress. Try again in a moment.' }
     active.effortChanging = true
+    delete active.preferenceConsent
     const ctx = active.ctx
     const runId = run.id
     // Main records the effort only once the session took it (here, or late after a timeout below), so the summary never
@@ -7594,6 +7606,42 @@ export class RunManager {
     return `${hold.reason} The run has ended, so it cannot take a message. ${tail}`
   }
 
+  private preferenceState(a: ActiveRun): string {
+    const s = a.summary
+    return JSON.stringify([a.activityRevision, a.userTurn, a.holdRevision, a.record.plan?.updatedAt, s.connection,
+      s.modelAdapter, s.modelSelection, s.rootEffort, s.permissionMode, s.sessionPermissionMode, a.ctx?.project.permissionMode,
+      s.overrides?.goal, s.overrides?.extraVerification])
+  }
+
+  beginPreferences(runId: string): string {
+    const a = this.runs.get(runId)
+    if (!a || a.applyingPreferences || a.summary.status !== 'idle' || a.permissionModeChanging || a.effortChanging || a.modelChanging) {
+      throw new Error('Wait for an idle run before changing preferences.')
+    }
+    const id = newId('preference')
+    a.preferenceConsent = { id, state: this.preferenceState(a) }
+    return id
+  }
+
+  private checkPreferenceSpend(a: ActiveRun, model?: string): void {
+    const s = a.summary
+    const project = this.liveCapProject(s.projectId, false, a.liveProject?.() ?? a.ctx?.project)
+    if (!project) throw new Error('Cannot confirm the project spending limits.')
+    this.assertSpendAllowed(project, false)
+    const budget = this.runBudgetView(a)
+    const own = projectBudgetUsd(project)
+    const spent = this.spendOf(a)
+    if ((budget && budget.spentUsd >= budget.limitUsd) || (own !== undefined && spent.usd >= own) ||
+        (a.execBudget !== undefined && a.chainPriorCostUsd + spent.usd >= a.execBudget)) throw new Error('The run spending limit is reached.')
+    if (a.adapter === 'mock' || (!budget && own === undefined && !this.capsOn(project) && a.execBudget === undefined)) return
+    const selected = model ?? s.modelSelection?.model
+    const entry = this.options.catalog?.().find((m) => m.id === selected && m.connection === s.connection)
+    if (!selected || !s.connection || spent.unknown || s.usage?.costPartial || s.usage?.costSource === 'unknown' ||
+        (entry && this.switchUnpricedUnderCap(s, a, entry, s.connection)) || !a.modelPriced?.(selected)) {
+      throw new Error('Cannot confirm model pricing under the current spending limit.')
+    }
+  }
+
   /** Desktop user action. Only an idle, unchanged plan can authorize a model change and one follow-up. */
   async applyPreferences(input: ApplyPreferencesInput): Promise<RunSummary> {
     this.refuseWhileQuitting()
@@ -7603,37 +7651,55 @@ export class RunManager {
     const a = this.runs.get(runId)
     if (!a?.ctx || !a.session || a.summary.kind !== 'work' || a.summary.quick || a.summary.buildWorkspace ||
         a.summary.team === 'single' || a.summary.overrides?.execMode || a.applyingPreferences) throw new Error('This run cannot change preferences now.')
+    const consent = a.preferenceConsent
+    if (!consent || consent.id !== input.consentId || consent.state !== this.preferenceState(a)) throw new Error('Reopen preferences when the run is idle.')
+    delete a.preferenceConsent
     const turn = a.userTurn
+    const activity = a.activityRevision
+    const mode = a.ctx.project.permissionMode
     const revision = a.holdRevision
     const ready = (): boolean => this.runs.get(runId) === a && a.summary.status === 'idle' && !pendingCount(a) &&
+      !a.tornDown && !a.outcome && !a.summary.hold &&
+      a.activityRevision === activity && !a.modelChanging && !a.permissionModeChanging && a.ctx?.project.permissionMode === mode &&
       !a.held && !a.limitHold && !a.effortChanging && !a.userStopped && !a.finalizing && !a.spendStopped &&
       a.userTurn === turn && a.holdRevision === revision && a.record.plan?.updatedAt === input.planUpdatedAt &&
       !Object.values(a.record.agents).some((agent) => agent.id !== ROOT_AGENT_ID && isLiveAgent(agent))
     if (!ready() || a.summary.modelSelection?.model !== input.expectedModel) throw new Error('Wait for an idle run with no open decisions, then reopen preferences.')
-    if (a.execBudget !== undefined && a.chainPriorCostUsd + (a.summary.usage?.costUsd ?? a.summary.totalCostUsd) >= a.execBudget) throw new Error('The conversation budget is spent.')
+    this.checkPreferenceSpend(a, model)
+    let switched = false
     a.applyingPreferences = true
     try {
       if (model) {
         if (a.summary.modelPinned || a.record.plan?.status !== 'active' || model === input.expectedModel || !a.summary.connection) throw new Error('Reopen the plan before switching models.')
-        const result = await this.switchModel({ runId, expectedRunId: runId, connection: a.summary.connection, model })
+        const result = await this.switchRoot({ runId, expectedRunId: runId, connection: a.summary.connection, model }, a)
+        switched = result.run.modelSelection?.model === model
         if (!result.applied) throw new Error(result.reason ?? 'Model switch failed.')
         if (!ready() || a.summary.modelSelection?.model !== model) throw new Error('The run changed during the switch. Check the active model before continuing.')
       }
+      this.checkPreferenceSpend(a, model)
       const overrides = { ...a.summary.overrides, goal, extraVerification }
       const updated = this.patchSummary(runId, { overrides })
       if (!updated) throw new Error('This run has ended.')
       a.ctx.staffingGoal = goal
       a.ctx.run.overrides = overrides
-      const message = preferenceBrief(goal, extraVerification, a.summary.targetAt)
-      await this.send(runId, 'Continue unfinished work with these updated preferences. ' + message +
+      const message = preferenceBrief(goal, extraVerification)
+      await this.sendTurn(runId, 'Continue unfinished work with these updated preferences. ' + message +
         (extraVerification ? '' : ' The optional extra check is off. Keep all required checks.'))
       return a.summary
+    } catch (error) {
+      if (switched) throw new Error('Model changed to ' + model + '. Continuation was not confirmed. Check the conversation before retrying. ' + (error as Error).message)
+      throw error
     } finally {
       delete a.applyingPreferences
     }
   }
 
   async send(runId: string, text: string, rawImages?: ImageAttachment[]): Promise<void> {
+    if (this.runs.get(runId)?.applyingPreferences) throw new Error('A run preference is changing.')
+    return this.sendTurn(runId, text, rawImages)
+  }
+
+  private async sendTurn(runId: string, text: string, rawImages?: ImageAttachment[]): Promise<void> {
     this.refuseWhileQuitting()
     const active = this.runs.get(runId)
     // "Still starting" only while the run really is opening: a run that is finalizing without a session (a pre-launch budget
@@ -7958,7 +8024,6 @@ export class RunManager {
       }
     }
     if (target.rootEffort && isEffort(target.rootEffort)) carried.rootEffort = target.rootEffort
-    if (target.targetAt) carried.targetAt = target.targetAt
     if (target.modelPinned) carried.modelPinned = true
     if (target.permissionModeChosen && target.permissionMode && isPermissionMode(target.permissionMode) && !handedToExec) {
       const chosenMode = target.permissionMode
@@ -8146,6 +8211,7 @@ export class RunManager {
     // The conversation's newest run, like switchModel: a stale id of an older run in the chain lands on the live one.
     run = this.chainOf(run).reduce((latest, item) => item.startedAt > latest.startedAt || (item.startedAt === latest.startedAt && item.resumedFrom === latest.id) ? item : latest, run)
     if (run.overrides?.execMode) throw new Error('Exec runs keep the mode they started with.')
+    if (this.runs.get(run.id)?.applyingPreferences) throw new Error('A run preference is changing.')
     const choices = runPermissionModeChoices(run)
     if (!choices.length) throw new Error('This run keeps its own permission mode.')
     if (!choices.includes(mode)) throw new Error('This run cannot use that permission mode.')
@@ -8164,6 +8230,7 @@ export class RunManager {
     // Serialized per run (review M2): a second change while one waits on the session is refused, nothing changes.
     if (active.permissionModeChanging) return { run, applied: false, reason: 'Another permission mode change for this run is still in progress. Try again in a moment.' }
     active.permissionModeChanging = true
+    delete active.preferenceConsent
     try {
       // Review L3: a narrowing is in force on ctx.project before the session answers (no call slips through under the
       // old, wider mode); a widening only after the session applied it (no call is allowed under a mode that never

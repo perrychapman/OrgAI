@@ -1120,7 +1120,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       {sendMode !== 'new' && <LiveEffortControl key={`effort:${runId}`} run={run.summary} project={project} onRunChanged={onLiveRunChanged} />}
       {sendMode !== 'new' && <LivePermissionMode key={`permission:${runId}`} run={run.summary} project={project} onRunChanged={onLiveRunChanged} />}
       {liveGoalShown && (sendMode === 'reply' && !run.summary.overrides?.execMode
-        ? <LivePreferences key={runId} goal={liveGoalShown} run={run.summary} project={project} plan={run.plan} catalog={routing.catalog} onRunChanged={onLiveRunChanged} />
+        ? <LivePreferences key={runId} goal={liveGoalShown} run={run.summary} project={project} plan={run.plan} catalog={routing.catalog} onRunChanged={onLiveRunChanged} onComplete={focusComposer} />
         : <GoalReadOnly goal={liveGoalShown} />)}
     </RunSettingsRow>
   )

@@ -25,7 +25,7 @@ import {
 } from './staffingProfile'
 
 function entry(o: Partial<StaffingProfileEntry> = {}): StaffingProfileEntry {
-  return { roleId: 'impl', tier: 'everyday', effort: 'medium', firstOfStep: true, passedFirstTime: true, escalated: false, at: 1, ...o }
+  return { roleId: 'impl', tier: 'everyday', effort: 'medium', firstOfStep: true, passedFirstTime: true, outcomeKnown: true, escalated: false, at: 1, ...o }
 }
 function many(n: number, o: Partial<StaffingProfileEntry> = {}, failing = 0): StaffingProfileEntry[] {
   return Array.from({ length: n }, (_, i) => entry({ ...o, passedFirstTime: i >= failing }))
@@ -53,6 +53,16 @@ const receipt = (childId: string, o: Record<string, unknown> = {}) => ({
 })
 
 describe('profileEntriesFromRun', () => {
+  it('retains only known legacy successes and reads a live goal at each spawn', () => {
+    const legacy = prof([entry({ outcomeKnown: undefined }), entry({ outcomeKnown: undefined, passedFirstTime: false })])
+    expect(profileCells(legacy)[0]).toMatchObject({ observed: 1, firstPasses: 1 })
+    const history = prof([...many(4, { tier: 'fast', costUsd: 1, wallMs: 4000 }), ...many(4, { tier: 'deep', costUsd: 4, wallMs: 1000 })])
+    const ctx = { ...fakeCtx(), project: makeProject({ staffing: 'auto' }), staffingProfile: () => history, staffingGoal: 'speed' as 'speed' | 'cost' }
+    const pick = profileDefaultsFor(ctx)!
+    expect(pick('impl')?.tier).toBe('deep')
+    ctx.staffingGoal = 'cost'
+    expect(pick('impl')?.tier).toBe('fast')
+  })
   const agents = { a1: { startedAt: 1000, endedAt: 4000, usage: { costUsd: 0.25 } }, a2: { startedAt: 1000, usage: { costUsd: null } } }
   it('marks a lone done step with a valid receipt as a first pass', () => {
     const [e] = profileEntriesFromRun(

@@ -197,6 +197,7 @@ const api: OrgAIApi = {
     // F5 A2: a desktop-only channel (main/overhaulIpc.ts); only the three known fields cross.
     setEffort: (input) => ipcRenderer.invoke(OVERHAUL_IPC.runsSetEffort, { runId: input?.runId, expectedRunId: input?.expectedRunId, effort: input?.effort }),
     applyPreferences: (input) => ipcRenderer.invoke(OVERHAUL_IPC.runsApplyPreferences, input),
+    beginPreferences: (runId) => ipcRenderer.invoke(OVERHAUL_IPC.runsBeginPreferences, runId),
     cancelAutoResume: (runId: string) => ipcRenderer.invoke(IPC.runsCancelAutoResume, runId),
     listLive: () => ipcRenderer.invoke(IPC.runsListLive),
     pendingCards: (runId: string) => ipcRenderer.invoke(IPC.runsPendingCards, runId),

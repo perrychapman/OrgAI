@@ -644,7 +644,6 @@ try {
     await page.locator(T('run-goal-picker')).waitFor({ state: 'hidden' })
     check((await text(page, T('run-goal-current'))) === 'Finish sooner', '2 Goal chip shows Finish sooner', await text(page, T('run-goal-current')))
     await page.locator(T('extra-verification')).check()
-    await page.locator(T('run-target-minutes')).fill('15')
     await shot('picked')
 
     await page.locator('.composer textarea').fill(`${IDLE_MARK} start with chosen settings`)
@@ -660,7 +659,7 @@ try {
     const s = rec.summary
     check(s.modelSelection?.model === 'claude-sonnet-5-5' && s.modelSelection?.connection === gatewayA, '2 runs.get summary.modelSelection is the picked model', JSON.stringify(s.modelSelection))
     check(s.rootEffort === 'medium', '2 summary.rootEffort is medium', String(s.rootEffort))
-    check(s.overrides?.goal === 'speed' && s.overrides?.extraVerification === true && s.targetAt === s.startedAt + 900000, '2 preference, extra check and advisory target reach main', JSON.stringify(s.overrides))
+    check(s.overrides?.goal === 'speed' && s.overrides?.extraVerification === true, '2 preference and extra check reach main', JSON.stringify(s.overrides))
     check(s.permissionMode === 'plan' && s.permissionModeChosen === true, '2 summary.permissionMode is plan and permissionModeChosen is true', `${s.permissionMode} ${s.permissionModeChosen}`)
     check(JSON.stringify(rec.transcript).includes('Mock root model: claude-sonnet-5-5'), '2 the mock root ran on the picked model', JSON.stringify(rec.transcript.map((t) => t.block?.text).filter(Boolean)).slice(0, 200))
 
@@ -676,6 +675,18 @@ try {
     // RunMeta omits the mode chip while the composer's settings row shows it, so the row carries the mode.
     check((await text(page, T('run-permission-current'))) === LIVE_MODE.plan && (await page.locator(LIVE_ROW).count()) === 1, '2 (live row) the composer settings row shows Plan (RunMeta omits the mode chip there)')
     await shot('live-after-start')
+    const preferences = page.locator(T('live-preferences'))
+    await page.locator(T('run-goal-readonly')).click()
+    await preferences.waitFor({ state: 'visible' })
+    await preferences.getByRole('button', { name: 'Cancel' }).click()
+    await preferences.waitFor({ state: 'hidden' })
+    check((await getRun(run.id)).summary.overrides?.goal === 'speed', '2 dismissing preferences keeps the run unchanged')
+    await page.locator(T('run-goal-readonly')).click()
+    await preferences.getByText('Spend less', { exact: true }).click()
+    await preferences.getByRole('button', { name: 'Apply and continue' }).click()
+    await preferences.waitFor({ state: 'hidden' })
+    const changed = (await getRun(run.id)).summary
+    check(changed.overrides?.goal === 'cost' && changed.overrides?.extraVerification === true, '2 live change preserves verification')
     // The next draft starts from the defaults again.
     await page.keyboard.press('Control+t')
     await page.locator(START_ROW).waitFor()

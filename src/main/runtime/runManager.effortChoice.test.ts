@@ -90,16 +90,14 @@ const helper = (kind: 'mcp-assist' | 'skill-assist'): { project: Project; kind: 
 const SEL = { model: 'claude-opus-4-5', connection: 'anthropic' }
 
 describe('team preferences', () => {
-  it('keeps verification separate from speed and carries the absolute time target', async () => {
+  it('keeps verification separate from speed across continuations', async () => {
     const r = rig()
     const project = makeProject({ path: folder(), extraVerification: true })
-    const run = await r.m.start({ project, prompt: 'check this', kind: 'work', overrides: { goal: 'speed', targetMinutes: 15 } })
+    const run = await r.m.start({ project, prompt: 'check this', kind: 'work', overrides: { goal: 'speed' } })
     expect(r.ctx().hiddenContext).toContain('Finish sooner')
     expect(r.ctx().hiddenContext).toContain('Extra verification requested')
-    expect(run.targetAt).toBe(run.startedAt + 900000)
     finish(r.ctx())
     const next = await r.m.continueRun(project, run.id, 'resume')
-    expect(next.targetAt).toBe(run.targetAt)
     expect(next.overrides).toMatchObject({ extraVerification: true, goal: 'speed' })
   })
 
@@ -108,16 +106,62 @@ describe('team preferences', () => {
     const project = makeProject({ path: folder(), extraVerification: true })
     const run = await r.m.start({ project, prompt: 'work', kind: 'work', overrides: { extraVerification: false } })
     expect(r.ctx().hiddenContext).not.toContain('Extra verification requested')
-    const input = { runId: run.id, goal: 'cost' as const, extraVerification: true, expectedModel: run.modelSelection?.model }
+    const input = { runId: run.id, consentId: 'stale', goal: 'cost' as const, extraVerification: true, expectedModel: run.modelSelection?.model }
     await expect(r.m.applyPreferences(input)).rejects.toThrow(/idle/)
     idle(r.ctx())
-    await expect(r.m.applyPreferences({ ...input, planUpdatedAt: 42 })).rejects.toThrow(/idle/)
-    await expect(r.m.applyPreferences({ ...input, model: 'other' })).rejects.toThrow(/plan/)
+    await expect(r.m.applyPreferences({ ...input, consentId: r.m.beginPreferences(run.id), planUpdatedAt: 42 })).rejects.toThrow(/idle/)
+    await expect(r.m.applyPreferences({ ...input, consentId: r.m.beginPreferences(run.id), model: 'other' })).rejects.toThrow(/plan/)
+    input.consentId = r.m.beginPreferences(run.id)
     const first = r.m.applyPreferences(input)
     await expect(r.m.applyPreferences(input)).rejects.toThrow()
     expect((await first).overrides).toMatchObject({ goal: 'cost', extraVerification: true })
     expect(r.ctx().staffingGoal).toBe('cost')
     expect(r.started[0].session.send).toHaveBeenCalledTimes(1)
+    idle(r.ctx())
+    await expect(r.m.applyPreferences(input)).rejects.toThrow(/Reopen/)
+    expect(r.started[0].session.send).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not reuse consent across an intervening turn or spend after a sibling reaches the daily cap', async () => {
+    const project = makeProject({ path: folder(), maxDailyUsd: 5 })
+    const r = rig()
+    const run = await r.m.start({ project, prompt: 'work' })
+    idle(r.ctx())
+    const input = { runId: run.id, goal: 'balanced' as const, extraVerification: true, expectedModel: run.modelSelection?.model, consentId: r.m.beginPreferences(run.id) }
+    r.ctx().emit({ type: 'run.status', runId: run.id, status: 'running' })
+    idle(r.ctx())
+    await expect(r.m.applyPreferences(input)).rejects.toThrow(/Reopen/)
+    input.consentId = r.m.beginPreferences(run.id)
+    r.store.upsert({ ...run, id: 'sibling', status: 'finished', totalCostUsd: 7, usage: { ...run.usage!, costUsd: 7, costSource: 'provider' } })
+    await expect(r.m.applyPreferences(input)).rejects.toThrow(/limit|daily|cap/i)
+    expect(r.started[0].session.send).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('serializes the switch and checks sibling spend before dispatch (cap reached %s)', async (exhausted) => {
+    const r = rig()
+    const project = makeProject({ path: folder(), maxMonthlyUsd: 5 })
+    const run = await r.m.start({ project, prompt: 'work' })
+    const ctx = r.ctx()
+    ctx.emit({ type: 'plan.updated', runId: run.id, plan: { goal: 'test', status: 'active', steps: [{ id: 'p1', title: 'Investigate', status: 'pending' }], updatedAt: 10, autoContinues: 0 } })
+    idle(ctx)
+    let release!: () => void
+    const session = r.started[0].session
+    session.switchModel = vi.fn(() => new Promise<void>((resolve) => { release = resolve }))
+    const model = run.modelSelection?.model === SEL.model ? 'claude-sonnet-4-5' : SEL.model
+    const apply = r.m.applyPreferences({ runId: run.id, goal: 'speed', extraVerification: true, consentId: r.m.beginPreferences(run.id), expectedModel: run.modelSelection?.model, planUpdatedAt: 10, model })
+    await expect(r.m.send(run.id, 'new turn')).rejects.toThrow(/changing/)
+    await expect(r.m.setEffort({ runId: run.id, effort: 'high' })).rejects.toThrow(/changing/)
+    await expect(r.m.setPermissionMode({ runId: run.id, mode: 'plan' })).rejects.toThrow(/changing/)
+    expect(session.send).not.toHaveBeenCalled()
+    if (exhausted) r.store.upsert({ ...run, id: 'second', status: 'finished', totalCostUsd: 6, usage: { ...run.usage!, costUsd: 6, costSource: 'provider' } })
+    release()
+    if (exhausted) {
+      await expect(apply).rejects.toThrow(/Model changed.*monthly/)
+      expect(session.send).not.toHaveBeenCalled()
+      return
+    }
+    expect((await apply).modelSelection?.model).toBe(model)
+    expect(session.send).toHaveBeenCalledTimes(1)
   })
 })
 

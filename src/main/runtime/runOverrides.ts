@@ -198,13 +198,6 @@ export function runOverridesArgs(raw: unknown, opts: { partialPolicy?: boolean }
     if (typeof raw.extraVerification !== 'boolean') throw badRequest('Extra verification must be true or false.')
     out.extraVerification = raw.extraVerification
   }
-  if (raw.targetMinutes !== undefined) {
-    const minutes = raw.targetMinutes
-    if (typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
-      throw badRequest('Use a time target of 1 to 1440 whole minutes.')
-    }
-    out.targetMinutes = minutes
-  }
   if (raw.maxAutoContinues !== undefined) {
     const v = raw.maxAutoContinues
     if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > MAX_AUTO_CONTINUES_LIMIT) {

@@ -514,7 +514,6 @@ export function checkRunOverrides(
     const preferences: RunOverrides = {}
     if (overrides.goal) preferences.goal = overrides.goal
     if (overrides.extraVerification !== undefined) preferences.extraVerification = overrides.extraVerification
-    if (overrides.targetMinutes !== undefined) preferences.targetMinutes = overrides.targetMinutes
     return Object.keys(preferences).length ? { overrides: preferences, allowWidening: false } : { allowWidening: false }
   }
   const configure = !!ctx.grantedScopes?.includes('configure')
@@ -758,6 +757,10 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
     const storedSettings = settings.get()
     const projectRunProvider = ctx.surface === 'desktop' ? storedSettings.projectRunProvider : undefined
     // A preview is a precondition only. Never let a request override the stored route.
+    if (ctx.surface === 'desktop' && (
+      (input.expectedPermissionMode !== undefined && input.expectedPermissionMode !== project.permissionMode) ||
+      (input.expectedProjectUpdatedAt !== undefined && input.expectedProjectUpdatedAt !== project.updatedAt)
+    )) throw new HostRpcFailure('bad_request', 'Project settings changed. Review the permissions and model before starting.')
     if (ctx.surface === 'desktop' && (
       (input.expectedRunProvider ?? undefined) !== projectRunProvider ||
       (!projectRunProvider && input.expectedProjectConnection !== undefined && input.expectedProjectConnection !== projectConnection(project))
