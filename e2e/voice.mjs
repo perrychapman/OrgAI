@@ -53,7 +53,11 @@ try {
     mock('arm', () => {})
     mock('status', () => state)
     mock('install', () => { state.phase = 'ready'; state.progress = 1 })
-    mock('remove', () => { state.phase = 'missing'; state.progress = 0 })
+    mock('remove', async () => {
+      await new Promise(resolve => { globalThis.completeVoiceRemoval = resolve })
+      state.phase = 'missing'
+      state.progress = 0
+    })
     mock('transcribe', (_, samples) => {
       if (!(samples instanceof Float32Array) || samples.length < 1000 || samples.length > 480000) throw Error('Bad PCM')
       calls.recordings++
@@ -139,8 +143,10 @@ try {
   await read.click()
   await by('setup').click()
   await by('remove').press('Enter')
-  await by('install').waitFor()
+  await page.getByText('Removing voice models…').waitFor()
   await page.keyboard.press('Escape')
+  await app.evaluate(() => globalThis.completeVoiceRemoval())
+  await page.getByRole('button', { name: 'Set up voice dictation' }).waitFor()
   await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'voice-dictate')
   check(true, 'Closing after removal returns focus to the microphone')
 } finally {

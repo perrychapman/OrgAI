@@ -4,7 +4,7 @@ import { cleanIpcError } from '../../lib/ipcError'
 import { useFrameAnnounce } from '../layout/frameAnnounce'
 import { IconButton } from '../ui/IconButton'
 import { captureVoice } from './voiceAudio'
-import { cancelVoice, claimVoice, discardVoice, finishVoice, useVoiceActivity, useVoiceOwner, useVoiceState } from './voiceSession'
+import { cancelVoice, claimVoice, discardVoice, finishVoice, useVoiceActivity, useVoiceOwner, useVoiceState, useVoiceSetup } from './voiceSession'
 import { VoiceSetup } from './VoiceSetup'
 
 type Stage = 'starting' | 'recording' | 'transcribing'
@@ -21,6 +21,7 @@ export function DictationControl({ owner, disabled, onResult, onError }: {
   onError: (message: string) => void
 }): ReactElement | null {
   const state = useVoiceState()
+  const { action } = useVoiceSetup()
   const activity = useVoiceActivity(owner)
   const active = activity === 'own'
   const [stage, setStage] = useState<Stage>('starting')
@@ -115,7 +116,7 @@ export function DictationControl({ owner, disabled, onResult, onError }: {
       {!announce && <span className="sr-only" role="status">{notice}</span>}
       {setup && <VoiceSetup open={setup} onClose={() => {
         setSetup(false)
-        if (!ready) requestAnimationFrame(() => controls.current?.querySelector('button')?.focus())
+        if (!ready || action === 'remove') requestAnimationFrame(() => controls.current?.querySelector('button')?.focus())
       }} />}
     </div>
   )

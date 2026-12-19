@@ -7,11 +7,11 @@ import { allChannels } from './host/jsonCodec'
 
 function event() {
   const mainFrame = { url: 'app' }
-  return { sender: Object.assign(new EventEmitter(), { mainFrame }), senderFrame: mainFrame } as unknown as IpcMainInvokeEvent
+  return { sender: Object.assign(new EventEmitter(), { mainFrame, isDestroyed: () => false }), senderFrame: mainFrame } as unknown as IpcMainInvokeEvent
 }
 function setup() {
   const service = {
-    status: vi.fn(async () => ({ phase: 'ready' as const, downloadBytes: 1, progress: 1, speakers: [{ id: 0, name: 'A' }] })),
+    status: vi.fn(async (_signal?: AbortSignal) => ({ phase: 'ready' as const, downloadBytes: 1, progress: 1, speakers: [{ id: 0, name: 'A' }] })),
     transcribe: vi.fn(async () => 'draft'), speak: vi.fn(async () => ({ samples: new Float32Array(1), sampleRate: 24000 })),
     install: vi.fn(async (): Promise<void> => {}), remove: vi.fn(), cancel: vi.fn(async () => {})
   }
@@ -48,17 +48,26 @@ it('bounds audio, text and voice parameters before inference', async () => {
   expect(service.speak).toHaveBeenCalledWith(valid)
 })
 
+it('arms a ready microphone for the requesting window', async () => {
+  const { mic, e, invoke } = setup()
+  await invoke(e, 'arm')
+  expect(mic.arm).toHaveBeenCalledWith(e.sender)
+})
+
 it.each(['cancel', 'navigate', 'quit'])('never grants a pending microphone request after %s', async action => {
   const { controller, service, mic, invoke, e } = setup()
   const ready = await service.status()
   let finish!: () => void
   service.status.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(ready) }))
   const pending = invoke(e, 'arm')
+  const signal = service.status.mock.lastCall?.[0]
+  expect(signal?.aborted).toBe(false)
   if (action === 'cancel') await invoke(e, 'cancel')
   else if (action === 'navigate') e.sender.emit('did-start-loading')
   else controller.dispose()
   finish()
-  await expect(pending).rejects.toThrow()
+  await expect(pending).rejects.toThrow('Voice is unavailable.')
+  expect(signal?.aborted).toBe(true)
   expect(mic.arm).not.toHaveBeenCalled()
 })
 
