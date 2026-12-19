@@ -24,6 +24,7 @@ import type {
   TeamFilesStatus,
   TeamReviewSummary
 } from '../shared/types'
+import { VOICE_IPC } from '../shared/types'
 import { IPC, isMenuAction } from '../shared/types'
 import { SELF_KNOWLEDGE_IPC, type AppNavigateEvent, type AppReferenceQuery } from '../shared/types'
 import { isAtlasSurfaceId } from '../shared/view/atlas'
@@ -451,6 +452,15 @@ const api: OrgAIApi = {
     return () => ipcRenderer.removeListener(TODOS_IPC.todosChanged, listener)
   },
   // Desktop updater: no argument carries a URL, path or version; install sends only { force: true } when confirmed.
+  voice: {
+    status: () => ipcRenderer.invoke(VOICE_IPC.status),
+    install: () => ipcRenderer.invoke(VOICE_IPC.install),
+    remove: () => ipcRenderer.invoke(VOICE_IPC.remove),
+    arm: () => ipcRenderer.invoke(VOICE_IPC.arm),
+    cancel: () => ipcRenderer.invoke(VOICE_IPC.cancel),
+    transcribe: samples => ipcRenderer.invoke(VOICE_IPC.transcribe, samples),
+    speak: input => ipcRenderer.invoke(VOICE_IPC.speak, input)
+  },
   updates: {
     get: () => ipcRenderer.invoke(UPDATES_IPC.updatesGet),
     check: () => ipcRenderer.invoke(UPDATES_IPC.updatesCheck),
