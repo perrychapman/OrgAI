@@ -160,7 +160,8 @@ export const RULES = [
   { match: [`${C}canvas/**`, `${S}canvas*.css`, `${S}flow.css`, `${S}office.css`, `${L}canvas*.ts`, `${L}office/**`], scripts: ['canvas'], why: 'canvas themes and Pocket Office' },
   { match: [`${C}AgentNode.tsx`, `${C}DoneGroupNode.tsx`, `${C}RoleNode.tsx`], scripts: ['canvas', 'runs', 'team'], why: 'canvas nodes' },
   // F7 message box (docs/design/app-design-system/impl/F7.md): the box in three forms, its selectors and the model picker.
-  { match: [`${C}Composer.tsx`, `${C}composerForm.ts`, `${S}message-box.css`], scripts: ['run-start', 'model-switch', 'assistants', 'runs', 'per-project'], why: 'message box (F7); per-project drives the Home dock handoff hold' },
+  { match: ['src/main/voice/**', 'src/main/voiceIpc.ts', 'src/main/voicePermissions.ts', `${C}voice/**`, `${S}voice.css`], scripts: ['voice'], why: 'local dictation, microphone permissions and reply playback' },
+  { match: [`${C}Composer.tsx`, `${C}composerForm.ts`, `${S}message-box.css`], scripts: ['run-start', 'model-switch', 'assistants', 'runs', 'per-project', 'voice'], why: 'message box (F7); per-project drives the Home dock handoff hold' },
   { match: [`${C}LiveModelSwitch.tsx`, `${S}model-picker.css`, `${S}run-selectors.css`, `${L}liveModelSwitch.ts`, `${L}liveEffort.ts`, `${C}runSettings/**`, `${L}runSettings.ts`, `${L}runGoal.ts`], scripts: ['run-start', 'model-switch'], why: 'run settings selectors and live model switch' },
   { match: [`${C}assistants/**`, `${R}views/ChatView.tsx`, `${S}assistants.css`, `${L}assistantNav.ts`, `${L}assistants.ts`, `${L}assistantHome*.ts`, `${L}selfHelpRows.ts`], scripts: ['assistants', 'self-help', 'model-switch', 'todos'], why: 'Chat and the helpers as one screen (P4: views/ChatView.tsx), self-help; model-switch opens Chat and helper runs, todos drives the Chat To-dos button' },
   { match: [`${C}PermissionCard.tsx`, `${C}PermissionRulesPanel.tsx`, `${C}RuleRequestCard.tsx`, `${S}permissions.css`, `${L}chatPermissions.ts`, `${L}rulesChange.ts`, `${L}ignoredRules.ts`], scripts: ['permissions', 'folder-trust'], why: 'permission cards and rules' },
@@ -168,7 +169,7 @@ export const RULES = [
   { match: [`${C}ProposalCard.tsx`, `${C}proposals/**`, `${S}proposals.css`,`${L}proposalSummary.ts`, `${L}appSettingsCard.ts`], scripts: ['proposals', 'self-help'], why: 'proposal cards' },
   { match: [`${C}DecisionCard.tsx`, `${C}DecisionTray.tsx`, `${C}QuestionCard.tsx`, `${C}MergeReviewCard.tsx`, `${L}decisionTitle.ts`], scripts: ['proposals', 'permissions', 'runs'], why: 'decision cards' },
   { match: [`${L}transcriptMedia.ts`], scripts: ['transcript-media', 'runs'], why: 'transcript media' },
-  { match: [`${C}TranscriptPanel.tsx`, `${S}transcript.css`, `${L}transcript*.ts`], scripts: ['runs', 'transcript-media', 'knowledge-run', 'outputs'], why: 'transcript rendering' },
+  { match: [`${C}TranscriptPanel.tsx`, `${S}transcript.css`, `${L}transcript*.ts`], scripts: ['runs', 'transcript-media', 'knowledge-run', 'outputs', 'voice'], why: 'transcript rendering and reply playback' },
   { match: [`${C}RunTabs.tsx`], scripts: [...RUN_VIEW, 'context-menus'], why: 'run tabs and their tab menu' },
   { match: [`${R}views/LiveRunView.tsx`,`${C}RunHistory.tsx`, `${C}RunMeta.tsx`, `${C}RunActions.tsx`, `${C}RunLabel.tsx`, `${C}FinishedList.tsx`, `${S}run.css`, `${S}run-tabs.css`, `${L}run*.ts`, `${L}chainView.ts`], scripts: RUN_VIEW, why: 'live run view (canvas drawer, run details)' },
   { match: [`${C}AppMenuLayer.tsx`, `${C}KeyboardShortcutsDialog.tsx`, `${S}menu.css`, `${L}menu*.ts`, `${L}useAppMenu.ts`, 'src/main/appMenu.ts'], scripts: ['menu', 'self-help', 'updates'], why: 'application menu (Help > Check for Updates… routes through menuActions)' },
