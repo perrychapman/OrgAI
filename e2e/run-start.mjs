@@ -924,14 +924,14 @@ try {
     const before = (await runsOf()).length
     await page.locator('.new-run .composer textarea').focus()
     const stops = []
-    // P11: the task box, Attach, the banner (Model, Effort, Permissions, Planning, Goal, Spending limit, Reset), then the line
+    // P11: the task box, Attach, Dictate, the banner (Model, Effort, Permissions, Planning, Goal, Spending limit, Reset), then the line
     // under the box: the Team / Ask switch, "Save as a schedule" (the one Start is off with an empty draft), "Who works on it".
-    for (let i = 0; i < 11; i++) {
+    for (let i = 0; i < 12; i++) {
       await page.keyboard.press('Tab')
       stops.push(await activeTestId(page))
     }
-    const order = ['Attach images', 'run-model-change', 'run-effort-change', 'run-permission-change', 'run-planning-change', 'run-goal-change', 'new-run-limit-change', 'new-run-reset']
-    check(JSON.stringify(stops.slice(0, order.length)) === JSON.stringify(order), '9 Tab order from the task is Attach, then Model, Effort, Permissions, Planning, Goal, Spending limit, Reset', stops.join(' > '))
+    const order = ['Attach images', 'voice-dictate', 'run-model-change', 'run-effort-change', 'run-permission-change', 'run-planning-change', 'run-goal-change', 'new-run-limit-change', 'new-run-reset']
+    check(JSON.stringify(stops.slice(0, order.length)) === JSON.stringify(order), '9 Tab order from the task is Attach, Dictate, Model, Effort, Permissions, Planning, Goal, Spending limit, Reset', stops.join(' > '))
     const afterBar = stops.slice(order.length)
     check(afterBar.includes('new-run-schedule') && afterBar.includes('new-run-who-toggle'), '9 after the banner come the line\'s controls: the Team / Ask switch, Save as a schedule, Who works on it', stops.join(' > '))
     for (const [trigger, picker] of [['run-model-change', 'run-model-picker'], ['run-effort-change', 'run-effort-picker'], ['run-permission-change', 'run-permission-picker'], ['run-planning-change', 'run-planning-picker'], ['run-goal-change', 'run-goal-picker'], ['new-run-limit-change', 'new-run-limit-picker']]) {

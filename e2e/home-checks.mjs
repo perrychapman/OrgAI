@@ -166,10 +166,11 @@ export async function codeHomeChecks({ app, page, shot, pid, name, folderName })
   check((await page.locator(START).innerText()).trim() === 'Start run' && (await page.locator('[data-testid=home-configure-run]').innerText()).trim() === 'Configure run', `${tag}: the buttons are Configure run and Start run`)
   check(/Starts a run with these settings/.test(await page.locator('[data-testid=home-start-note]').innerText()) && !/Nothing is sent yet/.test(clean(await page.locator(BOX).innerText())), `${tag}: the box is described by what Start run does (no stale "Nothing is sent yet")`)
 
-  // Keyboard: the box, Attach images, Configure run, Start run, then the quick starts.
+  // Keyboard: the box, Attach images, Dictate, Configure run, Start run, then the quick starts.
   await page.locator(FIELD).fill('x')
   await page.locator(FIELD).focus()
   check(await tabTo(page, `${BOX} button[aria-label="Attach images"]`, 1), `${tag}: Tab moves from the box to Attach images`)
+  check(await tabTo(page, `${BOX} [data-testid=voice-dictate]`, 1), `${tag}: then to Dictate`)
   check(await tabTo(page, '[data-testid=home-configure-run]', 1), `${tag}: then to Configure run`)
   check(await tabTo(page, START, 1), `${tag}: then to Start run`)
   check(await tabTo(page, '[data-testid=home-quick]', 1), `${tag}: the quick starts follow Start run`)
