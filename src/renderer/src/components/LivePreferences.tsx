@@ -15,7 +15,7 @@ interface Props {
   plan?: RunPlan
   catalog?: readonly ProviderModel[]
   onRunChanged: (summary: RunSummary) => void
-  onComplete: () => void
+  onComplete: (error?: string) => void
 }
 
 export function LivePreferences({ run, project, goal, plan, catalog, onRunChanged, onComplete }: Props): ReactElement {
@@ -54,7 +54,10 @@ export function LivePreferences({ run, project, goal, plan, catalog, onRunChange
     } catch (e) {
       setConsentId('')
       setStatus('')
-      setError(cleanIpcError(e))
+      const refreshed = await window.orgai.runs.get(run.id).catch(() => null)
+      if (refreshed) onRunChanged(refreshed.summary)
+      setDraft(undefined)
+      onComplete(cleanIpcError(e))
     } finally {
       sending.current = false
       setBusy(false)

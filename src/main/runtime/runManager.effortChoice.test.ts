@@ -90,6 +90,32 @@ const helper = (kind: 'mcp-assist' | 'skill-assist'): { project: Project; kind: 
 const SEL = { model: 'claude-opus-4-5', connection: 'anthropic' }
 
 describe('team preferences', () => {
+  it('checks the approved permission baseline after refreshing team files', async () => {
+    const project = makeProject({ path: folder(), permissionMode: 'acceptEdits' })
+    const r = rig({ teamFiles: { beforeRun: () => ({ project: { ...project, permissionMode: 'plan' } }) } })
+    await expect(r.m.start({ project, prompt: 'work', approvalBaseline: { permissionMode: 'acceptEdits' },
+      userChoice: { permissionMode: 'default' } })).rejects.toThrow('Project settings changed')
+    expect(r.started).toHaveLength(0)
+    expect(r.store.list(project.id)).toEqual([])
+  })
+
+  it('rechecks spend after the adapter parks a follow-up and reports saved preferences separately', async () => {
+    const project = makeProject({ path: folder(), maxDailyUsd: 5 })
+    const r = rig()
+    const run = await r.m.start({ project, prompt: 'work' })
+    idle(r.ctx())
+    const dispatch = vi.fn()
+    r.started[0].session.send = async (_text, _images, guard) => {
+      await Promise.resolve()
+      r.store.upsert({ ...run, id: 'sibling', status: 'finished', totalCostUsd: 7, usage: { ...run.usage!, costUsd: 7, costSource: 'provider' } })
+      guard?.()
+      dispatch()
+    }
+    await expect(r.m.applyPreferences({ runId: run.id, expectedModel: run.modelSelection?.model, consentId: r.m.beginPreferences(run.id),
+      goal: 'cost', extraVerification: true })).rejects.toThrow(/Preferences saved.*daily/)
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(r.m.summary(run.id)).toMatchObject({ status: 'idle', overrides: { goal: 'cost' } })
+  })
   it('keeps verification separate from speed across continuations', async () => {
     const r = rig()
     const project = makeProject({ path: folder(), extraVerification: true })

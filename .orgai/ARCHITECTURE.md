@@ -1,5 +1,7 @@
 # OrgAI architecture
 
+Desktop preference changes acquire a single-use runs:beginPreferences token for the current idle state. A later turn invalidates it. Apply rechecks permission and spending state and passes a synchronous dispatch guard through RuntimeSession.send for queued follow-ups. New Run checks approved project settings again after refreshing team files.
+
 Adaptive team runs use the existing staffing goals (Balanced, Finish sooner, Spend less). Project.extraVerification is a desktop default. RunOverrides.extraVerification is independent. runtime/runPreference.ts supplies the lead guidance. A second check is requested in the prompt, never a replacement for a required review. StaffingProfile excludes ambiguous outcomes from its first-pass denominator. Balanced compares normalized wall time and cost.
 
 Desktop New Run offers local catalog recommendations (renderer lib/recommendRun.ts). Explicit picks stay pinned. LivePreferences uses the remaining plan at an idle boundary. Desktop-only runs:applyPreferences requires the app window and an explicit continue action. RunManager checks activity, model, plan revision and budget, reuses switchModel on the current account when requested, retains live effort and sends one fixed follow-up. This action can spend. The manual model and effort pickers still send nothing.

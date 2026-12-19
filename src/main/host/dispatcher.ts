@@ -774,6 +774,9 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
       project,
       prompt: input.prompt,
       ...(projectRunProvider ? { projectRunProvider } : {}),
+      ...(ctx.surface === 'desktop' && input.expectedPermissionMode ? {
+        approvalBaseline: { permissionMode: input.expectedPermissionMode, updatedAt: input.expectedProjectUpdatedAt }
+      } : {}),
       scaffold: input.scaffold,
       images: input.images,
       ...(input.team === 'single' ? { team: 'single' as const } : {}),

@@ -1203,6 +1203,7 @@ function findPendingCard(cards: PendingCardMaps, id: string): { kind: CardKind; 
 }
 
 export interface StartInput {
+  approvalBaseline?: { permissionMode: Project['permissionMode']; updatedAt?: string }
   project: Project
   prompt: string
   kind?: RunKind
@@ -2147,6 +2148,7 @@ export class RunManager {
     overrides: rawOverrides,
     allowWidening,
     userChoice,
+    approvalBaseline,
     schedule,
     evolve: rawEvolve,
     evolveWindowRuns,
@@ -2196,6 +2198,10 @@ export class RunManager {
     project = this.options.mcp?.withLibrary?.(project) ?? project
     // Team-file refresh can reload the saved routing, so apply the user's run provider after it.
     project = this.projectOnRunProvider(project, projectRunProvider)
+    if (approvalBaseline && (project.permissionMode !== approvalBaseline.permissionMode ||
+        (approvalBaseline.updatedAt !== undefined && project.updatedAt !== approvalBaseline.updatedAt))) {
+      throw new Error('Project settings changed. Review the permissions and model before starting.')
+    }
     // Team/library refreshes return stored projects, whose cap has not had conversation spend deducted.
     if (continuationBudget !== undefined) project = { ...project, maxBudgetUsd: Math.min(continuationBudget, projectBudgetUsd(project) ?? Infinity) }
     // The Chat's single assistant settles its model before the adapter is chosen.
@@ -7667,6 +7673,7 @@ export class RunManager {
     if (!ready() || a.summary.modelSelection?.model !== input.expectedModel) throw new Error('Wait for an idle run with no open decisions, then reopen preferences.')
     this.checkPreferenceSpend(a, model)
     let switched = false
+    let saved = false
     a.applyingPreferences = true
     try {
       if (model) {
@@ -7682,12 +7689,20 @@ export class RunManager {
       if (!updated) throw new Error('This run has ended.')
       a.ctx.staffingGoal = goal
       a.ctx.run.overrides = overrides
+      saved = true
       const message = preferenceBrief(goal, extraVerification)
       await this.sendTurn(runId, 'Continue unfinished work with these updated preferences. ' + message +
-        (extraVerification ? '' : ' The optional extra check is off. Keep all required checks.'))
+        (extraVerification ? '' : ' The optional extra check is off. Keep all required checks.'), undefined, () => {
+        if (this.runs.get(runId) !== a || a.userStopped || a.finalizing || a.spendStopped || a.holdRevision !== revision ||
+            a.ctx?.project.permissionMode !== mode || pendingCount(a) || a.limitHold || a.held) {
+          throw new Error('The run changed before dispatch.')
+        }
+        this.checkPreferenceSpend(a, model)
+      })
       return a.summary
     } catch (error) {
-      if (switched) throw new Error('Model changed to ' + model + '. Continuation was not confirmed. Check the conversation before retrying. ' + (error as Error).message)
+      if (switched || saved) throw new Error((switched ? 'Model changed to ' + model + '. ' : '') +
+        (saved ? 'Preferences saved. ' : 'Preferences unchanged. ') + 'Continuation was not confirmed. Check the conversation before retrying. ' + (error as Error).message)
       throw error
     } finally {
       delete a.applyingPreferences
@@ -7699,7 +7714,7 @@ export class RunManager {
     return this.sendTurn(runId, text, rawImages)
   }
 
-  private async sendTurn(runId: string, text: string, rawImages?: ImageAttachment[]): Promise<void> {
+  private async sendTurn(runId: string, text: string, rawImages?: ImageAttachment[], beforeDispatch?: () => void): Promise<void> {
     this.refuseWhileQuitting()
     const active = this.runs.get(runId)
     // "Still starting" only while the run really is opening: a run that is finalizing without a session (a pre-launch budget
@@ -7718,7 +7733,16 @@ export class RunManager {
     // Both are cleared only once the session took the message: a failed send leaves the run held. The user's send
     // never waits on peer delivery: the flush runs on its own (flushInbox catches and logs its errors).
     const revision = active.holdRevision
-    await active.session.send(text, images.length ? images : undefined)
+    if (beforeDispatch) {
+      try {
+        await active.session.send(text, undefined, beforeDispatch)
+      } catch (error) {
+        if (active.summary.status === 'running' && this.runs.get(runId) === active && !active.finalizing && !active.userStopped && !active.spendStopped) {
+          active.emit({ type: 'run.status', runId, status: 'idle' })
+        }
+        throw error
+      }
+    } else await active.session.send(text, images.length ? images : undefined)
     if (revision !== active.holdRevision || this.runs.get(runId) !== active || active.userStopped || active.finalizing) return
     active.held = false
     active.limitHold = false

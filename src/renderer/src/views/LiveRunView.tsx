@@ -347,6 +347,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
 
   /** The runtime refused a Continue because the session is open in another live run. */
   const [sessionBlock, setSessionBlock] = useState<{ message: string; runId: string } | null>(null)
+  const [preferenceError, setPreferenceError] = useState<{ message: string; runId: string } | null>(null)
   const allRuns = useAppStore((s) => s.runs)
   // Loaded members, oldest first (members whose records are not loaded yet are missing until loadChain fetches them).
   const members = useMemo(() => [...chainIds].reverse().map((id) => allRuns[id]).filter((r): r is RunState => !!r), [chainIds, allRuns])
@@ -1120,7 +1121,11 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
       {sendMode !== 'new' && <LiveEffortControl key={`effort:${runId}`} run={run.summary} project={project} onRunChanged={onLiveRunChanged} />}
       {sendMode !== 'new' && <LivePermissionMode key={`permission:${runId}`} run={run.summary} project={project} onRunChanged={onLiveRunChanged} />}
       {liveGoalShown && (sendMode === 'reply' && !run.summary.overrides?.execMode
-        ? <LivePreferences key={runId} goal={liveGoalShown} run={run.summary} project={project} plan={run.plan} catalog={routing.catalog} onRunChanged={onLiveRunChanged} onComplete={focusComposer} />
+        ? <LivePreferences key={runId} goal={liveGoalShown} run={run.summary} project={project} plan={run.plan} catalog={routing.catalog}
+            onRunChanged={onLiveRunChanged} onComplete={(message) => {
+              setPreferenceError(message ? { message, runId } : null)
+              if (useAppStore.getState().activeRunByProject[project.id] === runId) focusComposer()
+            }} />
         : <GoalReadOnly goal={liveGoalShown} />)}
     </RunSettingsRow>
   )
@@ -2014,6 +2019,12 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
           </LiveDock>
         )}
         <div className="live-composer-region">
+          {preferenceError?.runId === runId && (
+            <div role="alert" className="ui-hint">
+              {preferenceError.message}{' '}
+              <Button variant="link" size="sm" onClick={() => setPreferenceError(null)}>Dismiss</Button>
+            </div>
+          )}
           {/* The region's children are [branch, bar]: a model switch in flight ends the session, which can swap the box for
               the superseded line, and the bar (with its picker) keeps one stable position after it, because moving it
               would cancel the switch (e2e/model-switch.mjs). */}

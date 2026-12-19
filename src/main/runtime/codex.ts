@@ -742,13 +742,13 @@ class CodexSession implements RuntimeSession {
 
   // ---------- public API ----------
 
-  async send(text: string, images?: ImageAttachment[]): Promise<void> {
+  async send(text: string, images?: ImageAttachment[], beforeDispatch?: () => void): Promise<void> {
     if (this.ending) throw SEND_ENDED
     const generation = this.interruptGeneration
     this.transcript(ROOT_AGENT_ID, userBlock(text, images))
     // The transcript keeps what the user typed; the knowledge block goes only to the model.
     const typed = withUserMessageKnowledge(text, userMessageKnowledge(this.ctx, text, (m) => this.log('warn', m)))
-    const dispatch = (threadId: string) => this.sendToThread(threadId, typed, images, {}, { kind: 'user' }, generation)
+    const dispatch = (threadId: string) => this.sendToThread(threadId, typed, images, {}, { kind: 'user', checkDelivery: beforeDispatch }, generation)
     if (this.rootThreadId) return dispatch(this.rootThreadId)
     return new Promise<void>((resolve, reject) => {
       this.earlySends.push({ dispatch: (id) => { void dispatch(id).then(resolve, reject) }, cancel: (held) => reject(held ? SEND_INTERRUPTED : SEND_ENDED) })

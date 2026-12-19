@@ -362,11 +362,16 @@ class PushStream<T> implements AsyncIterable<T> {
   private waiters: ((r: IteratorResult<T>) => void)[] = []
   private closed = false
 
+  constructor(private readonly accept: (value: T) => boolean) {}
+
   push(value: T): void {
     if (this.closed) return
-    const waiter = this.waiters.shift()
-    if (waiter) waiter({ value, done: false })
-    else this.queue.push(value)
+    if (!this.waiters.length) this.queue.push(value)
+    else if (this.accept(value)) this.waiters.shift()?.({ value, done: false })
+  }
+
+  discard(matches: (value: T) => boolean): void {
+    this.queue = this.queue.filter((value) => !matches(value))
   }
 
   end(): void {
@@ -387,7 +392,10 @@ class PushStream<T> implements AsyncIterable<T> {
   [Symbol.asyncIterator](): AsyncIterator<T> {
     return {
       next: () => {
-        if (this.queue.length) return Promise.resolve({ value: this.queue.shift() as T, done: false })
+        while (this.queue.length) {
+          const value = this.queue.shift() as T
+          if (this.accept(value)) return Promise.resolve({ value, done: false })
+        }
         if (this.closed) return Promise.resolve({ value: undefined as never, done: true })
         return new Promise((resolve) => this.waiters.push(resolve))
       }
@@ -1603,7 +1611,9 @@ function permissionKey(toolName: string, input: unknown): string {
 export class ClaudeSession implements RuntimeSession {
   private toolGateway?: Promise<ClaudeToolGateway>
   readonly finished: Promise<void>
-  private input = new PushStream<SDKUserMessage>()
+  private input = this.newInput()
+  private guardedSends = new Map<SDKUserMessage, { dispatch: () => void; reject: (error: unknown) => void }>()
+  private submittedGuardedSends = new WeakSet<SDKUserMessage>()
   private abort = new AbortController()
   private q!: Query
   private agents = new Map<string, AgentInstance>()
@@ -2151,7 +2161,33 @@ export class ClaudeSession implements RuntimeSession {
 
   // ---------- public API ----------
 
-  async send(text: string, images?: ImageAttachment[]): Promise<void> {
+  async send(text: string, images?: ImageAttachment[], beforeDispatch?: () => void): Promise<void> {
+    if (this.ending || this.abort.signal.aborted) throw new Error('The Claude session has ended.')
+    const message: SDKUserMessage = { type: 'user', message: { role: 'user', content: [] }, parent_tool_use_id: null }
+    if (beforeDispatch) {
+      // The SDK may read this only after a query restart. Settle the send when the input reaches the SDK.
+      return new Promise<void>((resolve, reject) => {
+        this.guardedSends.set(message, {
+          dispatch: () => {
+            beforeDispatch()
+            this.prepareUserInput(message, text, images)
+            this.turnInFlight = true
+            this.setState(ROOT_ID, 'thinking', 'Thinking…')
+            this.backgroundRootShells()
+            resolve()
+          },
+          reject
+        })
+        if (!this.queryInitSeen) this.preInit.push(message)
+        this.input.push(message)
+      })
+    }
+    this.prepareUserInput(message, text, images)
+    this.pushInput(message, { userTurn: true })
+    this.setState(ROOT_ID, 'thinking', 'Thinking…')
+  }
+
+  private prepareUserInput(message: SDKUserMessage, text: string, images?: ImageAttachment[]): void {
     this.continuation.userMessage()
     this.held = false
     // After a window-cap stop, the orchestrator learns why with the user's next message, and the cap
@@ -2172,13 +2208,37 @@ export class ClaudeSession implements RuntimeSession {
       const n = parts.length ? parts.join('\n\n') : null
       return userContent(n ? (body ? `${n}\n\n---\n${body}` : n) : body, images)
     }
-    const message: SDKUserMessage = { type: 'user', message: { role: 'user', content: compose(notes) }, parent_tool_use_id: null }
+    message.message.content = compose(notes)
     if (note) this.noteCarriers.set(message, { notes, rebuild: compose })
-    this.pushInput(message, { userTurn: true })
-    this.setState(ROOT_ID, 'thinking', 'Thinking…')
+  }
+
+  private newInput(): PushStream<SDKUserMessage> {
+    return new PushStream<SDKUserMessage>((message) => {
+      const guarded = this.guardedSends.get(message)
+      if (!guarded) return true
+      this.guardedSends.delete(message)
+      try {
+        guarded.dispatch()
+        this.submittedGuardedSends.add(message)
+        return true
+      } catch (error) {
+        this.preInit = this.preInit.filter((queued) => queued !== message)
+        guarded.reject(error)
+        return false
+      }
+    })
+  }
+
+  private cancelGuardedSends(error: Error): void {
+    if (!this.guardedSends.size) return
+    this.input.discard((message) => this.guardedSends.has(message))
+    this.preInit = this.preInit.filter((message) => !this.guardedSends.has(message))
+    for (const send of this.guardedSends.values()) send.reject(error)
+    this.guardedSends.clear()
   }
 
   async interrupt(): Promise<void> {
+    this.cancelGuardedSends(new Error('The Claude send was interrupted.'))
     // An interrupted turn waits for the user; no automatic continue (and no MCP restart) until they reply.
     this.continuation.hold()
     this.held = true
@@ -2592,6 +2652,7 @@ export class ClaudeSession implements RuntimeSession {
     // The session's end (run()'s finally) rechecks every report; no wait outlives the session.
     for (const w of this.resumeWaits.values()) clearTimeout(w.timer)
     this.resumeWaits.clear()
+    this.cancelGuardedSends(new Error('The Claude session has ended.'))
     this.input.end()
     this.abort.abort()
     this.cleanupPlugins()
@@ -5848,7 +5909,7 @@ export class ClaudeSession implements RuntimeSession {
    */
   private swapInput(): void {
     const old = this.input
-    this.input = new PushStream<SDKUserMessage>()
+    this.input = this.newInput()
     for (const m of old.drain()) this.input.push(m)
     old.end()
   }
@@ -5862,9 +5923,12 @@ export class ClaudeSession implements RuntimeSession {
     const old = this.input
     const unread = old.drain()
     old.end()
-    this.input = new PushStream<SDKUserMessage>()
+    this.input = this.newInput()
     const replay = [...this.preInit, ...unread.filter((m) => !this.preInit.includes(m))]
-    for (const m of replay) if (!this.harnessMessages.get(m)?.restart) this.input.push(m)
+    for (const m of replay) {
+      // Guarded sends already handed to the SDK are one-shot. Unread sends keep their original guard.
+      if (!this.harnessMessages.get(m)?.restart && !this.submittedGuardedSends.has(m)) this.input.push(m)
+    }
     this.preInit = []
   }
 
@@ -6586,6 +6650,7 @@ export class ClaudeSession implements RuntimeSession {
       const trailingStderr = this.stderrRedactor.push('', this.secrets, true).trim()
       if (trailingStderr) this.log('warn', trailingStderr)
       this.ending = true
+      this.cancelGuardedSends(new Error('The Claude session has ended.'))
       this.continuation.dispose()
       this.stopUsagePolling()
       this.cleanupPlugins()

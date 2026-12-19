@@ -1022,7 +1022,8 @@ export interface RuntimeSession {
    * Send a follow-up user message to the orchestrator. `images` are already validated; `text` may be
    * empty when images are present. The user transcript block records both.
    */
-  send(text: string, images?: ImageAttachment[]): Promise<void>
+  /** A guarded desktop follow-up must recheck spend immediately before each provider dispatch, after any queue or wait. Throwing cancels delivery. */
+  send(text: string, images?: ImageAttachment[], beforeDispatch?: () => void): Promise<void>
   /** Interrupt the current turn but keep the session open. */
   interrupt(): Promise<void>
   /** End the session. */

@@ -463,8 +463,17 @@ describe('CodexAdapter session', () => {
         await vi.waitFor(() => expect(preparing).toBe(true))
         expect(s.closed).toBe(false)
         const followUp = session!.send('Follow-up parked before retirement')
+        let siblingSpend = 0
+        const spent = new Error('The project spending limit is reached.')
+        const guard = vi.fn(() => { if (siblingSpend >= 1) throw spent })
+        const preference = session!.send('Parked preference follow-up', undefined, guard)
+        const refused = expect(preference).rejects.toBe(spent)
+        expect(guard).not.toHaveBeenCalled()
+        siblingSpend = 1
         releaseLaunch()
         await followUp
+        await refused
+        expect(guard).toHaveBeenCalledOnce()
         const next = servers[1]!
         const input = next.requests.filter(({ method }) => method === 'turn/start' || method === 'turn/steer')
           .map(({ params }) => String(params.input[0].text))
@@ -472,6 +481,7 @@ describe('CodexAdapter session', () => {
         const user = input.findIndex((text) => text.includes('Follow-up parked before retirement'))
         expect(retirement).toBeGreaterThanOrEqual(0)
         expect(retirement).toBeLessThan(user)
+        expect(input).not.toContainEqual(expect.stringContaining('Parked preference follow-up'))
         expect(sentReceipts(next)).toEqual([expect.objectContaining({ agentId, status: 'failed' })])
       } finally {
         releaseLaunch()
@@ -899,6 +909,63 @@ describe('CodexAdapter session', () => {
     }
     const spawnEngineer = (s: FakeServer, callId: string) =>
       s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-1', callId, namespace: null, tool: 'spawn_report', arguments: { role: 'engineer', brief: 'Build it' } })
+
+    it('rechecks the spending limit after the sandbox read before dispatching a preference follow-up', async () => {
+      let releaseConfig!: () => void
+      const config = new Promise<object>((resolve) => { releaseConfig = () => resolve({}) })
+      const { adapter, servers } = setup({}, {}, (s) => { s.overrides['config/read'] = () => config })
+      session = await adapter.start(ctxFor({ autoContinue: false }))
+      const s = servers[0]!
+      try {
+        await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+        await idleRoot(s)
+        await expect(session.setPermissionMode!('dontAsk')).resolves.toBe(true)
+        let siblingSpend = 0
+        const spent = new Error('The project spending limit is reached.')
+        const guard = vi.fn(() => { if (siblingSpend >= 1) throw spent })
+        const sending = session.send('Preference follow-up', undefined, guard)
+        const refused = expect(sending).rejects.toBe(spent)
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(guard).not.toHaveBeenCalled()
+        expect(s.turnStarts('th-1')).toHaveLength(1)
+        siblingSpend = 1
+        releaseConfig()
+        await refused
+        expect(guard).toHaveBeenCalledOnce()
+        expect(s.turnStarts('th-1')).toHaveLength(1)
+        expect(s.of('turn/steer')).toHaveLength(0)
+        expect(session.settlement!().rootIdle).toBe(true)
+
+        await session.send('Ordinary follow-up')
+        expect(s.turnStarts('th-1')[1]!.params).toMatchObject({ approvalPolicy: 'never', input: [text('Ordinary follow-up')] })
+      } finally {
+        releaseConfig()
+      }
+    })
+
+    it('runs the guard again before a turn/start fallback after a rejected steer', async () => {
+      const { adapter, servers } = setup()
+      session = await adapter.start(ctxFor({ autoContinue: false }))
+      const s = servers[0]!
+      await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+      let rejectSteer!: (error: Error) => void
+      s.overrides['turn/steer'] = () => new Promise((_resolve, reject) => { rejectSteer = reject })
+      let siblingSpend = 0
+      const spent = new Error('The project spending limit is reached.')
+      const guard = vi.fn(() => { if (siblingSpend >= 1) throw spent })
+      const sending = session.send('Preference follow-up', undefined, guard)
+      const refused = expect(sending).rejects.toBe(spent)
+      await vi.waitFor(() => expect(s.of('turn/steer')).toHaveLength(1))
+      expect(guard).toHaveBeenCalledOnce()
+      siblingSpend = 1
+      rejectSteer(new Error('Turn already completed'))
+      await refused
+      expect(guard).toHaveBeenCalledTimes(2)
+      expect(s.turnStarts('th-1')).toHaveLength(1)
+      await idleRoot(s)
+      await session.send('Ordinary follow-up')
+      expect(s.turnStarts('th-1')[1]!.params.input).toEqual([text('Ordinary follow-up')])
+    })
 
     it('refuses while the root is in a turn, then applies from the argument and the next root turn/start carries the policy', async () => {
       const { adapter, servers } = setup()

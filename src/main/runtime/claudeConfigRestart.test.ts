@@ -532,6 +532,68 @@ describe('Claude hostConfigChanged: a change the user saves never starts a turn 
     expect(texts(q1).match(/The user changed this project/g)).toHaveLength(1)
   })
 
+  it.each(['restart', 'retry'] as const)('checks sibling spend before guarded input reaches a %s query', async (attempt) => {
+    const servers: McpServerSpec[] = []
+    const { session, q1 } = await running(servers)
+    const before = q1.inputs.length
+    sdk.lingerAfterInput = true
+    sdk.manualRead = true
+    q1.emit(result)
+    await vi.waitFor(() => expect(session.settlement().rootIdle).toBe(true))
+    servers.push(notes())
+    await host(session, { mcp: { upserted: ['notes'], removed: [] } })
+    await vi.waitFor(() => expect(q1.inputClosed).toBe(true), restartWait)
+
+    let siblingSpend = 0
+    const spent = new Error('The project spending limit is reached.')
+    const guard = vi.fn(() => { if (siblingSpend >= 1) throw spent })
+    const sending = session.send('Preference follow-up', undefined, guard)
+    const refused = expect(sending).rejects.toBe(spent)
+    q1.end()
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(2), restartWait)
+    if (attempt === 'retry') {
+      sdk.queries[1]!.fail(new Error('Restart failed before reading input'))
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(3), restartWait)
+    }
+    const query = sdk.queries.at(-1)!
+    expect(guard).not.toHaveBeenCalled()
+    siblingSpend = 1
+    const next = query.read()
+    await refused
+    expect(guard).toHaveBeenCalledOnce()
+    expect(q1.inputs).toHaveLength(before)
+    expect(query.inputs).toHaveLength(0)
+    expect(session.settlement().rootIdle).toBe(true)
+
+    await session.send('Ordinary follow-up')
+    expect(contentOf(await next)).toContain('Ordinary follow-up')
+    expect(texts(query)).not.toContain('Preference follow-up')
+  }, 20_000)
+
+  it('does not replay a guarded input handed to a restarted query that dies before init', async () => {
+    const servers: McpServerSpec[] = []
+    const { session, q1 } = await running(servers)
+    sdk.manualRead = true
+    q1.emit(result)
+    await vi.waitFor(() => expect(session.settlement().rootIdle).toBe(true))
+    servers.push(notes())
+    await host(session, { mcp: { upserted: ['notes'], removed: [] } })
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(2), restartWait)
+
+    const guard = vi.fn()
+    const sending = session.send('One-shot preference follow-up', undefined, guard)
+    expect(guard).not.toHaveBeenCalled()
+    const q2 = sdk.queries[1]!
+    expect(contentOf(await q2.read())).toContain('One-shot preference follow-up')
+    await sending
+    q2.fail(new Error('Restart failed after reading input'))
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(3), restartWait)
+    const q3 = sdk.queries[2]!
+    await session.send('Ordinary follow-up')
+    expect(contentOf(await q3.read())).toContain('Ordinary follow-up')
+    expect(guard).toHaveBeenCalledOnce()
+  }, 20_000)
+
   it('M (third round): a hand-back turn run on the closing query leaves the root idle, and a later restart still happens', async () => {
     sdk.lingerAfterInput = true
     const servers: McpServerSpec[] = []
