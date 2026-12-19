@@ -3481,6 +3481,40 @@ describe('CodexAdapter session', () => {
     const NOTICE = `Harness: Codex's built-in multi-agent tools are not available in OrgAI and their agents do not count. Delegate with spawn_report (role exactly as listed); the harness records only those reports. ${NATIVE_RULE_NOTE}`
     const childId = (ctx: ReturnType<typeof fakeCtx>) => ctx.events.find((e): e is Extract<RunEvent, { type: 'agent.upsert' }> => e.type === 'agent.upsert' && e.agent.handle === 'engineer-1')!.agent.id
     const lastOf = (ctx: ReturnType<typeof fakeCtx>, id: string): AgentInstance => ctx.events.filter((e): e is Extract<RunEvent, { type: 'agent.upsert' }> => e.type === 'agent.upsert' && e.agent.id === id).at(-1)!.agent
+    it('interrupts an ordinary report started after Stop while its first turn/start is pending', async () => {
+      const { adapter, servers } = setup()
+      const ctx = ctxFor({ autoContinue: false })
+      session = await adapter.start(ctx)
+      const s = servers[0]!
+      await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+
+      let acknowledge!: () => void
+      s.overrides['turn/start'] = () => new Promise((resolve) => {
+        acknowledge = () => resolve({ turn: { id: 'tu-late' } })
+      })
+      const spawning = s.ask('item/tool/call', {
+        threadId: 'th-1', turnId: 'tu-1', callId: 'spawn', namespace: null,
+        tool: 'spawn_report', arguments: { role: 'engineer', brief: 'Build it' }
+      })
+      await vi.waitFor(() => expect(s.turnStarts('th-2')).toHaveLength(1))
+      const id = childId(ctx)
+      expect(await session!.stopAgent!(id)).toBe(true)
+      const call = () => s.ask('item/tool/call', {
+        threadId: 'th-2', turnId: 'tu-late', callId: 'late', namespace: null,
+        tool: 'list_team', arguments: {}
+      })
+      expect(await call()).toMatchObject({ success: false })
+      s.push('turn/started', turnStart('th-2', 'tu-late'))
+      await vi.waitFor(() => expect(interrupts(s, 'th-2')).toEqual([
+        { method: 'turn/interrupt', params: { threadId: 'th-2', turnId: 'tu-late' } }
+      ]))
+      expect(await call()).toMatchObject({ success: false })
+      s.push('turn/completed', turnDone('th-2', 'tu-late', 'interrupted'))
+      acknowledge()
+      await spawning
+      expect(await call()).toMatchObject({ success: false })
+    })
+
     async function withChild(over: Partial<RuntimeContext> = {}) {
       const { adapter, servers } = setup()
       const ctx = ctxFor({ autoContinue: false, ...over })
