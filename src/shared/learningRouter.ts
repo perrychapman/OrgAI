@@ -51,7 +51,9 @@ export function learnedPick(entries: Observation[], task: TaskShape, roleId: str
   }
   const metric = (g: Observation[], field: 'cost' | 'duration'): number | undefined =>
     median(g.filter(e => e.outcome === 'passed').map(e => e[field]).filter((v): v is number => v !== undefined && Number.isFinite(v) && v >= 0))
-  const costs = candidates.map(g => metric(g, 'cost'))
+  // Include failed attempts in spend per verified result. Never assume a missing price is free.
+  const costs = candidates.map(g => g.every(e=>e.cost!==undefined && Number.isFinite(e.cost) && e.cost>=0)
+    ? g.reduce((sum,e)=>sum+e.cost!,0)/g.filter(e=>e.outcome==='passed').length : undefined)
   const times = candidates.map(g => metric(g, 'duration'))
   const normalize = (v: number | undefined, values: (number | undefined)[]): number => {
     if (v === undefined) return 1

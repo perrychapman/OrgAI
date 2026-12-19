@@ -298,12 +298,12 @@ function ProjectLearningPanel({ projectId }: { projectId: string }): ReactElemen
           <SettingRow
             id={row('autonomy')}
             title="Recovery autonomy"
-            description="Ask confirms each report. Guided checks assignments and limits retries. Automatic also allows preapproved model choices at startup."
+            description="Ask confirms each report. Guided checks assignments and limits retries. Automatic also allows preapproved model choices at startup. Saving Ask or Guided removes the saved preapproval."
             width="select"
             control={<Select label="Recovery autonomy" describedBy={settingDescId(row('autonomy'))} options={autonomyOptions} value={policy.autonomy} disabled={busy}
               onChange={(value) => {
                 const autonomy = autonomyOptions.find((option) => option.value === value)?.value ?? policy.autonomy
-                patch(autonomy === 'automatic' ? { autonomy } : { autonomy, connection: '', model: '', maxUsd: '' })
+                patch({ autonomy })
               }} />}
           />
           {policy.autonomy === 'automatic' && (

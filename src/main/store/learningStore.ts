@@ -378,7 +378,7 @@ function applyRequest(dataDir: string, req: LearningRequest): LearningSnapshot {
   // Remove stale defaults as well, so an erased or corrected result cannot still influence Shadow's baseline.
   if (request.action === 'reset' || request.action === 'forget' || request.action === 'correct') {
     const prior = readStaffingProfile(dataDir,request.projectId)
-    const entries = request.action === 'reset' ? [] : prior.entries.filter(e=>e.runId!==request.runId)
+    const entries = 'runId' in request ? prior.entries.filter(e=>e.runId!==request.runId) : []
     if (entries.length !== prior.entries.length && !writeStaffingProfile(dataDir,request.projectId,{entries})) {
       throw new Error('Could not update staffing history.')
     }

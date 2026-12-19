@@ -94,7 +94,7 @@ describe('team preferences', () => {
   it('only accepts the approved model and connection under the saved run cap',async()=>{
     const r=rig()
     const project=makeProject({path:folder(),maxBudgetUsd:4,provider:{id:'claude',label:'Claude',auth:{kind:'subscription'}}})
-    const input={project,prompt:'work',useModelApproval:true,userChoice:{modelSelection:SEL},
+    const input={project,prompt:'work',useModelApproval:true,recommendedModel:true,userChoice:{modelSelection:SEL},
       approvalBaseline:{permissionMode:project.permissionMode,updatedAt:project.updatedAt}}
     await expect(r.m.start(input)).rejects.toThrow(/approval/)
     const policy={mode:'adaptive' as const, autonomy:'automatic' as const,shareStats:false}
@@ -106,6 +106,7 @@ describe('team preferences', () => {
     r.m.learning({projectId:project.id,action:'save',policy:{...policy,approved:{...SEL,maxUsd:4}}})
     const run=await r.m.start(input)
     expect(run.modelSelection?.model).toBe(SEL.model)
+    expect(run.modelPinned).not.toBe(true)
     expect(r.ctx().prepareAssignment).toBeDefined()
     expect(r.ctx().learnedStaffing).toBeDefined()
   })

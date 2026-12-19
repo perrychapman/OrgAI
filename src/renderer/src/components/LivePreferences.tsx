@@ -30,7 +30,7 @@ export function LivePreferences({ run, project, goal, plan, catalog, onRunChange
   const selected = draft?.goal ?? goal
   const current = run.modelSelection
   const pending = plan?.steps.filter((s) => s.status === 'pending' || s.status === 'in_progress') ?? []
-  const suggestion = draft && !run.modelPinned && current && run.modelAdapter && plan?.status === 'active' && pending.length
+  const suggestion = (draft || run.status === 'idle') && !run.modelPinned && current && run.modelAdapter && plan?.status === 'active' && pending.length
     ? recommendRun({
         text: pending.map((s) => s.title).join(' '), goal: selected, learning,
         current: { ...current, adapter: run.modelAdapter, label: current.model }, catalog: [...(catalog ?? [])]
@@ -86,7 +86,7 @@ export function LivePreferences({ run, project, goal, plan, catalog, onRunChange
           setBusy(false)
         }
       }}>
-      {GOAL_LABEL[goal]}{extra ? ' · Extra verification' : ''}
+      {GOAL_LABEL[goal]}{extra ? ' · Extra verification' : ''}{suggestion && !draft ? ' · Review model' : ''}
     </Button>
     <Dialog open={!!draft} title="Run preference" testId="live-preferences" onClose={() => { if (!busy) setDraft(undefined) }}
       footer={<>

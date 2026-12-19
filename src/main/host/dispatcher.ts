@@ -775,6 +775,7 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
       project,
       prompt: input.prompt,
       ...(projectRunProvider ? { projectRunProvider } : {}),
+      ...(ctx.surface === 'desktop' && input.recommendedModel ? {recommendedModel:true} : {}),
       ...(ctx.surface === 'desktop' && input.useModelApproval ? { useModelApproval: true } : {}),
       ...(ctx.surface === 'desktop' && input.expectedPermissionMode ? {
         approvalBaseline: { permissionMode: input.expectedPermissionMode, updatedAt: input.expectedProjectUpdatedAt }

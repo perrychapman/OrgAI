@@ -456,7 +456,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
                 ...(ask ? { team: 'single' as const } : {}),
                 ...(sendGoal ? { goal: sendGoal } : {}),
                 ...(teamRun && extra !== null ? { extraVerification: extra } : {}),
-                ...(proposal ? { modelSelection: { model: proposal.model.model, connection: proposal.model.connection }, effort: proposal.effort } : {}),
+                ...(proposal ? { recommendedModel:true, modelSelection: { model: proposal.model.model, connection: proposal.model.connection }, effort: proposal.effort } : {}),
                 ...(proposal || (canChooseMode && pickedMode) ? {
                   expectedPermissionMode: project.permissionMode, expectedProjectUpdatedAt: project.updatedAt } : {}),
                 ...(canChooseMode && !ask && excluded.length > 0 ? { excludeRoleIds: excluded } : {}),

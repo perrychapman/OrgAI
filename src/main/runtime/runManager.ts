@@ -1210,6 +1210,7 @@ function findPendingCard(cards: PendingCardMaps, id: string): { kind: CardKind; 
 export interface StartInput {
   approvalBaseline?: { permissionMode: Project['permissionMode']; updatedAt?: string }
   useModelApproval?: boolean
+  recommendedModel?: boolean
   project: Project
   prompt: string
   kind?: RunKind
@@ -2160,6 +2161,7 @@ export class RunManager {
     userChoice,
     approvalBaseline,
     useModelApproval,
+    recommendedModel,
     schedule,
     evolve: rawEvolve,
     evolveWindowRuns,
@@ -2352,7 +2354,7 @@ export class RunManager {
     if (kind === 'work' && !quick && !buildWorkspace && team !== 'single' && !overrides?.execMode) {
       const extra = overrides?.extraVerification ?? (project.extraVerification === true)
       if (extra && overrides?.extraVerification === undefined) overrides = { ...overrides, extraVerification: true }
-      if (chosen?.modelSelection || chosen?.effort || carried?.modelPinned) summary.modelPinned = true
+      if (carried?.modelPinned || ((chosen?.modelSelection || chosen?.effort) && !(recommendedModel && approvalBaseline && chosen.modelSelection))) summary.modelPinned = true
       const brief = preferenceBrief(staffingGoalOf(project, overrides?.goal), extra)
       if (learning) {
         const task = classifyTask(prompt)
@@ -7009,7 +7011,7 @@ export class RunManager {
       if (root) root.model = input.model
       active.priceChecked.clear()
     }
-    const updated = this.patchSummary(run.id, { modelSelection: selection, modelPinned: true })!
+    const updated = this.patchSummary(run.id, { modelSelection: selection, modelPinned: !owner })!
     this.broadcast({ type: 'run.model', runId: run.id, selection })
     return { run: updated, applied: !active || ['finished', 'error', 'paused'].includes(run.status) ? false : true, ...(!active || ['finished', 'error', 'paused'].includes(run.status) ? { reason: 'Model will be used when the run continues.' } : {}) }
   }

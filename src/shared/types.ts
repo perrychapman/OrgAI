@@ -5010,6 +5010,7 @@ export interface OrgExportResult {
 
 /** runs:start. `scaffold` marks a new project's first build run so the setup banner can step aside. */
 export interface StartRunInput {
+  recommendedModel?: boolean
   useModelApproval?: boolean
   expectedPermissionMode?: PermissionMode
   expectedProjectUpdatedAt?: string
