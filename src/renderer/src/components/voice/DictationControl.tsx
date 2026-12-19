@@ -1,0 +1,115 @@
+import { useRef, useState, type ReactElement } from 'react'
+import { AudioLines, Mic, Settings2, Square, X } from 'lucide-react'
+import { cleanIpcError } from '../../lib/ipcError'
+import { useFrameAnnounce } from '../layout/frameAnnounce'
+import { IconButton } from '../ui/IconButton'
+import { captureVoice } from './voiceAudio'
+import { cancelVoice, claimVoice, discardVoice, finishVoice, useVoiceActivity, useVoiceOwner, useVoiceState } from './voiceSession'
+import { VoiceSetup } from './VoiceSetup'
+
+type Stage = 'starting' | 'recording' | 'transcribing'
+const STAGE_LABEL: Record<Stage, string> = {
+  starting: 'Requesting microphone access',
+  recording: 'Recording. Stop to add the words to your draft.',
+  transcribing: 'Transcribing recording'
+}
+
+export function DictationControl({ owner, disabled, onResult, onError }: {
+  owner: object
+  disabled: boolean
+  onResult: (text: string, focus: boolean) => void
+  onError: (message: string) => void
+}): ReactElement | null {
+  const state = useVoiceState()
+  const activity = useVoiceActivity(owner)
+  const active = activity === 'own'
+  const [stage, setStage] = useState<Stage>('starting')
+  const [setup, setSetup] = useState(false)
+  const [notice, setNotice] = useState('')
+  const controls = useRef<HTMLDivElement>(null)
+  const stop = useRef<(() => void) | null>(null)
+  const announce = useFrameAnnounce()
+  useVoiceOwner(owner, active, controls)
+
+  const say = (message: string): void => {
+    if (announce) announce(message)
+    else setNotice(message)
+  }
+
+  const start = async (): Promise<void> => {
+    const current = claimVoice(owner, 'dictation')
+    if (!current) return
+    const { signal } = current.controller
+    stop.current = null
+    setStage('starting')
+    say(STAGE_LABEL.starting)
+    try {
+      const samples = await captureVoice(signal, complete => {
+        stop.current = complete
+        setStage('recording')
+        say(STAGE_LABEL.recording)
+      }, () => {
+        stop.current = null
+        setStage('transcribing')
+        say(STAGE_LABEL.transcribing)
+      })
+      signal.throwIfAborted()
+      const result = samples.length ? (await window.orgai.voice.transcribe(samples)).trim() : ''
+      signal.throwIfAborted()
+      if (result) {
+        onResult(result, !!controls.current?.contains(document.activeElement))
+        say('Dictation added to your draft.')
+      } else {
+        onError('No speech was detected. Try recording again.')
+        await cancelVoice(owner)
+      }
+    } catch (err) {
+      if (!signal.aborted) {
+        onError(cleanIpcError(err, 'Could not transcribe the recording.'))
+        await cancelVoice(owner).catch(() => {})
+      }
+    } finally {
+      finishVoice(current)
+    }
+  }
+
+  const cancel = (): void => {
+    stop.current = null
+    say('Dictation cancelled.')
+    discardVoice(owner)
+  }
+
+  if (!state) return null
+  const ready = state.phase === 'ready'
+  const recording = active && stage === 'recording'
+  return (
+    <div className="voice-mic-controls" ref={controls} data-active={active || undefined} onKeyDown={event => {
+      if (event.repeat && event.key === 'Enter' && event.target instanceof HTMLElement && !event.target.closest('dialog')) {
+        event.preventDefault()
+      }
+      if (event.key !== 'Escape' || !active || setup) return
+      event.preventDefault()
+      event.stopPropagation()
+      cancel()
+    }}>
+      <IconButton
+        icon={recording ? Square : active ? AudioLines : Mic}
+        label={recording ? 'Stop recording' : active ? STAGE_LABEL[stage] : ready ? 'Dictate message' : 'Set up voice dictation'}
+        size="sm"
+        inert={(active && !recording) || (ready && !active && (disabled || activity === 'busy'))}
+        testId="voice-dictate"
+        onClick={() => {
+          if (recording) stop.current?.()
+          else if (ready) void start()
+          else setSetup(true)
+        }}
+      />
+      {(ready || active) && (
+        <IconButton icon={active ? X : Settings2} label={active ? 'Cancel dictation' : 'Voice setup'} size="sm"
+          testId={active ? 'voice-dictation-cancel' : 'voice-setup'} onClick={active ? cancel : () => setSetup(true)} />
+      )}
+      {!announce && <span className="sr-only" role="status">{notice}</span>}
+      {setup && <VoiceSetup open={setup} onClose={() => setSetup(false)} />}
+    </div>
+  )
+}

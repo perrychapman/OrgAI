@@ -28,6 +28,9 @@ import { collapseKnowledgeWrites, readRowText, recallOutputText, type KnowledgeR
 import { openOutputInPane } from './outputs/pane/openOutputPane'
 import { FileCard } from './outputs/pane/FileCard'
 import { collapseOutputCalls, matchOutputId, producedSentence, registeredSentence, type OutputWriteRow } from '../lib/outputsRun'
+import { ReadAloud } from './voice/ReadAloud'
+import { useVoiceState } from './voice/voiceSession'
+import { VoiceSetup } from './voice/VoiceSetup'
 
 interface Props {
   /** The run this stream shows (its newest session). */
@@ -357,6 +360,8 @@ function WhoHead({ who }: { who: StreamWho }): ReactElement {
 }
 
 export default function TranscriptPanel({ runId, agent, entries: ownEntries, feed, firstSession, tagRunId, lead, showThinking = false, tail, tailKey, whoOf, lines }: Props): ReactElement {
+  const voice = useVoiceState()
+  const [voiceSetup, setVoiceSetup] = useState(false)
   const projectId = useAppStore((s) => s.runs[runId]?.summary.projectId)
   const partial = useAppStore((s) => (agent ? s.runs[runId]?.partial[agent.id] : undefined))
   const runAgents = useAppStore((s) => s.runs[runId]?.agents)
@@ -569,7 +574,9 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
         rows.push(
           <div key={e.id} className={`entry text stream-item is-say${arriveClass(arrive(e.id))}`}>
             {head}
-            <Markdown copyCode text={b.text} mediaProject={projectId} />
+            {voice && voice.phase !== 'unsupported' && b.text.trim()
+              ? <ReadAloud key={item.runId} text={b.text} projectId={projectId} state={voice} onSetup={() => setVoiceSetup(true)} />
+              : <Markdown copyCode text={b.text} mediaProject={projectId} />}
           </div>
         )
         return
@@ -746,6 +753,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
       )}
       {/* The decisions sit at the end of the conversation, pinned under the stream (never scrolled away by new items). */}
       {tail}
+      {voiceSetup && <VoiceSetup open={voiceSetup} onClose={() => setVoiceSetup(false)} />}
     </div>
   )
 }

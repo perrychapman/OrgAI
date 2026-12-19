@@ -1,5 +1,5 @@
 import type { ReactElement, ReactNode } from 'react'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ImageAttachment } from '@shared/types'
 import { MAX_IMAGES_PER_MESSAGE } from '@shared/defaults'
 import { useAppStore } from '../store/useAppStore'
@@ -14,6 +14,9 @@ import { Icon } from './ui/Icon'
 import { cleanIpcError } from '../lib/ipcError'
 import { imageFilesFrom, pasteBelongsToBox, type PasteTargetLike } from '../lib/composerPaste'
 import { isStrayPrimaryClick, primaryButton, type ComposerForm, type ComposerStop } from './composerForm'
+import { DictationControl } from './voice/DictationControl'
+import { discardVoice } from './voice/voiceSession'
+import { appendDictation } from './voice/voiceText'
 import '../styles/message-box.css'
 
 const HINT = 'Enter to send · Shift+Enter for a new line · paste or drop images'
@@ -167,6 +170,7 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
   const [notice, setNotice] = useState<{ text: string; tone: 'warning' | 'danger' } | null>(null)
   const [dragOver, setDragOver] = useState(false)
   const [busy, setBusy] = useState(false)
+  const voiceOwner = useMemo(() => ({}), [draftKey])
   // Notices (the ended-session line) enter only when they appear while the user is looking, never on mount (motion.md 3.20).
   const noticesAbsentBefore = useRef(false)
   if (!notices) noticesAbsentBefore.current = true
@@ -271,6 +275,7 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
 
   const submit = async (): Promise<void> => {
     if (!canSend) return
+    discardVoice(voiceOwner)
     if (handoff) {
       // Handing over: the draft stays where it is (the next page reads the same store draft).
       setNotice(null)
@@ -439,6 +444,21 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
         </div>
         <div className="composer-foot composer-actions">
           <IconButton icon={Paperclip} label="Attach images" size="sm" onClick={() => fileRef.current?.click()} />
+          <DictationControl key={draftKey} owner={voiceOwner} disabled={busy}
+            onResult={(result, focus) => {
+              const now = useAppStore.getState().composerDrafts[draftKey]
+              setDraft(draftKey, { text: appendDictation(now?.text ?? '', result), images: now?.images ?? [] })
+              if (focus) requestAnimationFrame(() => {
+                // Only restore focus if this draft is still mounted and the user has stayed in the voice controls.
+                const field = ref.current
+                if (field?.getClientRects().length && document.activeElement?.closest('.voice-mic-controls')?.closest('.composer') === field.closest('.composer')) {
+                  field.focus({ preventScroll: true })
+                  field.setSelectionRange(field.value.length, field.value.length)
+                }
+              })
+            }}
+            onError={(message) => setNotice({ text: message, tone: 'warning' })}
+          />
           {compact && mode}
           {settings && <div className="composer-foot-settings">{settings}</div>}
           {!(side && sendInSide) && (trailed ? <div className="composer-trail"><div className="composer-trail-actions">{actions}</div>{sendButton}</div> : sendButton)}
