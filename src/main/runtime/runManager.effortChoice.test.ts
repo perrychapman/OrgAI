@@ -112,9 +112,36 @@ describe('team preferences', () => {
       dispatch()
     }
     await expect(r.m.applyPreferences({ runId: run.id, expectedModel: run.modelSelection?.model, consentId: r.m.beginPreferences(run.id),
-      goal: 'cost', extraVerification: true })).rejects.toThrow(/Preferences saved.*daily/)
+      goal: 'cost', extraVerification: true })).resolves.toMatchObject({ preferenceError: expect.stringContaining('Preferences saved'), overrides: { goal: 'cost' } })
     expect(dispatch).not.toHaveBeenCalled()
     expect(r.m.summary(run.id)).toMatchObject({ status: 'idle', overrides: { goal: 'cost' } })
+  })
+  it.each(['plan', 'generation', 'busy', 'timeout'])('checks parked handoff and reports delivery uncertainty for %s', async (change) => {
+    const r = rig()
+    const run = await r.m.start({ project: makeProject({ path: folder() }), prompt: 'work' })
+    const ctx = r.ctx()
+    idle(ctx)
+    const session = r.started[0].session
+    const state = { rootIdle: true, rootTurnGen: 1, continuationSettled: true, nudgeTurn1Sent: false, quiescent: true }
+    session.settlement = () => state
+    const dispatch = vi.fn()
+    session.send = async (_text, _images, guard) => {
+      await Promise.resolve()
+      if (change === 'generation') state.rootTurnGen++
+      if (change === 'busy') state.rootIdle = false
+      if (change === 'plan') ctx.emit({ type: 'plan.updated', runId: run.id, plan: {
+        goal: 'changed', status: 'active', steps: [], updatedAt: 12, autoContinues: 0
+      } })
+      guard?.()
+      dispatch()
+      throw new Error('private provider details')
+    }
+    const result = await r.m.applyPreferences({ runId: run.id, expectedModel: run.modelSelection?.model,
+      consentId: r.m.beginPreferences(run.id), goal: 'cost', extraVerification: false })
+    expect(dispatch).toHaveBeenCalledTimes(change === 'timeout' ? 1 : 0)
+    expect(result.preferenceError).toContain('Preferences saved')
+    expect(result.preferenceError).not.toContain('private provider details')
+    expect(result.status).toBe(change === 'busy' || change === 'timeout' ? 'running' : 'idle')
   })
   it('keeps verification separate from speed across continuations', async () => {
     const r = rig()
@@ -182,7 +209,7 @@ describe('team preferences', () => {
     if (exhausted) r.store.upsert({ ...run, id: 'second', status: 'finished', totalCostUsd: 6, usage: { ...run.usage!, costUsd: 6, costSource: 'provider' } })
     release()
     if (exhausted) {
-      await expect(apply).rejects.toThrow(/Model changed.*monthly/)
+      await expect(apply).resolves.toMatchObject({ preferenceError: expect.stringContaining('Model changed. Preferences unchanged'), modelSelection: { model } })
       expect(session.send).not.toHaveBeenCalled()
       return
     }

@@ -426,7 +426,7 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
                 }
               }
               // Setup pending and virtual projects show no settings row, so nothing of the draft applies there.
-              if (proposal && routingNow.current !== routingKey) throw new Error('The model or project settings changed. Review your choices and try again.')
+              if ((proposal || pickedMode) && routingNow.current !== routingKey) throw new Error('The model or project settings changed. Review your choices and try again.')
               const choices = canChooseMode
                 ? startChoicesToSend(
                     { ...EMPTY_RUN_SETTINGS, model: pickedModel ? { model: pickedModel.model, connection: pickedModel.connection } : null, effort: pickedEffort, permissionMode: pickedMode },
@@ -442,7 +442,8 @@ export default function NewRunPage({ project }: { project: Project }): ReactElem
                 ...(ask ? { team: 'single' as const } : {}),
                 ...(sendGoal ? { goal: sendGoal } : {}),
                 ...(teamRun && extra !== null ? { extraVerification: extra } : {}),
-                ...(proposal ? { modelSelection: { model: proposal.model.model, connection: proposal.model.connection }, effort: proposal.effort,
+                ...(proposal ? { modelSelection: { model: proposal.model.model, connection: proposal.model.connection }, effort: proposal.effort } : {}),
+                ...(proposal || (canChooseMode && pickedMode) ? {
                   expectedPermissionMode: project.permissionMode, expectedProjectUpdatedAt: project.updatedAt } : {}),
                 ...(canChooseMode && !ask && excluded.length > 0 ? { excludeRoleIds: excluded } : {}),
                 ...(canChooseMode && limit.ok && limit.usd !== null ? { maxBudgetUsd: limit.usd } : {}),

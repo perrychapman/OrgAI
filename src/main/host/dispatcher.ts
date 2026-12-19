@@ -758,6 +758,7 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
     const projectRunProvider = ctx.surface === 'desktop' ? storedSettings.projectRunProvider : undefined
     // A preview is a precondition only. Never let a request override the stored route.
     if (ctx.surface === 'desktop' && (
+      (input.permissionMode != null && (!input.expectedPermissionMode || !input.expectedProjectUpdatedAt)) ||
       (input.expectedPermissionMode !== undefined && input.expectedPermissionMode !== project.permissionMode) ||
       (input.expectedProjectUpdatedAt !== undefined && input.expectedProjectUpdatedAt !== project.updatedAt)
     )) throw new HostRpcFailure('bad_request', 'Project settings changed. Review the permissions and model before starting.')

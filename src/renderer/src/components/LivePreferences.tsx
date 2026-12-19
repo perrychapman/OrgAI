@@ -47,10 +47,11 @@ export function LivePreferences({ run, project, goal, plan, catalog, onRunChange
         runId: run.id, consentId, goal: selected, extraVerification: draft.extra,
         expectedModel: draft.model, planUpdatedAt: draft.revision, model
       })
-      onRunChanged(result)
+      const { preferenceError, ...summary } = result
+      onRunChanged(summary)
       setDraft(undefined)
-      setStatus('Run preference applied. Continuing work.')
-      onComplete()
+      setStatus(preferenceError ? '' : 'Run preference applied. Continuing work.')
+      onComplete(preferenceError)
     } catch (e) {
       setConsentId('')
       setStatus('')

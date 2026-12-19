@@ -103,16 +103,24 @@ describe('runs:start per-run root choices', () => {
     expect(runs.start.mock.calls[0][0]).not.toHaveProperty('projectRunProvider')
   })
 
+  it('requires the reviewed project for manual desktop permission changes', async () => {
+    const { d, runs } = setup()
+    for (const baseline of [{}, { expectedPermissionMode: 'default' }, { expectedPermissionMode: 'default', expectedProjectUpdatedAt: 'old' }]) {
+      await expect(d.invoke(IPC.runsStart, [{ projectId: 'proj_a', prompt: 'work', permissionMode: 'plan', ...baseline }], DESKTOP)).rejects.toThrow('Project settings changed')
+    }
+    expect(runs.start).not.toHaveBeenCalled()
+  })
   it('the desktop passes userChoice with all three fields', async () => {
     const { d, runs } = setup()
-    await d.invoke(IPC.runsStart, [{ projectId: 'proj_a', prompt: 'go', ...CHOICE }], DESKTOP)
+    await d.invoke(IPC.runsStart, [{ projectId: 'proj_a', prompt: 'go', ...CHOICE, expectedPermissionMode: 'default', expectedProjectUpdatedAt: makeProject().updatedAt }], DESKTOP)
+    expect(runs.start.mock.calls[0][0].approvalBaseline).toEqual({ permissionMode: 'default', updatedAt: makeProject().updatedAt })
     expect(runs.start.mock.calls[0][0]).toMatchObject({ userChoice: CHOICE })
   })
 
   it('the desktop passes only the keys present', async () => {
     const { d, runs } = setup()
     await d.invoke(IPC.runsStart, [{ projectId: 'proj_a', prompt: 'go', effort: 'low' }], DESKTOP)
-    await d.invoke(IPC.runsStart, [{ projectId: 'proj_a', prompt: 'go', permissionMode: 'dontAsk', modelSelection: null }], DESKTOP)
+    await d.invoke(IPC.runsStart, [{ projectId: 'proj_a', prompt: 'go', permissionMode: 'dontAsk', expectedPermissionMode: 'default', expectedProjectUpdatedAt: makeProject().updatedAt, modelSelection: null }], DESKTOP)
     expect(runs.start.mock.calls[0][0].userChoice).toEqual({ effort: 'low' })
     expect(runs.start.mock.calls[1][0].userChoice).toEqual({ permissionMode: 'dontAsk' })
   })

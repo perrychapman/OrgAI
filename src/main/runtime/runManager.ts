@@ -228,7 +228,7 @@ import { projectRulesFile, readEngagementDocument } from '../store/projectData'
 import { allowCountKey, allowCountOf, bumpAllowCount } from './allowCounter'
 import { readStaffingProfile, recordRunInStaffingProfile, staffingProfileApplies } from '../store/staffingProfile'
 import { preferenceBrief } from './runPreference'
-import { isStaffingGoal, type ApplyPreferencesInput } from '@shared/types'
+import { isStaffingGoal, type ApplyPreferencesInput, type PreferenceResult } from '@shared/types'
 import { cleanFolderConfigTrust, folderConfigStateOf, folderConfigWarning, presentConfigPaths } from './folderConfigTrust'
 
 /**
@@ -7614,7 +7614,8 @@ export class RunManager {
 
   private preferenceState(a: ActiveRun): string {
     const s = a.summary
-    return JSON.stringify([a.activityRevision, a.userTurn, a.holdRevision, a.record.plan?.updatedAt, s.connection,
+    const provider = a.session?.settlement?.()
+    return JSON.stringify([provider?.rootTurnGen, provider?.rootIdle, a.activityRevision, a.userTurn, a.holdRevision, a.record.plan, s.connection,
       s.modelAdapter, s.modelSelection, s.rootEffort, s.permissionMode, s.sessionPermissionMode, a.ctx?.project.permissionMode,
       s.overrides?.goal, s.overrides?.extraVerification])
   }
@@ -7649,7 +7650,7 @@ export class RunManager {
   }
 
   /** Desktop user action. Only an idle, unchanged plan can authorize a model change and one follow-up. */
-  async applyPreferences(input: ApplyPreferencesInput): Promise<RunSummary> {
+  async applyPreferences(input: ApplyPreferencesInput): Promise<PreferenceResult> {
     this.refuseWhileQuitting()
     const { runId, goal, extraVerification, model } = input
     if (!isStaffingGoal(goal) || typeof extraVerification !== 'boolean' ||
@@ -7662,10 +7663,17 @@ export class RunManager {
     delete a.preferenceConsent
     const turn = a.userTurn
     const activity = a.activityRevision
+    const plan = JSON.stringify(a.record.plan)
+    const generation = a.session.settlement?.()?.rootTurnGen
+    const stillIdle = (): boolean => {
+      const provider = a.session?.settlement?.()
+      return provider?.rootTurnGen === generation && provider?.rootIdle !== false
+    }
     const mode = a.ctx.project.permissionMode
     const revision = a.holdRevision
     const ready = (): boolean => this.runs.get(runId) === a && a.summary.status === 'idle' && !pendingCount(a) &&
       !a.tornDown && !a.outcome && !a.summary.hold &&
+      stillIdle() && JSON.stringify(a.record.plan) === plan &&
       a.activityRevision === activity && !a.modelChanging && !a.permissionModeChanging && a.ctx?.project.permissionMode === mode &&
       !a.held && !a.limitHold && !a.effortChanging && !a.userStopped && !a.finalizing && !a.spendStopped &&
       a.userTurn === turn && a.holdRevision === revision && a.record.plan?.updatedAt === input.planUpdatedAt &&
@@ -7680,7 +7688,7 @@ export class RunManager {
         if (a.summary.modelPinned || a.record.plan?.status !== 'active' || model === input.expectedModel || !a.summary.connection) throw new Error('Reopen the plan before switching models.')
         const result = await this.switchRoot({ runId, expectedRunId: runId, connection: a.summary.connection, model }, a)
         switched = result.run.modelSelection?.model === model
-        if (!result.applied) throw new Error(result.reason ?? 'Model switch failed.')
+        if (!result.applied) throw new Error('Model switch failed.')
         if (!ready() || a.summary.modelSelection?.model !== model) throw new Error('The run changed during the switch. Check the active model before continuing.')
       }
       this.checkPreferenceSpend(a, model)
@@ -7694,16 +7702,19 @@ export class RunManager {
       await this.sendTurn(runId, 'Continue unfinished work with these updated preferences. ' + message +
         (extraVerification ? '' : ' The optional extra check is off. Keep all required checks.'), undefined, () => {
         if (this.runs.get(runId) !== a || a.userStopped || a.finalizing || a.spendStopped || a.holdRevision !== revision ||
+            !stillIdle() || JSON.stringify(a.record.plan) !== plan || a.activityRevision !== (activity ?? 0) + 1 ||
+            a.userTurn !== (turn ?? 0) + 1 || a.tornDown || a.outcome || a.summary.hold ||
             a.ctx?.project.permissionMode !== mode || pendingCount(a) || a.limitHold || a.held) {
           throw new Error('The run changed before dispatch.')
         }
         this.checkPreferenceSpend(a, model)
       })
       return a.summary
-    } catch (error) {
-      if (switched || saved) throw new Error((switched ? 'Model changed to ' + model + '. ' : '') +
-        (saved ? 'Preferences saved. ' : 'Preferences unchanged. ') + 'Continuation was not confirmed. Check the conversation before retrying. ' + (error as Error).message)
-      throw error
+    } catch {
+      if (switched || saved) return { ...a.summary, preferenceError:
+        (switched ? 'Model changed. ' : '') + (saved ? 'Preferences saved. ' : 'Preferences unchanged. ') +
+        'Continuation was not confirmed. Check the conversation and spending limits before retrying.' }
+      throw new Error('Could not apply preferences. Check the current model and plan before retrying.')
     } finally {
       delete a.applyingPreferences
     }
@@ -7734,10 +7745,22 @@ export class RunManager {
     // never waits on peer delivery: the flush runs on its own (flushInbox catches and logs its errors).
     const revision = active.holdRevision
     if (beforeDispatch) {
+      const activity = active.activityRevision
+      let refused = false
+      let authorized = false
       try {
-        await active.session.send(text, undefined, beforeDispatch)
+        await active.session.send(text, undefined, () => {
+          try {
+            beforeDispatch()
+            authorized = true
+          } catch (error) {
+            refused = true
+            throw error
+          }
+        })
       } catch (error) {
-        if (active.summary.status === 'running' && this.runs.get(runId) === active && !active.finalizing && !active.userStopped && !active.spendStopped) {
+        if (refused && !authorized && active.activityRevision === activity && active.session.settlement?.()?.rootIdle !== false &&
+            active.summary.status === 'running' && this.runs.get(runId) === active && !active.finalizing && !active.userStopped && !active.spendStopped) {
           active.emit({ type: 'run.status', runId, status: 'idle' })
         }
         throw error

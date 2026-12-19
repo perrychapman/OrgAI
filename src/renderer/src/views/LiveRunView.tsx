@@ -1124,7 +1124,10 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
         ? <LivePreferences key={runId} goal={liveGoalShown} run={run.summary} project={project} plan={run.plan} catalog={routing.catalog}
             onRunChanged={onLiveRunChanged} onComplete={(message) => {
               setPreferenceError(message ? { message, runId } : null)
-              if (useAppStore.getState().activeRunByProject[project.id] === runId) focusComposer()
+              requestAnimationFrame(() => {
+                const state = useAppStore.getState()
+                if (state.view === 'run' && activeRun(state)?.summary.id === runId) focusComposer()
+              })
             }} />
         : <GoalReadOnly goal={liveGoalShown} />)}
     </RunSettingsRow>
@@ -2022,7 +2025,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
           {preferenceError?.runId === runId && (
             <div role="alert" className="ui-hint">
               {preferenceError.message}{' '}
-              <Button variant="link" size="sm" onClick={() => setPreferenceError(null)}>Dismiss</Button>
+              <Button variant="link" size="sm" onClick={() => { setPreferenceError(null); focusComposer() }}>Dismiss</Button>
             </div>
           )}
           {/* The region's children are [branch, bar]: a model switch in flight ends the session, which can swap the box for

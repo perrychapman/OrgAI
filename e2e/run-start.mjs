@@ -1143,7 +1143,8 @@ try {
     await page.locator(T('run-permission-confirm')).waitFor({ state: 'hidden' })
 
     // An ended run's RunMeta says what the chip says: "Next message: <mode>".
-    const ended = await startViaApi(`${IDLE_MARK} meta`, { permissionMode: 'plan' })
+    const reviewed = await page.evaluate(async (id) => (await window.orgai.projects.list()).find((p) => p.id === id), project.id)
+    const ended = await startViaApi(`${IDLE_MARK} meta`, { permissionMode: 'plan', expectedPermissionMode: reviewed.permissionMode, expectedProjectUpdatedAt: reviewed.updatedAt })
     await page.evaluate((id) => window.orgai.runs.stop(id), ended.id)
     await waitStatus(ended.id, ['finished'])
     const ev = await openRunWindow(ended)

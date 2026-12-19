@@ -3733,6 +3733,8 @@ export interface SwitchRunModelResult {
   reason?: string
 }
 
+export type PreferenceResult = RunSummary & { preferenceError?: string }
+
 export interface ApplyPreferencesInput {
   consentId: string
   runId: string
@@ -5946,7 +5948,7 @@ export interface OrgAIApi {
      * boundary, else saved for the next continuation or refused. See SetRunEffortResult. Never sends.
      */
     setEffort(input: SetRunEffortInput): Promise<SetRunEffortResult>
-    applyPreferences(input: ApplyPreferencesInput): Promise<RunSummary>
+    applyPreferences(input: ApplyPreferencesInput): Promise<PreferenceResult>
     beginPreferences(runId: string): Promise<string>
     /** A paused run: keep it paused; the user continues it by hand. */
     cancelAutoResume(runId: string): Promise<void>
