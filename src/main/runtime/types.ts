@@ -648,6 +648,8 @@ export interface RuntimeContext {
    */
   retryEscalation?(agentId:string): boolean
   staffingProfile?(): StaffingProfile | undefined
+  assignmentCurrent?(): boolean
+  callerCurrent?(agentId:string):boolean
   prepareAssignment?(input: import('./recoveryPolicy').AssignmentInput): Promise<import('./recoveryPolicy').Reservation>
   learnedStaffing?(roleId:string, title:string | undefined, models:Partial<Record<ModelTier,string>>): { tier: ModelTier; effort: Effort } | undefined
   /** Cards waiting for the user: pending permissions, proposals, questions and merge reviews. */

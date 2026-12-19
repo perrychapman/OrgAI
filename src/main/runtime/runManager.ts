@@ -498,6 +498,8 @@ export function quitEndedWhile(status: RunSummary['status'], openDecision: boole
 }
 
 interface ActiveRun {
+  stoppedCallers?: Set<string>
+  assignmentCards?: Map<AbortController,string>
   applyingPreferences?: boolean
   preferenceConsent?: { id: string; state: string }
   modelChanging?: boolean
@@ -2531,6 +2533,10 @@ export class RunManager {
       if (outcome || (e.type === 'run.status' && e.status === 'paused')) this.cancelCards(active)
       // Revision requests this run never answered are closed (a paused run may still answer; only an outcome ends them).
       if (outcome) this.outputsRunEnded(active)
+      if ((e.type==='agent.upsert' && !isLiveAgent(e.agent)) || e.type==='agent.remove') {
+        const id=e.type==='agent.remove'?e.agentId:e.agent.id
+        for (const [controller,parent] of active.assignmentCards ?? []) if (parent===id) controller.abort()
+      }
       if (e.type === 'agent.upsert') {
         let agent = e.agent
         if (active.outcome) {
@@ -3231,9 +3237,12 @@ export class RunManager {
       // The project's staffing profile, read once: a snapshot for the life of the run (spec 4.5).
       const staffingProfile = this.options.dataDir && learning?.policy.mode !== 'off' && staffingProfileApplies(summary, runProject) ? readStaffingProfile(this.options.dataDir, summary.projectId) : undefined
       let lastWatchAt = 0
+      const callerCurrent = (id:string=ROOT_AGENT_ID) => id===ROOT_AGENT_ID ||
+        (!active.stoppedCallers?.has(id) && !!active.record.agents[id] && isLiveAgent(active.record.agents[id]))
       const guard = learning && new AssignmentGuard({
         path:runProject.path, agents:() => Object.values(active.record.agents), autonomy:learning.policy.autonomy,
-        current:() => {
+        current:(parentId) => {
+          if (!callerCurrent(parentId)) return false
           if (this.delegationHold(active) || active.finalizing || active.spendStopped || active.tornDown) return false
           const budget = this.runBudgetView(active)
           if (budget && budget.spentUsd >= budget.limitUsd) return false
@@ -3242,13 +3251,18 @@ export class RunManager {
             return true
           } catch { return false }
         },
-        approve:async (roleId,reason) => {
+        approve:async (roleId,reason,parentId=ROOT_AGENT_ID) => {
           const role = active.ctx?.roles.find(r => r.id === roleId)
           if (!role) return false
-          const answer = await this.requestQuestion(active, {agentId:ROOT_AGENT_ID,
-            question:'Assign work to ' + role.name + '? ' + reason, options:[{label:'Allow once'},{label:'Decline'}],
-            allowFreeText:false,allowMultiple:false})
-          return answer.selected.length === 1 && answer.selected[0] === 'Allow once'
+          const controller = new AbortController()
+          active.assignmentCards ??= new Map()
+          active.assignmentCards.set(controller,parentId)
+          try {
+            const answer = await this.requestQuestion(active, {agentId:parentId,
+              question:'Assign work to ' + role.name + '? ' + reason, options:[{label:'Allow once'},{label:'Decline'}],
+              allowFreeText:false,allowMultiple:false},{signal:controller.signal})
+            return !controller.signal.aborted && answer.selected.length === 1 && answer.selected[0] === 'Allow once'
+          } finally { active.assignmentCards.delete(controller) }
         },
         note:message => emit({ type:'log', runId:summary.id, level:'info', message })
       })
@@ -3267,7 +3281,7 @@ export class RunManager {
           this.broadcast(event)
         },
         ...(staffingProfile ? { staffingProfile: () => staffingProfile } : {}),
-        ...(guard ? { prepareAssignment: (input) => guard.prepare(input) } : {}),
+        ...(guard ? { callerCurrent, prepareAssignment: (input) => guard.prepare(input) } : {}),
         ...(guard ? { retryEscalation: (agentId:string) => {
           const agent = active.record.agents[agentId]
           const cause = classifyFailure(agent?.result || agent?.activity || '')
@@ -7265,6 +7279,9 @@ export class RunManager {
     if (agent.id === ROOT_AGENT_ID || agent.parentId === null) return { stopped: false, reason: 'The orchestrator cannot be stopped on its own. End the session instead.' }
     const session = active.session
     if (!session?.stopAgent) return { stopped: false, reason: 'This provider cannot stop one agent; interrupt the run instead.' }
+    active.stoppedCallers ??= new Set()
+    active.stoppedCallers.add(agent.id)
+    for (const [controller,parent] of active.assignmentCards ?? []) if (parent===agent.id) controller.abort()
     try {
       return (await session.stopAgent(agent.id)) ? { stopped: true } : { stopped: false, reason: 'That agent has already finished or cannot be stopped now.' }
     } catch (e) {

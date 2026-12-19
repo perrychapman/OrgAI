@@ -48,8 +48,8 @@ export class AssignmentGuard {
     path: string
     agents(): AgentInstance[]
     autonomy: Autonomy
-    current(): boolean
-    approve(roleId:string, reason:string):Promise<boolean>
+    current(parentId?:string): boolean
+    approve(roleId:string, reason:string,parentId?:string):Promise<boolean>
     note(message:string):void
     sleep?(ms:number):Promise<void>
   }) {}
@@ -80,10 +80,10 @@ export class AssignmentGuard {
     }
     let reserved = false
     try {
-      if (!d.current()) return refused('Run changed before assignment.')
-      if (d.autonomy === 'ask' && !await d.approve(input.roleId, remedy || 'Start this assignment?')) return refused('Assignment declined.')
+      if (!d.current(input.parentId)) return refused('Run changed before assignment.')
+      if (d.autonomy === 'ask' && !await d.approve(input.roleId, remedy || 'Start this assignment?',input.parentId)) return refused('Assignment declined.')
       if (reason === 'transient') await (d.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve,ms))))(500)
-      if (!d.current()) return refused('Run changed before assignment.')
+      if (!d.current(input.parentId)) return refused('Run changed before assignment.')
       try {
         if (!statSync(d.path).isDirectory()) return refused(remedies.workspace)
       } catch { return refused(remedies.workspace) }

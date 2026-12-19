@@ -136,6 +136,13 @@ describe('local learning', () => {
     expect(setPolicy('project', { mode: 'adaptive' }).entries).toEqual([sample('run')])
   })
 
+  it('does not trust a version one green workflow as acceptance of the final result',()=>{
+    recordLearning(dataDir,'project',[sample('old')])
+    const data=JSON.parse(readFileSync(file(),'utf8'))
+    writeFileSync(file(),JSON.stringify({...data,version:1}))
+    expect(read().entries[0].outcome).toBe('unknown')
+    expect(change('accept','old').entries[0].outcome).toBe('passed')
+  })
   it('refuses redirected staffing history before mutating learning',()=>{
     recordLearning(dataDir,'project',[sample('run')])
     const target=join(dataDir,'unrelated')
@@ -193,7 +200,7 @@ describe('local learning', () => {
     const valid = JSON.parse(readFileSync(file(), 'utf8'))
     const broken = [
       '{',
-      JSON.stringify({ ...valid, version: 2 }),
+      JSON.stringify({ ...valid, version: 3 }),
       JSON.stringify({ ...valid, projectId: 'other' }),
       JSON.stringify({ ...valid, policy: { ...valid.policy, autonomy: 'guided' } }),
       JSON.stringify({ ...valid, runs: [{ ...valid.runs[0], entries: [sample('run', { tokens: -1 })] }] }),

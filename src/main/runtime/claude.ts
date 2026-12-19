@@ -6655,6 +6655,7 @@ export class ClaudeSession implements RuntimeSession {
       this.rosterQueryStarted(first)
       this.queryBypass = first.allowDangerouslySkipPermissions === true
       this.queryMode = first.permissionMode ?? this.ctx.project.permissionMode
+      if (this.ctx.assignmentCurrent?.() === false) throw new Error('The assignment was cancelled before the report could start.')
       this.q = query({ prompt: this.input, options: first })
       for (;;) {
         try {

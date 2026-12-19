@@ -85,7 +85,7 @@ describe('(a) completeness', () => {
 })
 
 describe('(b) JSON-safety scan of OrgAIApi', () => {
-  const source = readFileSync(join(__dirname, '../../shared/types.ts'), 'utf8')
+  const source = ['types.ts','learning.ts'].map(file=>readFileSync(join(__dirname,'../../shared',file),'utf8')).join('\n')
   // Comments mention words like "Date" in prose; scan code only.
   const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/([^:])\/\/.*$/gm, '$1')
 

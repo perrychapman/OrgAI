@@ -113,6 +113,25 @@ describe('team preferences', () => {
     expect(r.ctx().prepareAssignment).toBeDefined()
     expect(r.ctx().learnedStaffing).toBeDefined()
   })
+  it('revokes a pending assignment before a report stop RPC returns',async()=>{
+    const r=rig()
+    const project=makeProject({path:folder()})
+    r.m.learning({action:'save',projectId:project.id,policy:{mode:'shadow',autonomy:'ask',shareStats:false}})
+    const run=await r.m.start({project,prompt:'work'})
+    const ctx=r.ctx()
+    const active=r.runsMap().get(run.id)!
+    active.record.agents.rep={id:'rep',parentId:'root',roleId:'r-eng',state:'thinking'}
+    let stopped!: (value:boolean)=>void
+    r.started[0].session.stopAgent=()=>new Promise<boolean>(resolve=>{stopped=resolve})
+    const pending=ctx.prepareAssignment!({roleId:'r-rev',parentId:'rep',brief:'review'})
+    expect(active.pendingQuestions.size).toBe(1)
+    const end=r.m.stopAgent({runId:run.id,agentId:'rep'})
+    expect(active.pendingQuestions.size).toBe(0)
+    expect(ctx.callerCurrent?.('rep')).toBe(false)
+    expect((await pending).denial).toBeDefined()
+    stopped(true)
+    expect(await end).toMatchObject({stopped:true})
+  })
   it('still asks before assigning when the learning policy cannot be read',async()=>{
     const r=rig()
     vi.spyOn(r.m,'learning').mockImplementation(()=>{throw new Error('unavailable')})

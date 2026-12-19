@@ -428,6 +428,8 @@ export const WRITE_SITES: Record<string, string> = {
   'src/main/store/skillLibrary.ts:SkillLibraryStore.persist:mkdirSync': WRITE_LOCK,
   'src/main/store/skillLibrary.ts:SkillLibraryStore.persist:renameSync': WRITE_LOCK,
   'src/main/store/skillLibrary.ts:SkillLibraryStore.persist:writeFileSync': WRITE_LOCK,
+  'src/main/store/learningStore.ts:learningDir:mkdirSync': PROJECT_LOCKED,
+  'src/main/store/learningStore.ts:saveState:writeFileDurable': PROJECT_LOCKED,
   'src/main/store/staffingProfile.ts:writeStaffingProfile:writeFileDurable': PROJECT_LOCKED,
   'src/main/teamFiles/disk.ts:ensureParents:mkdirSync': PROJECT_LOCKED,
   'src/main/teamFiles/disk.ts:removeOrgaiIfEmpty:rmdirSync': PROJECT_LOCKED,

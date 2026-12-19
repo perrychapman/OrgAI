@@ -28,7 +28,7 @@ interface RunBatch {
   review?: Review
 }
 interface State {
-  version: 1
+  version: 2
   projectId: string
   policy: LearningPolicy
   runs: RunBatch[]
@@ -177,7 +177,7 @@ function parseBatch(values: unknown, now: number): RunBatch | undefined {
 
 function fresh(projectId: string, corrupt = false): State {
   return {
-    version: 1, projectId, policy: corrupt ? { mode: 'off', autonomy: 'ask', shareStats: false } : { ...DEFAULT_LEARNING },
+    version: 2, projectId, policy: corrupt ? { mode: 'off', autonomy: 'ask', shareStats: false } : { ...DEFAULT_LEARNING },
     runs: [], resetAt: 0, shareAfter: 0
   }
 }
@@ -209,7 +209,7 @@ function readState(dir: string, projectId: string, now: number): State | undefin
     const content = readFileSync(file)
     if (content.length > MAX_FILE_BYTES) return
     const body = fields(JSON.parse(content.toString('utf8')), ['version', 'projectId', 'policy', 'runs', 'resetAt', 'shareAfter'])
-    if (!body || body.version !== 1 || body.projectId !== projectId || !count(body.resetAt) || !count(body.shareAfter) ||
+    if (!body || (body.version !== 1 && body.version !== 2) || body.projectId !== projectId || !count(body.resetAt) || !count(body.shareAfter) ||
         !Array.isArray(body.runs) || body.runs.length > MAX_RUNS) return
     const policy = parsePolicy(body.policy)
     if (!policy) return
@@ -228,13 +228,16 @@ function readState(dir: string, projectId: string, now: number): State | undefin
         const parsed = parseBatch(run.entries, now)
         if (!parsed || parsed.runId !== run.runId || parsed.at !== run.at) return
         batch = { ...parsed, review: run.review }
+        if (body.version===1) for(const row of batch.entries) {
+          if (row.roleId==='root' && row.outcome==='passed') row.outcome='unknown'
+        }
       }
       total += batch.entries.length
       if (total > MAX_ENTRIES) return
       seen.add(run.runId)
       if (run.at > body.resetAt && run.at >= now - RETENTION_MS) runs.push(batch)
     }
-    return { version: 1, projectId, policy, runs, resetAt: body.resetAt, shareAfter: body.shareAfter }
+    return { version: 2, projectId, policy, runs, resetAt: body.resetAt, shareAfter: body.shareAfter }
   } catch {
     return
   }

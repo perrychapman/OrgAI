@@ -361,7 +361,7 @@ function describePermission(toolName: string, input: unknown): string {
   return describeTool(toolName, input)
 }
 
-interface IsolatedFirstTurn {
+interface ReportFirstTurn {
   authorize(): void
   accepted: boolean
 }
@@ -374,7 +374,7 @@ interface ThreadInfo {
   /** Present for an acknowledged isolated thread, even when it has no tools. */
   isolatedTools?: readonly string[]
   /** Tracks the first turn/start until its RPC settles. */
-  firstTurn?: IsolatedFirstTurn
+  firstTurn?: ReportFirstTurn
 }
 
 const ISOLATED_POLICY: PolicyChoice = { approvalPolicy: 'never', sandbox: 'read-only', autoAcceptEdits: false, denyApprovals: true }
@@ -410,7 +410,7 @@ const SEND_ENDED = new Error('The Codex session has ended.')
 type ParkedSend = { dispatch: (threadId: string) => void; cancel: (held: boolean) => void; restartPriority?: boolean }
 type HeldDelivery = { parentId: string; text: string; onDelivered?: () => void }
 type ThreadSendOptions = {
-  firstTurn?: IsolatedFirstTurn
+  firstTurn?: ReportFirstTurn
   beforeRestart?: boolean
   kind?: 'user' | 'peer'
   hostNotes?: boolean
@@ -1465,7 +1465,7 @@ class CodexSession implements RuntimeSession {
       firstTurn?.authorize()
       opts.checkDelivery?.()
       const input = prepareInput()
-      if (isolated && firstTurn) isolated.firstTurn = firstTurn
+      if (info && firstTurn) info.firstTurn = firstTurn
       submitted = true
       try {
         res = await this.server.request(METHOD.turnStart, { threadId, input, ...(staffedEffort ? { effort: staffedEffort } : {}), ...extra, ...rootEffort, ...override, ...(threadId === this.rootThreadId && this.rootModelOverride ? { model: this.rootModelOverride } : {}) })
@@ -1474,7 +1474,7 @@ class CodexSession implements RuntimeSession {
         if (Object.keys(override).length > 0) this.policyUnknown(threadId, sentMode)
         throw e
       } finally {
-        if (isolated && firstTurn) delete isolated.firstTurn
+        if (info && firstTurn) delete info.firstTurn
       }
       if (isolated && (this.ending || isolated.server !== this.server || this.threads.get(threadId) !== isolated)) {
         throw new Error('The isolated report thread is no longer available.')
@@ -1952,7 +1952,12 @@ class CodexSession implements RuntimeSession {
 
       const effort = this.turnEffort(this.root.effort)
       try {
-        await this.sendToThread(started.threadId, firstMessage, ctx.images, effort, { beforeRestart: true }, generation)
+        await this.sendToThread(started.threadId, firstMessage, ctx.images, effort, {
+          beforeRestart: true,
+          checkDelivery: () => {
+            if (ctx.assignmentCurrent?.() === false) throw new Error('The assignment was cancelled before the report could start.')
+          }
+        }, generation)
       } catch (e) {
         if (e !== SEND_INTERRUPTED) throw e
         if (this.continuation.isHeld()) this.setState(ROOT_AGENT_ID, 'idle', INTERRUPTED_ACTIVITY)
@@ -3222,13 +3227,12 @@ class CodexSession implements RuntimeSession {
     const staffedEffort = resolved.effortChanged ? resolved.effort : undefined
     let pack: ContextPack | undefined
     try {
-      assertAvailable?.()
       // `started` runs only once the first message was accepted, so a spawn that did not start leaves no row and no attempt.
       pack = await this.spawnChildNow(req, parent, parentRole, { model: staffedModel, effort: staffedEffort }, () => {
         onStarted?.()
         const row = this.staffing.started(req.id, req.id, Date.now())
         if (row) recordStaffing(this.ctx, row).catch((e: Error) => this.log('warn', `Could not record the staffing of ${req.handle}: ${e.message}`))
-      }, guidance)
+      }, guidance, assertAvailable)
     } catch (e) {
       this.staffing.cancel(req.id)
       this.threadEffort.delete(this.agentThread.get(req.id) ?? '')
@@ -3281,12 +3285,21 @@ class CodexSession implements RuntimeSession {
     parentRole: Role,
     staffed: { model?: string; effort?: string },
     onStarted: () => void,
-    guidance?: string
+    guidance?: string,
+    assertAvailable?: () => void
   ): Promise<ContextPack> {
     const server = this.server
-    const authorize = req.isolated ? () => this.authorizeIsolatedSpawn(req, parentRole.id, server) : undefined
+    const authorize = (): void => {
+      assertAvailable?.()
+      if (req.isolated) {
+        this.authorizeIsolatedSpawn(req, parentRole.id, server)
+      } else {
+        const caller = this.agents.get(req.parentId)
+        if (!caller || caller.state === 'error' || this.reportStopped(req.parentId)) throw SEND_INTERRUPTED
+      }
+    }
     if (req.isolated && this.setupLike) throw new Error('Isolated reports are unavailable for this kind of run.')
-    authorize?.()
+    authorize()
     // Writing reports get their own worktree when their parent is the orchestrator or is itself isolated.
     const parentWt = req.parentId === ROOT_AGENT_ID ? undefined : this.integrator.worktreeOf(req.parentId)
     const parentIsolated = req.parentId === ROOT_AGENT_ID || !!parentWt
@@ -3317,7 +3330,7 @@ class CodexSession implements RuntimeSession {
       this.startRoles.set(req.id, structuredClone(req.role))
       const started = await this.startThread(params)
       startedThreadId = started.threadId
-      authorize?.()
+      authorize()
       this.bindThread(started.threadId, req.id, policy, isolatedSpecs?.map((spec) => spec.name))
       if (staffed.model) this.staffedModel.set(req.id, staffed.model)
       if (staffed.effort) this.threadEffort.set(started.threadId, staffed.effort)
@@ -3342,12 +3355,12 @@ class CodexSession implements RuntimeSession {
       const brief = req.isolated ? prompt : withSpawnKnowledge(prompt, spawnKnowledge(this.ctx, req.brief, req.id, (m) => this.log('warn', m)))
       // Context pack: the lead's paths resolve against its own working folder; the block stays out of the transcript entry.
       const pack = this.contextPackFor(req.files, parentWt?.path ?? this.ctx.project.path, cwd)
-      const firstTurn = authorize && { authorize, accepted: false }
+      const firstTurn = { authorize, accepted: false }
       try {
         await this.sendToThread(started.threadId, withContextPack(childFirstMessage(parentLabel, brief), pack), undefined, effort, { firstTurn, beforeRestart: true })
       } catch (e) {
         // A matching turn/started confirms the brief was accepted. Leave terminal settlement to the turn lifecycle.
-        if (!firstTurn?.accepted) {
+        if (!firstTurn.accepted) {
           // Stop can also settle the published report locally before Codex confirms the turn.
           if (req.isolated && !this.agentThread.has(req.id) && this.agents.get(req.id)?.activity === STOPPED_ACTIVITY) return pack
           throw e

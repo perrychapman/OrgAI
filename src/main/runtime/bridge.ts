@@ -358,6 +358,12 @@ export class BridgedSessions {
     }
     const limits = effectiveSubagentLimits({ ...parent.project, roles: parent.roles })
     const parentAgentId = parentAgent?.id ?? ROOT_AGENT_ID
+    if (input.parentAgentId && input.parentAgentId !== ROOT_AGENT_ID &&
+        (!parentAgent || !isLiveAgent(parentAgent) || parent.callerCurrent?.(input.parentAgentId) === false)) {
+      throw new Error('The delegating agent has stopped.')
+    }
+    if (parent.prepareAssignment && input.parentRoleId && input.parentRoleId !== rootRole?.id &&
+        (!parentAgent || parentAgent.roleId !== input.parentRoleId)) throw new Error('Cannot identify the delegating agent.')
     const byId = new Map(agents.map((a) => [a.id, a]))
     let depth = 0
     for (let cur: AgentInstance | undefined = byId.get(parentAgentId), guard = 0; cur && cur.id !== ROOT_AGENT_ID && guard < 50; guard++) {
@@ -596,6 +602,9 @@ export class BridgedSessions {
       autoContinue: false,
       maxAutoContinues: 0,
       bridgedChild: { agentId: child.agentId, parentAgentId: child.parentAgentId, roleId: child.role.id },
+      assignmentCurrent: () => !child.done && parentNow().callerCurrent?.(child.parentAgentId)!==false &&
+        (child.parentAgentId===ROOT_AGENT_ID || this.deps.agents().some(a=>a.id===child.parentAgentId && isLiveAgent(a))) &&
+        !parentNow().planSpawnRefusal?.() && (this.budgetLeft() ?? Infinity)>0,
       planSpawnRefusal: () => parentNow().planSpawnRefusal?.(),
       ...(p0.prepareAssignment ? {prepareAssignment: async (request) => {
         const check = parentNow().prepareAssignment
@@ -604,7 +613,7 @@ export class BridgedSessions {
         const roleId = caller === ROOT_AGENT_ID ? child.role.id : child.agents.get(parentId)?.roleId
         const authorized = () => {
           const role = parentNow().roles.find(r => r.id === roleId)
-          return !child.done && role?.canSpawn && role.spawnable.includes(request.roleId) &&
+          return !child.done && parentNow().callerCurrent?.(parentId)!==false && role?.canSpawn && role.spawnable.includes(request.roleId) &&
             roles.some(r=>r.id===request.roleId) && !parentNow().planSpawnRefusal?.() && (this.budgetLeft() ?? Infinity)>0
         }
         if (!check || !authorized()) throw new Error('This child cannot delegate the assignment.')
