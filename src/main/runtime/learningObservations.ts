@@ -20,8 +20,8 @@ export function runObservations(record: RunRecord, at: number): Observation[] {
     model: root?.model ?? rootAssignment?.model ?? summary.modelSelection?.model ?? 'unknown',
     connection: root?.connection ?? summary.modelSelection?.connection ?? summary.connection ?? 'unknown',
     tier: rootAssignment?.tier, effort: rootAssignment?.effort ?? summary.rootEffort, goal,
-    outcome: summary.status === 'error' || record.ciWatch?.state === 'failure' ? 'failed'
-      : record.ciWatch?.state === 'success' ? 'passed' : 'unknown',
+    // A workflow can target an intermediate revision. Require explicit acceptance of the final run.
+    outcome: summary.status === 'error' ? 'failed' : 'unknown',
     agents: usage?.agents ?? agents.length, retries: usage?.retries ?? 0,
     interventions: usage?.decisions ?? 0
   }

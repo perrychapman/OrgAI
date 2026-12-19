@@ -316,6 +316,10 @@ export class BridgedSessions {
   // ---------- spawn ----------
 
   async spawn(input: BridgeSpawnInput): Promise<BridgeSpawnResult> {
+    return this.spawnChecked(input)
+  }
+
+  private async spawnChecked(input: BridgeSpawnInput, approved?: {roleId:string;parentId:string;guidance?:string}): Promise<BridgeSpawnResult> {
     const parent = this.deps.parent()
     const want = String(input.role ?? '').trim()
     const choice = this.deps.bridged.find((b) => {
@@ -380,6 +384,17 @@ export class BridgedSessions {
     // The run's spending cap: with nothing left nothing starts (the known cost of every agent of the run, bridged ones included).
     const left = this.budgetLeft()
     if (left !== undefined && left <= 0) throw new Error(`This run has used all of its spending limit, so ${role.name} was not started. Do the remaining work yourself, or tell the user the limit was reached.`)
+    // Run the complete authorization and capacity checks on both sides of the user's decision.
+    if (approved && (approved.roleId !== role.id || approved.parentId !== parentAgentId)) throw new Error('Assignment changed during approval.')
+    if (!approved && parent.prepareAssignment) {
+      const lease = await parent.prepareAssignment({ roleId:role.id, brief:input.brief, parentId:parentAgentId })
+      try {
+        if (lease.denial) throw new Error(lease.denial)
+        const result = await this.spawnChecked(input, {roleId:role.id,parentId:parentAgentId,guidance:lease.guidance})
+        lease.release(result.agentId)
+        return result
+      } finally { lease.release() }
+    }
 
     const namer = new HandleNamer()
     const taken = new Set<string>()
@@ -423,7 +438,7 @@ export class BridgedSessions {
     })
     this.children.set(agentId, child)
 
-    const ctx = this.childContext(child, conn, childRoles, input, childLimits)
+    const ctx = this.childContext(child, conn, childRoles, approved?.guidance ? {...input,brief:input.brief+approved.guidance} : input, childLimits)
     // The agent exists on the canvas at once, before the child's first turn.
     const now = Date.now()
     const first: AgentInstance = {
@@ -581,6 +596,25 @@ export class BridgedSessions {
       autoContinue: false,
       maxAutoContinues: 0,
       bridgedChild: { agentId: child.agentId, parentAgentId: child.parentAgentId, roleId: child.role.id },
+      planSpawnRefusal: () => parentNow().planSpawnRefusal?.(),
+      ...(p0.prepareAssignment ? {prepareAssignment: async (request) => {
+        const check = parentNow().prepareAssignment
+        const caller = request.parentId ?? ROOT_AGENT_ID
+        const parentId = this.mapId(child,caller)
+        const roleId = caller === ROOT_AGENT_ID ? child.role.id : child.agents.get(parentId)?.roleId
+        const authorized = () => {
+          const role = parentNow().roles.find(r => r.id === roleId)
+          return !child.done && role?.canSpawn && role.spawnable.includes(request.roleId) &&
+            roles.some(r=>r.id===request.roleId) && !parentNow().planSpawnRefusal?.() && (this.budgetLeft() ?? Infinity)>0
+        }
+        if (!check || !authorized()) throw new Error('This child cannot delegate the assignment.')
+        const lease = await check({...request,parentId})
+        if (!authorized()) {
+          lease.release()
+          throw new Error('This child can no longer delegate the assignment.')
+        }
+        return {...lease,release:(id?:string)=>lease.release(id ? this.mapId(child,id) : undefined)}
+      }} : {}),
       spawnCapAgents: () => this.spawnCapAgents(child.agentId),
       spawnCapPending: (read) => {
         child.pending = read

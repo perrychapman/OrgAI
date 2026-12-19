@@ -16,6 +16,11 @@ function record(): RunRecord {
 }
 
 describe('runObservations', () => {
+  it('does not assume a green workflow verified the final revision',()=>{
+    const run=record()
+    run.ciWatch={repo:'org/repo',runId:12,sha:'a'.repeat(40),state:'success'}
+    expect(runObservations(run,100)[0].outcome).toBe('unknown')
+  })
   it('keeps successful process completion and unknown cost unverified', () => {
     const observations = runObservations(record(), 100)
     expect(observations.map((o) => o.outcome)).toEqual(['unknown', 'unknown'])

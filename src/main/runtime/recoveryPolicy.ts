@@ -1,4 +1,5 @@
 import { statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import type { AgentInstance } from '@shared/types'
 import type { Autonomy, Failure, Observation } from '@shared/learning'
 
@@ -34,13 +35,14 @@ export const remedies: Record<Failure,string> = {
   unknown: 'Inspect the previous evidence and change strategy before trying again.'
 }
 export interface AssignmentInput { roleId: string; brief: string; parentId?: string }
-export interface Reservation { release(): void; denial?: string; guidance?: string }
+export interface Reservation { release(agentId?:string): void; denial?: string; guidance?: string }
 const refused = (denial:string):Reservation => ({ denial, release() {} })
 const marker = '\n\n[OrgAI recovery] '
 const identity = (brief:string) => brief.split(marker)[0].trim()
 /** One instance per run. Exact brief collisions only, including concurrent requests awaiting a decision. */
 export class AssignmentGuard {
   private pending = new Set<string>()
+  private identities = new Map<string,string>()
   private retries = 0
   constructor(private readonly deps: {
     path: string
@@ -54,10 +56,11 @@ export class AssignmentGuard {
   async prepare(input:AssignmentInput):Promise<Reservation> {
     const d = this.deps
     const brief = identity(input.brief)
-    const key = JSON.stringify([input.roleId, brief])
+    const key = createHash('sha256').update(JSON.stringify([input.roleId,brief])).digest('hex')
     if (!brief) return refused(remedies.brief)
     if (this.pending.has(key)) return refused('This assignment is already starting. Wait for the original report.')
-    const prior = d.agents().filter(a => a.id !== 'root' && a.roleId === input.roleId && a.brief && identity(a.brief) === brief)
+    const prior = d.agents().filter(a => a.id !== 'root' && a.roleId === input.roleId &&
+      (this.identities.has(a.id) ? this.identities.get(a.id) === key : a.brief && identity(a.brief) === brief))
     if (prior.some(a => a.state !== 'done' && a.state !== 'error')) return refused('This assignment is already active. Use the existing report.')
     const last = prior.at(-1)
     const failed = last?.state === 'error'
@@ -69,8 +72,9 @@ export class AssignmentGuard {
     }
     this.pending.add(key)
     let released = false
-    const release = () => {
+    const release = (agentId?:string) => {
       if (released) return
+      if (agentId) this.identities.set(agentId,key)
       released = true
       this.pending.delete(key)
     }

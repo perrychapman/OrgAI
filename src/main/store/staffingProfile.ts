@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, statSync, lstatSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Effort, ModelTier, Project, RunRecord, RunSummary, StaffingGoal } from '@shared/types'
 import { EFFORTS, isModelTier, isVirtualProjectId } from '@shared/types'
@@ -437,8 +437,20 @@ function cleanEntry(x: unknown): StaffingProfileEntry | undefined {
  * The project's profile. Empty when the id is unsafe, the file is missing, too large, not JSON, or belongs to another
  * project; malformed entries are dropped and only the newest 200 kept. Never throws.
  */
+export function assertProfileLocation(dataDir:string,projectId:string):void {
+  const file=staffingProfilePath(dataDir,projectId)
+  if (!file) throw new Error('Invalid project id')
+  const dir=join(dataDir,'staffing')
+  const info=lstatSync(dir,{throwIfNoEntry:false})
+  if (!info) return
+  if (!info.isDirectory() || realpathSync.native(dir)!==join(realpathSync.native(dataDir),'staffing')) throw new Error('Invalid staffing directory')
+  const stat=lstatSync(file,{throwIfNoEntry:false})
+  if (stat && (!stat.isFile() || stat.nlink!==1 || realpathSync.native(file)!==join(realpathSync.native(dir),projectId+'.json'))) throw new Error('Invalid staffing file')
+}
+
 export function readStaffingProfile(dataDir: string, projectId: string): StaffingProfile {
   try {
+    assertProfileLocation(dataDir,projectId)
     const file = staffingProfilePath(dataDir, projectId)
     if (!file) return emptyStaffingProfile()
     if (statSync(file).size > STAFFING_PROFILE_MAX_FILE_BYTES) return emptyStaffingProfile()
@@ -463,6 +475,7 @@ export function readStaffingProfile(dataDir: string, projectId: string): Staffin
  */
 export function writeStaffingProfile(dataDir: string, projectId: string, profile: StaffingProfile, onError?: (reason: string) => void): boolean {
   try {
+    assertProfileLocation(dataDir,projectId)
     const file = staffingProfilePath(dataDir, projectId)
     if (!file) {
       onError?.('the project id is not a plain id')

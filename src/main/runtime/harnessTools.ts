@@ -1464,9 +1464,9 @@ const watchCi = defineTool({
       return 'CI watch requires an active code project plan and its root agent.'
     try {
       const prior = ctx.previousCi?.()
-      if (prior?.state === 'success' && prior.runId === runId && prior.repo.toLowerCase() === repo.toLowerCase() &&
+      if (prior && ['watching','queued','running'].includes(prior.state) && prior.runId === runId && prior.repo.toLowerCase() === repo.toLowerCase() &&
           prior.sha === sha.toLowerCase() && await ctx.ciOrigin === repo.toLowerCase()) {
-        return 'Previously observed success for this exact run and commit. No duplicate watch started. Check for a new attempt if the workflow was rerun.'
+        return 'This exact workflow and revision are already being watched. No duplicate watch started.'
       }
       const poll = await prepareCiWatch(ctx, repo, runId, sha.toLowerCase())
       return typeof poll === 'string' ? poll : hooks.watchCi(runId, poll)

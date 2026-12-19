@@ -11,6 +11,20 @@ function setup(activity?:string) {
   return {deps,agents,guard:new AssignmentGuard(deps)}
 }
 describe('report recovery',()=>{
+  it('keeps complete assignment identity after registration and releases exactly once',async()=>{
+    const {guard,agents}=setup()
+    const long = {...input,brief:'a'.repeat(8000)+' distinct task'}
+    const original=await guard.prepare(long)
+    original.release('worker')
+    agents.push({...long,id:'worker',brief:'a'.repeat(100),state:'thinking'} as AgentInstance)
+    expect((await guard.prepare(long)).denial).toContain('active')
+    expect((await guard.prepare({...long,brief:long.brief+' two'})).denial).toBeUndefined()
+    agents[0].state='done'
+    const again=await guard.prepare(long)
+    original.release()
+    expect((await guard.prepare(long)).denial).toContain('starting')
+    again.release()
+  })
   it('reserves while waiting, releases on failure and never starts from a stale decision', async()=>{
     const {deps}=setup()
     const guard=new AssignmentGuard({...deps,autonomy:'ask',current:()=>deps.current()})

@@ -2279,7 +2279,10 @@ export class RunManager {
     if (this.options.dataDir && kind === 'work' && !quick && !buildWorkspace && team !== 'single' &&
         !overrides?.execMode && !isVirtualProjectId(project.id)) {
       try { learning = this.learning({ action:'read', projectId:project.id }) }
-      catch { log.warn('Learning history unavailable. No adaptive decisions for this run.') }
+      catch {
+        log.warn('Learning history unavailable. Assignment approval is required.')
+        learning = { policy:{mode:'off',autonomy:'ask',shareStats:false}, entries:[], lessons:[], shared:0 }
+      }
     }
     if (useModelApproval && (!approvalBaseline || !chosen?.modelSelection || !approvalBaseline.updatedAt ||
         !approvedModel(learning?.policy, effectiveConnection, chosen.modelSelection.model, projectBudgetUsd(project)) ||
@@ -2664,12 +2667,12 @@ export class RunManager {
     if (carriedPlan && kind === 'work') emit({ type: 'plan.updated', runId: summary.id, plan: { ...structuredClone(carriedPlan), autoContinues: 0 } })
     // Advisory title from the fast model; never awaited, never fails the run.
     // The harness's own resume message is never titled (the continued run's title is carried instead).
-    if (kind === 'work' && exec && !summary.title && prompt.trim() && prompt.trim() !== RESUME_TEXT.trim()) {
+    if (kind === 'work' && (exec || useModelApproval) && !summary.title && prompt.trim() && prompt.trim() !== RESUME_TEXT.trim()) {
       // A headless exec run is never titled by a model call (no spend, nothing for the finalizer to wait on): its title
       // is the first line of its prompt, bounded.
       const first = prompt.trim().split(/\r?\n/)[0].replace(/\s+/g, ' ').trim()
       summary.title = first.length > RUN_TITLE_MAX_CHARS ? `${first.slice(0, RUN_TITLE_MAX_CHARS - 1).trimEnd()}…` : first
-    } else if (kind === 'work' && !summary.title && prompt.trim() && prompt.trim() !== RESUME_TEXT.trim()) {
+    } else if (kind === 'work' && !useModelApproval && !summary.title && prompt.trim() && prompt.trim() !== RESUME_TEXT.trim()) {
       const titleModel = this.options.fastModel?.(project, choice)
       // Advisory completions are outside run usage. Do not spend beyond a projected run's cap.
       if (!projectRunProvider || choice.adapter === 'mock' || (!periodCap && budget === undefined)) {
@@ -3227,7 +3230,7 @@ export class RunManager {
       const gate = kind === 'work' && !summary.quick && summary.team !== 'single' ? this.createDelegation(active, project, choice.adapter, bridging.bridged.map((b) => b.roleId)) : undefined
       // The project's staffing profile, read once: a snapshot for the life of the run (spec 4.5).
       const staffingProfile = this.options.dataDir && learning?.policy.mode !== 'off' && staffingProfileApplies(summary, runProject) ? readStaffingProfile(this.options.dataDir, summary.projectId) : undefined
-      let lastSuccessAt = 0
+      let lastWatchAt = 0
       const guard = learning && new AssignmentGuard({
         path:runProject.path, agents:() => Object.values(active.record.agents), autonomy:learning.policy.autonomy,
         current:() => {
@@ -3255,11 +3258,11 @@ export class RunManager {
         ? projectCiOrigin(project.path).then(origin => { pinnedOrigin = origin; return origin }) : undefined
       const ctx: RuntimeContext = {
         ...(ciOrigin ? { ciOrigin } : {}),
-        previousCi: () => lastSuccessAt && Date.now()-lastSuccessAt < 30000 ? active.record.ciWatch : undefined,
+        previousCi: () => lastWatchAt && Date.now()-lastWatchAt < 30000 ? active.record.ciWatch : undefined,
         publishCi: (watch) => {
           if (!pinnedOrigin || watch.repo.toLowerCase() !== pinnedOrigin || (!isWorkingRunStatus(summary.status) && summary.status !== 'idle')) return
           const event: RunEvent = { type: 'run.ci', runId: summary.id, watch }
-          lastSuccessAt = watch.state === 'success' ? Date.now() : 0
+          lastWatchAt = Date.now()
           this.recordEvent(active, event)
           this.broadcast(event)
         },
@@ -3303,15 +3306,7 @@ export class RunManager {
         ...(kind === 'work' && !quick && !buildWorkspace && team !== 'single' ? { planSpawnRefusal: () => planApprovalRefusal(active.summary.planning, active.record.plan) } : {}),
         ...(bridge
           ? {
-              bridge: { roles: () => bridge.roles(), spawn: async (input) => {
-                const role = ctx.roles.find(r => r.slug === input.role || r.id === input.role)
-                if (!guard || !role) return bridge.spawn(input)
-                const lease = await guard.prepare({roleId:role.id,brief:input.brief,parentId:input.parentAgentId})
-                try {
-                  if (lease.denial) throw new Error(lease.denial)
-                  return await bridge.spawn({...input,brief:input.brief + (lease.guidance ?? '')})
-                } finally { lease.release() }
-              } },
+              bridge: { roles: () => bridge.roles(), spawn: (input) => bridge.spawn(input) },
               spawnCapAgents: () => bridge.spawnCapAgents(),
               spawnCapPending: (read: () => readonly (string | undefined)[]) => bridge.registerRootPending(read),
               agentConnection: (roleId: string) => {

@@ -135,6 +135,23 @@ afterEach(() => {
 // ---------- tests ----------
 
 describe('BridgedSessions.spawn', () => {
+  it('checks caller authority before asking and forwards the nested child identity',async()=>{
+    const r=rig()
+    const check=vi.fn(async ({roleId}:{roleId:string})=>({release:vi.fn(),denial:roleId==='r-oa2'?'Declined':undefined}))
+    r.parent.prepareAssignment=check
+    await expect(r.b.spawn({role:'oa2',brief:'unreachable'})).rejects.toThrow()
+    expect(check).not.toHaveBeenCalled()
+    const done=r.b.spawn({role:'oa',brief:'review'})
+    await tick()
+    const child=r.codex.ctx
+    const result=await child.prepareAssignment!({roleId:'r-oa2',brief:'nested'})
+    expect(result.denial).toBe('Declined')
+    expect(check).toHaveBeenLastCalledWith({roleId:'r-oa2',brief:'nested',parentId:child.bridgedChild!.agentId})
+    result.release()
+    r.codex.sessions[0]!.text(ROOT_AGENT_ID,'done')
+    r.codex.sessions[0]!.status('finished')
+    await done
+  })
   it('shows the agent at once, calls onStarted synchronously and builds a clean child context', async () => {
     const r = rig()
     let started: { agentId: string; handle: string } | undefined

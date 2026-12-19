@@ -226,7 +226,19 @@ function ProjectLearningPanel({ projectId }: { projectId: string }): ReactElemen
       if (active.current !== token) return
       setLoaded({ snapshot: next, at: Date.now() })
       if (input.action === 'save') setDraft(undefined)
-      if (!initial) setNotice(success[input.action])
+      if (!initial) {
+        const outcome = 'runId' in input ? next.entries.find(e=>e.roleId==='root' && e.runId===input.runId)?.outcome : undefined
+        if ((input.action==='accept' && outcome!=='passed') || (input.action==='correct' && outcome!=='corrected')) {
+          setError('The outcome could not be changed. Refresh the history to check its current status.')
+        } else setNotice(success[input.action])
+        if ('runId' in input) requestAnimationFrame(()=>{
+          if (!feedbackRef.current) return
+          const target=document.getElementById(uid+'-run-'+input.runId)
+          if (document.activeElement===document.body || target?.parentElement?.contains(document.activeElement)) {
+            (target ?? feedbackRef.current).focus()
+          }
+        })
+      }
     } catch {
       if (active.current === token) {
         setError(input.action === 'read' ? 'Couldn’t load project learning. Try refreshing.' :
@@ -239,7 +251,7 @@ function ProjectLearningPanel({ projectId }: { projectId: string }): ReactElemen
         setPending(undefined)
       }
     }
-  }, [projectId])
+  }, [projectId,uid])
 
   useEffect(() => {
     void request({ action: 'read' }, true)
@@ -367,7 +379,7 @@ function ProjectLearningPanel({ projectId }: { projectId: string }): ReactElemen
               {comparison.recent.length > RUN_LIMIT && <p className="settings-block-hint">Showing the latest {RUN_LIMIT} matching runs.</p>}
               {recent.map((entry) => (
                 <details key={entry.runId} className="setting-row-more">
-                  <summary>{displayDate(entry.at)} · {titleCase(entry.task.kind)} · {outcomes[entry.outcome]}</summary>
+                  <summary id={uid+'-run-'+entry.runId}>{displayDate(entry.at)} · {titleCase(entry.task.kind)} · {outcomes[entry.outcome]}</summary>
                   <div className="setting-row-more-body settings-row-block">
                     <ul className="settings-plain-list">
                       <li>Run {entry.runId}</li>
@@ -380,7 +392,7 @@ function ProjectLearningPanel({ projectId }: { projectId: string }): ReactElemen
                       {entry.shadow && <li>Shadow suggestion: {entry.shadow}</li>}
                     </ul>
                     <div className="settings-tile-actions">
-                      {entry.outcome !== 'passed' && (
+                      {entry.outcome === 'unknown' && !entry.failure && (
                         <Button size="sm" inert={busy} ariaLabel={`Accept outcome for run ${entry.runId}`}
                           onClick={() => void request({ action: 'accept', runId: entry.runId })}>Accept outcome</Button>
                       )}

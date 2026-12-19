@@ -9,7 +9,7 @@ import { EFFORTS, isModelTier, isVirtualProjectId } from '../../shared/types'
 import { writeFileDurable } from './durableFs'
 import { readProductMarker } from './productMarker'
 import { storeSyncFor } from './shared/storeSync'
-import { readStaffingProfile, writeStaffingProfile } from './staffingProfile'
+import { assertProfileLocation, readStaffingProfile, writeStaffingProfile } from './staffingProfile'
 
 const RETENTION_MS = 90 * 24 * 60 * 60 * 1000
 const MAX_RUNS = 200
@@ -195,7 +195,7 @@ function learningDir(dataDir: string, create = false): string {
   const dir = join(dataDir, 'learning')
   if (create) mkdirSync(dir, { recursive: true, mode: 0o700 })
   const info = lstatSync(dir, { throwIfNoEntry: false })
-  if (info && !info.isDirectory()) throw new Error('Invalid learning directory')
+  if (info && (!info.isDirectory() || realpathSync.native(dir)!==join(realpathSync.native(dataDir),'learning'))) throw new Error('Invalid learning directory')
   return dir
 }
 
@@ -371,19 +371,27 @@ function applyRequest(dataDir: string, req: LearningRequest): LearningSnapshot {
     case 'accept': {
       const run = state.runs.find((batch) => batch.runId === request.runId && batch.review !== 'forget')
       if (!run) return snapshot(dir, state, now)
+      if (request.action==='accept' && !resolvedEntries(run).some(e=>e.roleId==='root' && e.outcome==='unknown' && !e.failure)) return snapshot(dir,state,now)
       run.review = request.action
       if (request.action === 'forget') run.entries = []
     }
   }
   // Remove stale defaults as well, so an erased or corrected result cannot still influence Shadow's baseline.
   if (request.action === 'reset' || request.action === 'forget' || request.action === 'correct') {
+    assertProfileLocation(dataDir,request.projectId)
+    const file = join(dir,request.projectId+'.json')
+    const stat = lstatSync(file,{throwIfNoEntry:false})
+    if (stat && (!stat.isFile() || stat.nlink!==1 || basename(realpathSync.native(file))!==basename(file))) throw new Error('Invalid learning file')
     const prior = readStaffingProfile(dataDir,request.projectId)
     const entries = 'runId' in request ? prior.entries.filter(e=>e.runId!==request.runId) : []
     if (entries.length !== prior.entries.length && !writeStaffingProfile(dataDir,request.projectId,{entries})) {
       throw new Error('Could not update staffing history.')
     }
-  }
-  saveState(dataDir, state)
+    try { saveState(dataDir,state) } catch (error) {
+      if (entries.length !== prior.entries.length && !writeStaffingProfile(dataDir,request.projectId,prior)) throw new Error('Learning update failed. Retry to reconcile staffing history.')
+      throw error
+    }
+  } else saveState(dataDir, state)
   return snapshot(dir, state, now)
 }
 

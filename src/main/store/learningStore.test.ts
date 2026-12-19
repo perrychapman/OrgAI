@@ -136,6 +136,15 @@ describe('local learning', () => {
     expect(setPolicy('project', { mode: 'adaptive' }).entries).toEqual([sample('run')])
   })
 
+  it('refuses redirected staffing history before mutating learning',()=>{
+    recordLearning(dataDir,'project',[sample('run')])
+    const target=join(dataDir,'unrelated')
+    mkdirSync(target)
+    symlinkSync(target,join(dataDir,'staffing'),process.platform==='win32'?'junction':'dir')
+    expect(()=>change('forget','run')).toThrow('Invalid staffing directory')
+    expect(read().entries).toHaveLength(1)
+    expect(readdirSync(target)).toEqual([])
+  })
   it('retains review decisions across retries, accepts only unknown run totals, and forgets the whole run', () => {
     const root = sample('run', { outcome: 'unknown' })
     const assignment = sample('run', { roleId: 'helper', outcome: 'unknown' })

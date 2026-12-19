@@ -92,7 +92,8 @@ const SEL = { model: 'claude-opus-4-5', connection: 'anthropic' }
 
 describe('team preferences', () => {
   it('only accepts the approved model and connection under the saved run cap',async()=>{
-    const r=rig()
+    const fastModel=vi.fn(()=> 'title-helper')
+    const r=rig({fastModel})
     const project=makeProject({path:folder(),maxBudgetUsd:4,provider:{id:'claude',label:'Claude',auth:{kind:'subscription'}}})
     const input={project,prompt:'work',useModelApproval:true,recommendedModel:true,userChoice:{modelSelection:SEL},
       approvalBaseline:{permissionMode:project.permissionMode,updatedAt:project.updatedAt}}
@@ -107,8 +108,20 @@ describe('team preferences', () => {
     const run=await r.m.start(input)
     expect(run.modelSelection?.model).toBe(SEL.model)
     expect(run.modelPinned).not.toBe(true)
+    expect(run.title).toBe('work')
+    expect(fastModel).not.toHaveBeenCalled()
     expect(r.ctx().prepareAssignment).toBeDefined()
     expect(r.ctx().learnedStaffing).toBeDefined()
+  })
+  it('still asks before assigning when the learning policy cannot be read',async()=>{
+    const r=rig()
+    vi.spyOn(r.m,'learning').mockImplementation(()=>{throw new Error('unavailable')})
+    await r.m.start({project:makeProject({path:folder()}),prompt:'work'})
+    const ctx=r.ctx()
+    const waiting=ctx.prepareAssignment!({roleId:'r-eng',brief:'write'})
+    expect(events.some(e=>e.type==='question.request')).toBe(true)
+    finish(ctx)
+    expect((await waiting).denial).toBeDefined()
   })
   it('captures run evidence, permits correction and respects opt out',async()=>{
     const r=rig()
