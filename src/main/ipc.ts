@@ -35,6 +35,8 @@ import type { HostActivityTrackerApi, HostDispatchEnv, HostServices } from './ho
 import { installCommandText, installTag, type CliInstallService } from './host/cliInstaller'
 import { UPDATES_IPC, type UpdateActionResult, type UpdateState } from '@shared/types'
 import { updateInstallArgs, type UpdateController } from './updater'
+import { VOICE_IPC } from '@shared/types'
+import { registerVoiceIpc, type VoiceController } from './voiceIpc'
 import { registerOverhaulIpc } from './overhaulIpc'
 
 /**
@@ -59,6 +61,7 @@ export interface IpcServices extends Omit<HostServices, 'desktop'> {
   repoClone?: RepoCloneService
   /** The desktop updater (updater.ts). Absent = the updates:* channels are not registered (tests). */
   updates?: UpdateController
+  voice?: VoiceController
 }
 
 export { harnessProjectFor, withEffectiveDefault } from './host/args'
@@ -151,6 +154,13 @@ export const DESKTOP_ONLY_CHANNELS: readonly string[] = [
  * a quit).
  */
 export const DESKTOP_CHANNEL_MUTATES: Readonly<Record<string, boolean>> = {
+  [VOICE_IPC.status]: false,
+  [VOICE_IPC.arm]: true,
+  [VOICE_IPC.install]: true,
+  [VOICE_IPC.remove]: true,
+  [VOICE_IPC.transcribe]: true,
+  [VOICE_IPC.speak]: true,
+  [VOICE_IPC.cancel]: false, // also available during shutdown
   [IPC.projectsPickDir]: false,
   [IPC.skillLibraryAddFromFolder]: true,
   [KIT_IPC.kitPickExportPath]: false,
@@ -389,6 +399,7 @@ export function registerIpc(services: IpcServices): void {
   if (services.repoClone) registerRepoIpc(activity, services.repoClone)
   registerOutputsIpc({ outputs: services.outputs, projects, dataDir: settings.dataDir, handleReadOnly, watcher: services.outputWatcher })
   if (services.updates) registerUpdatesIpc(activity, services.updates)
+  if (services.voice) registerVoiceIpc(services.voice, (channel, fn) => handleMutating(activity, channel, fn), handleReadOnly)
   // UI overhaul channels (desktop only; main/overhaulIpc.ts).
   registerOverhaulIpc((channel, fn) => handleMutating(activity, channel, fn), handleReadOnly, {
     projects,

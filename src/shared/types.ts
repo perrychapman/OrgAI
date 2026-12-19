@@ -10790,7 +10790,7 @@ export const UPDATE_MOCK_MODES = ['up-to-date', 'available', 'download-error', '
 export type UpdateMockMode = (typeof UPDATE_MOCK_MODES)[number]
 export const UPDATE_MOCK_VERSION = '99.0.0'
 
-/** Channels of this section. Not spread into IPC (IPC is declared earlier in the file); jsonCodec.allChannels lists it. */
+/** Desktop-only local speech. PCM is transferred directly through Electron, outside the host JSON codec. */
 export interface VoiceState {
   phase: 'missing' | 'installing' | 'ready' | 'unsupported'
   progress: number // 0 to 1
@@ -10814,6 +10814,7 @@ export const VOICE_IPC = {
   cancel: 'voice:cancel', transcribe: 'voice:transcribe', speak: 'voice:speak'
 } as const
 
+/** Channels of this section. Not spread into IPC (IPC is declared earlier in the file); jsonCodec.allChannels lists it. */
 export const UPDATES_IPC = {
   /** () -> UpdateState. Desktop only, read-only. */
   updatesGet: 'updates:get',

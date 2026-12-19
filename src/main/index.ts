@@ -15,6 +15,10 @@ import { appUrlMatcher, isExternalWebUrl, scopedWindow, shouldBlockNavigation } 
 import { applyShellPath } from './shellEnv'
 import { stopSystemCertRead, trustSystemCertificates } from './systemCerts'
 import { installAppMenu, menuActionSender, navigateSender } from './appMenu'
+import { session } from 'electron'
+import { createVoiceService } from './voice'
+import { createVoiceController } from './voiceIpc'
+import { microphonePermissions } from './voicePermissions'
 import { registerIpc } from './ipc'
 import { Notifier, notifyCategoryEnabled } from './notifications'
 import { AppBehaviour, closeActionFor } from './appBehaviour'
@@ -729,7 +733,12 @@ app.whenReady().then(async () => {
   app.on('quit', (_e, exitCode) => updates.onAppQuit(exitCode))
   app.once('will-quit', () => updates.dispose())
   // `events` given: registerIpc leaves forwarding the bus to windows to the listener above.
-  registerIpc({ ...h.services, openRunWindow, events: h.events, dispatcher: h.dispatcher, cliInstall, repoClone: clones, updates })
+  const isRenderer = appUrlMatcher(process.env.ELECTRON_RENDERER_URL, pathToFileURL(join(__dirname, '../renderer/index.html')).href)
+  const microphone = microphonePermissions(session.defaultSession, (contents, url) =>
+    liveWindowScopes().some(([win]) => win.webContents === contents) && isRenderer(url) && isRenderer(contents.getURL()))
+  const voice = createVoiceController(createVoiceService(join(userDataDir, 'voice')), microphone)
+  app.once('will-quit', () => voice.dispose())
+  registerIpc({ ...h.services, openRunWindow, events: h.events, dispatcher: h.dispatcher, cliInstall, repoClone: clones, updates, voice })
   installAppMenu(
     menuActionSender(() => BrowserWindow.getFocusedWindow(), liveWindowScopes, () => createWindow()),
     { checkForUpdates: () => void updates.check() }
