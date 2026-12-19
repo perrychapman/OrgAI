@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { join } from 'node:path'
-import { APP_USER_MODEL_ID, appDetailsFor, regAddArgs, regExePath, registerWindowsAppIdentity, quoteArg, resolveIconPath, shouldRegisterIdentity, skipIdentityRegistration, stableIconPath } from './appIdentity'
+import { APP_USER_MODEL_ID, appDetailsFor, regAddArgs, regExePath, registerWindowsAppIdentity, quoteArg, resolveIconPath, shouldRegisterIdentity, skipIdentityRegistration, stableIconPath, windowsAppId } from './appIdentity'
 
 const REG = 'C:\\Windows\\System32\\reg.exe'
 const KEY = `HKCU\\Software\\Classes\\AppUserModelId\\${APP_USER_MODEL_ID}`
@@ -52,6 +52,11 @@ describe('registerWindowsAppIdentity', () => {
 })
 
 describe('helpers', () => {
+  it('keeps Electron development and test shortcuts separate from the installer ID', () => {
+    expect(windowsAppId(true)).toBe('com.orgai.app.dev')
+    expect(windowsAppId(undefined)).toBe('com.orgai.app')
+    expect(windowsAppId(false)).toBe('com.orgai.app')
+  })
   it('regAddArgs keeps a value with spaces as one argument', () => {
     expect(regAddArgs('IconUri', 'C:\\a b\\icon.ico')[7]).toBe('C:\\a b\\icon.ico')
   })

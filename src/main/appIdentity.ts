@@ -5,8 +5,13 @@ import { execFile } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-/** The one AppUserModelID (electron-builder appId, NSIS shortcut, toasts, taskbar grouping). */
-export const APP_USER_MODEL_ID = 'com.orgai.app'
+/** Windows can create Electron.lnk for electron . launches. Never let that shortcut
+ * compete with the installed OrgAI shortcut for taskbar grouping or notifications. */
+export function windowsAppId(defaultApp: boolean | undefined): string {
+  return defaultApp ? 'com.orgai.app.dev' : 'com.orgai.app'
+}
+
+export const APP_USER_MODEL_ID = windowsAppId(process.defaultApp)
 export const APP_DISPLAY_NAME = 'OrgAI'
 
 export interface IconPathInput {
@@ -67,7 +72,7 @@ export interface RegisterOptions {
 }
 
 /**
- * Windows: HKCU\Software\Classes\AppUserModelId\com.orgai.app gets DisplayName and IconUri so toasts show "OrgAI" and the
+ * Windows: the active AppUserModelId key gets DisplayName and IconUri so toasts show "OrgAI" and the
  * logo without a Start Menu shortcut. Asynchronous and fail-open: a failure logs one warning and resolves.
  */
 export async function registerWindowsAppIdentity(options: RegisterOptions): Promise<void> {
