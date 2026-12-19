@@ -914,7 +914,8 @@ describe('CodexAdapter session', () => {
       let releaseConfig!: () => void
       const config = new Promise<object>((resolve) => { releaseConfig = () => resolve({}) })
       const { adapter, servers } = setup({}, {}, (s) => { s.overrides['config/read'] = () => config })
-      session = await adapter.start(ctxFor({ autoContinue: false }))
+      const ctx = ctxFor({ autoContinue: false })
+      session = await adapter.start(ctx)
       const s = servers[0]!
       try {
         await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
@@ -932,6 +933,7 @@ describe('CodexAdapter session', () => {
         releaseConfig()
         await refused
         expect(guard).toHaveBeenCalledOnce()
+        expect(ctx.events.filter((e) => e.type === 'transcript' && e.entry.block.kind === 'user' && e.entry.block.text === 'Preference follow-up')).toHaveLength(0)
         expect(s.turnStarts('th-1')).toHaveLength(1)
         expect(s.of('turn/steer')).toHaveLength(0)
         expect(session.settlement!().rootIdle).toBe(true)
