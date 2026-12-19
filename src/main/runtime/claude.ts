@@ -1966,7 +1966,13 @@ export class ClaudeSession implements RuntimeSession {
    * `caller` is the agent whose Agent call it is. A spawn cut before task_started without an error result (review L4)
    * goes at a query restart (dropSpawnsAtRestart) or after an interrupt (sweepCutSpawns).
    */
-  private spawnModes = new Map<string, { modes: PermissionMode[]; caller: string; /** The spawned role's id (spawn caps count unstarted spawns by it). */ roleId?: string; /** The brief the caller wrote, cut (AgentInstance.brief at task_started). */ brief?: string }>()
+  private spawnModes = new Map<string, {
+    modes: PermissionMode[]
+    caller: string
+    roleId?: string
+    brief?: string
+    release?: (agentId?: string) => void
+  }>()
   /** Approved, unstarted spawns that existed when interrupt() was called: swept once their caller's turn is over. */
   private spawnsCutByInterrupt = new Set<string>()
   /**
@@ -2327,9 +2333,19 @@ export class ClaudeSession implements RuntimeSession {
       const caller = entry.caller === ROOT_ID ? undefined : this.agents.get(entry.caller)
       const callerRunning = !!caller && caller.state !== 'done' && caller.state !== 'error'
       if (entry.caller !== ROOT_ID && callerRunning) continue
-      this.spawnModes.delete(id)
-      this.spawnsCutByInterrupt.delete(id)
+      this.finishPendingSpawn(id)
     }
+  }
+
+  private finishPendingSpawn(id: string, agentId?: string): void {
+    const entry = this.spawnModes.get(id)
+    this.spawnModes.delete(id)
+    this.spawnsCutByInterrupt.delete(id)
+    entry?.release?.(agentId)
+  }
+
+  private clearPendingSpawns(): void {
+    for (const id of this.spawnModes.keys()) this.finishPendingSpawn(id)
   }
 
   /** A message from another run's orchestrator. RunManager writes the transcript block, so none is written here. */
@@ -2658,6 +2674,7 @@ export class ClaudeSession implements RuntimeSession {
     this.cancelGuardedSends(new Error('The Claude session has ended.'))
     this.input.end()
     this.abort.abort()
+    this.clearPendingSpawns()
     this.cleanupPlugins()
     if (this.toolGateway) await this.toolGateway.then(gateway => gateway.close(), () => {})
   }
@@ -3960,6 +3977,7 @@ export class ClaudeSession implements RuntimeSession {
 
   /** A spawn's Agent call came back as an error before its agent started: forget its staffing decision. */
   private staffingRefused(toolUseId: string): void {
+    this.finishPendingSpawn(toolUseId)
     this.staffingBook.cancel(toolUseId)
     this.staffingNotes.delete(toolUseId)
     this.staffingRan.delete(toolUseId)
@@ -4651,16 +4669,17 @@ export class ClaudeSession implements RuntimeSession {
         let { parentRole, target } = checked
         const brief = typeof toolInput.prompt === 'string' ? toolInput.prompt : ''
         let guidance: string | undefined
-        let release: (() => void) | undefined
+        let release: ((agentId?: string) => void) | undefined
+        let cancelled: (() => boolean | undefined) | undefined
+        const cancelledDenial = 'The assignment was cancelled before the report could start.'
         try {
           try {
             if (this.ctx.prepareAssignment) {
               const interruptGeneration = this.assignmentInterruptGeneration
               const restarts = this.restarts
-              const cancelled = () => options?.signal?.aborted || this.abort.signal.aborted || this.ending ||
+              cancelled = () => options?.signal?.aborted || this.abort.signal.aborted || this.ending ||
                 this.held || this.interruptPending || this.capTripped || this.limited ||
                 this.assignmentInterruptGeneration !== interruptGeneration || this.restarts !== restarts
-              const cancelledDenial = 'The assignment was cancelled before the report could start.'
               if (cancelled()) return denySpawn(cancelledDenial)
               const assignment = await this.ctx.prepareAssignment({
                 roleId: target.id, brief, ...(input.agent_id ? { parentId: input.agent_id } : {})
@@ -4686,14 +4705,16 @@ export class ClaudeSession implements RuntimeSession {
               modes: [...new Set([...this.modesInForce(), ...(this.parentModes(agentId) ?? [])])],
               caller: agentId,
               roleId: target.id,
-              ...(spawnBrief ? { brief: spawnBrief } : {})
+              ...(spawnBrief ? { brief: spawnBrief } : {}),
+              ...(release ? { release } : {})
             })
+            release = undefined
           } finally {
             release?.()
           }
         } catch {
           // SDK hook errors are non-blocking. Refuse the call if we could not complete preflight.
-          this.spawnModes.delete(input.tool_use_id)
+          this.finishPendingSpawn(input.tool_use_id)
           return denySpawn('OrgAI could not prepare the assignment, so the spawn was refused. Try again shortly.')
         }
         this.setState(agentId, 'delegating', describe(input.tool_name, toolInput))
@@ -4723,6 +4744,11 @@ export class ClaudeSession implements RuntimeSession {
         // guard included (near the weekly limit deep/top reports run on the everyday tier). Values the model wrote that
         // the resolver did not confirm are dropped. Decided only here, after every denial above.
         const staff = await this.staffSpawn(input.tool_use_id, input.agent_id, target, toolInput)
+        if (cancelled && (cancelled() || !this.spawnModes.has(input.tool_use_id) ||
+            (input.agent_id && this.stoppedBackground.has(input.agent_id)))) {
+          this.staffingRefused(input.tool_use_id)
+          return denySpawn(cancelledDenial)
+        }
         for (const k of staff.drop) drop.add(k)
         // A value the call already carries is left as it is (no updatedInput for an unchanged call).
         if (staff.model !== undefined && staff.model !== toolInput.model) updates.model = staff.model
@@ -5023,7 +5049,12 @@ export class ClaudeSession implements RuntimeSession {
     // deny stays a deny). The root gets its answers as harness messages instead (deniedCallAnswered). So do harness notes
     // for that report (tellAgent: what happened to its own report's branch).
     const preToolUseWithAnswers: HookCallback = async (raw, toolUseId, options) => {
-      const out = await preToolUse(raw, toolUseId, options)
+      const id = (raw as PreToolUseHookInput).tool_use_id
+      const out = await preToolUse(raw, toolUseId, options).catch((error: unknown): HookJSONOutput => {
+        if (!this.spawnModes.has(id)) throw error
+        this.staffingRefused(id)
+        return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Assignment preparation failed.' } }
+      })
       const agentId = (raw as PreToolUseHookInput).agent_id
       if (!agentId) return out
       const notes = [...(this.deniedAnswers.get(agentId) ?? []), ...(this.agentNotes.get(agentId) ?? [])]
@@ -6112,8 +6143,7 @@ export class ClaudeSession implements RuntimeSession {
     this.dropHeldHarnessMessages()
     // The old query has ended: an Agent call it approved but never started cannot start in the new one (review L4).
     // Reports that did start keep their modes (reportModes); only these unstarted entries go.
-    this.spawnModes.clear()
-    this.spawnsCutByInterrupt.clear()
+    this.clearPendingSpawns()
     this.restarts += 1
     // A new CLI process: its level set of background tasks starts empty (sdk.d.ts background_tasks_changed).
     this.resetBackgroundLevel()
@@ -6668,6 +6698,7 @@ export class ClaudeSession implements RuntimeSession {
       const trailingStderr = this.stderrRedactor.push('', this.secrets, true).trim()
       if (trailingStderr) this.log('warn', trailingStderr)
       this.ending = true
+      this.clearPendingSpawns()
       this.cancelGuardedSends(new Error('The Claude session has ended.'))
       this.continuation.dispose()
       this.stopUsagePolling()
@@ -6915,7 +6946,7 @@ export class ClaudeSession implements RuntimeSession {
           })
           // The modes fixed when the hook approved the spawn and the parent's (review M1a/b) join the report's.
           const spawnSnapshot = msg.tool_use_id ? this.spawnModes.get(msg.tool_use_id)?.modes : undefined
-          if (msg.tool_use_id) this.spawnModes.delete(msg.tool_use_id)
+          if (msg.tool_use_id) this.finishPendingSpawn(msg.tool_use_id, msg.task_id)
           const resumed = this.gateKnown.has(msg.task_id)
           this.noteReportModes(msg.task_id, spawnSnapshot, this.parentModes(parentId), resumed ? this.modesInForce() : undefined)
           // A resumed report may keep the mode it first started under (review M1c): say so when that is wider than now.
@@ -6952,6 +6983,7 @@ export class ClaudeSession implements RuntimeSession {
             this.setState(msg.task_id, 'thinking', 'Thinking…')
           }
         } else if (msg.subtype === 'permission_denied') {
+          if (this.spawnModes.has(msg.tool_use_id)) this.staffingRefused(msg.tool_use_id)
           this.permissionDenied(msg)
         } else if (msg.subtype === 'status') {
           // The CLI's own compaction of the orchestrator's conversation (subagent compactions emit nothing here; sdk-facts
@@ -7167,7 +7199,6 @@ export class ClaudeSession implements RuntimeSession {
               // An Agent call that failed before its agent started (refused, rejected input): forget its staffing.
               if (block.is_error) {
                 this.staffingRefused(block.tool_use_id)
-                this.spawnModes.delete(block.tool_use_id)
               }
               // A resumed session (continued run or MCP restart) may replay history; show each result once.
               if ((this.ctx.resumeSessionId || this.restarts > 0) && this.seenToolResults.has(block.tool_use_id)) continue

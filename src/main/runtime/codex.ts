@@ -3176,19 +3176,21 @@ class CodexSession implements RuntimeSession {
       brief: req.brief,
       ...(req.parentId !== ROOT_AGENT_ID ? { parentId: req.parentId } : {})
     })
+    let started = false
     try {
       if (assignment.denial) throw new Error(assignment.denial)
       assertAvailable()
-      return await this.spawnStaffedChild(req, assignment.guidance, assertAvailable)
+      return await this.spawnStaffedChild(req, assignment.guidance, assertAvailable, () => { started = true })
     } finally {
-      assignment.release()
+      assignment.release(started ? req.id : undefined)
     }
   }
 
   private async spawnStaffedChild(
     req: SpawnRequest,
     guidance?: string,
-    assertAvailable?: () => void
+    assertAvailable?: () => void,
+    onStarted?: () => void
   ): Promise<{ staffing?: string; note?: string; pack?: string }> {
     const parent = this.agents.get(req.parentId)
     const parentRole = this.net.roleOf(req.parentId) ?? this.root
@@ -3223,6 +3225,7 @@ class CodexSession implements RuntimeSession {
       assertAvailable?.()
       // `started` runs only once the first message was accepted, so a spawn that did not start leaves no row and no attempt.
       pack = await this.spawnChildNow(req, parent, parentRole, { model: staffedModel, effort: staffedEffort }, () => {
+        onStarted?.()
         const row = this.staffing.started(req.id, req.id, Date.now())
         if (row) recordStaffing(this.ctx, row).catch((e: Error) => this.log('warn', `Could not record the staffing of ${req.handle}: ${e.message}`))
       }, guidance)

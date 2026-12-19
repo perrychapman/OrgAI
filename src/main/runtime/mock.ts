@@ -3722,7 +3722,8 @@ export class MockSession implements RuntimeSession {
     }
     const cancelled = () => this.stopped || this.interrupted || this.deniedSpawns.has(parentId)
     const cancelledReason = 'This report spawn was interrupted or its session ended.'
-    let release: (() => void) | undefined
+    let release: ((agentId?: string) => void) | undefined
+    let started = false
     try {
       let guidance: string | undefined
       try {
@@ -3743,13 +3744,13 @@ export class MockSession implements RuntimeSession {
         refuse('OrgAI could not check this report assignment.')
         return
       }
-      const started = await this.startScriptedReport(step, parentId, toolUseId, input, role, guidance, cancelled)
-      if (!started) {
+      const accepted = await this.startScriptedReport(step, parentId, toolUseId, input, role, guidance, cancelled, () => { started = true })
+      if (!accepted) {
         refuse(cancelledReason)
         return
       }
     } finally {
-      release?.()
+      release?.(started ? step.id : undefined)
     }
     await this.skillStep(step.id, role)
   }
@@ -3761,7 +3762,8 @@ export class MockSession implements RuntimeSession {
     input: { subagent_type: string; description: string; prompt: string; name: string },
     role: Role | undefined,
     guidance?: string,
-    cancelled?: () => boolean
+    cancelled?: () => boolean,
+    onStarted?: () => void
   ): Promise<boolean> {
     const { subagent_type: slug, prompt: brief, name: handle } = input
     this.setState(parentId, 'delegating', describeTool(SPAWN_TOOL, input))
@@ -3821,6 +3823,7 @@ export class MockSession implements RuntimeSession {
     const prompt = guidance ? `${brief}\n\n${guidance}` : brief
     const first = withSpawnKnowledge(prompt, spawnKnowledge(this.ctx, brief, step.id, (m) => this.log('warn', m)))
     this.deliveredMessages.push({ agentId: step.id, text: pack ? withContextPack(first, pack) : first })
+    onStarted?.()
     // What Codex's spawn_report result would carry (the mock's spawn has no result until the report finishes): the pack
     // line and the one-report-and-waiting note, as harness rows on the spawning agent and in spawnNotes.
     const notes = [pack ? contextPackResultLine(pack) : '', role ? (this.waitingNoteFor(parentId, role.id) ?? '') : ''].filter(Boolean)
