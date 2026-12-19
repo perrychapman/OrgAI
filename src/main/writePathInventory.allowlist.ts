@@ -92,7 +92,18 @@ const TEMP_AGE ='temp folder: run skill folders older than 24 h, swept by a sess
 const DATA_MKDIR = 'data folder creation: idempotent recursive mkdir'
 const COMPILE_CACHE =
   "compile cache: <data>/run/compile-cache/<version> (mode 0700, inside the folder agent tools are kept out of); V8 writes its own entries there with unique names; the folder's creation is idempotent and only another version's folder unused for 14 days is removed (a session that still used it would only lose cached code)"
+const DESKTOP_VOICE = 'desktop single instance per data folder: VoiceController serializes model install and removal, with private mkdtemp staging and atomic directory publication'
+
 export const WRITE_SITES: Record<string, string> = {
+  'src/main/voice/download.ts:downloadAsset:createWriteStream': DESKTOP_VOICE,
+  'src/main/voice/modelStore.ts:extract:createWriteStream': DESKTOP_VOICE,
+  'src/main/voice/modelStore.ts:extract:mkdir': DESKTOP_VOICE,
+  'src/main/voice/modelStore.ts:install:mkdir': DESKTOP_VOICE,
+  'src/main/voice/modelStore.ts:install:mkdtemp': DESKTOP_VOICE,
+  'src/main/voice/modelStore.ts:install:rename': DESKTOP_VOICE,
+  'src/main/voice/modelStore.ts:install:rm': DESKTOP_VOICE,
+  'src/main/voice/modelStore.ts:install:writeFile': DESKTOP_VOICE,
+  'src/main/voice/modelStore.ts:remove:rm': DESKTOP_VOICE,
   'src/main/transcriptPreview.ts:previewTranscriptFile:openSync': 'read only: contextPackOpenFlags uses O_RDONLY, identity and handle checked before read',
   'src/cli/commands/exec.ts:writeLastMessage:openSync': EXEC_OUTPUT_FILE,
   'src/cli/commands/exec.ts:writeLastMessage:renameSync': EXEC_OUTPUT_FILE,
