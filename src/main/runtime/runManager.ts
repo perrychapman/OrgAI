@@ -7296,9 +7296,12 @@ export class RunManager {
     }
     for (const [controller,parent] of active.assignmentCards ?? []) if (subtree.has(parent)) controller.abort()
     try {
-      if (!await session.stopAgent(agent.id)) return { stopped: false, reason: 'That agent has already finished or cannot be stopped now.' }
-      const stopped = active.stoppedCallers ??= new Set()
-      for (const id of subtree) stopped.add(id)
+      // A provider may interrupt the target but fail to stop one of its descendants.
+      const markStopped = (id: string) => {
+        if (subtree.has(id)) (active.stoppedCallers ??= new Set()).add(id)
+      }
+      if (!await session.stopAgent(agent.id, markStopped)) return { stopped: false, reason: 'That agent has already finished or cannot be stopped now.' }
+      markStopped(agent.id)
       return { stopped: true }
     } catch (e) {
       log.warn(`Run ${active.summary.id}: stopping agent ${logText(agent.id)} failed: ${(e as Error)?.message ?? e}`)

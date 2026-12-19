@@ -167,6 +167,15 @@ describe('team preferences', () => {
     const fresh = await ctx.prepareAssignment!(input)
     expect(fresh.current?.()).toBe(true)
     fresh.release()
+    agents.sibling = {...parent,id:'sibling',parentId:'rep'}
+    r.started[0].session.stopAgent = async (_id, onStopped) => {
+      onStopped?.('sibling')
+      return true
+    }
+    expect((await r.m.stopAgent({runId:run.id,agentId:'rep'})).stopped).toBe(true)
+    expect(ctx.callerCurrent?.('rep')).toBe(false)
+    expect(ctx.callerCurrent?.('sibling')).toBe(false)
+    expect(ctx.callerCurrent?.('child')).toBe(true)
     finish(ctx)
     r.settle[0]()
     await vi.waitFor(()=>expect(r.runsMap().size).toBe(0))

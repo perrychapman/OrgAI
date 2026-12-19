@@ -998,7 +998,7 @@ export interface RuntimeSession {
    * true when the adapter stopped it (its agent.upsert follows with a final state), false when it cannot (already ended,
    * or the provider has no per-agent stop). Never throws for an unknown id (false). Absent = not supported.
    */
-  stopAgent?(agentId: string): Promise<boolean>
+  stopAgent?(agentId: string, onStopped?: (id: string) => void): Promise<boolean>
   /**
    * Change the live session's permission mode (RunManager.setPermissionMode, desktop runs:setPermissionMode only).
    * `mode` is already validated by RunManager (runPermissionModeChoices, never on setup-like or exec runs). The adapter
