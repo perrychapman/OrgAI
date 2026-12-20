@@ -116,6 +116,9 @@ export async function bootCheck(binary, deps = {}) {
     }
     if (daemon.hostKind !== 'desktop') return { ok: false, detail: `daemon.json says hostKind ${daemon.hostKind}, not desktop` }
     const logOk = fs.existsSync(path.join(dataDir, 'logs', 'main.log'))
+    // Windows can advertise the daemon before Electron has an HWND to receive WM_CLOSE.
+    if (process.platform === 'win32' && quit === politeQuit) await sleep(2500)
+    if (exited) return { ok: false, detail: 'app exited before the quit request' }
     quit(child)
     const gone = await waitFor(() => exited && !readDaemon(dataDir), quitMs)
     if (!gone) return { ok: false, detail: 'the app did not quit cleanly (daemon.json stayed or the process kept running)' }
@@ -128,7 +131,7 @@ export async function bootCheck(binary, deps = {}) {
         // already gone
       }
     }
-    fs.rmSync(dataDir, { recursive: true, force: true })
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 })
   }
 }
 
@@ -194,7 +197,7 @@ export function agentBinaryCheck(nodeModules, platform = process.platform, arch 
 /** Asks the app to quit the way a user would: SIGTERM runs its shutdown; Windows has no signals, so taskkill without /F. */
 function politeQuit(child) {
   // The system taskkill by absolute path (no PATH or current-folder lookup), run from the temp folder.
-  if (process.platform === 'win32') spawn(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T'], { stdio: 'ignore', windowsHide: true, cwd: os.tmpdir() })
+  if (process.platform === 'win32') spawn(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true, cwd: os.tmpdir() })
   else child.kill('SIGTERM')
 }
 
@@ -224,8 +227,13 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   }
   log(`Checking the packaged app in ${paths.unpackedDir}`)
   const voiceFiles = ['voice-models-v1/.verified-models', 'voice-pocket-v1/.verified-models', 'arthur.wav', 'ivy.wav', 'NOTICE.txt', 'Apache-2.0.txt']
-  const missingVoice = voiceFiles.filter(file => !fs.statSync(path.join(paths.resourcesDir, 'voice', file), { throwIfNoEntry: false })?.size)
-  report('Offline voice', !missingVoice.length, missingVoice.length ? 'Missing ' + missingVoice.join(', ') : 'Both voice packs and notices present')
+  const missingVoice = voiceFiles.filter(file => {
+    const packed = path.join(paths.resourcesDir, 'voice', file)
+    const info = fs.lstatSync(packed, { throwIfNoEntry: false })
+    if (!info?.isFile() || !info.size) return true
+    return file.endsWith('.wav') && (info.size > 480044 || !fs.readFileSync(packed).equals(fs.readFileSync(path.join(root, 'build', file))))
+  })
+  report('Offline voice', !missingVoice.length, missingVoice.length ? 'Missing or invalid ' + missingVoice.join(', ') : 'Both voice packs, references and notices present')
 
   report('(a) app binary', fs.existsSync(paths.appBinary), fs.existsSync(paths.appBinary) ? 'there' : `missing (${paths.appBinary})`)
   if (platform === 'win32' || platform === 'darwin') {
