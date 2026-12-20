@@ -1,6 +1,6 @@
 # Desktop voice renderer
 
-The message box keeps dictation beside Attach. When the models are installed, the adjacent Voice setup button opens model management and playback preferences. Completed assistant replies use their existing gutter for Read aloud. Streaming text, thinking, tool entries and user messages have no playback action.
+The microphone beside Attach dictates a draft. Packaged builds include offline voices and expose optional Voice preferences. Development builds also offer model management. Completed assistant replies use their existing gutter for Read aloud. Streaming text, thinking, tool entries and user messages have no playback action.
 
 Recording requires an explicit action. The renderer arms the desktop bridge immediately before requesting audio-only microphone access. Stop or the 30-second limit releases the tracks and adds the words to the current editable draft. Sending, switching drafts, hiding the controls, cancelling or unmounting discards the in-flight result. Existing typed text and images are preserved.
 

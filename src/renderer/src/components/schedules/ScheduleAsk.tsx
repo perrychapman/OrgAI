@@ -6,6 +6,7 @@ import { DRAFT_TEXT_MAX_CHARS } from '@shared/types'
 import { draftKeyAction, targetFromValue, targetValue, type TargetProject } from '../../lib/scheduleDraft'
 import { Button } from '../ui/Button'
 import { Selector } from '../ui/Selector'
+import { VoiceInput } from '../voice/VoiceInput'
 
 /**
  * The ask box (pages/Schedules.md "Ask box"): describe a schedule, choose who runs it (the model never picks the target),
@@ -60,6 +61,7 @@ export default function ScheduleAsk({
           Nothing is scheduled until you create it. Drafting asks the assistant, so it uses the model and costs a little.
         </p>
         <div className="ui-line sched-ask-actions">
+          <VoiceInput key={targetValue(target)} value={text} onChange={onText} disabled={drafting} maxLength={DRAFT_TEXT_MAX_CHARS} />
           <Selector label="Runs as" value={targetValue(target)} groups={groups} onChange={(v) => {
             const t = targetFromValue(v)
             if (t) onTarget(t)

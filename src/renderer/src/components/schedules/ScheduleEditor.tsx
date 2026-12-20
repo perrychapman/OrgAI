@@ -297,7 +297,7 @@ export default function ScheduleEditor({
 
           <div className="field">
             <label htmlFor={id('prompt')}>What to do</label>
-            <Textarea
+            <Textarea dictate
               id={id('prompt')}
               data-testid="schedule-field-prompt"
               rows={4}

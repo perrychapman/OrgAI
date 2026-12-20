@@ -1,5 +1,6 @@
 import type { KeyboardEvent, ReactElement } from 'react'
 import { useId } from 'react'
+import { VoiceInput } from '../voice/VoiceInput'
 import { Plus, Sparkles } from 'lucide-react'
 import { Button } from '../ui/Button'
 import { isBreakDownKey } from './todoBoard'
@@ -86,6 +87,7 @@ export default function TodoAskBox({
             Break it down asks the model and may cost money. Nothing is added until you accept the draft.
           </p>
           <span className="todos-ask-actions">
+            <VoiceInput value={value} onChange={onChange} disabled={disabled || adding || drafting || !writable} />
             <Button icon={Plus} inert={disabled || adding || !writable} onClick={onAdd} testId="todo-add">
               Add as one to-do
             </Button>

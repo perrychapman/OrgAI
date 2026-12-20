@@ -234,7 +234,7 @@ export default function AskTeamBar({ runId, above, lead, marks, trail, marking =
             <label className="ask-team-label sr-only" htmlFor={textId}>
               {placeholder}
             </label>
-            <Textarea
+            <Textarea dictate
               id={textId}
               value={text}
               rows={1}

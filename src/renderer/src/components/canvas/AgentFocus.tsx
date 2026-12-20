@@ -2,6 +2,7 @@ import type { KeyboardEvent, ReactElement, ReactNode, RefObject } from 'react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, MessageSquare, Square } from 'lucide-react'
 import { AGENT_MESSAGE_MAX_CHARS } from '@shared/types'
+import { VoiceInput } from '../voice/VoiceInput'
 import { isRunLive, useAppStore } from '../../store/useAppStore'
 import { cleanIpcError } from '../../lib/ipcError'
 import { useConfirm } from '../ui/ConfirmDialog'
@@ -652,6 +653,7 @@ function MessageBox({
         data-testid="agent-focus-message"
       />
       <div className="agent-focus-compose-row">
+        <VoiceInput key={runId + ':' + agentId} value={text} onChange={setText} disabled={busy} maxLength={AGENT_MESSAGE_MAX_CHARS} />
         <span className="agent-focus-quiet agent-focus-grow">
           {direct ? 'Ctrl+Enter sends' : 'Ctrl+Enter sends. The orchestrator is told too'}
           {left <= AGENT_MESSAGE_MAX_CHARS * 0.1 && (

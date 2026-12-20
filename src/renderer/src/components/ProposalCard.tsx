@@ -279,7 +279,7 @@ export default function ProposalCard({ proposal, runId, currentRoles, who, agent
             {mode === 'revise' ? 'What should change?' : 'Anything the agent should know? (optional)'}
           </label>
           {mode === 'revise' ? (
-            <Textarea
+            <Textarea dictate
               id={`${noteId}-revise`}
               value={feedback}
               onChange={setFeedback}
@@ -287,7 +287,7 @@ export default function ProposalCard({ proposal, runId, currentRoles, who, agent
               placeholder={revisePlaceholder(proposerName(runSummary))}
             />
           ) : (
-            <Textarea id={`${noteId}-decline`} data-testid="proposal-decline-note" maxLength={PROPOSAL_NOTE_MAX_CHARS} value={note} onChange={setNote} />
+            <Textarea dictate id={`${noteId}-decline`} data-testid="proposal-decline-note" maxLength={PROPOSAL_NOTE_MAX_CHARS} value={note} onChange={setNote} />
           )}
           <span className="proposal-note-hint">Up to {PROPOSAL_NOTE_MAX_CHARS.toLocaleString('en-US')} characters</span>
         </div>

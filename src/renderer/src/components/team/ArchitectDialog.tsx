@@ -9,6 +9,7 @@ import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
 import { Textarea } from '../ui/Textarea'
 import { useConfirm } from '../ui/ConfirmDialog'
+import { stopDraftCapture } from '../voice/voiceSession'
 
 /**
  * "Redesign with the Architect" dialog (spec docs/design/team-tab-overhaul.md 1.3). TeamView mounts it while open;
@@ -47,6 +48,7 @@ export function useArchitectForm(project: Project): ArchitectForm {
 
   const submit = async (): Promise<boolean> => {
     if (busy) return false
+    stopDraftCapture()
     const text = revision.trim()
     if (!text && !liveRunId) {
       const ok = await confirm({
@@ -95,7 +97,7 @@ export function ArchitectFields({ project, form, autoFocus }: { project: Project
         {liveRunId ? ' A session is open, so this goes to it.' : ' Empty means a full review.'}
         {project.setup?.architecturePath ? ` The architecture document at ${project.setup.architecturePath} is revised too.` : ''}
       </p>
-      <Textarea
+      <Textarea dictate
         aria-label="What should change"
         rows={4}
         value={form.revision}

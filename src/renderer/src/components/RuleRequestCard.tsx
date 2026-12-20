@@ -95,7 +95,7 @@ export default function RuleRequestCard({ runId, request, who, onDecide }: Props
         <div className="rules-reason">{request.reason}</div>
         <div className="field">
           <label htmlFor={noteId}>Note if you deny (optional)</label>
-          <Textarea id={noteId} rows={2} value={note} disabled={busy} onChange={setNote} placeholder="What to do instead" />
+          <Textarea dictate id={noteId} rows={2} value={note} disabled={busy} onChange={setNote} placeholder="What to do instead" />
         </div>
       </div>
     </DecisionCard>

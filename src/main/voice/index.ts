@@ -1,6 +1,9 @@
 import type { VoiceApi, VoiceSpeech, VoiceState } from '@shared/types'
+import { createHash } from 'node:crypto'
+import { readFile, lstat } from 'node:fs/promises'
+import { join } from 'node:path'
 import { createModelStore } from './modelStore'
-import { POCKET_ASSETS } from './models'
+import { MODEL_ASSETS, POCKET_ASSETS, VOICE_PROFILES } from './models'
 import { resolveVoiceEngine } from './native'
 import { createWorkerClient, type VoiceReply, type VoiceRequest } from './workerClient'
 
@@ -21,12 +24,22 @@ interface Job {
   done: Promise<unknown>
 }
 
-export function createVoiceService(directory: string): VoiceService {
-  const models = createModelStore(directory)
+export function createVoiceService(directory: string, bundled = false): VoiceService {
+  const models = createModelStore(directory, bundled ? [MODEL_ASSETS[0]] : MODEL_ASSETS)
   let supported: boolean | undefined
   return makeVoiceService(models, createWorkerClient(models.modelDirectory), () =>
     supported ??= models.downloadBytes > 0 && resolveVoiceEngine() !== undefined,
-    createModelStore(directory, POCKET_ASSETS, undefined, undefined, 'voice-pocket-v1')
+    createModelStore(directory, POCKET_ASSETS, undefined, undefined, 'voice-pocket-v1'), bundled,
+    async ({ file, sha256 }) => {
+      const path = join(directory, file)
+      try {
+        const info = await lstat(path)
+        return info.isFile() && info.size <= 480044 &&
+          createHash('sha256').update(await readFile(path)).digest('hex') === sha256
+      } catch {
+        return false
+      }
+    }
   )
 }
 
@@ -34,7 +47,9 @@ export function makeVoiceService(
   models: ReturnType<typeof createModelStore>,
   worker: ReturnType<typeof createWorkerClient>,
   supported: () => boolean,
-  pocket?: ReturnType<typeof createModelStore>
+  pocket?: ReturnType<typeof createModelStore>,
+  bundled = false,
+  validProfile: (profile: typeof VOICE_PROFILES[number]) => Promise<boolean> = async () => true
 ): VoiceService {
   let active: Job | undefined
   let removing: Promise<void> | undefined
@@ -79,20 +94,25 @@ export function makeVoiceService(
 
   return {
     async status(signal) {
-      if (!supported()) return { phase: 'unsupported', progress: 0, downloadBytes: 0, speakers: [] }
+      if (!supported()) return { ...(bundled ? { bundled } : {}), phase: 'unsupported', progress: 0, downloadBytes: 0, speakers: [] }
       const ready = !removing && active?.kind !== 'install' && await models.ready(signal)
       const phase: VoiceState['phase'] = active?.kind === 'install' && !removing ? 'installing' :
         ready && !removing ? 'ready' : 'missing'
       const extra = phase === 'ready' && await pocket?.ready(signal)
+      if (bundled && !ready) return { bundled, phase: 'unsupported', progress: 0, downloadBytes: 0, speakers: [] }
       return {
         phase,
-        ...(pocket && !extra ? { pocketBytes: pocket.downloadBytes } : {}),
+        ...(bundled ? { bundled } : {}),
+        ...(!bundled && pocket && !extra ? { pocketBytes: pocket.downloadBytes } : {}),
         progress: phase === 'installing' ? progress : Number(phase === 'ready'),
-        downloadBytes: models.downloadBytes,
-        speakers: phase === 'ready' ? [...SPEAKERS, ...(extra ? pocketSpeakers : [])].map(speaker => ({ ...speaker })) : []
+        downloadBytes: bundled ? 0 : models.downloadBytes,
+        speakers: bundled ? (extra ? (await Promise.all(VOICE_PROFILES.map(async profile =>
+          await validProfile(profile) ? [{ id: profile.id, name: profile.name }] : []))).flat() : [])
+          : phase === 'ready' ? [...SPEAKERS, ...(extra ? pocketSpeakers : [])].map(speaker => ({ ...speaker })) : []
       }
     },
     async install(pack) {
+      if (bundled) throw new Error('Voice is included with this app.')
       if (!supported()) throw new Error('Local voice is unsupported on this computer.')
       if (active?.kind === 'install' && !removing) {
         await active.done
@@ -106,6 +126,7 @@ export function makeVoiceService(
       }, 'Could not install local voice models.')
     },
     async remove() {
+      if (bundled) throw new Error('Voice is included with this app.')
       removing ??= Promise.resolve().then(async () => {
         await cancel()
         await worker.stop()
@@ -130,7 +151,7 @@ export function makeVoiceService(
     },
     async speak(input: VoiceSpeech) {
       if (!input || typeof input.text !== 'string' || !input.text.trim() || input.text.length > 400 ||
-        input.text.includes('\0') || ![...SPEAKERS, ...pocketSpeakers].some(({ id }) => id === input.speaker) ||
+        input.text.includes('\0') || !(bundled ? VOICE_PROFILES : [...SPEAKERS, ...pocketSpeakers]).some(({ id }) => id === input.speaker) ||
         !Number.isFinite(input.speed) || input.speed < 0.7 || input.speed > 1.4) {
         throw new Error('Invalid text, speaker or speed for local voice.')
       }

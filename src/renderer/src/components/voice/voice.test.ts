@@ -1,11 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { captureVoice, monoSamples } from './voiceAudio'
+import { voicePreferences } from './voicePlayback'
 import { cancelVoice, claimVoice, finishVoice, refreshVoice } from './voiceSession'
 import { appendDictation, restoreDraft, speechChunks, turnReply } from './voiceText'
 
 afterEach(() => vi.unstubAllGlobals())
 
 describe('voice payloads', () => {
+  it('starts with Pocket Lewis at normal speed and honours existing preferences', () => {
+    const speakers = [{ id: 9, name: 'George' }, { id: 110, name: 'Pocket · Lewis' }]
+    vi.stubGlobal('localStorage', { getItem: () => null })
+    expect(voicePreferences(speakers)).toMatchObject({ speaker: 110, speed: 1, delivery: 'conversational' })
+    vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ speaker: 9, speed: 0.9 }) })
+    expect(voicePreferences(speakers)).toMatchObject({ speaker: 9, speed: 0.9 })
+  })
   it('only reads the matching new root reply and refuses interleaved messages', () => {
     const root = { agentId: 'root', at: 1 }
     const user = { ...root, id: 'a', block: { kind: 'user' as const, text: 'Hello' } }

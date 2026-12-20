@@ -10,6 +10,7 @@ files:
   - '!out/cli/**'
   - package.json
 asar: true
+afterPack: scripts/bundle-voice.cjs
 # The SDK's native CLI must live outside the archive to be spawned; the adapter points the SDK at it.
 asarUnpack:
   - node_modules/@anthropic-ai/claude-agent-sdk-*/**

@@ -223,6 +223,9 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     log(`${ok ? 'ok  ' : 'fail'}  ${id}  ${detail}`)
   }
   log(`Checking the packaged app in ${paths.unpackedDir}`)
+  const voiceFiles = ['voice-models-v1/.verified-models', 'voice-pocket-v1/.verified-models', 'arthur.wav', 'ivy.wav', 'NOTICE.txt', 'Apache-2.0.txt']
+  const missingVoice = voiceFiles.filter(file => !fs.statSync(path.join(paths.resourcesDir, 'voice', file), { throwIfNoEntry: false })?.size)
+  report('Offline voice', !missingVoice.length, missingVoice.length ? 'Missing ' + missingVoice.join(', ') : 'Both voice packs and notices present')
 
   report('(a) app binary', fs.existsSync(paths.appBinary), fs.existsSync(paths.appBinary) ? 'there' : `missing (${paths.appBinary})`)
   if (platform === 'win32' || platform === 'darwin') {

@@ -10797,6 +10797,7 @@ export const UPDATE_MOCK_VERSION = '99.0.0'
 
 /** Desktop-only local speech. PCM is transferred directly through Electron, outside the host JSON codec. */
 export interface VoiceState {
+  bundled?: boolean
   pocketBytes?: number
   phase: 'missing' | 'installing' | 'ready' | 'unsupported'
   progress: number // 0 to 1

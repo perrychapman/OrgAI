@@ -37,7 +37,8 @@ test('any change under scripts/ runs npm (test:scripts); only the pack scripts r
   for (const p of ['scripts/audit-gate.mjs', 'scripts/audit-gate.test.mjs', 'scripts/lib/org-bench/score.test.mjs', 'scripts/lib/npmPackage.mjs', 'scripts/verify-npm.mjs', 'scripts/build-npm-package.mjs', 'scripts/smoke-sdk.mjs', 'scripts/ci-jobs.test.mjs', 'scripts/some-new-file.md']) {
     assert.equal(flags(d(p)), '- npm', p)
   }
-  for (const p of ['scripts/pack-local.mjs', 'scripts/verify-pack.mjs', 'scripts/lib/packLayout.mjs']) assert.equal(flags(d(p)), 'pack npm', p)
+  for (const p of ['scripts/pack-local.mjs', 'scripts/verify-pack.mjs', 'scripts/lib/packLayout.mjs', 'scripts/bundle-voice.cjs', 'scripts/stage-voice.ts', 'scripts/voice-notices.txt']) assert.equal(flags(d(p)), 'pack npm', p)
+  assert.equal(flags(d('vitest.config.ts')), 'pack -')
   assert.equal(flags(d('scripts/pack-local.test.mjs')), '- npm')
 })
 
@@ -48,7 +49,7 @@ test('packaging inputs run pack; the CLI bundle config and the e2e helpers run n
 })
 
 test('docs, tests, agent files, GitHub metadata and e2e scripts run neither job', () => {
-  for (const p of ['README.md', 'CLAUDE.md', 'docs/design/x.md', 'docs/anything.png', '.orgai/ARCHITECTURE.md', '.claude/settings.json', 'src/main/runtime/runManager.test.ts', 'src/shared/x.test.ts', '.github/dependabot.yml', '.github/CODEOWNERS', '.github/ISSUE_TEMPLATE/bug.yml', 'e2e/team.mjs', 'e2e/outputs-pane.mjs', 'e2e/README.md', 'vitest.config.ts', '.gitignore']) {
+  for (const p of ['README.md', 'CLAUDE.md', 'docs/design/x.md', 'docs/anything.png', '.orgai/ARCHITECTURE.md', '.claude/settings.json', 'src/main/runtime/runManager.test.ts', 'src/shared/x.test.ts', '.github/dependabot.yml', '.github/CODEOWNERS', '.github/ISSUE_TEMPLATE/bug.yml', 'e2e/team.mjs', 'e2e/outputs-pane.mjs', 'e2e/README.md', '.gitignore']) {
     assert.equal(flags(d(p)), '- -', p)
   }
 })

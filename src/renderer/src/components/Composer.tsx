@@ -483,7 +483,7 @@ export default function Composer({ voiceRunId, draftKey, modeLabel, primaryLabel
             }}
             onError={(message) => setNotice({ text: message, tone: 'warning' })}
           />
-          {voiceRunId && voiceState?.phase === 'ready' && <span className="voice-mic-controls" ref={headset}>
+          {voiceRunId && voiceState?.phase === 'ready' && voiceState.speakers.length > 0 && <span className="voice-mic-controls" ref={headset}>
             <IconButton icon={Headphones} size="sm" label="Voice conversation" expanded={panel === voiceRunId}
               testId="voice-conversation" inert={!!text || !!images.length || busy || !!sendBlocked || liveWords !== null}
               onClick={() => setPanel(panel ? undefined : voiceRunId)} />

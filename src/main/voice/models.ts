@@ -34,6 +34,11 @@ export const POCKET_ASSETS: readonly ModelAsset[] = [{
   ] }
 }]
 
+export const VOICE_PROFILES = [
+  { id: 200, name: 'Arthur · British', file: 'arthur.wav', sha256: 'b0b58cc8f65e93b3764011fb8ca21b55a75b45ec52cf52ed7a5a47a7fc239dfc' },
+  { id: 201, name: 'Ivy · British', file: 'ivy.wav', sha256: '57bd3c824a6b6b9cf4e47f8d03dfa3612f8569a05c4541e60935398a20426117' }
+]
+
 export const MODEL_ASSETS: readonly ModelAsset[] = [
   {
     url: releases + '/asr-models/sherpa-onnx-whisper-tiny.en.tar.bz2',

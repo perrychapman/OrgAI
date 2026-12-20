@@ -1,6 +1,7 @@
 import type { KeyboardEvent, ReactElement, ReactNode } from 'react'
 import { Sparkles } from 'lucide-react'
 import { Icon } from './Icon'
+import { VoiceInput } from '../voice/VoiceInput'
 
 /**
  * Whether a key press in the ask field submits: Enter alone, not a held key (a repeat could ask twice and spend twice),
@@ -62,6 +63,7 @@ export function AskBar({
           onKeyDown={onKeyDown}
           data-testid={inputTestId}
         />
+        <VoiceInput value={value} onChange={onChange} disabled={disabled || busy} />
         {action}
       </div>
     </div>

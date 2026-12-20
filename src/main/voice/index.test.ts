@@ -24,6 +24,36 @@ function dependencies(supported = true) {
 }
 
 describe('local voice service', () => {
+  it('uses the shipped voice files without installing, removing or repairing them in place', async () => {
+    const { models, worker } = dependencies()
+    const pocket = dependencies().models
+    const service = makeVoiceService(models, worker, () => true, pocket, true)
+    models.ready.mockResolvedValue(true)
+    pocket.ready.mockResolvedValue(true)
+    const state = await service.status()
+    expect(state).toMatchObject({ bundled: true, phase: 'ready', downloadBytes: 0 })
+    expect(state.speakers.map(s => s.id)).toEqual([200, 201])
+    const partial = makeVoiceService(models, worker, () => true, pocket, true, async p => p.id === 201)
+    expect((await partial.status()).speakers.map(s => s.id)).toEqual([201])
+    await expect(service.speak({ speaker: 110, text: 'Hello', speed: 1 })).rejects.toThrow('Invalid')
+    expect(state.pocketBytes).toBeUndefined()
+    await expect(service.install()).rejects.toThrow('included')
+    await expect(service.install('pocket')).rejects.toThrow('included')
+    await expect(service.remove()).rejects.toThrow('included')
+    pocket.ready.mockResolvedValue(false)
+    const fallback = await service.status()
+    expect(fallback).toMatchObject({ bundled: true, phase: 'ready' })
+    expect(fallback.speakers).toEqual([])
+    expect(fallback.pocketBytes).toBeUndefined()
+    expect(await makeVoiceService(models, worker, () => false, pocket, true).status())
+      .toMatchObject({ bundled: true, phase: 'unsupported' })
+    await expect(service.speak({ speaker: 200, text: 'Hello', speed: 1 })).rejects.toThrow()
+    expect(worker.run).not.toHaveBeenCalled()
+    for (const store of [models, pocket]) {
+      expect(store.install).not.toHaveBeenCalled()
+      expect(store.remove).not.toHaveBeenCalled()
+    }
+  })
   it('only enables Pocket speakers after verification and removes both packs', async () => {
     const { models, worker } = dependencies()
     const pocket = dependencies().models

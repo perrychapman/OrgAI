@@ -205,7 +205,7 @@ export default function ReviseDialog(props: ReviseDialogProps): ReactElement {
 
         <div className="revise-field">
           <label htmlFor={textId}>{required ? 'What should change' : 'What should change (optional)'}</label>
-          <Textarea
+          <Textarea dictate
             id={textId}
             rows={4}
             value={text}

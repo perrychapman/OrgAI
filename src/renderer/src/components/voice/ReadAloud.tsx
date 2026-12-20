@@ -32,7 +32,7 @@ export function ReadAloud({ text, projectId, state, onSetup }: {
         size="sm" testId="voice-read-aloud" inert={state.phase === 'ready' && activity === 'busy'}
         onClick={() => {
           if (reading) discardVoice(owner)
-          else if (state.phase !== 'ready') onSetup()
+          else if (state.phase !== 'ready' || !state.speakers.length) onSetup()
           else {
             setError('')
             void readVoice(owner, message.current?.innerText ?? '', voicePreferences(state.speakers), failure => {

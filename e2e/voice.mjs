@@ -78,8 +78,8 @@ try {
     Menu.getApplicationMenu().getMenuItemById('ask-about-orgai').click()
   })
   await field.waitFor()
-  await page.evaluate(() => {
-    window.denyVoice = true
+  const fakeMic = deny => {
+    window.denyVoice = deny
     const ctx = new AudioContext()
     navigator.mediaDevices.getUserMedia = async constraints => {
       if (!constraints.audio || constraints.video) throw Error('Expected audio only')
@@ -93,7 +93,8 @@ try {
       window.voiceTrack = destination.stream.getAudioTracks()[0]
       return destination.stream
     }
-  })
+  }
+  await page.evaluate(fakeMic, true)
   await by('dictate').press('Enter')
   await by('install').press('Enter')
   await by('speaker').waitFor()
@@ -172,12 +173,18 @@ try {
     Object.defineProperty(document, 'hidden', { configurable: true, value: false })
   })
   await by('conversation').press('Enter')
+  await shot('consent')
   await by('turn-start').press('Enter')
   await sleep(300)
   await shot('started')
   await by('turn').filter({ hasText: 'Listening' }).waitFor()
   await by('turn').filter({ hasText: 'dictated words' }).waitFor()
   await shot('listening')
+  if (process.env.ORGAI_VOICE_LAYOUT === '1') {
+    await setWindowSize(app, page, 1024, 640)
+    await setThemeAndWait(page, 'light')
+    await shot('listening-small')
+  }
   await page.evaluate(() => window.voiceOscillator.stop())
   await sleep(2400)
   await shot('reply')
@@ -197,6 +204,68 @@ try {
   await page.getByRole('button', { name: 'Set up voice dictation' }).waitFor()
   await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'voice-dictate')
   check(true, 'Closing after removal returns focus to the microphone')
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('voice:status')
+    ipcMain.handle('voice:status', () => ({
+      phase: 'ready', progress: 1, downloadBytes: 0, bundled: true,
+      speakers: [{ id: 200, name: 'Arthur · British' }, { id: 201, name: 'Ivy · British' }]
+    }))
+  })
+  await page.evaluate(() => {
+    localStorage.removeItem('orgai.voice')
+  })
+  // A packaged launch starts with a fresh renderer and no previous voice session.
+  await page.reload()
+  await page.waitForSelector('#sidebar')
+  await sleep(350)
+  await app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('ask-about-orgai').click())
+  await sleep(350)
+  await shot('restart')
+  await field.waitFor()
+  await by('setup').waitFor()
+  await shot('built-in')
+  await by('setup').press('Enter')
+  await by('speaker').waitFor()
+  check(await by('speaker').inputValue() === '200' && await by('speed').inputValue() === '1',
+    'Built-in voice starts on Arthur without setup')
+  check(!await by('install').count() && !await by('pocket').count() && !await by('remove').count(),
+    'Bundled voice preferences have no model management')
+  await sleep(350)
+  await shot('bundled-preferences')
+  await page.keyboard.press('Escape')
+  await field.fill('Hello')
+  await field.press('Enter')
+  await by('conversation').waitFor()
+  check(true, 'Built-in conversation available without downloading models')
+  await page.getByTestId('nav-schedules').click()
+  const ask = page.getByTestId('schedules-ask')
+  const mic = ask.getByTestId('voice-dictate')
+  await page.evaluate(fakeMic, false)
+  await mic.press('Enter')
+  await ask.getByTestId('voice-dictation-cancel').waitFor()
+  await ask.locator('.voice-input-words').filter({ hasText: 'dictated words' }).waitFor()
+  await mic.press('Enter')
+  await page.waitForFunction(() => document.querySelector('[data-testid=schedules-ask-input]')?.value.includes('dictated words'))
+  check(true, 'Voice drafts schedule requests without submitting them')
+  await shot('schedule-draft')
+  await mic.press('Enter')
+  await ask.locator('.voice-input-words').waitFor()
+  await page.evaluate(() => {
+    const dialog = document.createElement('dialog')
+    dialog.id = 'voice-modal-test'
+    dialog.textContent = 'Confirm request'
+    document.body.append(dialog)
+    dialog.showModal()
+  })
+  await page.waitForFunction(() => window.voiceTrack.readyState === 'ended')
+  await ask.getByTestId('voice-dictation-cancel').waitFor({ state: 'hidden' })
+  await page.evaluate(() => document.querySelector('#voice-modal-test').remove())
+  check(true, 'Opening a modal stops capture behind it')
+  await mic.press('Enter')
+  await ask.locator('.voice-input-words').waitFor()
+  await ask.getByTestId('voice-dictation-cancel').press('Enter')
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'voice-dictate')
+  check(true, 'Compact cancellation returns keyboard focus to the mic')
 } finally {
   await app.close()
 }

@@ -53,6 +53,8 @@ const NEITHER = { pack: false, npm: false }
  * wins, so narrow rules come before broad ones. A path no rule matches runs both jobs.
  */
 export const JOB_RULES = [
+  { match: ['scripts/bundle-voice.cjs', 'scripts/stage-voice.ts', 'scripts/voice-notices.txt'], ...BOTH, why: 'desktop voice packaging inputs' },
+  { match: ['vitest.config.ts'], ...PACK, why: 'shared alias resolution for the desktop voice hook' },
   { match: ['package.json', 'package-lock.json', 'tsconfig*.json'], ...BOTH, why: 'dependencies, scripts or compiler settings' },
   { match: ['.github/workflows/**', 'scripts/ci-jobs.mjs', 'scripts/e2e-select.mjs'], ...BOTH, why: 'the workflow or the script that decides' },
   { match: ['scripts/pack-local.mjs', 'scripts/verify-pack.mjs', 'scripts/lib/packLayout.mjs'], ...BOTH, why: 'run by the pack job (its node:test files run in the npm job)' },
@@ -60,7 +62,7 @@ export const JOB_RULES = [
   { match: ['electron-builder*', 'electron.vite.config.ts', 'build/**'], ...PACK, why: 'electron-builder / electron-vite input of the pack job' },
   { match: ['vite.cli.config.ts', 'LICENSE', 'e2e/lib.mjs', 'e2e/cliLib.mjs', 'e2e/privateDir.mjs'], ...NPM, why: 'CLI bundle config, the packaged LICENSE or an e2e helper test:scripts imports' },
   { match: ['**/*.test.ts', '**/*.test.tsx', '**/*.test.mjs'], ...NEITHER, why: 'unit test file (in no bundle)' },
-  { match: ['**/*.md', 'docs/**', '.orgai/**', '.claude/**', '.gitignore', '.github/CODEOWNERS', '.github/dependabot.yml', '.github/ISSUE_TEMPLATE/**', 'e2e/**', 'vitest.config.ts'], ...NEITHER, why: 'docs, agent files, GitHub metadata, e2e scripts or the vitest config: neither job reads them' },
+  { match: ['**/*.md', 'docs/**', '.orgai/**', '.claude/**', '.gitignore', '.github/CODEOWNERS', '.github/dependabot.yml', '.github/ISSUE_TEMPLATE/**', 'e2e/**'], ...NEITHER, why: 'docs, agent files, GitHub metadata, or e2e scripts: neither job reads them' },
   { match: ['src/renderer/**'], ...NEITHER, why: 'renderer: built by the check job and exercised by its e2e; the pack job adds no check for it and the CLI never imports it' },
   { match: ['src/preload/**'], ...PACK, why: 'preload bundle of the desktop app (the CLI never imports it)' },
   { match: ['src/main/**', 'src/shared/**', ...CLI_FILES_IN_APP], ...BOTH, why: 'main process, shared contracts or CLI files the app and the CLI bundle both import' },

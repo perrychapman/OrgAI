@@ -15,7 +15,9 @@ const STAGE_LABEL: Record<Stage, string> = {
   transcribing: 'Transcribing recording'
 }
 
-export function DictationControl({ owner, disabled, onResult, onError, onPreview }: {
+export function DictationControl({ owner, disabled, onResult, onError, onPreview, compact, fieldLabel }: {
+  fieldLabel?: string
+  compact?: boolean
   onPreview: (text: string | null) => void
   owner: object
   disabled: boolean
@@ -73,11 +75,13 @@ export function DictationControl({ owner, disabled, onResult, onError, onPreview
         if (!phrase || signal.aborted) return
         added = true
         onResult(phrase, false)
+        if (signal.aborted) return
         say('Phrase added to the draft.')
       } : undefined)
       signal.throwIfAborted()
       if (result) {
         onResult(result, !!controls.current?.contains(document.activeElement))
+        if (signal.aborted) return
         say('Dictation added to your draft.')
       } else if (added) {
         say('Microphone off. Dictation added to your draft.')
@@ -103,6 +107,7 @@ export function DictationControl({ owner, disabled, onResult, onError, onPreview
     stop.current = null
     say(live ? 'Microphone off. Pending speech discarded. Added words are unchanged.' : 'Dictation cancelled.')
     discardVoice(owner)
+    if (compact) controls.current?.querySelector('button')?.focus()
   }
 
   if (!state) return null
@@ -120,7 +125,7 @@ export function DictationControl({ owner, disabled, onResult, onError, onPreview
     }}>
       <IconButton
         icon={recording ? Square : active ? AudioLines : Mic}
-        label={recording ? 'Stop recording' : active ? STAGE_LABEL[stage] : ready ? 'Dictate message' : 'Set up voice dictation'}
+        label={recording ? 'Stop recording' : active ? STAGE_LABEL[stage] : ready ? (fieldLabel ? 'Dictate ' + fieldLabel : 'Dictate message') : state.bundled ? 'Voice unavailable' : 'Set up voice dictation'}
         size="sm"
         inert={(active && !recording) || (ready && !active && (disabled || activity === 'busy'))}
         testId="voice-dictate"
@@ -130,8 +135,8 @@ export function DictationControl({ owner, disabled, onResult, onError, onPreview
           else setSetup(true)
         }}
       />
-      {(ready || active) && (
-        <IconButton icon={active ? X : Settings2} label={active ? (live ? 'Cancel pending speech and stop listening' : 'Cancel dictation') : 'Voice setup'} size="sm"
+      {((ready && !compact) || active) && (
+        <IconButton icon={active ? X : Settings2} label={active ? (live ? 'Cancel pending speech and stop listening' : 'Cancel dictation') : state.bundled ? 'Voice preferences' : 'Voice setup'} size="sm"
           testId={active ? 'voice-dictation-cancel' : 'voice-setup'} onClick={active ? cancel : () => setSetup(true)} />
       )}
       {!announce && notice !== null && <span className="sr-only" role="status">{notice}</span>}

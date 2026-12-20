@@ -1,3 +1,20 @@
+.voice-input {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.voice-input-words {
+  max-width: 18ch;
+  font-size: var(--text-small);
+  color: var(--accent-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .voice-turn,
 .voice-options {
   display: flex;

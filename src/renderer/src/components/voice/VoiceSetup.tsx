@@ -55,16 +55,19 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
   }
 
   return (
-    <Dialog open={open} onClose={close} title="Voice setup" size="md" testId="voice-setup-dialog"
-      description="Speech recognition and playback run on this device.">
+    <Dialog open={open} onClose={close} title={state?.bundled ? 'Voice preferences' : 'Voice setup'} size="md" testId="voice-setup-dialog"
+      description={state?.bundled ? 'Voice is built in. Recognition and playback run on this device.' : 'Speech recognition and playback run on this device.'}>
       <div className="voice-setup-body" ref={box}>
         {error && <Banner tone="danger">{error}</Banner>}
-        {state?.phase === 'unsupported' && <p>Voice is unavailable on this device.</p>}
-        {!state && <p>Voice is currently unavailable.</p>}
+        <div role="status" className={state && state.phase !== 'unsupported' ? 'sr-only' : undefined}>
+          {!state ? 'Voice is currently unavailable.' : state.phase === 'unsupported'
+            ? 'Voice is unavailable. Check your device support or reinstall OrgAI to repair the voice files.' : ''}
+        </div>
+        {ready && !speakers.length && <p role="status">Dictation is available. Reinstall OrgAI to restore spoken replies.</p>}
         {ready && speakers.length > 0 && (
           <div className="voice-preferences">
             <strong className="voice-section">Spoken replies</strong>
-            {speakers.some(s => s.id === 110) && <p className="voice-mode-note">Pocket TTS · Kyutai / KevinAHM · CC BY 4.0. Try Lewis at 1× for a British voice.</p>}
+            {speakers.some(s => s.id === 110) && <p className="voice-mode-note">Pocket TTS · Kyutai / KevinAHM · CC BY 4.0</p>}
             <label htmlFor={speakerId}>Speaker</label>
             <Select id={speakerId} value={String(selected.speaker)} options={speakers.map(s => ({ value: String(s.id), label: s.name }))}
               testId="voice-speaker" onChange={value => update({ speaker: Number(value) })} />
@@ -95,7 +98,7 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
               {previewing ? 'Stop preview' : 'Preview voice'}
             </Button>
             {speakers.some(s => s.id === 110) ? <Button size="sm" testId="voice-pocket-lewis" inert={previewing}
-              onClick={() => update({ speaker: 110, speed: 1, delivery: 'conversational' })}>Pocket · Lewis at 1×</Button>
+              onClick={() => update({ speaker: 110, speed: 1, delivery: 'conversational' })}>Use Lewis at 1×</Button>
               : george && <Button size="sm" testId="voice-british-assistant" inert={previewing}
               onClick={() => update({ speaker: george.id, speed: 0.9 })}>George · 0.9×</Button>}
             {state.pocketBytes && <Button size="sm" testId="voice-pocket" inert={busy || !!action}
@@ -116,7 +119,7 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
               : 'The microphone records up to 30 seconds. Stop to add words to your draft.'}</p>
           </div>
         )}
-        {state && state.phase !== 'unsupported' && (
+        {state && !state.bundled && state.phase !== 'unsupported' && (
           <div className="voice-model-actions" data-ready={ready || undefined}>
             <div role="status">
               {cancelling ? 'Cancelling installation…'

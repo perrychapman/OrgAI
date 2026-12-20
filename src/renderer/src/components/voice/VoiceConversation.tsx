@@ -156,8 +156,11 @@ export function VoiceConversation({ runId, draftKey, close, error }: Props): Rea
     <div ref={box} className="voice-turn" data-testid="voice-turn"
       onKeyDown={e => { if (e.repeat && e.key === 'Enter') e.preventDefault() }}>
       <div className="voice-turn-copy">
-        <strong role="status">{active ? stage : 'Voice conversation'}</strong>
-        <div id={description}>{active ? heard || (stage === 'Listening' ? 'Pause to send · ' + (prefs.pauseMs ?? 1200) / 1000 + ' s' : 'Mic muted')
+        <strong role="status">{active ? stage : 'Voice conversation'}
+          {active && stage === 'Listening' && ' · Sends after ' + (prefs.pauseMs ?? 1200) / 1000 + ' s of silence'}
+          {active && stage !== 'Listening' && stage !== 'Starting microphone…' && ' · Mic muted'}
+        </strong>
+        <div id={description}>{active ? heard || (stage === 'Listening' ? 'Speak now' : '')
           : 'Pausing sends your words to the current provider and may cost money. Replies play aloud. Esc stops voice.'}</div>
       </div>
       <div className="voice-options">

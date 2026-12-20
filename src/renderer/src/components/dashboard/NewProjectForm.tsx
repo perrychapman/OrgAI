@@ -621,7 +621,7 @@ export function NewProjectForm({
   /** A long optional brief field (the Architect's notes). */
   const briefField = (label: string, placeholder: string, rows?: number): ReactElement => (
     <Field label={label}>
-      <Textarea id={ids.brief} rows={rows} value={brief} onChange={setBrief} placeholder={placeholder} />
+      <Textarea dictate id={ids.brief} rows={rows} value={brief} onChange={setBrief} placeholder={placeholder} />
     </Field>
   )
 

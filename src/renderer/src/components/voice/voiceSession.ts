@@ -43,10 +43,11 @@ export function refreshVoice(): Promise<void> {
 export function useVoiceState(): VoiceState | null {
   useEffect(() => {
     void refreshVoice()
-    window.addEventListener('focus', refreshVoice)
-    return () => window.removeEventListener('focus', refreshVoice)
+    const refresh = () => { void refreshVoice() }
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
   }, [])
-  return useSyncExternalStore(subscribe, () => status)
+  return useSyncExternalStore(subscribe, () => status, () => null)
 }
 
 export function useVoiceActivity(owner: VoiceOwner): 'own' | 'busy' | 'idle' {
@@ -88,6 +89,10 @@ export function discardVoice(owner: VoiceOwner): void {
   void cancelVoice(owner).catch(() => {})
 }
 
+export function stopDraftCapture(): void {
+  if (job?.kind === 'dictation') discardVoice(job.owner)
+}
+
 /** A mounted dock can be hidden. Release its local media as soon as the active control loses its box. */
 export function useVoiceOwner(owner: VoiceOwner, active: boolean, ref: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => () => discardVoice(owner), [owner])
@@ -95,13 +100,27 @@ export function useVoiceOwner(owner: VoiceOwner, active: boolean, ref: RefObject
     const node = ref.current
     if (!active || !node) return
     const check = (): void => {
-      if (document.hidden || !node.getClientRects().length) discardVoice(owner)
+      if (document.hidden || !node.getClientRects().length || node.closest('[inert]') ||
+        (document.querySelector('dialog:modal') && !node.closest('dialog:modal'))) discardVoice(owner)
     }
+    const onFocus = (event: FocusEvent): void => {
+      if (event.target instanceof Element && event.target.closest('dialog:modal') &&
+        event.target.closest('dialog:modal') !== node.closest('dialog:modal')) discardVoice(owner)
+    }
+    const modal = new MutationObserver(records => {
+      if (records.some(r => r.attributeName === 'open' && r.target instanceof HTMLDialogElement &&
+        r.target.matches(':modal') && !r.target.contains(node))) discardVoice(owner)
+      else check()
+    })
+    modal.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open', 'inert'] })
+    document.addEventListener('focusin', onFocus)
     const observer = new ResizeObserver(check)
     observer.observe(node)
     document.addEventListener('visibilitychange', check)
     return () => {
       observer.disconnect()
+      modal.disconnect()
+      document.removeEventListener('focusin', onFocus)
       document.removeEventListener('visibilitychange', check)
     }
   }, [active, owner, ref])

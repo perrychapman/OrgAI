@@ -258,7 +258,7 @@ export default function McpInstallCard({
 
         <div className="field mcpi-note">
           <label htmlFor={`${uid}-note`}>Note to the agent (optional)</label>
-          <Textarea id={`${uid}-note`} rows={2} value={note} disabled={busy} onChange={setNote} />
+          <Textarea dictate id={`${uid}-note`} rows={2} value={note} disabled={busy} onChange={setNote} />
         </div>
 
       </div>

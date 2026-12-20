@@ -1,10 +1,10 @@
 # Offline voice
 
-OrgAI runs English dictation with Whisper Tiny.en INT8 and generates speech with Kokoro English v0.19, which has eleven voices. The desktop application owns the models and the renderer owns capture and playback. Voice inference works on CPU and does not send audio, text or transcripts over the network.
+OrgAI runs English dictation with Whisper Tiny.en INT8 and generates speech with Pocket TTS with two synthetic British voices. The desktop application owns the models and the renderer owns capture and playback. Voice inference works on CPU and does not send audio, text or transcripts over the network.
 
-Choose the microphone in a Chat or run composer and select **Install voice models**. The one-time download is about 444 MB. With **Live dictation** enabled, click the microphone to start. The draft shows an interim preview while you speak. Pause briefly to add a phrase. The microphone stays on through pauses and sends in the same composer. Stop finishes the current phrase. Cancel discards pending speech and keeps words already added. Leaving the composer stops capture. Nothing sends automatically. Turn off Live dictation in Voice setup to record one clip of up to 30 seconds and add it on Stop. Sending a message shares the text with your configured provider as usual.
+Choose the microphone in Chat or a run to dictate. Voice is built into packaged OrgAI. Live dictation previews words and adds phrases to the draft on a pause. Send manually. Stop finishes the phrase. Cancel discards pending speech and keeps committed phrases. Turn off Live dictation in Voice preferences to record one clip of up to 30 seconds.
 
-Use **Voice setup** beside the microphone to choose a speaker, change speed and volume, preview the result or remove the models. **British assistant** selects George at 0.9× and keeps your volume. Choose **Read aloud** beside a completed assistant reply to hear it. The same button stops playback.
+Choose **Read aloud** beside a completed assistant reply. The same button stops playback. New profiles start with Arthur at 1× with conversational delivery. Available saved choices take precedence.
 
 ## Hands-free conversation
 
@@ -12,17 +12,19 @@ With a Chat or run open and idle, clear the draft and choose the headphones, the
 
 The microphone is muted while waiting and speaking. Skip reply to resume listening or use Stop voice or Escape to end the session. Switching windows or receiving a decision also stops voice. Stopping voice does not retract an accepted message or stop the run.
 
-Voice setup lets you set the pause, delivery, speaker, speed and volume. Conversational playback starts with shorter sentences. Pocket TTS speed changes playback pitch too. Prefer 1× for a natural pitch.
+Voice preferences let you set the pause, delivery, speaker, speed and volume. Conversational playback starts with shorter sentences. Pocket TTS speed changes playback pitch too. Prefer 1× for a natural pitch.
 
-**Add Pocket TTS** downloads an optional 98 MB CPU model, verified separately. Select a Pocket speaker and preview it. Try Pocket · Lewis for a British male voice. The worker synthesizes a fixed example with Kokoro for each voice. No recordings from your microphone are used as references. Removing voice models removes both packs.
+The packaged app uses fixed Arthur and Ivy references generated with [Qwen3 VoiceDesign](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign). It ships no Qwen or Kokoro weights. Pocket generates each reply locally without Qwen emotion instructions. Only development builds use Kokoro for reference audio. Microphone input is never a voice reference.
+
+The small mic beside an AI request, schedule, question or decision adds words to the draft. Review the text and submit explicitly. Hands-free sending requires an existing idle conversation.
 
 Pocket TTS by [Kyutai](https://huggingface.co/kyutai/pocket-tts), [ONNX export by KevinAHM](https://github.com/KevinAHM/pocket-tts-onnx-export), [quantized distribution by sherpa-onnx](https://k2-fsa.github.io/sherpa/onnx/tts/pocket.html). Weights under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), installed unchanged with the license and attribution.
 
 ## Installation and use
 
-The installer uses fixed HTTPS releases from sherpa-onnx. It checks each download against its pinned SHA-256 and size, then verifies individual model files before publishing the set under the agent-protected `data/voice` directory. It verifies files again on first use and after file identity or metadata changes.
+Electron Builder runs scripts/bundle-voice.cjs before signing. The hook uses the existing verified stores to cache pinned releases under node_modules/.cache/orgai-models, copies only listed members and markers to resources/voice and checks the copies again. A fresh packaging machine needs network access and OS tar. The app verifies bundled files on first use and after metadata changes. No extra download or copy is needed on the user’s machine.
 
-Only one install or inference job runs at a time. Cancel stops the download or terminates the active inference process. Remove waits for cleanup and deletes the model set and any staging remnants. Configure the service with a directory under the desktop app's user data path. The install uses the OS tar executable and fails if it is unavailable. GitHub's public release assets are required during install. The installed files are sufficient for inference to run offline.
+Unpackaged development builds retain installation and removal for testing under data/voice. Packaged builds refuse both operations and leave previous downloads untouched. Updates ship models with the application.
 
 Dictation accepts 16 kHz mono floating-point samples for up to 30 seconds per request. Live mode uses 12-second windows at most, checks for pauses after 550 ms of quiet and requests partial text about every 850 ms when the local worker is available. Recognition time varies with CPU speed. Speech accepts up to 400 UTF-16 code units per request at 0.7–1.4× speed and returns 24 kHz mono audio. The English pronunciation lexicon can omit unfamiliar words. The normalization model handles common forms such as dates, times and numbers.
 

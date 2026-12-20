@@ -135,7 +135,7 @@ export default function QuestionCard({ runId, question, who, onAnswer }: Props):
           })}
         </div>
         {question.allowFreeText && (
-          <Textarea
+          <Textarea dictate
             value={text}
             disabled={busy}
             rows={2}

@@ -1,7 +1,9 @@
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import type { VoiceReply, VoiceRequest } from './workerClient'
-import { WHISPER, KOKORO, POCKET } from './models'
+import { WHISPER, KOKORO, POCKET, VOICE_PROFILES } from './models'
+import { createHash } from 'node:crypto'
+import { readFileSync, statSync } from 'node:fs'
 import { resolveVoiceEngine } from './native'
 
 interface OfflineRecognizer {
@@ -24,7 +26,7 @@ let tts: OfflineTts | undefined
 let pocket: OfflineTts | undefined
 let seed: { speaker: number; samples: Float32Array } | undefined
 
-function pocketVoice(base: OfflineTts, speaker: number) {
+function pocketVoice(speaker: number) {
   const file = (name: string) => join(directory, '..', 'voice-pocket-v1', POCKET, name)
   pocket ??= new sherpa.OfflineTts({
     model: {
@@ -39,8 +41,19 @@ function pocketVoice(base: OfflineTts, speaker: number) {
     maxNumSentences: 1
   }) as OfflineTts
   // Only a fixed, locally synthesized reference. Never use captured or user-supplied audio.
-  if (seed?.speaker !== speaker) {
-    const reference = base.generate({
+  if (seed?.speaker !== speaker && speaker >= 200) {
+    const profile = VOICE_PROFILES.find(item => item.id === speaker)
+    if (!profile) throw new Error('Unknown voice.')
+    const path = join(directory, '..', profile.file)
+    if (statSync(path).size > 480044) throw new Error('Oversized reference.')
+    const wav = readFileSync(path)
+    if (createHash('sha256').update(wav).digest('hex') !== profile.sha256) throw new Error('Invalid voice reference.')
+    // Both pinned files are mono PCM16 at 24 kHz with a standard 44-byte header.
+    const samples = new Float32Array((wav.length - 44) / 2)
+    for (let i = 0; i < samples.length; i++) samples[i] = wav.readInt16LE(44 + i * 2) / 32768
+    seed = { speaker, samples }
+  } else if (seed?.speaker !== speaker) {
+    const reference = kokoro().generate({
       text: "Good morning. I've checked the details, and everything is ready. Shall we get started?",
       generationConfig: new sherpa.GenerationConfig({ sid: speaker - 100, speed: 1 }),
       enableExternalBuffer: false
@@ -73,7 +86,7 @@ function transcribe(samples: Float32Array): VoiceReply {
   return { kind: 'transcribe', text: recognizer.getResult(stream).text.trim() }
 }
 
-function speak({ input }: Extract<VoiceRequest, { kind: 'speak' }>): VoiceReply {
+function kokoro(): OfflineTts {
   tts ??= new sherpa.OfflineTts({
     model: {
       kokoro: {
@@ -89,8 +102,12 @@ function speak({ input }: Extract<VoiceRequest, { kind: 'speak' }>): VoiceReply 
     maxNumSentences: 1,
     ruleFsts: join(directory, KOKORO.rules)
   }) as OfflineTts
-  const { engine, config } = input.speaker >= 100 ? pocketVoice(tts, input.speaker)
-    : { engine: tts, config: { sid: input.speaker, speed: input.speed } }
+  return tts
+}
+
+function speak({ input }: Extract<VoiceRequest, { kind: 'speak' }>): VoiceReply {
+  const { engine, config } = input.speaker >= 100 ? pocketVoice(input.speaker)
+    : { engine: kokoro(), config: { sid: input.speaker, speed: input.speed } }
   const generationConfig = new sherpa.GenerationConfig(config)
   const audio = engine.generate({ text: input.text, generationConfig, enableExternalBuffer: false })
   if (!(audio.samples instanceof Float32Array) || !audio.samples.length || audio.sampleRate !== 24_000) {

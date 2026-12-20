@@ -22,13 +22,14 @@ export function voicePreferences(speakers: VoiceState['speakers']): VoicePrefere
   } catch {
     // Ignore unavailable storage or an unreadable preference.
   }
-  const speed = saved?.speed ?? 1
+  const speed = speakers.some(s => s.id === saved?.speaker) ? saved?.speed ?? 1 : 1
   const volume = saved?.volume ?? 100
   return {
     pauseMs: [800, 1200, 1800, 2500].find(ms => ms === saved?.pauseMs) ?? 1200,
     delivery: saved?.delivery === 'steady' ? 'steady' : 'conversational',
     continuous: saved?.continuous !== false,
-    speaker: speakers.find(speaker => speaker.id === saved?.speaker)?.id ?? speakers[0]?.id ?? 0,
+    speaker: speakers.find(speaker => speaker.id === saved?.speaker)?.id ??
+      speakers.find(speaker => speaker.id === 110)?.id ?? speakers[0]?.id ?? 0,
     speed: Number.isFinite(speed) ? Math.max(0.7, Math.min(1.4, speed)) : 1,
     volume: Number.isFinite(volume) ? Math.max(0, Math.min(100, volume)) : 100
   }

@@ -740,7 +740,8 @@ app.whenReady().then(async () => {
   const isRenderer = appUrlMatcher(process.env.ELECTRON_RENDERER_URL, pathToFileURL(join(__dirname, '../renderer/index.html')).href)
   const microphone = microphonePermissions(session.defaultSession, (contents, url) =>
     liveWindowScopes().some(([win]) => win.webContents === contents) && isRenderer(url) && isRenderer(contents.getURL()))
-  const voice = createVoiceController(createVoiceService(join(dataDir, 'voice')), microphone)
+  const voiceDirectory = join(app.isPackaged ? process.resourcesPath : dataDir, 'voice')
+  const voice = createVoiceController(createVoiceService(voiceDirectory, app.isPackaged), microphone)
   voiceController = voice
   app.once('will-quit', () => voice.dispose())
   registerIpc({ ...h.services, openRunWindow, events: h.events, dispatcher: h.dispatcher, cliInstall, repoClone: clones, updates, voice })
