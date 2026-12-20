@@ -2050,7 +2050,8 @@ export class MockSession implements RuntimeSession {
 
   // ---------- public API ----------
 
-  async send(text: string, images?: ImageAttachment[]): Promise<void> {
+  async send(text: string, images?: ImageAttachment[], beforeDispatch?: () => void): Promise<void> {
+    beforeDispatch?.()
     this.continuation.userMessage()
     this.held = false
     this.transcript(ROOT_AGENT_ID, images?.length ? { kind: 'user', text, images } : { kind: 'user', text })

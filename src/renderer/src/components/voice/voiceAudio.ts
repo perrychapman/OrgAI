@@ -139,10 +139,15 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
       capture.port.onmessage = event => {
         if (ended || signal.aborted) return
         if (event.data === 'flushed') {
-          session = createSession()
-          track.enabled = true
-          muted = false
-          onStart(stop)
+          try {
+            onStart(stop)
+            if (ended || signal.aborted) return
+            session = createSession()
+            track.enabled = true
+            muted = false
+          } catch (error) {
+            fail(error)
+          }
         } else if (!muted) session.push(event.data)
       }
       capture.onprocessorerror = () => fail(new Error('Microphone processing stopped.'))

@@ -41,7 +41,7 @@ export function VoiceConversation({ runId, draftKey, close, error }: Props): Rea
     const stop = () => discardVoice(owner)
     window.addEventListener('blur', stop)
     const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !document.querySelector('dialog[open], [aria-modal="true"]')) {
         event.preventDefault()
         event.stopPropagation()
         stop()
@@ -131,6 +131,9 @@ export function VoiceConversation({ runId, draftKey, close, error }: Props): Rea
                 if (!interrupt.signal.aborted) throw err
               } finally {
                 await release
+                if (box.current?.querySelector('[data-testid="voice-skip"]') === document.activeElement) {
+                  box.current?.querySelector('button')?.focus()
+                }
                 setSkip(undefined)
               }
               return
