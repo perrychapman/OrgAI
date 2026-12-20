@@ -29,6 +29,81 @@ it('ends one turn only after actual silence, including across full recognition w
   await s.live.stop()
 })
 
+it('never learns a quieter continuation of speech as silence', async () => {
+  const end = vi.fn()
+  const s = session(undefined, end)
+  s.feed(16)
+  s.feed(30, 0.02)
+  expect(end).not.toHaveBeenCalled()
+  s.feed(20, 0)
+  expect(end).toHaveBeenCalledOnce()
+  await s.live.stop()
+})
+
+it('keeps confirmed speech over rollover directly into quiet background', async () => {
+  const end = vi.fn()
+  const s = session(undefined, end)
+  s.feed(187)
+  s.feed(20, 0.002)
+  expect(end).toHaveBeenCalledOnce()
+  await s.live.stop()
+  expect(s.commit).toHaveBeenCalledWith('words')
+})
+
+it('ends a spoken turn despite recurring brief clicks', async () => {
+  const end = vi.fn()
+  const s = session(undefined, end)
+  const click = new Float32Array(1024).fill(0.25, 50, 80)
+  const clicks = () => {
+    for (let i = 0; i < 5; i++) {
+      s.live.push(click)
+      s.feed(8, 0)
+    }
+  }
+  clicks()
+  expect(s.recognize).not.toHaveBeenCalled()
+  s.feed(10)
+  clicks()
+  expect(end).toHaveBeenCalledOnce()
+  await s.live.stop()
+})
+
+it('retains nonuniform soft speech at startup and after a full window', async () => {
+  const end = vi.fn()
+  const s = session(undefined, end)
+  const soft = new Float32Array(1024).fill(0.003).fill(0.025, 0, 128)
+  for (let i = 0; i < 187; i++) s.live.push(soft)
+  await vi.waitFor(() => expect(s.recognize).toHaveBeenCalled())
+  for (let i = 0; i < 30; i++) s.live.push(soft)
+  expect(end).not.toHaveBeenCalled()
+  s.feed(20, 0)
+  expect(end).toHaveBeenCalledOnce()
+  expect(await s.live.stop()).toBe('words')
+  expect(s.commit).toHaveBeenCalledWith('words')
+})
+
+it('keeps quiet speech from the first frame', async () => {
+  const end = vi.fn()
+  const s = session(undefined, end)
+  s.feed(45, 0.02)
+  expect(end).not.toHaveBeenCalled()
+  s.feed(20, 0.002)
+  expect(end).toHaveBeenCalledOnce()
+  expect(await s.live.stop()).toBe('words')
+})
+
+it('keeps an isolated click and captions out of a draft and final turn', async () => {
+  const s = session(async () => '(upbeat music) [BLANK_AUDIO]')
+  s.feed(1, 0.6)
+  s.feed(20, 0)
+  expect(s.recognize).not.toHaveBeenCalled()
+  s.feed(14)
+  s.feed(15, 0)
+  s.feed(5)
+  expect(await s.live.stop()).toBe('')
+  expect(s.commit).not.toHaveBeenCalled()
+})
+
 it('previews speech, commits at a pause, and returns only the uncommitted tail', async () => {
   const s = session()
   s.feed(15)

@@ -1,5 +1,6 @@
 import type { VoiceAudio } from '@shared/types'
 import { liveDictation } from './liveDictation'
+import { speechOnly } from './voiceNoise'
 import processorUrl from './captureProcessor.js?url&no-inline'
 
 const CAPTURE_SECONDS = 30
@@ -153,7 +154,10 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
       capture.onprocessorerror = () => fail(new Error('Microphone processing stopped.'))
       track.onended = () => fail(new Error('The microphone disconnected.'))
       signal.addEventListener('abort', () => fail(signal.reason), { once: true })
-      source.connect(capture).connect(context.destination)
+      const rumble = context.createBiquadFilter()
+      rumble.type = 'highpass'
+      rumble.frequency.value = 80
+      source.connect(rumble).connect(capture).connect(context.destination)
       function stop(): void {
         if (ended) return
         ended = true
@@ -183,7 +187,9 @@ export async function captureVoice(
   signal.throwIfAborted()
   let stream: MediaStream
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true }, video: false })
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }, video: false
+    })
   } catch {
     throw new Error('Could not access the microphone. Check your microphone permissions and try again.')
   }
@@ -197,7 +203,7 @@ export async function captureVoice(
     const buffer = await decoder.decodeAudioData(await clip.arrayBuffer())
     signal.throwIfAborted()
     const pcm = monoSamples(Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i)))
-    return pcm.length ? (await window.orgai.voice.transcribe(pcm)).trim() : ''
+    return pcm.length ? speechOnly(await window.orgai.voice.transcribe(pcm)) : ''
   } finally {
     stopTracks(stream)
   }

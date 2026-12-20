@@ -82,7 +82,7 @@ try {
     window.denyVoice = deny
     const ctx = new AudioContext()
     navigator.mediaDevices.getUserMedia = async constraints => {
-      if (!constraints.audio || constraints.video) throw Error('Expected audio only')
+      if (!constraints.audio?.noiseSuppression || !constraints.audio.echoCancellation || constraints.video) throw Error('Expected noise and echo suppression')
       if (window.denyVoice) throw new DOMException('Denied', 'NotAllowedError')
       await ctx.resume()
       const destination = ctx.createMediaStreamDestination()

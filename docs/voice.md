@@ -1,5 +1,7 @@
 # Offline voice
 
+OrgAI automatically requests microphone noise suppression and echo cancellation. Live capture filters low rumble and ignores isolated digital impulses surrounded by silence when detecting pauses. Dictation removes common sound captions. Results vary by device. Physical clicks can still be picked up, and music can delay pause detection. Nearby voices and lyrics can be transcribed and sent. Use draft dictation in noisy rooms.
+
 OrgAI runs English dictation with Whisper Tiny.en INT8 and generates speech with Pocket TTS with two synthetic British voices. The desktop application owns the models and the renderer owns capture and playback. Voice inference works on CPU and does not send audio, text or transcripts over the network.
 
 Choose the microphone in Chat or a run to dictate. Voice is built into packaged OrgAI. Live dictation previews words and adds phrases to the draft on a pause. Send manually. Stop finishes the phrase. Cancel discards pending speech and keeps committed phrases. Turn off Live dictation in Voice preferences to record one clip of up to 30 seconds.

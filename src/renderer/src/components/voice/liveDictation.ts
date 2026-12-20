@@ -1,3 +1,5 @@
+import { speechOnly, sustainedLevel } from './voiceNoise'
+
 const RATE = 16_000
 const PAUSE = RATE * 0.55
 const UPDATE = RATE * 0.85
@@ -30,9 +32,9 @@ export function liveDictation(
     const id = generation
     const result = tail.then(async () => {
       signal.throwIfAborted()
-      const text = (await recognize(pcm)).trim()
+      const text = speechOnly(await recognize(pcm))
       signal.throwIfAborted()
-      if (final) commit(text)
+      if (final) { if (text) commit(text) }
       else if (!stopped && id === generation) preview(text)
     })
     pending++
@@ -63,10 +65,10 @@ export function liveDictation(
         boundary()
         if (size) return
       }
-      let energy = 0
-      for (const sample of frame) energy += sample * sample
+      const rms = sustainedLevel(frame)
+      // No guaranteed quiet interval before the first word. Keep thresholds fixed.
       if (turn) {
-        if (energy > frame.length * 0.008 ** 2) {
+        if (rms > 0.008) {
           turnVoiced += frame.length
           turnQuiet = 0
         } else if (turnVoiced) {
@@ -83,7 +85,7 @@ export function liveDictation(
       }
       buffer.set(frame, size)
       size += frame.length
-      if (energy > frame.length * 0.004 ** 2) {
+      if (rms > 0.004) {
         voiced += frame.length
         quiet = 0
       } else {
@@ -106,7 +108,7 @@ export function liveDictation(
       await tail
       signal.throwIfAborted()
       if (voiced < RATE * 0.1) return ''
-      return (await recognize(buffer.slice(0, size))).trim()
+      return speechOnly(await recognize(buffer.slice(0, size)))
     }
   }
 }

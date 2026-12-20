@@ -65,7 +65,7 @@ describe('voice cancellation', () => {
     const cancelled = expect(recording).rejects.toMatchObject({ name: 'AbortError' })
     await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalled())
     expect(arm.mock.invocationCallOrder[0]).toBeLessThan(getUserMedia.mock.invocationCallOrder[0])
-    expect(getUserMedia).toHaveBeenCalledWith({ audio: { channelCount: 1, echoCancellation: true }, video: false })
+    expect(getUserMedia).toHaveBeenCalledWith({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }, video: false })
 
     controller.abort()
     grant({ getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream)
