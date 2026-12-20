@@ -1,3 +1,42 @@
+.voice-turn,
+.voice-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.voice-options,
+.voice-section {
+  grid-column: 1 / -1;
+}
+
+.voice-section {
+  color: var(--accent-text);
+}
+
+.voice-turn {
+  padding: var(--space-3);
+  background: var(--accent-soft);
+  font-size: var(--text-small);
+}
+
+.voice-turn-copy {
+  flex: 1 1 24ch;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  max-block-size: 6lh;
+  overflow: auto;
+}
+
+.voice-model-actions[data-ready] {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  font-size: var(--text-small);
+}
+
 .voice-mode-note {
   grid-column: 1 / -1;
   margin: 0;

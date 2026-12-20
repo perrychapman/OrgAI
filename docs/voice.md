@@ -6,6 +6,18 @@ Choose the microphone in a Chat or run composer and select **Install voice model
 
 Use **Voice setup** beside the microphone to choose a speaker, change speed and volume, preview the result or remove the models. **British assistant** selects George at 0.9× and keeps your volume. Choose **Read aloud** beside a completed assistant reply to hear it. The same button stops playback.
 
+## Hands-free conversation
+
+With a Chat or run open and idle, clear the draft and choose the headphones, then **Start conversation**. Speech is recognized locally. After 1.2 seconds of silence by default, OrgAI sends your words to the current provider as a normal message. This can spend tokens and trigger work with the current run permissions. Nearby voices or recognition errors can also send messages. Use ordinary dictation when you need to review text first.
+
+The microphone is muted while waiting and speaking. Skip reply to resume listening or use Stop voice or Escape to end the session. Switching windows or receiving a decision also stops voice. Stopping voice does not retract an accepted message or stop the run.
+
+Voice setup lets you set the pause, delivery, speaker, speed and volume. Conversational playback starts with shorter sentences. Pocket TTS speed changes playback pitch too. Prefer 1× for a natural pitch.
+
+**Add Pocket TTS** downloads an optional 98 MB CPU model, verified separately. Select a Pocket speaker and preview it. Try Pocket · Lewis for a British male voice. The worker synthesizes a fixed example with Kokoro for each voice. No recordings from your microphone are used as references. Removing voice models removes both packs.
+
+Pocket TTS by [Kyutai](https://huggingface.co/kyutai/pocket-tts), [ONNX export by KevinAHM](https://github.com/KevinAHM/pocket-tts-onnx-export), [quantized distribution by sherpa-onnx](https://k2-fsa.github.io/sherpa/onnx/tts/pocket.html). Weights under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), installed unchanged with the license and attribution.
+
 ## Installation and use
 
 The installer uses fixed HTTPS releases from sherpa-onnx. It checks each download against its pinned SHA-256 and size, then verifies individual model files before publishing the set under the agent-protected `data/voice` directory. It verifies files again on first use and after file identity or metadata changes.

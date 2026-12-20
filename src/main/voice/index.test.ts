@@ -24,6 +24,22 @@ function dependencies(supported = true) {
 }
 
 describe('local voice service', () => {
+  it('only enables Pocket speakers after verification and removes both packs', async () => {
+    const { models, worker } = dependencies()
+    const pocket = dependencies().models
+    const service = makeVoiceService(models, worker, () => true, pocket)
+    await expect(service.install('pocket')).rejects.toThrow('base')
+    models.ready.mockResolvedValue(true)
+    await service.install('pocket')
+    expect(pocket.install).toHaveBeenCalledOnce()
+    await expect(service.speak({ speaker: 110, speed: 1, text: 'Hello' })).rejects.toThrow('Pocket')
+    expect(worker.run).not.toHaveBeenCalled()
+    pocket.ready.mockResolvedValue(true)
+    expect((await service.status()).speakers).toContainEqual({ id: 110, name: 'Pocket · Lewis' })
+    await service.remove()
+    expect(pocket.remove).toHaveBeenCalledOnce()
+    expect(models.remove).toHaveBeenCalledOnce()
+  })
   it('joins installs and describes progress while the install promise is pending', async () => {
     const { models, service } = dependencies()
     const started = deferred()

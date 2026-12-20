@@ -79,7 +79,9 @@ export function createVoiceController(service: Service, mic: ReturnType<typeof m
           if (owner === wc) cancelPending?.()
           return cancel(wc)
         case 'remove': return run(wc, () => service.remove())
-        case 'install': return run(wc, () => service.install())
+        case 'install':
+          if (input !== undefined && input !== 'pocket') throw new Error('Unknown voice pack.')
+          return run(wc, () => service.install(input))
         case 'transcribe': {
           mic.revoke(wc)
           const samples = recording(input)

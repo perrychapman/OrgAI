@@ -450,6 +450,7 @@ export default function AssistantThread({ id, project, runId, onBack }: { id: Vi
           </div>
         ) : (
           <Composer
+            voiceRunId={sendMode === 'reply' && !openCards && !summary.hold ? runId : undefined}
             form="compact"
             iconSend
             draftKey={chainIds[chainIds.length - 1]}

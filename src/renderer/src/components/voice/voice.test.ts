@@ -1,11 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { captureVoice, monoSamples } from './voiceAudio'
 import { cancelVoice, claimVoice, finishVoice, refreshVoice } from './voiceSession'
-import { appendDictation, restoreDraft, speechChunks } from './voiceText'
+import { appendDictation, restoreDraft, speechChunks, turnReply } from './voiceText'
 
 afterEach(() => vi.unstubAllGlobals())
 
 describe('voice payloads', () => {
+  it('only reads the matching new root reply and refuses interleaved messages', () => {
+    const root = { agentId: 'root', at: 1 }
+    const user = { ...root, id: 'a', block: { kind: 'user' as const, text: 'Hello' } }
+    const reply = { ...root, id: 'b', block: { kind: 'text' as const, text: '**Hello** there!' } }
+    const entries = [user, reply, { ...reply, agentId: 'other', id: 'c' }, { ...reply, source: 'harness' as const, id: 'd' }]
+    expect(turnReply(entries, new Set(['a', 'b']), 'root', 'Hello')).toBe('')
+    expect(turnReply(entries, new Set(), 'root', 'Hello')).toBe('Hello there!')
+    expect(() => turnReply([...entries, user], new Set(), 'root', 'Hello')).toThrow()
+  })
   it('restores the failed send before newly dictated words and preserves both sets of images', () => {
     expect(restoreDraft({ text: 'First', images: ['a'] }, { text: 'Second', images: ['b'] }))
       .toEqual({ text: 'First\nSecond', images: ['a', 'b'] })
@@ -48,7 +57,7 @@ describe('voice cancellation', () => {
     const cancelled = expect(recording).rejects.toMatchObject({ name: 'AbortError' })
     await vi.waitFor(() => expect(getUserMedia).toHaveBeenCalled())
     expect(arm.mock.invocationCallOrder[0]).toBeLessThan(getUserMedia.mock.invocationCallOrder[0])
-    expect(getUserMedia).toHaveBeenCalledWith({ audio: { channelCount: 1 }, video: false })
+    expect(getUserMedia).toHaveBeenCalledWith({ audio: { channelCount: 1, echoCancellation: true }, video: false })
 
     controller.abort()
     grant({ getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream)

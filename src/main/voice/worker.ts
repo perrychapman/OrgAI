@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import type { VoiceReply, VoiceRequest } from './workerClient'
-import { WHISPER, KOKORO } from './models'
+import { WHISPER, KOKORO, POCKET } from './models'
 import { resolveVoiceEngine } from './native'
 
 interface OfflineRecognizer {
@@ -21,6 +21,34 @@ if (!engine) throw new Error('Local voice native engine unavailable.')
 const sherpa = loadNative(engine)
 let recognizer: OfflineRecognizer | undefined
 let tts: OfflineTts | undefined
+let pocket: OfflineTts | undefined
+let seed: { speaker: number; samples: Float32Array } | undefined
+
+function pocketVoice(base: OfflineTts, speaker: number) {
+  const file = (name: string) => join(directory, '..', 'voice-pocket-v1', POCKET, name)
+  pocket ??= new sherpa.OfflineTts({
+    model: {
+      pocket: {
+        lmFlow: file('lm_flow.int8.onnx'), lmMain: file('lm_main.int8.onnx'),
+        encoder: file('encoder.onnx'), decoder: file('decoder.int8.onnx'),
+        textConditioner: file('text_conditioner.onnx'), vocabJson: file('vocab.json'),
+        tokenScoresJson: file('token_scores.json')
+      },
+      provider: 'cpu', numThreads: 2, debug: false
+    },
+    maxNumSentences: 1
+  }) as OfflineTts
+  // Only a fixed, locally synthesized reference. Never use captured or user-supplied audio.
+  if (seed?.speaker !== speaker) {
+    const reference = base.generate({
+      text: "Good morning. I've checked the details, and everything is ready. Shall we get started?",
+      generationConfig: new sherpa.GenerationConfig({ sid: speaker - 100, speed: 1 }),
+      enableExternalBuffer: false
+    })
+    seed = { speaker, samples: reference.samples }
+  }
+  return { engine: pocket, config: { referenceAudio: seed.samples, referenceSampleRate: 24000, numSteps: 2 } }
+}
 
 function transcribe(samples: Float32Array): VoiceReply {
   recognizer ??= new sherpa.OfflineRecognizer({
@@ -61,8 +89,10 @@ function speak({ input }: Extract<VoiceRequest, { kind: 'speak' }>): VoiceReply 
     maxNumSentences: 1,
     ruleFsts: join(directory, KOKORO.rules)
   }) as OfflineTts
-  const generationConfig = new sherpa.GenerationConfig({ sid: input.speaker, speed: input.speed })
-  const audio = tts.generate({ text: input.text, generationConfig, enableExternalBuffer: false })
+  const { engine, config } = input.speaker >= 100 ? pocketVoice(tts, input.speaker)
+    : { engine: tts, config: { sid: input.speaker, speed: input.speed } }
+  const generationConfig = new sherpa.GenerationConfig(config)
+  const audio = engine.generate({ text: input.text, generationConfig, enableExternalBuffer: false })
   if (!(audio.samples instanceof Float32Array) || !audio.samples.length || audio.sampleRate !== 24_000) {
     throw new Error('Invalid generated audio.')
   }

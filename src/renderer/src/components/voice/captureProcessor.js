@@ -1,5 +1,12 @@
 // The AudioContext resamples the microphone to 16 kHz. Batch 64 ms at a time.
 class CaptureProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super()
+    this.port.onmessage = () => {
+      this.position = 0
+      this.port.postMessage('flushed')
+    }
+  }
   frame = new Float32Array(1024)
   position = 0
   process(inputs) {

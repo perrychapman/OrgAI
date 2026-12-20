@@ -1,5 +1,8 @@
 import type { ReactElement, ReactNode } from 'react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { Headphones } from 'lucide-react'
+import { VoiceConversation } from './voice/VoiceConversation'
+import { useVoiceState } from './voice/voiceSession'
 import type { ImageAttachment } from '@shared/types'
 import { MAX_IMAGES_PER_MESSAGE } from '@shared/defaults'
 import { useAppStore } from '../store/useAppStore'
@@ -74,6 +77,7 @@ function DraftMeasure({ text }: { text: string }): ReactElement {
 }
 
 interface Props {
+  voiceRunId?: string
   /** Key of the draft in the store: a run's chain key (one draft per conversation), or newRunDraftKey(projectId). */
   draftKey: string
   /** Says what the primary button does ("Replying to Orchestrator", "New run: 2 open runs keep going"). */
@@ -159,8 +163,16 @@ export interface ComposerSendApi {
  * The message box shared by the run page and the New run page. Its text and images live in the store under
  * `draftKey`, so a half-typed task survives switching tabs, runs and projects and never lands in the wrong run.
  */
-export default function Composer({ draftKey, modeLabel, primaryLabel, placeholder, modeSwitch, settings, form = 'page', stop, primaryVariant = 'primary', notices, describedBy, autoFocus, focusToken, onSubmit, onFail, side, sendInSide, handoff, sendBlocked, hint, labelAs, testId, fieldTestId, primaryTestId, pasteAnywhere, fieldLabel, actions, iconSend }: Props): ReactElement {
+export default function Composer({ voiceRunId, draftKey, modeLabel, primaryLabel, placeholder, modeSwitch, settings, form = 'page', stop, primaryVariant = 'primary', notices, describedBy, autoFocus, focusToken, onSubmit, onFail, side, sendInSide, handoff, sendBlocked, hint, labelAs, testId, fieldTestId, primaryTestId, pasteAnywhere, fieldLabel, actions, iconSend }: Props): ReactElement {
   const compact = form === 'compact'
+  const voiceState = useVoiceState()
+  const [panel, setPanel] = useState<string>()
+  const headset = useRef<HTMLSpanElement>(null)
+  const closeVoice = useCallback(() => {
+    setPanel(undefined)
+    headset.current?.querySelector('button')?.focus()
+  }, [])
+  useEffect(() => setPanel(undefined), [voiceRunId, draftKey])
   // The keyboard hint row already says Enter and Shift+Enter, so the placeholder never repeats it.
   const fieldPlaceholder = placeholder
   const draft = useAppStore((s) => s.composerDrafts[draftKey])
@@ -409,6 +421,9 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
         {liveWords !== null && <div className="voice-live-preview" data-testid="voice-live-preview">
           <strong>Mic on</strong> {liveWords || 'Listening… Pause to add words to your draft.'}
         </div>}
+        {voiceRunId && panel === voiceRunId && !text && !images.length && !busy && !sendBlocked &&
+          <VoiceConversation key={draftKey} runId={voiceRunId} draftKey={draftKey}
+            close={closeVoice} error={message => setNotice({ text: message, tone: 'warning' })} />}
         <div className="composer-row">
           <input
             ref={fileRef}
@@ -468,6 +483,11 @@ export default function Composer({ draftKey, modeLabel, primaryLabel, placeholde
             }}
             onError={(message) => setNotice({ text: message, tone: 'warning' })}
           />
+          {voiceRunId && voiceState?.phase === 'ready' && <span className="voice-mic-controls" ref={headset}>
+            <IconButton icon={Headphones} size="sm" label="Voice conversation" expanded={panel === voiceRunId}
+              testId="voice-conversation" inert={!!text || !!images.length || busy || !!sendBlocked || liveWords !== null}
+              onClick={() => setPanel(panel ? undefined : voiceRunId)} />
+          </span>}
           {compact && mode}
           {settings && <div className="composer-foot-settings">{settings}</div>}
           {!(side && sendInSide) && (trailed ? <div className="composer-trail"><div className="composer-trail-actions">{actions}</div>{sendButton}</div> : sendButton)}

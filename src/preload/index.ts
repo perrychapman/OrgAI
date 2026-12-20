@@ -55,7 +55,7 @@ const frame = globalThis as unknown as {
 }
 frame.addEventListener('click', event => {
   dictationClick = event.isTrusted &&
-    !!event.target?.closest?.('button[data-testid="voice-dictate"]:not([aria-disabled="true"])')
+    !!event.target?.closest?.('button:is([data-testid="voice-dictate"],[data-testid="voice-turn-start"]):not([aria-disabled="true"]):not(:disabled)')
   if (dictationClick) setTimeout(() => { dictationClick = false }, 0)
 }, true)
 
@@ -468,7 +468,7 @@ const api: OrgAIApi = {
   // Desktop updater: no argument carries a URL, path or version; install sends only { force: true } when confirmed.
   voice: {
     status: () => ipcRenderer.invoke(VOICE_IPC.status),
-    install: () => ipcRenderer.invoke(VOICE_IPC.install),
+    install: pack => ipcRenderer.invoke(VOICE_IPC.install, pack),
     remove: () => ipcRenderer.invoke(VOICE_IPC.remove),
     arm: () => {
       if (!dictationClick) return Promise.reject(new Error('Choose Dictate message to use the microphone.'))

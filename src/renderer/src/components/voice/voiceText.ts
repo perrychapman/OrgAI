@@ -1,4 +1,20 @@
+import type { TranscriptEntry } from '@shared/types'
+
 export const SPEECH_CHUNK_LIMIT = 400
+
+export function turnReply(entries: TranscriptEntry[], before: Set<string>, root: string, words: string): string {
+  const fresh = entries.filter(e => e.agentId === root && e.source !== 'harness' && !before.has(e.id))
+  const users = fresh.filter(e => e.block.kind === 'user')
+  if (!users.length) return ''
+  const first = users[0]
+  if (users.length !== 1 || first.block.kind !== 'user' || first.block.text.trim() !== words) {
+    throw new Error('Another message arrived. Voice stopped.')
+  }
+  const last = fresh.slice(fresh.indexOf(first) + 1).reverse().find(e => e.block.kind === 'text')?.block
+  if (last?.kind !== 'text') return ''
+  return last.text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)/g, 'Code is in the transcript.')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[*#\x60]/g, '').trim()
+}
 
 /** Prefer sentence and word breaks while preserving the 400 UTF-16 unit IPC bound. */
 export function* speechChunks(text: string): Generator<string> {

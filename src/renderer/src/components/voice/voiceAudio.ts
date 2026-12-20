@@ -80,8 +80,13 @@ function record(
   })
 }
 
+interface Turn {
+  pauseMs: number
+  respond: () => Promise<void>
+}
+
 async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: () => void) => void,
-  onStop: () => void, preview: (text: string) => void, commit: (text: string) => void): Promise<string> {
+  onStop: () => void, preview: (text: string) => void, commit: (text: string) => void, turn?: Turn): Promise<string> {
   const context = new AudioContext({ sampleRate: SAMPLE_RATE })
   const track = stream.getAudioTracks()[0]
   let node: AudioWorkletNode | undefined
@@ -105,7 +110,23 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
         ended = true
         reject(err)
       }
-      const session = liveDictation(signal, pcm => window.orgai.voice.transcribe(pcm), preview, commit, fail, () => {
+      let muted = false
+      async function respond(): Promise<void> {
+        if (!turn || ended || muted) return
+        muted = true
+        track.enabled = false
+        onStop()
+        const last = await session.stop()
+        signal.throwIfAborted()
+        if (ended) return
+        commit(last)
+        await turn.respond()
+        // Drop speaker decay and queued frames before opening a fresh turn.
+        await new Promise(resolve => setTimeout(resolve, 220))
+        if (signal.aborted || ended) return
+        capture.port.postMessage('flush')
+      }
+      const createSession = (): ReturnType<typeof liveDictation> => liveDictation(signal, pcm => window.orgai.voice.transcribe(pcm), preview, commit, fail, () => {
         ended = true
         close()
         onStop()
@@ -113,19 +134,29 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
           if (!signal.aborted && text) commit(text)
           fail(new Error('The microphone stopped because transcription fell behind. Check your draft and repeat any missing words.'))
         }, fail)
-      })
-      capture.port.onmessage = event => { if (!ended) session.push(event.data) }
+      }, turn && { pauseMs: turn.pauseMs, end: () => { void respond().catch(fail) } })
+      let session = createSession()
+      capture.port.onmessage = event => {
+        if (ended || signal.aborted) return
+        if (event.data === 'flushed') {
+          session = createSession()
+          track.enabled = true
+          muted = false
+          onStart(stop)
+        } else if (!muted) session.push(event.data)
+      }
       capture.onprocessorerror = () => fail(new Error('Microphone processing stopped.'))
       track.onended = () => fail(new Error('The microphone disconnected.'))
       signal.addEventListener('abort', () => fail(signal.reason), { once: true })
       source.connect(capture).connect(context.destination)
-      onStart(() => {
+      function stop(): void {
         if (ended) return
         ended = true
         close()
         onStop()
         resolve(session.stop())
-      })
+      }
+      onStart(stop)
     })
   } finally {
     signal.removeEventListener('abort', close)
@@ -139,20 +170,21 @@ export async function captureVoice(
   onStart: (stop: () => void) => void,
   onStop: () => void,
   preview?: (text: string) => void,
-  commit?: (text: string) => void
+  commit?: (text: string) => void,
+  turn?: Turn
 ): Promise<string> {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('This window cannot access the microphone.')
   await window.orgai.voice.arm()
   signal.throwIfAborted()
   let stream: MediaStream
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 }, video: false })
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true }, video: false })
   } catch {
     throw new Error('Could not access the microphone. Check your microphone permissions and try again.')
   }
   try {
     signal.throwIfAborted()
-    if (preview && commit) return await listen(stream, signal, onStart, onStop, preview, commit)
+    if (preview && commit) return await listen(stream, signal, onStart, onStop, preview, commit, turn)
     const clip = await record(stream, signal, onStart, onStop)
     signal.throwIfAborted()
     if (!clip.size) return ''
@@ -167,11 +199,12 @@ export async function captureVoice(
 }
 
 /** Plays one PCM chunk and resolves at its end or on cancellation. */
-export function playChunk(context: AudioContext, gain: GainNode, audio: VoiceAudio, signal: AbortSignal): Promise<void> {
+export function playChunk(context: AudioContext, gain: GainNode, audio: VoiceAudio, signal: AbortSignal, rate = 1): Promise<void> {
   signal.throwIfAborted()
   const buffer = context.createBuffer(1, audio.samples.length, audio.sampleRate)
   buffer.copyToChannel(new Float32Array(audio.samples), 0)
   const source = context.createBufferSource()
+  source.playbackRate.value = rate
   source.buffer = buffer
   source.connect(gain)
   return new Promise((resolve, reject) => {

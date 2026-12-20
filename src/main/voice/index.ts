@@ -1,5 +1,6 @@
 import type { VoiceApi, VoiceSpeech, VoiceState } from '@shared/types'
 import { createModelStore } from './modelStore'
+import { POCKET_ASSETS } from './models'
 import { resolveVoiceEngine } from './native'
 import { createWorkerClient, type VoiceReply, type VoiceRequest } from './workerClient'
 
@@ -12,6 +13,7 @@ const SPEAKERS = [
 ].map((name, id) => ({ id, name }))
 
 type VoiceService = Omit<VoiceApi, 'arm' | 'status'> & { status(signal?: AbortSignal): Promise<VoiceState> }
+const pocketSpeakers = SPEAKERS.map(({ id, name }) => ({ id: id + 100, name: 'Pocket · ' + name }))
 type JobKind = 'install' | VoiceRequest['kind']
 interface Job {
   kind: JobKind
@@ -23,14 +25,16 @@ export function createVoiceService(directory: string): VoiceService {
   const models = createModelStore(directory)
   let supported: boolean | undefined
   return makeVoiceService(models, createWorkerClient(models.modelDirectory), () =>
-    supported ??= models.downloadBytes > 0 && resolveVoiceEngine() !== undefined
+    supported ??= models.downloadBytes > 0 && resolveVoiceEngine() !== undefined,
+    createModelStore(directory, POCKET_ASSETS, undefined, undefined, 'voice-pocket-v1')
   )
 }
 
 export function makeVoiceService(
   models: ReturnType<typeof createModelStore>,
   worker: ReturnType<typeof createWorkerClient>,
-  supported: () => boolean
+  supported: () => boolean,
+  pocket?: ReturnType<typeof createModelStore>
 ): VoiceService {
   let active: Job | undefined
   let removing: Promise<void> | undefined
@@ -66,6 +70,9 @@ export function makeVoiceService(
       if (!supported()) throw new VoiceInputError('Local voice is unsupported on this computer.')
       if (!await models.ready(signal)) throw new VoiceInputError('Install local voice models first.')
       signal.throwIfAborted()
+      if (request.kind === 'speak' && request.input.speaker >= 100 && !await pocket?.ready(signal)) {
+        throw new VoiceInputError('Install Pocket TTS first.')
+      }
       return worker.run(request, signal)
     }, 'Local voice processing failed.')
   }
@@ -76,14 +83,16 @@ export function makeVoiceService(
       const ready = !removing && active?.kind !== 'install' && await models.ready(signal)
       const phase: VoiceState['phase'] = active?.kind === 'install' && !removing ? 'installing' :
         ready && !removing ? 'ready' : 'missing'
+      const extra = phase === 'ready' && await pocket?.ready(signal)
       return {
         phase,
+        ...(pocket && !extra ? { pocketBytes: pocket.downloadBytes } : {}),
         progress: phase === 'installing' ? progress : Number(phase === 'ready'),
         downloadBytes: models.downloadBytes,
-        speakers: phase === 'ready' ? SPEAKERS.map(speaker => ({ ...speaker })) : []
+        speakers: phase === 'ready' ? [...SPEAKERS, ...(extra ? pocketSpeakers : [])].map(speaker => ({ ...speaker })) : []
       }
     },
-    async install() {
+    async install(pack) {
       if (!supported()) throw new Error('Local voice is unsupported on this computer.')
       if (active?.kind === 'install' && !removing) {
         await active.done
@@ -91,7 +100,9 @@ export function makeVoiceService(
       }
       if (!active && !removing) progress = 0
       await start('install', async signal => {
-        if (!await models.ready(signal)) await models.install(signal, fraction => { progress = fraction })
+        if (pack === 'pocket' && (!pocket || !await models.ready(signal))) throw new VoiceInputError('Install the base voices first.')
+        const store = pack === 'pocket' && pocket ? pocket : models
+        if (!await store.ready(signal)) await store.install(signal, fraction => { progress = fraction })
       }, 'Could not install local voice models.')
     },
     async remove() {
@@ -99,6 +110,7 @@ export function makeVoiceService(
         await cancel()
         await worker.stop()
         try {
+          await pocket?.remove()
           await models.remove()
         } catch {
           throw new Error('Could not remove local voice models.')
@@ -118,7 +130,7 @@ export function makeVoiceService(
     },
     async speak(input: VoiceSpeech) {
       if (!input || typeof input.text !== 'string' || !input.text.trim() || input.text.length > 400 ||
-        input.text.includes('\0') || !SPEAKERS.some(({ id }) => id === input.speaker) ||
+        input.text.includes('\0') || ![...SPEAKERS, ...pocketSpeakers].some(({ id }) => id === input.speaker) ||
         !Number.isFinite(input.speed) || input.speed < 0.7 || input.speed > 1.4) {
         throw new Error('Invalid text, speaker or speed for local voice.')
       }

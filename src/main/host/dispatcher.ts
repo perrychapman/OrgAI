@@ -892,10 +892,17 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
       return runs.answerQuestion(input.runId, input.questionId, input.answer, decisionOpts(ctx, input))
     }
   )
-  handle(IPC.runsSend, (_e, raw: unknown) => {
+  handle(IPC.runsSend, (ctx, raw: unknown) => {
     const input = runMessageArgs(raw)
     const from = runs.summary(input.runId)
     if (from) checkQuickContinue(from, input.text, settings.dataDir)
+    const after = (raw as { voiceAfter?: unknown }).voiceAfter
+    if (after !== undefined) {
+      if (ctx.surface !== 'desktop' || typeof after !== 'string' || !after || after.length > 512 || input.images?.length) {
+        throw new Error('Invalid voice turn.')
+      }
+      return runs.sendVoice(input.runId, input.text, after)
+    }
     return runs.send(input.runId, input.text, input.images)
   })
   handle(IPC.runsInterrupt, (_e, runId: string) => runs.interrupt(runId))

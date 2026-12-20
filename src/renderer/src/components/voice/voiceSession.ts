@@ -117,15 +117,16 @@ export function useVoiceSetup(): { action: 'install' | 'remove' | null; error: s
   return { action, error, cancelling, busy: activity === 'busy' }
 }
 
-export async function changeVoiceModels(action: 'install' | 'remove'): Promise<void> {
-  if (status?.phase !== (action === 'install' ? 'missing' : 'ready')) return
+export async function changeVoiceModels(action: 'install' | 'remove', pack?: 'pocket'): Promise<void> {
+  if (status?.phase !== (action === 'install' && !pack ? 'missing' : 'ready')) return
   const current = claimVoice(setupOwner, action)
   if (!current) return
   setupError = ''
   publish()
   const timer = action === 'install' ? setInterval(() => void refreshVoice(), 500) : undefined
   try {
-    await window.orgai.voice[action]()
+    if (action === 'install') await window.orgai.voice.install(pack)
+    else await window.orgai.voice.remove()
   } catch (err) {
     if (!current.controller.signal.aborted) setupError = cleanIpcError(err, 'Could not update voice models.')
   } finally {

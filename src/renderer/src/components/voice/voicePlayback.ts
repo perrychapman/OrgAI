@@ -5,6 +5,8 @@ import { claimVoice, finishVoice } from './voiceSession'
 import { speechChunks } from './voiceText'
 
 export interface VoicePreferences {
+  pauseMs?: number
+  delivery?: 'steady' | 'conversational'
   continuous?: boolean
   speaker: number
   speed: number
@@ -23,6 +25,8 @@ export function voicePreferences(speakers: VoiceState['speakers']): VoicePrefere
   const speed = saved?.speed ?? 1
   const volume = saved?.volume ?? 100
   return {
+    pauseMs: [800, 1200, 1800, 2500].find(ms => ms === saved?.pauseMs) ?? 1200,
+    delivery: saved?.delivery === 'steady' ? 'steady' : 'conversational',
     continuous: saved?.continuous !== false,
     speaker: speakers.find(speaker => speaker.id === saved?.speaker)?.id ?? speakers[0]?.id ?? 0,
     speed: Number.isFinite(speed) ? Math.max(0.7, Math.min(1.4, speed)) : 1,
@@ -41,13 +45,23 @@ export function saveVoicePreferences(preferences: VoicePreferences): void {
 export async function readVoice(
   owner: object,
   text: string,
-  { speaker, speed, volume }: VoicePreferences,
+  preferences: VoicePreferences,
   reportError: (message: string) => void
 ): Promise<void> {
   if (!text.trim()) return
   const current = claimVoice(owner, 'playback')
   if (!current) return
-  const { signal } = current.controller
+  try {
+    await speakTurn(text, preferences, current.controller.signal)
+  } catch (err) {
+    if (!current.controller.signal.aborted) reportError(cleanIpcError(err, 'Could not play voice audio.'))
+  } finally {
+    finishVoice(current)
+  }
+}
+
+export async function speakTurn(text: string, { speaker, speed, volume, delivery }: VoicePreferences, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted()
   let context: AudioContext | undefined
   const close = (): void => {
     if (context && context.state !== 'closed') void context.close().catch(() => {})
@@ -60,16 +74,21 @@ export async function readVoice(
     signal.addEventListener('abort', close, { once: true })
     await context.resume()
     signal.throwIfAborted()
-    for (const chunk of speechChunks(text)) {
-      const audio = await window.orgai.voice.speak({ text: chunk, speaker, speed })
-      await playChunk(context, gain, audio, signal)
+    const pieces = delivery === 'steady' ? [text] : text.split(/(?<=[.!?])\s+(?=[A-Z])/)
+    let playing = Promise.resolve()
+    for (const piece of pieces) for (const chunk of speechChunks(piece)) {
       signal.throwIfAborted()
+      const emphasis = delivery === 'steady' ? 1 : /[?!]$/.test(chunk) ? 1.04 : /[:,]$/.test(chunk) ? 0.96 : 1
+      const rate = Math.min(1.4, Math.max(0.7, speed * emphasis))
+      const audio = await window.orgai.voice.speak({ text: chunk, speaker, speed: rate })
+      await playing
+      signal.throwIfAborted()
+      playing = playChunk(context, gain, audio, signal, speaker >= 100 ? rate : 1)
+      void playing.catch(() => {})
     }
-  } catch (err) {
-    if (!signal.aborted) reportError(cleanIpcError(err, 'Could not play voice audio.'))
+    await playing
   } finally {
     signal.removeEventListener('abort', close)
     close()
-    finishVoice(current)
   }
 }

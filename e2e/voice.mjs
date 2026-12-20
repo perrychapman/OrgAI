@@ -17,6 +17,14 @@ try {
   const initial = await page.evaluate(() => window.orgai.voice.status())
   if (fixture) {
     check(initial.phase === 'ready', 'Electron found the installed models')
+    if (process.env.ORGAI_VOICE_POCKET_FIXTURE === '1') {
+      await page.evaluate(() => window.orgai.voice.install('pocket'))
+      const result = await page.evaluate(async () => {
+        const audio = await window.orgai.voice.speak({ text: 'Good evening. Shall we go through the results together?', speaker: 110, speed: 1 })
+        return window.orgai.voice.transcribe(audio.samples.filter((_, i) => i % 3 !== 2))
+      })
+      check(/evening|results|together/i.test(result), 'Verified Pocket TTS download and speech round trip', result)
+    }
     const result = await page.evaluate(async () => {
       const audio = await window.orgai.voice.speak({ text: 'Hello world. This is a local speech test.', speaker: 0, speed: 1 })
       const pcm = new Float32Array(Math.floor(audio.samples.length * 2 / 3))
@@ -44,7 +52,7 @@ try {
     await page.getByRole('button', { name: 'Set up voice dictation' }).waitFor()
   } else check(initial.phase === 'missing', 'Fresh app has the native runtime and no voice packs')
   await app.evaluate(({ ipcMain, Menu }) => {
-    const state = { phase: 'missing', downloadBytes: 1000, progress: 0, speakers: [{ id: 0, name: 'A' }, { id: 1, name: 'B' }, { id: 9, name: 'George' }] }
+    const state = { phase: 'missing', downloadBytes: 1000, pocketBytes: 98337865, progress: 0, speakers: [{ id: 0, name: 'A' }, { id: 1, name: 'B' }, { id: 9, name: 'George' }] }
     const calls = globalThis.voiceTest = { spoken: [], recordings: 0 }
     const mock = (operation, fn) => {
       ipcMain.removeHandler('voice:' + operation)
@@ -73,15 +81,15 @@ try {
   await page.evaluate(() => {
     window.denyVoice = true
     const ctx = new AudioContext()
-    const oscillator = ctx.createOscillator()
-    window.voiceOscillator = oscillator
-    oscillator.start()
     navigator.mediaDevices.getUserMedia = async constraints => {
       if (!constraints.audio || constraints.video) throw Error('Expected audio only')
       if (window.denyVoice) throw new DOMException('Denied', 'NotAllowedError')
       await ctx.resume()
       const destination = ctx.createMediaStreamDestination()
-      oscillator.connect(destination)
+      const tone = ctx.createOscillator()
+      tone.start()
+      tone.connect(destination)
+      window.voiceOscillator = tone
       window.voiceTrack = destination.stream.getAudioTracks()[0]
       return destination.stream
     }
@@ -107,11 +115,15 @@ try {
     }
   }
   await by('british-assistant').click()
+  await by('pause').selectOption('800')
+  await by('delivery').selectOption('steady')
   check(await by('speaker').inputValue() === '9' && await by('speed').inputValue() === '0.9', 'British assistant selects George and measured speed')
   await by('live').click()
   await page.keyboard.press('Escape')
   await by('setup').click()
   check(await by('live').getAttribute('aria-checked') === 'false', 'Live switch survives reopening')
+  check(await by('pause').inputValue() === '800' && await by('delivery').inputValue() === 'steady', 'Conversation preferences survive reopening')
+  await by('delivery').selectOption('conversational')
   await by('live').click()
   await by('speaker').selectOption({ index: 1 })
   await by('speed').press('Home')
@@ -150,10 +162,33 @@ try {
   await read.click()
   await sleep(400)
   const calls = await app.evaluate(() => globalThis.voiceTest)
-  check(calls.recordings >= 2 && calls.spoken.length >= 2 && calls.spoken.every(s => s.speaker === 1 && s.speed === 0.7),
+  check(calls.recordings >= 2 && calls.spoken.length >= 2 && calls.spoken.every(s => s.speaker === 1 && s.speed >= 0.7 && s.speed < 0.74),
     'Preview and reply use selected voice and rate, cancelled capture never transcribes')
   check(/stop/i.test(await read.getAttribute('aria-label')), 'Reply playback can be stopped')
   await read.click()
+  // Hidden Electron tests have no OS focus. Simulate a focused conversation for this turn.
+  await page.evaluate(() => {
+    document.hasFocus = () => true
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+  })
+  await by('conversation').press('Enter')
+  await by('turn-start').press('Enter')
+  await sleep(300)
+  await shot('started')
+  await by('turn').filter({ hasText: 'Listening' }).waitFor()
+  await by('turn').filter({ hasText: 'dictated words' }).waitFor()
+  await shot('listening')
+  await page.evaluate(() => window.voiceOscillator.stop())
+  await sleep(2400)
+  await shot('reply')
+  await by('skip').waitFor()
+  check(await page.evaluate(() => !window.voiceTrack.enabled), 'Microphone muted while speaking')
+  await by('skip').click()
+  await by('turn').filter({ hasText: 'Listening' }).waitFor()
+  check(await page.evaluate(() => window.voiceTrack.enabled), 'Conversation returns to listening')
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(() => window.voiceTrack.readyState === 'ended')
+  check(true, 'Escape ends hands-free voice')
   await by('setup').click()
   await by('remove').press('Enter')
   await page.getByText('Removing voice models…').waitFor()

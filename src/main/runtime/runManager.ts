@@ -7868,6 +7868,30 @@ export class RunManager {
     }
   }
 
+  /** Unlike manual messages, a pause must never resume a hold or steer a busy run. */
+  async sendVoice(runId: string, text: string, after: string): Promise<void> {
+    const a = this.runs.get(runId)
+    const refused = 'The conversation changed. Review your draft before sending.'
+    if (!a?.session || !after) throw new Error(refused)
+    const revision = a.holdRevision
+    const activity = a.activityRevision ?? 0
+    const turn = a.userTurn ?? 0
+    const generation = a.session.settlement?.()?.rootTurnGen
+    const guard = (dispatch: boolean): void => {
+      const provider = a.session?.settlement?.()
+      const advance = dispatch ? 1 : 0 // sendTurn records the user turn and emits running
+      if (this.runs.get(runId) !== a || a.record.transcript.at(-1)?.id !== after ||
+          a.summary.status !== (dispatch ? 'running' : 'idle') || pendingCount(a) ||
+          (a.activityRevision ?? 0) !== activity + advance || (a.userTurn ?? 0) !== turn + advance ||
+          a.holdRevision !== revision || a.summary.hold || a.held || a.limitHold ||
+          a.applyingPreferences || a.modelChanging || a.permissionModeChanging || a.effortChanging ||
+          a.userStopped || a.spendStopped || a.finalizing || a.tornDown || a.outcome ||
+          provider?.rootIdle === false || provider?.rootTurnGen !== generation) throw new Error(refused)
+    }
+    guard(false)
+    await this.sendTurn(runId, text, undefined, () => guard(true))
+  }
+
   async send(runId: string, text: string, rawImages?: ImageAttachment[]): Promise<void> {
     if (this.runs.get(runId)?.applyingPreferences) throw new Error('A run preference is changing.')
     return this.sendTurn(runId, text, rawImages)

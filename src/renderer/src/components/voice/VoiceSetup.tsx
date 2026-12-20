@@ -9,7 +9,7 @@ import { readVoice, saveVoicePreferences, voicePreferences, type VoicePreference
 import { cancelVoiceInstall, changeVoiceModels, discardVoice, refreshVoice, useVoiceActivity, useVoiceOwner, useVoiceSetup, useVoiceState } from './voiceSession'
 import '../../styles/voice.css'
 
-const PREVIEW = 'This is a preview of your OrgAI voice.'
+const PREVIEW = "I've checked the details. We're ready when you are. Shall we begin?"
 
 export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => void }): ReactElement {
   const state = useVoiceState()
@@ -24,6 +24,8 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
   const speakerId = useId()
   const speedId = useId()
   const volumeId = useId()
+  const pauseId = useId()
+  const deliveryId = useId()
   const speakers = state?.speakers ?? []
   const george = speakers.find(s => s.name === 'George')
   const preferences = voicePreferences(speakers)
@@ -53,14 +55,69 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
   }
 
   return (
-    <Dialog open={open} onClose={close} title="Voice setup" size="sm" testId="voice-setup-dialog"
-      description="Install local voice models to dictate drafts and read assistant replies aloud.">
+    <Dialog open={open} onClose={close} title="Voice setup" size="md" testId="voice-setup-dialog"
+      description="Speech recognition and playback run on this device.">
       <div className="voice-setup-body" ref={box}>
         {error && <Banner tone="danger">{error}</Banner>}
         {state?.phase === 'unsupported' && <p>Voice is unavailable on this device.</p>}
         {!state && <p>Voice is currently unavailable.</p>}
+        {ready && speakers.length > 0 && (
+          <div className="voice-preferences">
+            <strong className="voice-section">Spoken replies</strong>
+            {speakers.some(s => s.id === 110) && <p className="voice-mode-note">Pocket TTS · Kyutai / KevinAHM · CC BY 4.0. Try Lewis at 1× for a British voice.</p>}
+            <label htmlFor={speakerId}>Speaker</label>
+            <Select id={speakerId} value={String(selected.speaker)} options={speakers.map(s => ({ value: String(s.id), label: s.name }))}
+              testId="voice-speaker" onChange={value => update({ speaker: Number(value) })} />
+            <label htmlFor={speedId}>Speed</label>
+            <div className="voice-range">
+              <input id={speedId} type="range" min="0.7" max="1.4" step="0.1" value={selected.speed}
+                aria-valuetext={`${selected.speed} times`} data-testid="voice-speed" onChange={e => update({ speed: e.target.valueAsNumber })} />
+              <span aria-hidden="true">{selected.speed}×</span>
+            </div>
+            <label htmlFor={volumeId}>Volume</label>
+            <div className="voice-range">
+              <input id={volumeId} type="range" min="0" max="100" step="5" value={selected.volume}
+                aria-valuetext={`${selected.volume} percent`} data-testid="voice-volume" onChange={e => update({ volume: e.target.valueAsNumber })} />
+              <span aria-hidden="true">{selected.volume}%</span>
+            </div>
+            <label htmlFor={deliveryId}>Delivery</label>
+            <Select id={deliveryId} value={selected.delivery ?? 'conversational'} testId="voice-delivery"
+              options={[{ value: 'conversational', label: 'Conversational' }, { value: 'steady', label: 'Steady' }]}
+              onChange={value => update({ delivery: value === 'steady' ? 'steady' : 'conversational' })} />
+            <div className="voice-options">
+            <Button size="sm" variant="primary" testId="voice-preview" inert={activity === 'busy'} onClick={() => {
+              if (previewing) discardVoice(owner)
+              else {
+                setPreviewError('')
+                void readVoice(owner, PREVIEW, selected, setPreviewError)
+              }
+            }}>
+              {previewing ? 'Stop preview' : 'Preview voice'}
+            </Button>
+            {speakers.some(s => s.id === 110) ? <Button size="sm" testId="voice-pocket-lewis" inert={previewing}
+              onClick={() => update({ speaker: 110, speed: 1, delivery: 'conversational' })}>Pocket · Lewis at 1×</Button>
+              : george && <Button size="sm" testId="voice-british-assistant" inert={previewing}
+              onClick={() => update({ speaker: george.id, speed: 0.9 })}>George · 0.9×</Button>}
+            {state.pocketBytes && <Button size="sm" testId="voice-pocket" inert={busy || !!action}
+              onClick={() => void changeVoiceModels('install', 'pocket')}>Add Pocket TTS · {formatBytes(state.pocketBytes)}</Button>}
+            </div>
+            {previewError && <Banner tone="danger">{previewError}</Banner>}
+            <strong className="voice-section">Conversation</strong>
+            <label htmlFor={pauseId}>Send after</label>
+            <Select id={pauseId} value={String(selected.pauseMs)} testId="voice-pause"
+              options={[800, 1200, 1800, 2500].map(ms => ({ value: String(ms), label: ms / 1000 + ' s of silence' }))}
+              onChange={value => update({ pauseMs: Number(value) })} />
+            <p className="voice-mode-note">Use the headphones in an open conversation to send on pause and hear replies.</p>
+            <span>Live dictation</span>
+            <Switch checked={selected.continuous !== false} label="Live dictation" testId="voice-live"
+              onChange={continuous => update({ continuous })} />
+            <p className="voice-mode-note">{selected.continuous !== false
+              ? 'The microphone adds words to your draft as you pause. You press Send.'
+              : 'The microphone records up to 30 seconds. Stop to add words to your draft.'}</p>
+          </div>
+        )}
         {state && state.phase !== 'unsupported' && (
-          <div className="voice-model-actions">
+          <div className="voice-model-actions" data-ready={ready || undefined}>
             <div role="status">
               {cancelling ? 'Cancelling installation…'
                 : installing ? 'Installing voice models…'
@@ -83,43 +140,6 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
             >
               {installing ? 'Cancel installation' : ready ? 'Remove voice models' : 'Install voice models'}
             </Button>
-          </div>
-        )}
-        {ready && speakers.length > 0 && (
-          <div className="voice-preferences">
-            <span>Live dictation</span>
-            <Switch checked={selected.continuous !== false} label="Live dictation" testId="voice-live"
-              onChange={continuous => update({ continuous })} />
-            <p className="voice-mode-note">{selected.continuous !== false
-              ? 'The microphone stays on through pauses and sends in this composer until you stop it. Pause to add words to the draft.'
-              : 'Record up to 30 seconds. Stop to add the recording to your draft.'}</p>
-            {george && <Button size="sm" testId="voice-british-assistant" inert={previewing}
-              onClick={() => update({ speaker: george.id, speed: 0.9 })}>British assistant · George at 0.9×</Button>}
-            <label htmlFor={speakerId}>Speaker</label>
-            <Select id={speakerId} value={String(selected.speaker)} options={speakers.map(s => ({ value: String(s.id), label: s.name }))}
-              testId="voice-speaker" onChange={value => update({ speaker: Number(value) })} />
-            <label htmlFor={speedId}>Speed</label>
-            <div className="voice-range">
-              <input id={speedId} type="range" min="0.7" max="1.4" step="0.1" value={selected.speed}
-                aria-valuetext={`${selected.speed} times`} data-testid="voice-speed" onChange={e => update({ speed: e.target.valueAsNumber })} />
-              <span aria-hidden="true">{selected.speed}×</span>
-            </div>
-            <label htmlFor={volumeId}>Volume</label>
-            <div className="voice-range">
-              <input id={volumeId} type="range" min="0" max="100" step="5" value={selected.volume}
-                aria-valuetext={`${selected.volume} percent`} data-testid="voice-volume" onChange={e => update({ volume: e.target.valueAsNumber })} />
-              <span aria-hidden="true">{selected.volume}%</span>
-            </div>
-            <Button size="sm" testId="voice-preview" inert={activity === 'busy'} onClick={() => {
-              if (previewing) discardVoice(owner)
-              else {
-                setPreviewError('')
-                void readVoice(owner, PREVIEW, selected, setPreviewError)
-              }
-            }}>
-              {previewing ? 'Stop preview' : 'Preview voice'}
-            </Button>
-            {previewError && <Banner tone="danger">{previewError}</Banner>}
           </div>
         )}
       </div>

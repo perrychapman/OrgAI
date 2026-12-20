@@ -5149,6 +5149,8 @@ export function runPermissionModeChoices(run: Pick<RunSummary, 'kind' | 'quick' 
 
 /** runs:send: a follow-up message to a live run's orchestrator. */
 export interface SendRunInput {
+  /** Automatic desktop voice reply, bound to the last visible host transcript entry. */
+  voiceAfter?: string
   runId: string
   /** May be empty when images are attached. */
   text: string
@@ -10795,6 +10797,7 @@ export const UPDATE_MOCK_VERSION = '99.0.0'
 
 /** Desktop-only local speech. PCM is transferred directly through Electron, outside the host JSON codec. */
 export interface VoiceState {
+  pocketBytes?: number
   phase: 'missing' | 'installing' | 'ready' | 'unsupported'
   progress: number // 0 to 1
   downloadBytes: number
@@ -10804,7 +10807,7 @@ export interface VoiceSpeech { text: string; speaker: number; speed: number }
 export interface VoiceAudio { samples: Float32Array; sampleRate: number }
 export interface VoiceApi {
   status(): Promise<VoiceState>
-  install(): Promise<void>
+  install(pack?: 'pocket'): Promise<void>
   remove(): Promise<void>
   arm(): Promise<void>
   cancel(): Promise<void>

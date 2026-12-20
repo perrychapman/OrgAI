@@ -1,19 +1,33 @@
 import { expect, it, vi } from 'vitest'
 import { liveDictation } from './liveDictation'
 
-function session(decode = async (_samples: Float32Array) => 'words') {
+function session(decode = async (_samples: Float32Array) => 'words', end?: () => void) {
   const controller = new AbortController()
   const preview = vi.fn()
   const commit = vi.fn()
   const fail = vi.fn()
   const recognize = vi.fn(decode)
   const overload = vi.fn()
-  const live = liveDictation(controller.signal, recognize, preview, commit, fail, overload)
+  const live = liveDictation(controller.signal, recognize, preview, commit, fail, overload, end && { pauseMs: 1200, end })
   const feed = (count: number, amplitude = 0.2) => {
     for (let n = 0; n < count; n++) live.push(new Float32Array(1024).fill(amplitude))
   }
   return { live, controller, preview, commit, fail, recognize, feed, overload }
 }
+
+it('ends one turn only after actual silence, including across full recognition windows', async () => {
+  const end = vi.fn()
+  const s = session(undefined, end)
+  s.feed(100, 0)
+  s.feed(1)
+  s.feed(40, 0)
+  s.feed(190)
+  s.feed(11, 0)
+  expect(end).not.toHaveBeenCalled()
+  s.feed(35, 0)
+  expect(end).toHaveBeenCalledOnce()
+  await s.live.stop()
+})
 
 it('previews speech, commits at a pause, and returns only the uncommitted tail', async () => {
   const s = session()

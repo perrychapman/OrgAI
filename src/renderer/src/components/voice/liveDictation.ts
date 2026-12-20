@@ -10,8 +10,11 @@ export function liveDictation(
   preview: (text: string) => void,
   commit: (text: string) => void,
   fail: (error: unknown) => void,
-  overload: () => void
+  overload: () => void,
+  turn?: { pauseMs: number; end: () => void }
 ) {
+  let turnVoiced = 0
+  let turnQuiet = 0
   const buffer = new Float32Array(RATE * 12)
   let size = 0
   let voiced = 0
@@ -62,6 +65,22 @@ export function liveDictation(
       }
       let energy = 0
       for (const sample of frame) energy += sample * sample
+      if (turn) {
+        if (energy > frame.length * 0.008 ** 2) {
+          turnVoiced += frame.length
+          turnQuiet = 0
+        } else if (turnVoiced) {
+          turnQuiet += frame.length
+          if (turnQuiet >= RATE * turn.pauseMs / 1000) {
+            if (turnVoiced >= RATE * 0.18) {
+              stopped = true
+              turn.end()
+              return
+            }
+            turnVoiced = turnQuiet = 0
+          }
+        }
+      }
       buffer.set(frame, size)
       size += frame.length
       if (energy > frame.length * 0.004 ** 2) {
@@ -76,7 +95,7 @@ export function liveDictation(
           return
         }
       }
-      if (voiced && quiet >= PAUSE) boundary()
+      if (voiced && quiet >= PAUSE && !turn) boundary()
       else if (voiced && !pending && !quiet && size - lastPreview >= UPDATE) {
         lastPreview = size
         decode(false)

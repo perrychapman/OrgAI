@@ -264,6 +264,28 @@ describe('team preferences', () => {
     expect(result.preferenceError).not.toContain('private provider details')
     expect(result.status).toBe(change === 'busy' || change === 'timeout' ? 'running' : 'idle')
   })
+  it('refuses a stale voice reply and checks the provider again at dispatch', async () => {
+    const r = rig()
+    const run = await r.m.start({ project: makeProject({ path: folder() }), prompt: 'work' })
+    const ctx = r.ctx()
+    ctx.emit({ type: 'transcript', runId: run.id, entry: {
+      id: 'last', agentId: 'root', at: Date.now(), block: { kind: 'text', text: 'Ready.' }
+    } })
+    idle(ctx)
+    const session = r.started[0].session
+    const state = { rootIdle: true, rootTurnGen: 1, continuationSettled: true, nudgeTurn1Sent: false, quiescent: true }
+    session.settlement = () => state
+    const dispatch = vi.fn()
+    session.send = async (_text, _images, guard) => {
+      state.rootTurnGen++
+      guard?.()
+      dispatch()
+    }
+    await expect(r.m.sendVoice(run.id, 'test', 'earlier')).rejects.toThrow(/conversation changed/)
+    await expect(r.m.sendVoice(run.id, 'test', 'last')).rejects.toThrow(/conversation changed/)
+    expect(state.rootTurnGen).toBe(2)
+    expect(dispatch).not.toHaveBeenCalled()
+  })
   it('keeps verification separate from speed across continuations', async () => {
     const r = rig()
     const project = makeProject({ path: folder(), extraVerification: true })

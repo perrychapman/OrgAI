@@ -581,7 +581,11 @@ it runs (2026-11-12; spec `docs/design/schedules.md`, notes `docs/agent-notes/sc
 ### Preload bridge
 
 Desktop voice uses window.orgai.voice and VOICE_IPC. Only the trusted app frame can arm audio capture or invoke local model management and inference. The renderer owns playback, editable dictation drafts and voice preferences. The main process owns verified model files and isolated CPU inference. Audio never enters the host dispatcher, agent tools or a remote speech service.
+
+VoiceConversation owns a foreground, explicitly started session in an existing root reply composer. It submits recognized words through the normal message path, mutes the microphone through reply playback and checks transcript identity before listening again. Dictation alone only edits drafts. The optional Pocket TTS pack uses the existing install channel, a separate verified directory and synthetic Kokoro references inside the worker.
 Live dictation uses a renderer AudioWorklet and bounded local Whisper requests. The microphone requires explicit activation and remains active in the same visible composer across sends until stopped or cancelled. Single-clip mode retains the 30-second cap. Default Electron launches use com.orgai.app.dev to isolate Windows shortcuts from packaged com.orgai.app.
+
+The desktop runs:send voiceAfter field binds a spoken reply to a host transcript entry. RunManager checks the idle state and decision and hold guards at acceptance, then validates the same turn again at dispatch. Manual sends retain their existing behavior.
 
 `src/main/voice/` owns the model install transaction and the single speech job slot. The Electron build emits a separate speech child entry. Cancellation terminates that process and waits for it to close before removing models. See [offline voice](../docs/voice.md) for artifacts and verification.
 

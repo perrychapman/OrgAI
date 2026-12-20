@@ -2040,6 +2040,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
             </div>
           ) : (
             <Composer
+              voiceRunId={sendMode === 'reply' && !openCardCount && !session && !run.summary.hold ? runId : undefined}
               form="compact"
               draftKey={chainIds[chainIds.length - 1]}
               modeLabel={modeLabel}

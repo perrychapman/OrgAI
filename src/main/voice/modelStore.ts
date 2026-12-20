@@ -82,11 +82,12 @@ export function createModelStore(
   directory: string,
   assets = MODEL_ASSETS,
   download = downloadAsset,
-  unpack = extract
+  unpack = extract,
+  folder: 'voice-models-v1' | 'voice-pocket-v1' = MODEL_FOLDER
 ) {
   const root = resolve(directory)
   const parent = dirname(root)
-  const modelDirectory = join(root, MODEL_FOLDER)
+  const modelDirectory = join(root, folder)
   const downloadBytes = assets.reduce((total, asset) => total + asset.bytes, 0)
   const pinSet = assets.map(asset => asset.sha256).join('\n')
   const pins = assets.flatMap(({ contents, sha256, bytes }) => 'filename' in contents

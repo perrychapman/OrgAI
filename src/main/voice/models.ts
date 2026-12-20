@@ -16,6 +16,24 @@ export const KOKORO = {
 
 const releases = 'https://github.com/k2-fsa/sherpa-onnx/releases/download'
 
+export const POCKET = 'sherpa-onnx-pocket-tts-int8-2026-01-26'
+export const POCKET_ASSETS: readonly ModelAsset[] = [{
+  url: releases + '/tts-models/' + POCKET + '.tar.bz2',
+  bytes: 98337865,
+  sha256: 'f4da7c7bd465f7b91e89191487fe90504396a51d6f0bcf94d0787633e2657293',
+  contents: { members: [
+    { filename: POCKET + '/decoder.int8.onnx', maxBytes: 22693618, sha256: '12b0857402d31aead94df19d6783b4350d1f740e811f3a3202c70ad89ae11eea' },
+    { filename: POCKET + '/encoder.onnx', maxBytes: 72713165, sha256: 'e8f2f6d301ffb96e398b138a7dc6d3038622d236044636b73d920bab85890260' },
+    { filename: POCKET + '/LICENSE', maxBytes: 18655, sha256: 'fe7b4ce83b8381cc5b216bbb4af73c570688d1b819c73bbaed8ca401f4677cd6' },
+    { filename: POCKET + '/lm_flow.int8.onnx', maxBytes: 9962530, sha256: '8d627d235c44a597da908e1085ebe241cbbe358964c502c5a5063d18851a5529' },
+    { filename: POCKET + '/lm_main.int8.onnx', maxBytes: 76341079, sha256: 'bfc0c7e7e3d72864fa3bb2ee499f62f21ddc1474b885f5f3ca570f8be73e787e' },
+    { filename: POCKET + '/README.md', maxBytes: 499, sha256: '57398d41e9091ba710054999362805361a5826090711f43c2fe0861abe534678' },
+    { filename: POCKET + '/text_conditioner.onnx', maxBytes: 16388343, sha256: '0b84e837d7bfaf2c896627b03e3f080320309f37f4fc7df7698c644f7ba5e6b1' },
+    { filename: POCKET + '/token_scores.json', maxBytes: 123616, sha256: '5be2f278caf9b9800741f0fd82bff677f4943ec764c356f907213434b622d958' },
+    { filename: POCKET + '/vocab.json', maxBytes: 69478, sha256: '6fb646346cf931016f70c4921aab0900ce7a304b893cb02135c74e294abfea01' },
+  ] }
+}]
+
 export const MODEL_ASSETS: readonly ModelAsset[] = [
   {
     url: releases + '/asr-models/sherpa-onnx-whisper-tiny.en.tar.bz2',
