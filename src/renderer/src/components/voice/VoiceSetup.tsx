@@ -110,7 +110,7 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
             <Select id={pauseId} value={String(selected.pauseMs)} testId="voice-pause"
               options={[800, 1200, 1800, 2500].map(ms => ({ value: String(ms), label: ms / 1000 + ' s of silence' }))}
               onChange={value => update({ pauseMs: Number(value) })} />
-            <p className="voice-mode-note">Use the headphones in an open conversation to send on pause and hear replies.</p>
+            <p className="voice-mode-note">Start with the headphones icon. Speak during a reply to interrupt it. Use headphones to reduce echo.</p>
             <span>Live dictation</span>
             <Switch checked={selected.continuous !== false} label="Live dictation" testId="voice-live"
               onChange={continuous => update({ continuous })} />

@@ -13,7 +13,7 @@ export function liveDictation(
   commit: (text: string) => void,
   fail: (error: unknown) => void,
   overload: () => void,
-  turn?: { pauseMs: number; end: () => void }
+  turn?: { pauseMs: number; end: () => void; begin?: () => void }
 ) {
   let turnVoiced = 0
   let turnQuiet = 0
@@ -54,7 +54,7 @@ export function liveDictation(
     }
     generation++
     preview('')
-    if (voiced >= RATE * 0.1) decode(true)
+    if (voiced >= RATE * 0.1 && (!turn || turnVoiced >= RATE * 0.18)) decode(true)
     size = voiced = quiet = lastPreview = 0
   }
 
@@ -70,6 +70,7 @@ export function liveDictation(
       if (turn) {
         if (rms > 0.008) {
           turnVoiced += frame.length
+          if (turnVoiced >= RATE * 0.18 && turnVoiced - frame.length < RATE * 0.18) turn.begin?.()
           turnQuiet = 0
         } else if (turnVoiced) {
           turnQuiet += frame.length
@@ -98,7 +99,7 @@ export function liveDictation(
         }
       }
       if (voiced && quiet >= PAUSE && !turn) boundary()
-      else if (voiced && !pending && !quiet && size - lastPreview >= UPDATE) {
+      else if (voiced && (!turn || turnVoiced >= RATE * 0.18) && !pending && !quiet && size - lastPreview >= UPDATE) {
         lastPreview = size
         decode(false)
       }

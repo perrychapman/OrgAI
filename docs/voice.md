@@ -10,15 +10,15 @@ Choose **Read aloud** beside a completed assistant reply. The same button stops 
 
 ## Hands-free conversation
 
-With a Chat or run open and idle, clear the draft and choose the headphones, then **Start conversation**. Speech is recognized locally. After 1.2 seconds of silence by default, OrgAI sends your words to the current provider as a normal message. This can spend tokens and trigger work with the current run permissions. Nearby voices or recognition errors can also send messages. Use ordinary dictation when you need to review text first.
+With an existing Chat or root run open, clear the draft and choose the headphones, then **Start conversation**. Speech is recognized locally. After 1.2 seconds of silence by default, OrgAI sends your words to the current provider as a normal message. This can spend tokens and trigger work with the current run permissions. Nearby voices or recognition errors can also send messages. Use ordinary dictation when you need to review text first.
 
-The microphone is muted while waiting and speaking. Skip reply to resume listening or use Stop voice or Escape to end the session. Switching windows or receiving a decision also stops voice. Stopping voice does not retract an accepted message or stop the run.
+The mic stays on while OrgAI works and speaks. Talk over a spoken reply to cut off playback. The text stays in the transcript. If a turn is still running, OrgAI combines follow-ups and sends them when that turn finishes. Stop voice or Escape ends the session. Switching windows or receiving a decision also stops voice. Stopping voice does not retract an accepted message or stop the run. Use headphones to minimize feedback. Echo detection can mistake a repeated phrase for playback or miss sound from speakers.
 
-Voice preferences let you set the pause, delivery, speaker, speed and volume. Conversational playback starts with shorter sentences. Pocket TTS speed changes playback pitch too. Prefer 1× for a natural pitch.
+Voice preferences let you set the pause, delivery, speaker, speed and volume. Conversational delivery groups short sentences so the voice can carry a thought across punctuation. Steady delivery uses longer passages. Custom Pocket playback speeds use pitch preservation.
 
 The packaged app uses fixed Arthur and Ivy references generated with [Qwen3 VoiceDesign](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign). It ships no Qwen or Kokoro weights. Pocket generates each reply locally without Qwen emotion instructions. Only development builds use Kokoro for reference audio. Microphone input is never a voice reference.
 
-The small mic beside an AI request, schedule, question or decision adds words to the draft. Review the text and submit explicitly. Hands-free sending requires an existing idle conversation.
+The small mic beside an AI request, schedule, question or decision adds words to the draft. Review the text and submit explicitly. Hands-free sending works in an existing open conversation. Playback pauses briefly to distinguish speaker sound from continued speech. If an interruption closely repeats playback, voice stops with the uncertain words in a draft.
 
 Pocket TTS by [Kyutai](https://huggingface.co/kyutai/pocket-tts), [ONNX export by KevinAHM](https://github.com/KevinAHM/pocket-tts-onnx-export), [quantized distribution by sherpa-onnx](https://k2-fsa.github.io/sherpa/onnx/tts/pocket.html). Weights under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), installed unchanged with the license and attribution.
 

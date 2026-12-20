@@ -2,7 +2,8 @@ import type { VoiceState } from '@shared/types'
 import { cleanIpcError } from '../../lib/ipcError'
 import { playChunk } from './voiceAudio'
 import { claimVoice, finishVoice } from './voiceSession'
-import { speechChunks } from './voiceText'
+import { spokenPhrases } from './voiceText'
+import type { OutputControl } from './playbackGate'
 
 export interface VoicePreferences {
   pauseMs?: number
@@ -61,7 +62,10 @@ export async function readVoice(
   }
 }
 
-export async function speakTurn(text: string, { speaker, speed, volume, delivery }: VoicePreferences, signal: AbortSignal): Promise<void> {
+export async function speakTurn(text: string, { speaker, speed, volume, delivery }: VoicePreferences, parent: AbortSignal,
+  output?: (control?: OutputControl) => void): Promise<void> {
+  const lifetime = new AbortController()
+  const signal = AbortSignal.any([parent, lifetime.signal])
   signal.throwIfAborted()
   let context: AudioContext | undefined
   const close = (): void => {
@@ -75,20 +79,23 @@ export async function speakTurn(text: string, { speaker, speed, volume, delivery
     signal.addEventListener('abort', close, { once: true })
     await context.resume()
     signal.throwIfAborted()
-    const pieces = delivery === 'steady' ? [text] : text.split(/(?<=[.!?])\s+(?=[A-Z])/)
     let playing = Promise.resolve()
-    for (const piece of pieces) for (const chunk of speechChunks(piece)) {
+    for (const chunk of spokenPhrases(text, delivery)) {
       signal.throwIfAborted()
-      const emphasis = delivery === 'steady' ? 1 : /[?!]$/.test(chunk) ? 1.04 : /[:,]$/.test(chunk) ? 0.96 : 1
-      const rate = Math.min(1.4, Math.max(0.7, speed * emphasis))
+      const rate = speed
       const audio = await window.orgai.voice.speak({ text: chunk, speaker, speed: rate })
       await playing
       signal.throwIfAborted()
-      playing = playChunk(context, gain, audio, signal, speaker >= 100 ? rate : 1)
+      // A probe can suspend the shared output just as the preceding clip ends.
+      // Queue resume even if the pending suspend has not updated state yet.
+      await context.resume()
+      signal.throwIfAborted()
+      playing = playChunk(context, gain, audio, signal, speaker >= 100 ? rate : 1, output).finally(() => output?.())
       void playing.catch(() => {})
     }
     await playing
   } finally {
+    lifetime.abort()
     signal.removeEventListener('abort', close)
     close()
   }

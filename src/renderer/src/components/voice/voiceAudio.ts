@@ -1,5 +1,6 @@
 import type { VoiceAudio } from '@shared/types'
 import { liveDictation } from './liveDictation'
+import type { OutputControl } from './playbackGate'
 import { speechOnly } from './voiceNoise'
 import processorUrl from './captureProcessor.js?url&no-inline'
 
@@ -82,8 +83,12 @@ function record(
 }
 
 interface Turn {
+  attach: (flush: () => Promise<void>) => void
+  filter: (frame: Float32Array) => Float32Array[]
   pauseMs: number
-  respond: () => Promise<void>
+  begin: () => void
+  ready: () => Promise<void>
+  respond: () => void
 }
 
 async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: () => void) => void,
@@ -111,23 +116,27 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
         ended = true
         reject(err)
       }
-      let muted = false
+      let finishing = false
+      const backlog: Float32Array[] = []
       async function respond(): Promise<void> {
-        if (!turn || ended || muted) return
-        muted = true
-        track.enabled = false
+        if (!turn || ended || finishing) return
+        finishing = true
         onStop()
         const last = await session.stop()
         signal.throwIfAborted()
         if (ended) return
         commit(last)
-        await turn.respond()
-        // Drop speaker decay and queued frames before opening a fresh turn.
-        await new Promise(resolve => setTimeout(resolve, 220))
-        if (signal.aborted || ended) return
-        capture.port.postMessage('flush')
+        turn.respond()
+        signal.throwIfAborted()
+        session = createSession()
+        finishing = false
+        while (!ended && !finishing && backlog.length) session.push(backlog.shift()!)
       }
-      const createSession = (): ReturnType<typeof liveDictation> => liveDictation(signal, pcm => window.orgai.voice.transcribe(pcm), preview, commit, fail, () => {
+      const createSession = (): ReturnType<typeof liveDictation> => liveDictation(signal, async pcm => {
+        if (turn) await turn.ready()
+        signal.throwIfAborted()
+        return window.orgai.voice.transcribe(pcm)
+      }, preview, commit, fail, () => {
         ended = true
         close()
         onStop()
@@ -135,21 +144,29 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
           if (!signal.aborted && text) commit(text)
           fail(new Error('The microphone stopped because transcription fell behind. Check your draft and repeat any missing words.'))
         }, fail)
-      }, turn && { pauseMs: turn.pauseMs, end: () => { void respond().catch(fail) } })
+      }, turn && { pauseMs: turn.pauseMs, begin: turn.begin, end: () => { void respond().catch(fail) } })
       let session = createSession()
+      const flushes: Array<() => void> = []
+      turn?.attach(() => new Promise<void>(resolve => {
+        if (signal.aborted || ended) return resolve()
+        flushes.push(resolve)
+        capture.port.postMessage('flush')
+      }))
       capture.port.onmessage = event => {
         if (ended || signal.aborted) return
         if (event.data === 'flushed') {
-          try {
-            onStart(stop)
-            if (ended || signal.aborted) return
-            session = createSession()
-            track.enabled = true
-            muted = false
-          } catch (error) {
-            fail(error)
+          flushes.shift()?.()
+          return
+        }
+        try {
+          for (const frame of turn ? turn.filter(event.data) : [event.data]) {
+            if (!finishing) session.push(frame)
+            else if (backlog.length < 156) backlog.push(frame)
+            else throw new Error('Transcription fell behind. Voice stopped. Repeat your last message.')
           }
-        } else if (!muted) session.push(event.data)
+        } catch (error) {
+          fail(error)
+        }
       }
       capture.onprocessorerror = () => fail(new Error('Microphone processing stopped.'))
       track.onended = () => fail(new Error('The microphone disconnected.'))
@@ -209,9 +226,76 @@ export async function captureVoice(
   }
 }
 
+// Chromium's media player stretches time independently of pitch. Keep the audio
+// in memory and use the existing media-src data: policy for custom speeds.
+export function waveBytes({ samples, sampleRate }: VoiceAudio): Uint8Array {
+  const bytes = new Uint8Array(44 + samples.length * 2)
+  const view = new DataView(bytes.buffer)
+  const tag = (offset: number, value: string) => bytes.set(new TextEncoder().encode(value), offset)
+  tag(0, 'RIFF')
+  view.setUint32(4, bytes.length - 8, true)
+  tag(8, 'WAVEfmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, 1, true)
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, sampleRate * 2, true)
+  view.setUint16(32, 2, true)
+  view.setUint16(34, 16, true)
+  tag(36, 'data')
+  view.setUint32(40, bytes.length - 44, true)
+  samples.forEach((sample, i) => view.setInt16(44 + i * 2, Math.round(Math.min(1, Math.max(-1, sample)) * 32767), true))
+  return bytes
+}
+
+function stretch(audio: VoiceAudio, signal: AbortSignal, rate: number, context: AudioContext, gain: GainNode, output?: (control?: OutputControl) => void): Promise<void> {
+  const bytes = waveBytes(audio)
+  const chunks: string[] = []
+  for (let i = 0; i < bytes.length; i += 24576) chunks.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 24576))))
+  const player = new Audio('data:audio/wav;base64,' + chunks.join(''))
+  player.preservesPitch = true
+  player.playbackRate = rate
+  const source = context.createMediaElementSource(player)
+  source.connect(gain)
+  return new Promise((resolve, reject) => {
+    const stop = () => {
+      player.onended = player.onerror = null
+      signal.removeEventListener('abort', stop)
+      player.pause()
+      source.disconnect()
+      player.removeAttribute('src')
+      player.load()
+      resolve()
+    }
+    const failed = () => {
+      reject(new Error('Could not play speech at this speed.'))
+      stop()
+    }
+    signal.addEventListener('abort', stop, { once: true })
+    player.onended = stop
+    player.onerror = failed
+    const play = () => {
+      void player.play().catch(err => {
+        if (!player.paused || err.name !== 'AbortError') failed()
+      })
+    }
+    output?.({
+      pause: async () => {
+        player.pause()
+        await context.suspend()
+      },
+      resume: () => {
+        void context.resume().then(() => { if (!signal.aborted) play() }, failed)
+      }
+    })
+    play()
+  })
+}
+
 /** Plays one PCM chunk and resolves at its end or on cancellation. */
-export function playChunk(context: AudioContext, gain: GainNode, audio: VoiceAudio, signal: AbortSignal, rate = 1): Promise<void> {
+export function playChunk(context: AudioContext, gain: GainNode, audio: VoiceAudio, signal: AbortSignal, rate = 1, output?: (control?: OutputControl) => void): Promise<void> {
   signal.throwIfAborted()
+  if (rate !== 1) return stretch(audio, signal, rate, context, gain, output)
   const buffer = context.createBuffer(1, audio.samples.length, audio.sampleRate)
   buffer.copyToChannel(new Float32Array(audio.samples), 0)
   const source = context.createBufferSource()
@@ -233,6 +317,7 @@ export function playChunk(context: AudioContext, gain: GainNode, audio: VoiceAud
     signal.addEventListener('abort', abort, { once: true })
     try {
       source.start()
+      output?.({ pause: () => context.suspend(), resume: () => { void context.resume().catch(() => {}) } })
     } catch (err) {
       cleanup()
       reject(err)

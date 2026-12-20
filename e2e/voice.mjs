@@ -52,7 +52,7 @@ try {
     await page.getByRole('button', { name: 'Set up voice dictation' }).waitFor()
   } else check(initial.phase === 'missing', 'Fresh app has the native runtime and no voice packs')
   await app.evaluate(({ ipcMain, Menu }) => {
-    const state = { phase: 'missing', downloadBytes: 1000, pocketBytes: 98337865, progress: 0, speakers: [{ id: 0, name: 'A' }, { id: 1, name: 'B' }, { id: 9, name: 'George' }] }
+    const state = { phase: 'missing', downloadBytes: 1000, pocketBytes: 98337865, progress: 0, speakers: [{ id: 0, name: 'A' }, { id: 101, name: 'B' }, { id: 9, name: 'George' }] }
     const calls = globalThis.voiceTest = { spoken: [], recordings: 0 }
     const mock = (operation, fn) => {
       ipcMain.removeHandler('voice:' + operation)
@@ -69,7 +69,7 @@ try {
     mock('transcribe', (_, samples) => {
       if (!(samples instanceof Float32Array) || samples.length < 1000 || samples.length > 480000) throw Error('Bad PCM')
       calls.recordings++
-      return 'dictated words'
+      return calls.nextWords ?? 'dictated words'
     })
     mock('speak', (_, request) => {
       calls.spoken.push(request)
@@ -86,6 +86,12 @@ try {
       if (window.denyVoice) throw new DOMException('Denied', 'NotAllowedError')
       await ctx.resume()
       const destination = ctx.createMediaStreamDestination()
+      window.resumeSpeech = () => {
+        const more = ctx.createOscillator()
+        more.connect(destination)
+        more.start()
+        window.voiceOscillator = more
+      }
       const tone = ctx.createOscillator()
       tone.start()
       tone.connect(destination)
@@ -134,7 +140,7 @@ try {
   await sleep(300)
   await page.keyboard.press('Escape')
   await by('setup').click()
-  check(await by('speaker').inputValue() === '1' && await by('speed').inputValue() === '0.7' &&
+  check(await by('speaker').inputValue() === '101' && await by('speed').inputValue() === '0.7' &&
     await by('volume').inputValue() === '95', 'Speaker, speed and volume survive reopening settings')
   await page.keyboard.press('Escape')
   await field.fill('Keep this')
@@ -163,7 +169,7 @@ try {
   await read.click()
   await sleep(400)
   const calls = await app.evaluate(() => globalThis.voiceTest)
-  check(calls.recordings >= 2 && calls.spoken.length >= 2 && calls.spoken.every(s => s.speaker === 1 && s.speed >= 0.7 && s.speed < 0.74),
+  check(calls.recordings >= 2 && calls.spoken.length >= 2 && calls.spoken.every(s => s.speaker === 101 && s.speed >= 0.7 && s.speed < 0.74),
     'Preview and reply use selected voice and rate, cancelled capture never transcribes')
   check(/stop/i.test(await read.getAttribute('aria-label')), 'Reply playback can be stopped')
   await read.click()
@@ -171,6 +177,14 @@ try {
   await page.evaluate(() => {
     document.hasFocus = () => true
     Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+  })
+  await page.evaluate(() => {
+    const create = AudioContext.prototype.createMediaElementSource
+    AudioContext.prototype.createMediaElementSource = function (element) {
+      window.replyPlayer = element
+      window.replyContext = this
+      return create.call(this, element)
+    }
   })
   await by('conversation').press('Enter')
   await shot('consent')
@@ -189,13 +203,51 @@ try {
   await sleep(2400)
   await shot('reply')
   await by('skip').waitFor()
-  check(await page.evaluate(() => !window.voiceTrack.enabled), 'Microphone muted while speaking')
+  check(await page.evaluate(() => window.voiceTrack.enabled), 'Microphone stays on for hands-free interruption')
+  await app.evaluate(() => { globalThis.voiceTest.nextWords = 'Wait, go back to yesterday' })
+  await sleep(350)
+  await page.evaluate(() => window.resumeSpeech())
+  await by('skip').waitFor({ state: 'hidden' })
+  await by('turn').filter({ hasText: 'Wait, go back to yesterday' }).waitFor()
+  await page.evaluate(() => window.voiceOscillator.stop())
+  await by('skip').waitFor()
+  check(await page.locator('.entry.user').filter({ hasText: 'Wait, go back to yesterday' }).count() === 1,
+    'Speaking interrupts playback and sends exactly one follow-up without a button')
+  // A brief speaker reflection dies away while playback is suspended.
+  await sleep(300)
+  const sentCount = await page.locator('.entry.user').count()
+  await page.evaluate(() => {
+    window.resumeSpeech()
+    window.voiceOscillator.stop(window.voiceOscillator.context.currentTime + 0.16)
+  })
+  await page.waitForFunction(() => window.replyContext?.state === 'suspended' && window.replyPlayer.paused)
+  const pausedAt = await page.evaluate(() => window.replyPlayer.currentTime)
+  await page.waitForFunction(time => window.replyContext.state === 'running' && window.replyPlayer.currentTime > time + 0.1, pausedAt)
+  check(await by('skip').isVisible() && await page.locator('.entry.user').count() === sentCount,
+    'Brief playback reflection resumes the reply without a turn')
+  await app.evaluate(() => { globalThis.voiceTest.nextWords = 'dictated words' })
   await by('skip').click()
   await by('turn').filter({ hasText: 'Listening' }).waitFor()
   check(await page.evaluate(() => window.voiceTrack.enabled), 'Conversation returns to listening')
-  await page.keyboard.press('Escape')
+  await app.evaluate(() => { globalThis.voiceTest.nextWords = 'Please repeat the first point' })
+  await sleep(350)
+  await page.evaluate(() => window.resumeSpeech())
+  await by('turn').filter({ hasText: 'Please repeat the first point' }).waitFor()
+  await page.evaluate(() => window.voiceOscillator.stop())
+  await by('skip').waitFor()
+  await sleep(350)
+  const beforeEcho = await page.locator('.entry.user').count()
+  await app.evaluate(() => { globalThis.voiceTest.nextWords = 'Mock reply to: Please repeat the first point' })
+  await page.evaluate(() => window.resumeSpeech())
+  await by('turn').filter({ hasText: 'Mock reply to:' }).waitFor()
+  await page.evaluate(() => window.voiceOscillator.stop())
+  await by('turn').waitFor({ state: 'hidden' })
   await page.waitForFunction(() => window.voiceTrack.readyState === 'ended')
-  check(true, 'Escape ends hands-free voice')
+  const draft = page.locator('.composer textarea:visible').last()
+  check(await draft.inputValue() === 'Mock reply to: Please repeat the first point' &&
+    await page.locator('.entry.user').count() === beforeEcho, 'An uncertain repeated phrase stops voice and stays in the draft')
+  await draft.fill('')
+  await app.evaluate(() => { globalThis.voiceTest.nextWords = 'dictated words' })
   await by('setup').click()
   await by('remove').press('Enter')
   await page.getByText('Removing voice models…').waitFor()
@@ -233,10 +285,36 @@ try {
   await sleep(350)
   await shot('bundled-preferences')
   await page.keyboard.press('Escape')
-  await field.fill('Hello')
+  await field.fill('Hello [mock:model-switch]')
   await field.press('Enter')
   await by('conversation').waitFor()
   check(true, 'Built-in conversation available without downloading models')
+  await by('setup').click()
+  await by('speed').press('ArrowLeft')
+  await by('preview').click()
+  await by('preview').filter({ hasText: 'Stop preview' }).waitFor()
+  await sleep(350)
+  check(await by('preview').innerText() === 'Stop preview', 'Pitch-preserving playback runs at custom speed')
+  await by('preview').click()
+  await page.keyboard.press('Escape')
+  await page.evaluate(fakeMic, false)
+  await page.evaluate(() => {
+    document.hasFocus = () => true
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+  })
+  const input = page.locator('.composer textarea:visible').last()
+  await input.fill('Please keep working [mock:model-switch-hold]')
+  await input.press('Enter')
+  await page.locator('.entry.text').filter({ hasText: 'Please keep working' }).last().waitFor()
+  await by('conversation').click()
+  await by('turn-start').click()
+  await by('turn').filter({ hasText: 'dictated words' }).waitFor()
+  await page.evaluate(() => window.voiceOscillator.stop())
+  await by('turn').filter({ hasText: 'Follow-up queued' }).waitFor()
+  check(!await page.locator('.entry.user').filter({ hasText: /^dictated words$/ }).count(), 'A running turn holds the hands-free follow-up')
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(() => [...document.querySelectorAll('.composer textarea')].some(t => t.value === 'dictated words'))
+  check(true, 'Stopping before dispatch preserves the follow-up in its draft')
   await page.getByTestId('nav-schedules').click()
   const ask = page.getByTestId('schedules-ask')
   const mic = ask.getByTestId('voice-dictate')

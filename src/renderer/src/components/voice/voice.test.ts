@@ -1,12 +1,57 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { captureVoice, monoSamples } from './voiceAudio'
-import { voicePreferences } from './voicePlayback'
+import { captureVoice, monoSamples, waveBytes } from './voiceAudio'
+import { speakTurn, voicePreferences } from './voicePlayback'
 import { cancelVoice, claimVoice, finishVoice, refreshVoice } from './voiceSession'
-import { appendDictation, restoreDraft, speechChunks, turnReply } from './voiceText'
+import { appendDictation, echoOfReply, restoreDraft, speechChunks, spokenPhrases, turnReply } from './voiceText'
 
 afterEach(() => vi.unstubAllGlobals())
 
 describe('voice payloads', () => {
+  it('resumes before the next chunk when the first ends during a pending pause', async () => {
+    let pending: (() => void) | undefined
+    let clips = 0
+    vi.stubGlobal('AudioContext', class {
+      createGain() { return { gain: {}, connect() {} } }
+      createBuffer() { return { copyToChannel() {} } }
+      createBufferSource() {
+        return {
+          playbackRate: {}, connect() {}, disconnect() {}, onended: null as null | (() => void),
+          start() {
+            expect(pending).toBeUndefined()
+            clips++
+            queueMicrotask(() => this.onended?.())
+          }
+        }
+      }
+      suspend() { return new Promise<void>(resolve => { pending = resolve }) }
+      async resume() {
+        await Promise.resolve()
+        pending?.()
+        pending = undefined
+      }
+      async close() {}
+    })
+    vi.stubGlobal('window', { orgai: { voice: { speak: async () => ({ sampleRate: 24000, samples: Float32Array.of(0) }) } } })
+    await speakTurn('x'.repeat(500), { speed: 1, volume: 100, speaker: 200 }, new AbortController().signal,
+      control => { if (clips === 1) void control?.pause() })
+    expect(clips).toBe(2)
+  })
+  it('encodes the original sample rate and clips outliers for pitch-preserving playback', () => {
+    const bytes = waveBytes({ samples: Float32Array.of(-2, 0, 1), sampleRate: 24000 })
+    const view = new DataView(bytes.buffer)
+    expect(view.getUint32(24, true)).toBe(24000)
+    expect(view.getUint32(40, true)).toBe(6)
+    expect(view.getInt16(44, true)).toBe(-32767)
+    expect(view.getInt16(48, true)).toBe(32767)
+  })
+  it('groups short thoughts and skips a recent playback echo', () => {
+    const reply = 'Hmm. Do you mean the first version, or the second?'
+    expect([...spokenPhrases(reply)]).toEqual([reply])
+    expect(echoOfReply('do you mean the first version', reply)).toBe(true)
+    expect(echoOfReply('Do you mean a first version', reply)).toBe(true)
+    expect(echoOfReply('Wait, go back to yesterday', reply)).toBe(false)
+    expect([...spokenPhrases(reply.repeat(20))].every(s => s.length <= 400)).toBe(true)
+  })
   it('starts with Pocket Lewis at normal speed and honours existing preferences', () => {
     const speakers = [{ id: 9, name: 'George' }, { id: 110, name: 'Pocket · Lewis' }]
     vi.stubGlobal('localStorage', { getItem: () => null })
@@ -19,7 +64,8 @@ describe('voice payloads', () => {
     const user = { ...root, id: 'a', block: { kind: 'user' as const, text: 'Hello' } }
     const reply = { ...root, id: 'b', block: { kind: 'text' as const, text: '**Hello** there!' } }
     const entries = [user, reply, { ...reply, agentId: 'other', id: 'c' }, { ...reply, source: 'harness' as const, id: 'd' }]
-    expect(turnReply(entries, new Set(['a', 'b']), 'root', 'Hello')).toBe('')
+    expect(turnReply(entries, new Set(['a', 'b']), 'root', 'Hello')).toBeUndefined()
+    expect(turnReply([user], new Set(), 'root', 'Hello')).toBe('')
     expect(turnReply(entries, new Set(), 'root', 'Hello')).toBe('Hello there!')
     expect(() => turnReply([...entries, user], new Set(), 'root', 'Hello')).toThrow()
   })
