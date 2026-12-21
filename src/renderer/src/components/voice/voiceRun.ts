@@ -66,9 +66,11 @@ export function lastReply(entries: readonly TranscriptEntry[], root: string): st
 }
 
 /** Local status speaks counts and plan titles only. Tool inputs and thinking never enter playback. */
-export function voiceBrief(status: RunStatus, agents: readonly Pick<AgentInstance, 'state'>[], plan?: Pick<RunPlan, 'steps'>): string {
+export function voiceBrief(status: RunStatus, agents: readonly (Pick<AgentInstance, 'state'> & { parentId?: string | null })[], plan?: Pick<RunPlan, 'steps'>): string {
   const working = agents.filter(agent => isWorkingAgent(agent.state)).length
+  const reports = agents.filter(agent => agent.parentId && isWorkingAgent(agent.state)).length
   const lead = status === 'idle' ? 'Ready for your next message.'
+    : reports > 0 ? 'I’m working with ' + reports + (reports === 1 ? ' subagent.' : ' subagents.')
     : working > 1 ? working + ' agents are working.' : 'The run is in progress.'
   const steps = plan?.steps
   if (!steps?.length) return lead

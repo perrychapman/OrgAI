@@ -7,7 +7,8 @@ import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { childEnvFor } from '../systemCerts'
 import { downloadAsset, type ModelMember } from './download'
-import { MODEL_ASSETS } from './models'
+import { MODEL_ASSETS, NATURAL_KOKORO, NATURAL_KOKORO_FILES } from './models'
+import { TEAM_VOCABULARY } from './naturalText'
 
 const STAGE_PREFIX = '.voice-install-'
 const MODEL_FOLDER = 'voice-models-v1'
@@ -78,25 +79,12 @@ async function expectedFilesPresent(directory: string, files: readonly string[])
   }
 }
 
-export function createModelStore(
-  directory: string,
-  assets = MODEL_ASSETS,
-  download = downloadAsset,
-  unpack = extract,
-  folder: 'voice-models-v1' | 'voice-pocket-v1' = MODEL_FOLDER
-) {
-  const root = resolve(directory)
-  const parent = dirname(root)
-  const modelDirectory = join(root, folder)
-  const downloadBytes = assets.reduce((total, asset) => total + asset.bytes, 0)
-  const pinSet = assets.map(asset => asset.sha256).join('\n')
-  const pins = assets.flatMap(({ contents, sha256, bytes }) => 'filename' in contents
-    ? [{ filename: contents.filename, sha256, maxBytes: bytes }] : [...contents.members])
+function createModelVerifier(pins: readonly ModelMember[]) {
   const files = pins.map(pin => pin.filename)
   const verified = new Map<string, string>()
 
   // Hash every model before its first use and again on any file identity or metadata change.
-  async function verifyFiles(folder: string, signal?: AbortSignal): Promise<boolean> {
+  return async function verifyFiles(folder: string, signal?: AbortSignal): Promise<boolean> {
     if (!await expectedFilesPresent(folder, files)) return false
     for (const pin of pins) {
       signal?.throwIfAborted()
@@ -115,6 +103,45 @@ export function createModelStore(
     }
     return true
   }
+}
+
+export function createNaturalVoiceStore(directory: string, source: 'bundle' | 'cache' = 'bundle') {
+  const root = resolve(directory)
+  const modelDirectory = join(root, NATURAL_KOKORO.folder)
+  const vocabulary = source === 'cache' ? [] : Object.values(TEAM_VOCABULARY).map(({ filename, text }) => ({
+    filename, maxBytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex')
+  }))
+  const verifyFiles = createModelVerifier([...NATURAL_KOKORO_FILES, ...vocabulary])
+  async function ready(signal?: AbortSignal): Promise<boolean> {
+    try {
+      signal?.throwIfAborted()
+      return (await lstat(root)).isDirectory() && await verifyFiles(modelDirectory, signal)
+    } catch {
+      signal?.throwIfAborted()
+      return false
+    }
+  }
+  async function remove(): Promise<void> {
+    if (await expectedFilesPresent(root, [])) await rm(modelDirectory, { recursive: true, force: true })
+  }
+  return { modelDirectory, ready, remove }
+}
+
+export function createModelStore(
+  directory: string,
+  assets = MODEL_ASSETS,
+  download = downloadAsset,
+  unpack = extract,
+  folder: 'voice-models-v1' | 'voice-pocket-v1' = MODEL_FOLDER
+) {
+  const root = resolve(directory)
+  const parent = dirname(root)
+  const modelDirectory = join(root, folder)
+  const downloadBytes = assets.reduce((total, asset) => total + asset.bytes, 0)
+  const pinSet = assets.map(asset => asset.sha256).join('\n')
+  const pins = assets.flatMap(({ contents, sha256, bytes }) => 'filename' in contents
+    ? [{ filename: contents.filename, sha256, maxBytes: bytes }] : [...contents.members])
+  const verifyFiles = createModelVerifier(pins)
   let canonicalParent: string | undefined
 
   async function checkRoot(): Promise<boolean> {

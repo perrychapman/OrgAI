@@ -1,12 +1,11 @@
 import { constants } from 'node:fs'
-import { chmod, copyFile, lstat, mkdir, realpath } from 'node:fs/promises'
+import { chmod, copyFile, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { createModelStore } from '../src/main/voice/modelStore'
-import { MODEL_ASSETS, POCKET_ASSETS, VOICE_PROFILES } from '../src/main/voice/models'
-import { readFile } from 'node:fs/promises'
+import { createModelStore, createNaturalVoiceStore } from '../src/main/voice/modelStore'
+import { TEAM_VOCABULARY } from '../src/main/voice/naturalText'
+import { MODEL_ASSETS, NATURAL_KOKORO, NATURAL_KOKORO_FILES, POCKET_ASSETS, VOICE_PROFILES } from '../src/main/voice/models'
 import { createHash } from 'node:crypto'
 
-const destination = resolve(process.argv.at(-1)!)
 const root = await realpath(process.cwd())
 let cache = root
 for (const part of ['node_modules', '.cache', 'orgai-models']) {
@@ -22,9 +21,12 @@ for (const part of ['node_modules', '.cache', 'orgai-models']) {
 }
 const signal = new AbortController().signal
 
-async function stage(folder: 'voice-models-v1' | 'voice-pocket-v1', assets: typeof MODEL_ASSETS) {
+async function stage(destination: string, folder: 'voice-models-v1' | 'voice-pocket-v1', assets: typeof MODEL_ASSETS) {
   const store = createModelStore(cache, assets, undefined, undefined, folder)
   if (!await store.ready()) {
+    if (process.env.npm_config_offline === 'true') {
+      throw new Error('Offline build needs a verified local voice cache for ' + folder)
+    }
     console.log('Fetching verified speech assets for', folder)
     await store.install(signal, () => {})
   }
@@ -47,19 +49,71 @@ async function stage(folder: 'voice-models-v1' | 'voice-pocket-v1', assets: type
   console.log('Verified bundled', folder)
 }
 
-await mkdir(destination)
-await chmod(destination, 0o755)
-await stage('voice-models-v1', [MODEL_ASSETS[0]])
-for (const { file, sha256 } of VOICE_PROFILES) {
-  const target = join(destination, file)
-  await copyFile(join(root, 'build', file), target, constants.COPYFILE_EXCL)
-  if (createHash('sha256').update(await readFile(target)).digest('hex') !== sha256) {
-    throw new Error('Unexpected voice reference ' + file)
+async function prepareNatural(modelDirectory: string, fst: string) {
+  const store = createNaturalVoiceStore(cache, 'cache')
+  if (await store.ready()) return
+  const source = resolve(modelDirectory)
+  if (!(await lstat(source)).isDirectory()) throw new Error('Expected a local Kokoro v1 model directory.')
+  await mkdir(store.modelDirectory)
+  try {
+    for (const { filename, maxBytes } of NATURAL_KOKORO_FILES) {
+      const file = filename === NATURAL_KOKORO.rules ? resolve(fst) : join(source, filename)
+      const info = await lstat(file)
+      if (!info.isFile() || info.size !== maxBytes) throw new Error('Unexpected Kokoro v1 file ' + filename)
+      await copyFile(file, join(store.modelDirectory, filename), constants.COPYFILE_EXCL)
+    }
+    if (!await store.ready()) throw new Error('Kokoro v1 voice cache verification failed.')
+  } catch (error) {
+    await rm(store.modelDirectory, { recursive: true, force: true })
+    throw error
   }
-  await chmod(target, 0o644)
 }
-await stage('voice-pocket-v1', POCKET_ASSETS)
-await copyFile('node_modules/typescript/LICENSE', join(destination, 'Apache-2.0.txt'))
-await copyFile('scripts/voice-notices.txt', join(destination, 'NOTICE.txt'))
-await chmod(join(destination, 'NOTICE.txt'), 0o644)
-await chmod(join(destination, 'Apache-2.0.txt'), 0o644)
+
+async function stageNatural(destination: string) {
+  const cached = createNaturalVoiceStore(cache, 'cache')
+  try {
+    await lstat(cached.modelDirectory)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+  if (!await cached.ready()) throw new Error('Kokoro v1 voice cache verification failed.')
+  const packaged = createNaturalVoiceStore(destination)
+  await mkdir(packaged.modelDirectory, { mode: 0o755 })
+  for (const { filename } of NATURAL_KOKORO_FILES) {
+    const target = join(packaged.modelDirectory, filename)
+    await copyFile(join(cached.modelDirectory, filename), target, constants.COPYFILE_EXCL)
+  }
+  for (const { filename, text } of Object.values(TEAM_VOCABULARY)) {
+    await writeFile(join(packaged.modelDirectory, filename), text, { flag: 'wx', mode: 0o644 })
+  }
+  if (!await packaged.ready()) throw new Error('Bundled Kokoro v1 voice verification failed.')
+  console.log('Verified bundled', NATURAL_KOKORO.folder)
+}
+
+const args = process.argv.slice(2)
+if (args[0] === '--prepare-natural' && args.length === 3) {
+  await prepareNatural(args[1], args[2])
+  console.log('Verified local voice cache', join(cache, NATURAL_KOKORO.folder))
+} else if (args.length === 1 && !args[0].startsWith('--')) {
+  const destination = resolve(args[0])
+  await mkdir(destination)
+  await chmod(destination, 0o755)
+  await stage(destination, 'voice-models-v1', [MODEL_ASSETS[0]])
+  for (const { file, sha256 } of VOICE_PROFILES) {
+    const target = join(destination, file)
+    await copyFile(join(root, 'build', file), target, constants.COPYFILE_EXCL)
+    if (createHash('sha256').update(await readFile(target)).digest('hex') !== sha256) {
+      throw new Error('Unexpected voice reference ' + file)
+    }
+    await chmod(target, 0o644)
+  }
+  await stage(destination, 'voice-pocket-v1', POCKET_ASSETS)
+  await stageNatural(destination)
+  await copyFile('node_modules/typescript/LICENSE', join(destination, 'Apache-2.0.txt'))
+  await copyFile('scripts/voice-notices.txt', join(destination, 'NOTICE.txt'))
+  await chmod(join(destination, 'NOTICE.txt'), 0o644)
+  await chmod(join(destination, 'Apache-2.0.txt'), 0o644)
+} else {
+  throw new Error('Expected a destination or --prepare-natural <local Kokoro v1 directory> <local English normalization FST>.')
+}

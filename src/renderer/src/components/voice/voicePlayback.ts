@@ -7,6 +7,10 @@ import { monitor, type VoiceMeters } from './voiceSignal'
 import type { OutputControl } from './playbackGate'
 
 export interface VoicePreferences {
+  version?: number
+  output?: string
+  interruptible?: boolean
+  greeting?: boolean
   pauseMs?: number
   delivery?: Delivery
   continuous?: boolean
@@ -24,14 +28,23 @@ export function voicePreferences(speakers: VoiceState['speakers']): VoicePrefere
   } catch {
     // Ignore unavailable storage or an unreadable preference.
   }
-  const speed = speakers.some(s => s.id === saved?.speaker) ? saved?.speed ?? 1 : 1
+  const natural = speakers.some(s => s.id === 324)
+  // Offer a direct neural counterpart on first upgrade. Once a speaker is
+  // selected here, including a classic voice, that exact choice wins.
+  const upgrades: Record<number, number> = { 200: 324, 201: 321, 202: 303, 203: 316 }
+  const selected = natural && !saved?.version ? upgrades[saved?.speaker ?? 200] ?? saved?.speaker : saved?.speaker
+  const speed = speakers.some(s => s.id === selected) ? saved?.speed ?? 1 : 1
   const volume = saved?.volume ?? 100
   return {
+    version: 2,
+    output: typeof saved?.output === 'string' && saved.output.length <= 256 ? saved.output : '',
+    interruptible: saved?.interruptible !== false,
+    greeting: saved?.greeting !== false,
     pauseMs: [800, 1200, 1800, 2500].find(ms => ms === saved?.pauseMs) ?? 1200,
     delivery: saved?.delivery === 'steady' || saved?.delivery === 'conversational' || saved?.delivery === 'expressive'
       ? saved.delivery : speakers.some(s => s.id >= 200) ? 'expressive' : 'conversational',
     continuous: saved?.continuous !== false,
-    speaker: speakers.find(speaker => speaker.id === saved?.speaker)?.id ??
+    speaker: speakers.find(speaker => speaker.id === selected)?.id ?? speakers.find(s => s.id === 324)?.id ??
       speakers.find(speaker => speaker.id === 110)?.id ?? speakers[0]?.id ?? 0,
     speed: Number.isFinite(speed) ? Math.max(0.7, Math.min(1.4, speed)) : 1,
     volume: Number.isFinite(volume) ? Math.max(0, Math.min(100, volume)) : 100
@@ -50,13 +63,14 @@ export async function readVoice(
   owner: object,
   text: string,
   preferences: VoicePreferences,
-  reportError: (message: string) => void
+  reportError: (message: string) => void,
+  feedback?: PlaybackFeedback
 ): Promise<void> {
   if (!text.trim()) return
   const current = claimVoice(owner, 'playback')
   if (!current) return
   try {
-    await speakTurn(text, preferences, current.controller.signal)
+    await speakTurn(text, preferences, current.controller.signal, undefined, feedback)
   } catch (err) {
     if (!current.controller.signal.aborted) reportError(cleanIpcError(err, 'Could not play voice audio.'))
   } finally {
@@ -64,23 +78,66 @@ export async function readVoice(
   }
 }
 
-export async function speakTurn(text: string, { speaker, speed, volume, delivery }: VoicePreferences, parent: AbortSignal,
-  output?: (control?: OutputControl) => void, feedback?: { meters: VoiceMeters; phrase: (text: string) => void }): Promise<void> {
+interface PlaybackFeedback { meters: VoiceMeters; phrase: (text: string) => void }
+
+/** Bring quiet clips toward a consistent listening level without clipping
+ * speech peaks or overriding a user's chosen volume. */
+export function speechGain(samples: Float32Array): number {
+  let energy = 0
+  let voiced = 0
+  let peak = 0
+  for (const sample of samples) {
+    const x = Math.abs(sample)
+    peak = Math.max(peak, x)
+    if (x < 0.003) continue
+    voiced++
+    energy += x * x
+  }
+  if (!voiced || !Number.isFinite(peak)) throw new Error('The voice returned no sound. Try a different speaker in Voice preferences.')
+  return Math.min(3.2, 0.97 / peak, Math.max(0.74, 0.115 / Math.sqrt(energy / voiced)))
+}
+
+async function resumeOutput(context: AudioContext, device?: string): Promise<void> {
+  async function start() {
+    if (device) {
+      try {
+        const sink = context as AudioContext & { setSinkId: (id: string) => Promise<void> }
+        await sink.setSinkId(device)
+      } catch {
+        throw new Error('That output is unavailable. Choose System default in Voice preferences.')
+      }
+    }
+    await context.resume()
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([start(), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Audio did not start. Check the output in Voice preferences.')), 3000)
+    })])
+  } finally { clearTimeout(timer) }
+}
+
+export async function speakTurn(text: string, { speaker, speed, volume, delivery, output: device }: VoicePreferences, parent: AbortSignal,
+  output?: (control?: OutputControl) => void, feedback?: PlaybackFeedback): Promise<void> {
   const lifetime = new AbortController()
   const signal = AbortSignal.any([parent, lifetime.signal])
   signal.throwIfAborted()
   let context: AudioContext | undefined
+  let closing = false
   const close = (): void => {
-    if (context && context.state !== 'closed') void context.close().catch(() => {})
+    if (!context || closing || context.state === 'closed') return
+    closing = true
+    void context.close().catch(() => {})
   }
   try {
+    if (!volume) throw new Error('Voice volume is zero. Raise it in Voice preferences.')
     context = new AudioContext()
     const gain = context.createGain()
     gain.gain.value = volume / 100
     gain.connect(context.destination)
     if (feedback) feedback.meters.reply = monitor(gain)
     signal.addEventListener('abort', close, { once: true })
-    await context.resume()
+    await resumeOutput(context, device)
     signal.throwIfAborted()
     let playing = Promise.resolve()
     let resumeAt = 0
@@ -96,9 +153,10 @@ export async function speakTurn(text: string, { speaker, speed, volume, delivery
       signal.throwIfAborted()
       // A probe can suspend the shared output just as the preceding clip ends.
       // Queue resume even if the pending suspend has not updated state yet.
-      await context.resume()
+      await resumeOutput(context)
       signal.throwIfAborted()
-      playing = playChunk(context, gain, audio, signal, speaker >= 100 ? rate : 1, control => {
+      gain.gain.value = volume / 100 * speechGain(audio.samples)
+      playing = playChunk(context, gain, audio, signal, speaker >= 100 && speaker < 300 ? rate : 1, control => {
         output?.(control)
         if (control) feedback?.phrase(chunk)
       }).finally(() => {

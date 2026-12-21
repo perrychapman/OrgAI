@@ -28,6 +28,8 @@ import { openNewRunWith } from '../components/home/startRun'
 import { withOfficeDepartments } from '../lib/office/departments'
 import { CanvasViewMenu } from '../components/canvas/CanvasViewMenu'
 import { useVoiceState } from '../components/voice/voiceSession'
+import { VoiceConversation } from '../components/voice/VoiceConversation'
+import type { VoiceLaunch, VoiceSurface } from '../components/voice/voiceLaunch'
 import { planToolbar, type ToolbarInput, type ToolbarPlan } from '../lib/canvasToolbar'
 import { CanvasThemeMenu } from '../components/canvas/CanvasThemeMenu'
 import { PlanStrip } from '../components/canvas/PlanStrip'
@@ -70,7 +72,7 @@ import SaveAsProjectDialog from '../components/assistants/SaveAsProjectDialog'
 import RunMeta, { RunMetaAnnouncer, RunSentence } from '../components/RunMeta'
 import ProposalNextNote from '../components/proposals/ProposalNextNote'
 import { useCssVar } from '../lib/useCssVar'
-import { activeRun, useAppStore, useProjectSummaries, type RunState } from '../store/useAppStore'
+import { activeRun, newRunDraftKey, pendingDecisionCount, useAppStore, useProjectSummaries, type RunState } from '../store/useAppStore'
 import { Button, buttonClass } from '../components/ui/Button'
 import { CHAIN_EAGER_MEMBERS, canContinueIn, chainKeyOf, chainOf, continuedByIn, earlierMembersToLoad, endedComposerCopy, sessionOpenRunId } from '../lib/runChains'
 import { AgentNode, type AgentFlowNode } from '../components/AgentNode'
@@ -176,6 +178,21 @@ function readCollapsePref(): boolean {
  */
 export default function LiveRunView({ project }: { project: Project }): ReactElement {
   const runId = useAppStore((s) => activeRun(s)?.summary.id)
+  const panel = useRef<HTMLDivElement>(null)
+  const [intent, setIntent] = useState<VoiceLaunch>()
+  const [surface, setSurface] = useState<VoiceSurface>()
+  const [voiceNotice, setVoiceNotice] = useState('')
+  const mayContinue = useAppStore(s => {
+    const run = activeRun(s)
+    return !run || (['starting', 'running', 'idle'].includes(run.summary.status) && !run.summary.hold && !pendingDecisionCount(run))
+  })
+  const entry = intent?.projectId === project.id && intent.runId === runId && mayContinue ? intent : undefined
+  const closeJarvis = useCallback(() => {
+    setIntent(undefined)
+    setSurface(undefined)
+  }, [])
+  useLayoutEffect(() => { if (intent && !entry) closeJarvis() }, [entry, intent, closeJarvis])
+  useEffect(() => setVoiceNotice(''), [project.id, runId])
   const hasWorkspace = useAppStore((s) => !!s.draftPage[project.id] || !!s.activeRunByProject[project.id])
   const ensureWorkspace = useAppStore((s) => s.ensureWorkspace)
   const summaries = useProjectSummaries()
@@ -194,14 +211,21 @@ export default function LiveRunView({ project }: { project: Project }): ReactEle
         <RunTabs project={project} />
       </div>
       {/* Named, not labelled by a tab id: the tab carries the newest run of a chain, the view may show an earlier one. */}
-      <div data-view-motion={viewMotion} className="live-panel" id="run-panel" role="tabpanel" aria-label={runId ? 'Session' : 'New run'}>
+      {voiceNotice && <Banner tone="warning" testId="jarvis-launch-notice" onDismiss={() => setVoiceNotice('')}>{voiceNotice}</Banner>}
+      <div ref={panel} data-view-motion={viewMotion} className="live-panel" id="run-panel" role="tabpanel" aria-label={runId ? 'Session' : 'New run'}>
         {runId ? (
           <ReactFlowProvider key={`${project.id}:${chainKey}`}>
-            <RunView project={project} runId={runId} />
+            <RunView project={project} runId={runId} registerJarvis={entry ? setSurface : undefined} />
           </ReactFlowProvider>
         ) : (
-          <NewRunPage key={`new:${project.id}`} project={project} />
+          <NewRunPage key={`new:${project.id}`} project={project} voice={{
+            launch: entry, close: closeJarvis, register: setSurface,
+            open: () => { setVoiceNotice(''); setIntent({ projectId: project.id }) }
+          }} />
         )}
+        {entry && surface && <VoiceConversation launch={entry} runId={runId ?? ''}
+          draftKey={runId ?? newRunDraftKey(project.id)} canvas={surface.canvas} compactCanvas={surface.compact}
+          lead={surface.lead} opening={surface.opening} origin={panel} close={closeJarvis} error={setVoiceNotice} />}
       </div>
     </div>
   )
@@ -220,7 +244,9 @@ const ciLabels = {
   neutral: 'Neutral', stale: 'Stale', startup_failure: 'Failed to start'
 }
 
-function RunView({ project, runId }: { project: Project; runId: string }): ReactElement {
+function RunView({ project, runId, registerJarvis }: {
+  project: Project; runId: string; registerJarvis?: (surface: VoiceSurface) => void
+}): ReactElement {
   const run = useAppStore((s) => s.runs[runId])
   const teamRun = run.summary.kind === 'work' && !run.summary.quick && run.summary.team !== 'single'
   const routing = useProjectRunProvider(project)
@@ -1269,6 +1295,12 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
 
   // Re-fit when the canvas itself changes size (window resize, side panel, the line under it), until the user moves the view.
   const canvasRef = useRef<HTMLDivElement>(null)
+  const compactJarvis = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (registerJarvis && canvasRef.current) registerJarvis({
+      canvas: canvasRef.current, compact: dockHidden ? undefined : compactJarvis.current ?? undefined
+    })
+  }, [registerJarvis, dockHidden])
   const reducedRef = useRef(reducedMotion)
   const refitPending = useRef(false)
   reducedRef.current = reducedMotion
@@ -1701,7 +1733,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const ciStatus = ci && (!sessionOpen && ['watching', 'queued', 'running', 'retrying'].includes(ci.state)
     ? ciLabels.stopped : ciLabels[ci.state])
   const sceneInspector = usesScenePalette(options.presentation) || factoryOn
-  const voiceRunId = sendMode === 'reply' && !openCardCount && !session && !run.summary.hold ? runId : undefined
+  const voiceRunId = !registerJarvis && sendMode === 'reply' && !openCardCount && !session && !run.summary.hold ? runId : undefined
   const officeMessages = usesScenePalette(options.presentation) && selectedAgent ? (messages ?? []).filter((m) => m.from === selectedAgent.id || m.to === selectedAgent.id) : []
 
   return (
@@ -2030,6 +2062,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
           </LiveDock>
         )}
         <div className="live-composer-region">
+          {registerJarvis && <div className="jarvis-compact-host" ref={compactJarvis} />}
           {preferenceError?.runId === runId && (
             <div role="alert" className="ui-hint">
               {preferenceError.message}{' '}

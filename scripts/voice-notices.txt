@@ -1,5 +1,14 @@
 OrgAI offline voice
 
+Optional Kokoro v1.0 speech weights and voices by Hexgrad under Apache 2.0
+(https://huggingface.co/hexgrad/Kokoro-82M). ONNX distribution by Kokoro-ONNX
+and sherpa-onnx (https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models).
+The full-precision model, voices, tokens, Misaki English accent lexicons and
+license come from the local kokoro-int8-multi-lang-v1_0 release directory.
+The English text-normalization FST is the pinned sherpa-onnx english-tn
+release member also used by the legacy Kokoro English model. The original
+Apache 2.0 license is included as voice-natural-v1/LICENSE when bundled.
+
 Pocket TTS by Kyutai (https://huggingface.co/kyutai/pocket-tts).
 ONNX export by KevinAHM, quantized distribution by sherpa-onnx.
 Weights distributed unchanged under CC BY 4.0. See the accompanying LICENSE

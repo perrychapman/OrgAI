@@ -587,13 +587,13 @@ interface AppState {
   applyTemplate(projectId: string, template: Pick<OrgTemplateInfo, 'id' | 'name'>): Promise<void>
 
   /** `team: 'single'` starts an Ask run (one assistant, conversation layout). */
-  startRun(prompt: string, opts?: { scaffold?: boolean; images?: ImageAttachment[]; team?: RunTeam; goal?: StaffingGoal; extraVerification?: boolean } & Pick<StartRunInput, 'recommendedModel' | 'useModelApproval' | 'expectedPermissionMode' | 'expectedProjectUpdatedAt' | 'expectedRunProvider' | 'expectedProjectConnection' | 'modelSelection' | 'effort' | 'permissionMode' | 'excludeRoleIds' | 'maxBudgetUsd' | 'planning'>): Promise<void>
+  startRun(prompt: string, opts?: { scaffold?: boolean; images?: ImageAttachment[]; team?: RunTeam; goal?: StaffingGoal; extraVerification?: boolean } & Pick<StartRunInput, 'recommendedModel' | 'useModelApproval' | 'expectedPermissionMode' | 'expectedProjectUpdatedAt' | 'expectedRunProvider' | 'expectedProjectConnection' | 'modelSelection' | 'effort' | 'permissionMode' | 'excludeRoleIds' | 'maxBudgetUsd' | 'planning'>, onCreated?: (runId: string) => void): Promise<void>
   /**
    * One-shot: the Team / Ask mode the next New run page opens in (set by a caller such as Home's Start, read once by
    * NewRunPage on open via takeNewRunMode, then cleared). Never persisted; the page's sticky mode is left alone.
    */
-  newRunMode: { projectId: string; mode: 'team' | 'ask' } | null
-  setNewRunMode(projectId: string, mode: 'team' | 'ask' | null): void
+  newRunMode: { projectId: string; mode: 'team' | 'ask'; jarvis?: boolean } | null
+  setNewRunMode(projectId: string, mode: 'team' | 'ask' | null, jarvis?: boolean): void
   /** Reads and clears the one-shot mode for `projectId` (null when none is set for it). */
   takeNewRunMode(projectId: string): 'team' | 'ask' | null
   /** Start an Architect session for the selected project. */
@@ -2022,7 +2022,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     } else show()
   },
 
-  async startRun(prompt, opts) {
+  async startRun(prompt, opts, onCreated) {
     const project = selectedProject(get())
     // Assistants never start work runs through here (Chat has startQuick, the others their own start calls).
     if (!project || isVirtualProjectId(project.id)) return
@@ -2049,6 +2049,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       ...(opts?.maxBudgetUsd !== undefined ? { maxBudgetUsd: opts.maxBudgetUsd } : {}),
       ...(opts?.planning ? { planning: opts.planning } : {})
     })
+    // Bind the creator's view to the returned ID before a render can switch
+    // surfaces. A different session opening at the same time cannot inherit it.
+    onCreated?.(summary.id)
     get().handleEvent({ type: 'run.status', runId: summary.id, status: summary.status })
     set((s) => ({
       // Events may have landed before the IPC call returned; keep them and take the real summary.
@@ -2199,8 +2202,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   newRunMode: null,
-  setNewRunMode(projectId, mode) {
-    set({ newRunMode: mode ? { projectId, mode } : null })
+  setNewRunMode(projectId, mode, jarvis) {
+    set({ newRunMode: mode ? { projectId, mode, ...(jarvis ? { jarvis } : {}) } : null })
   },
   takeNewRunMode(projectId) {
     const one = get().newRunMode

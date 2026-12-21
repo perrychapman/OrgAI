@@ -1,4 +1,4 @@
-import type { ModelAsset } from './download'
+import type { ModelAsset, ModelMember } from './download'
 
 export const WHISPER = {
   encoder: 'sherpa-onnx-whisper-tiny.en/tiny.en-encoder.int8.onnx',
@@ -13,6 +13,35 @@ export const KOKORO = {
   lexicon: 'lexicon-en-us.txt',
   rules: 'english-tn/english_tn.fst'
 }
+
+export const NATURAL_KOKORO = {
+  folder: 'voice-natural-v1',
+  model: 'model.onnx',
+  voices: 'voices.bin',
+  tokens: 'tokens.txt',
+  rules: 'english_tn.fst',
+  lexicons: { british: 'lexicon-gb-en.txt', american: 'lexicon-us-en.txt' }
+} as const
+
+export const NATURAL_KOKORO_FILES: readonly ModelMember[] = [
+  { filename: NATURAL_KOKORO.model, maxBytes: 325560556, sha256: 'b40f62b166ac8164b0627ef48a0b358eda0985e272fb03ef5252e7206305da11' },
+  { filename: NATURAL_KOKORO.voices, maxBytes: 28200960, sha256: '1c5a5b983d3d50d8586d437a51f3faa2da7919ce76a013c081e65671a3447c29' },
+  { filename: NATURAL_KOKORO.tokens, maxBytes: 687, sha256: '6ebb6bb288f20f3ae8d004d3c2ca27697da27c037d75e81a60e2a6a663f95425' },
+  { filename: NATURAL_KOKORO.lexicons.american, maxBytes: 5956885, sha256: '7daaab53a181be9885b853a8582bf1838186317e5dadacbcef9c426d6fa0da14' },
+  { filename: NATURAL_KOKORO.lexicons.british, maxBytes: 6366635, sha256: 'c4cbb37316f62210dff52718a7afcaae24f50c032cc75ab47ae67b831d1049e7' },
+  { filename: NATURAL_KOKORO.rules, maxBytes: 5605218, sha256: 'ef6e6729b44ef95701a568bb06712a9ff75aba298ee24817945fe7b9805dec25' },
+  { filename: 'LICENSE', maxBytes: 11358, sha256: 'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30' }
+]
+
+export const NATURAL_SPEAKERS = [
+  { id: 324, name: 'Daniel · British', accent: 'british' },
+  { id: 303, name: 'Heart · American', accent: 'american' },
+  { id: 321, name: 'Emma · British', accent: 'british' },
+  { id: 316, name: 'Michael · American', accent: 'american' },
+  { id: 326, name: 'George · British', accent: 'british' },
+  { id: 322, name: 'Isabella · British', accent: 'british' },
+  { id: 318, name: 'Puck · American', accent: 'american' }
+] as const
 
 const releases = 'https://github.com/k2-fsa/sherpa-onnx/releases/download'
 

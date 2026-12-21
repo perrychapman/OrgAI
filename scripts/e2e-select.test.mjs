@@ -15,6 +15,10 @@ test('a voice canvas change exercises both hands-free and dictation walks', () =
   const result = sel('src/renderer/src/styles/voice-canvas.css')
   assert.ok(result.scripts.includes('voice'))
   assert.ok(result.scripts.includes('voice-canvas'))
+  assert.ok(result.scripts.includes('voice-orchestrator'))
+  for (const file of ['src/renderer/src/styles/voice-network.css', 'src/renderer/src/components/NewRunPage.tsx']) {
+    assert.ok(sel(file).scripts.includes('voice-orchestrator'))
+  }
   assert.ok(result.scripts.length < all.length)
 })
 

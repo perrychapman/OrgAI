@@ -10,9 +10,10 @@ if (!fixture || !existsSync(join(fixture, '.verified-models')) || process.env.E2
 }
 process.env.ORGAI_MOCK = '1'
 const pocket = resolve(fixture, '..', 'voice-pocket-v1')
-for (const folder of [fixture, ...(existsSync(join(pocket, '.verified-models')) ? [pocket] : [])]) {
-  cpSync(folder, join(DATA_DIR, 'data', 'voice', folder === fixture ? 'voice-models-v1' : 'voice-pocket-v1'),
-    { recursive: true, force: false, errorOnExist: true })
+const natural = process.env.ORGAI_VOICE_NATURAL_FIXTURE
+for (const [source, name] of [[fixture, 'voice-models-v1'], [natural, 'voice-natural-v1'],
+  [!natural && existsSync(join(pocket, '.verified-models')) && pocket, 'voice-pocket-v1']]) {
+  if (source) cpSync(source, join(DATA_DIR, 'data', 'voice', name), { recursive: true, force: false, errorOnExist: true })
 }
 const { app, page, shot } = await launch({ shotPrefix: 'voice-loopback', fakeMedia: true })
 page.setDefaultTimeout(t(45000))
@@ -27,16 +28,17 @@ try {
   await field.waitFor()
   const state = await page.evaluate(() => window.orgai.voice.status())
   if (state.phase !== 'ready') throw Error('The existing voice fixture did not pass the desktop integrity checks')
-  const speaker = state.speakers.find(s => s.id === 110)?.id ?? 9
+  if (natural && !state.speakers.some(s => s.id === 324)) throw Error('The neural voice fixture did not pass verification')
+  const speaker = natural ? 324 : state.speakers.find(s => s.id === 110)?.id ?? 9
   const seconds = await page.evaluate(async speaker => {
     // Hidden CI windows never have OS focus. Only this disposable mock window is simulated.
     document.hasFocus = () => true
     Object.defineProperty(document, 'hidden', { configurable: true, value: false })
-    localStorage.setItem('orgai.voice', JSON.stringify({ speaker, speed: 1, delivery: 'expressive', pauseMs: 800 }))
+    localStorage.setItem('orgai.voice', JSON.stringify({ speaker, speed: 1, delivery: 'expressive', pauseMs: 800, greeting: false }))
     const context = new AudioContext()
     const signal = context.createMediaStreamDestination()
     const create = async text => {
-      const { samples, sampleRate } = await window.orgai.voice.speak({ speaker: 3, text, speed: 1 })
+      const { samples, sampleRate } = await window.orgai.voice.speak({ speaker: speaker === 324 ? 303 : 3, text, speed: 1 })
       const buffer = context.createBuffer(1, samples.length, sampleRate)
       buffer.copyToChannel(new Float32Array(samples), 0)
       return buffer

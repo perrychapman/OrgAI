@@ -15,17 +15,17 @@ import { holdEnterAfterHandoff } from '../Composer'
  * `mode` is a one-shot for this opening (store `newRunMode`): the page opens in it, reads it once and clears it, and the
  * user's own sticky Team / Ask choice in storage is never touched.
  */
-export function openNewRunWith(projectId: string, text: string, mode?: 'team' | 'ask'): void {
+export function openNewRunWith(projectId: string, text: string, mode?: 'team' | 'ask', surface?: 'jarvis'): void {
   const st = useAppStore.getState()
   if (st.selectedProjectId !== projectId) st.selectProject(projectId)
   const key = newRunDraftKey(projectId)
   const next = draftAfterHandoff(useAppStore.getState().composerDrafts[key], text)
   if (next) useAppStore.getState().setComposerDraft(key, next)
-  useAppStore.getState().setNewRunMode(projectId, mode ?? null)
+  useAppStore.getState().setNewRunMode(projectId, mode ?? null, surface === 'jarvis')
   // A quick second Enter (chat habit) must not send from the New run box before its settings are even seen.
   holdEnterAfterHandoff()
   useAppStore.getState().openDraft()
-  requestAnimationFrame(() => requestAnimationFrame(() => useAppStore.getState().focusComposer()))
+  if (!surface) requestAnimationFrame(() => requestAnimationFrame(() => useAppStore.getState().focusComposer()))
 }
 
 /** Projects with a Start run in flight: a second press, a double click or a repeated key while one is going starts nothing. */

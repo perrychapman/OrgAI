@@ -125,6 +125,7 @@ try {
   await voice('canvas-settings').click()
   check(await voice('delivery').inputValue() === 'expressive', 'A new built-in voice profile defaults to expressive delivery')
   await voice('speaker').selectOption('202')
+  await voice('greeting').click()
   await voice('pause').selectOption('800')
   await page.keyboard.press('Escape')
   await voice('turn').filter({ hasText: 'Nora' }).waitFor()

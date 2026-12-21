@@ -136,8 +136,8 @@ function draw(ctx: CanvasRenderingContext2D, w: number, h: number, palette: Pale
   ctx.restore()
 }
 
-export function VoiceOrb({ meters, phase, still }: {
-  meters: VoiceMeters; phase: VoicePhase; still: boolean
+export function VoiceOrb({ meters, phase, still, working = false }: {
+  meters: VoiceMeters; phase: VoicePhase; still: boolean; working?: boolean
 }): ReactElement {
   const canvas = useRef<HTMLCanvasElement>(null)
   const clock = useRef(0)
@@ -147,7 +147,7 @@ export function VoiceOrb({ meters, phase, still }: {
     const ctx = el?.getContext('2d')
     if (!el || !ctx) return
     const sample = makeSampler()
-    const dynamic = !still && !reduced && phase !== 'ready' && phase !== 'paused'
+    const dynamic = !still && !reduced && (working || (phase !== 'ready' && phase !== 'paused'))
     let frame = 0
     let previous = 0
     let w = 0
@@ -202,7 +202,7 @@ export function VoiceOrb({ meters, phase, still }: {
       document.removeEventListener('visibilitychange', refresh)
       cancelAnimationFrame(frame)
     }
-  }, [meters, phase, reduced, still])
+  }, [meters, phase, reduced, still, working])
   return <canvas className="voice-orb" data-testid="voice-orb" ref={canvas} aria-hidden="true"
     data-motion={reduced || still ? 'off' : 'on'} />
 }

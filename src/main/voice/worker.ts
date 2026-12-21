@@ -1,10 +1,11 @@
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import type { VoiceReply, VoiceRequest } from './workerClient'
-import { WHISPER, KOKORO, POCKET, VOICE_PROFILES } from './models'
+import { KOKORO, NATURAL_KOKORO, NATURAL_SPEAKERS, POCKET, VOICE_PROFILES, WHISPER } from './models'
 import { createHash } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { resolveVoiceEngine } from './native'
+import { loadNaturalLexicon, prepareNaturalText, TEAM_VOCABULARY } from './naturalText'
 
 interface OfflineRecognizer {
   createStream(): { acceptWaveform(args: { sampleRate: number; samples: Float32Array }): void }
@@ -25,6 +26,9 @@ let recognizer: OfflineRecognizer | undefined
 let tts: OfflineTts | undefined
 let pocket: OfflineTts | undefined
 let seed: { speaker: number; samples: Float32Array } | undefined
+type NaturalAccent = typeof NATURAL_SPEAKERS[number]['accent']
+let natural: { accent: NaturalAccent; engine: OfflineTts } | undefined
+let naturalLexicon: Set<string> | undefined
 
 function pocketVoice(speaker: number) {
   const file = (name: string) => join(directory, '..', 'voice-pocket-v1', POCKET, name)
@@ -105,11 +109,46 @@ function kokoro(): OfflineTts {
   return tts
 }
 
+function naturalVoice(speaker: number, text: string, speed: number) {
+  const profile = NATURAL_SPEAKERS.find(item => item.id === speaker)
+  if (!profile) throw new Error('Unknown voice.')
+  const file = (name: string) => join(directory, '..', NATURAL_KOKORO.folder, name)
+  const { british, american } = NATURAL_KOKORO.lexicons
+  // Sherpa loads lexicons in order and the last entry for each word wins.
+  const lexicons = (profile.accent === 'british' ? [american, british] : [british, american]).map(file)
+  lexicons.push(file(TEAM_VOCABULARY[profile.accent].filename))
+  naturalLexicon ??= loadNaturalLexicon(lexicons)
+  if (natural?.accent !== profile.accent) {
+    const engine = new sherpa.OfflineTts({
+      model: {
+        kokoro: {
+          model: file(NATURAL_KOKORO.model),
+          voices: file(NATURAL_KOKORO.voices),
+          tokens: file(NATURAL_KOKORO.tokens),
+          lexicon: lexicons.join(',')
+        },
+        numThreads: 4,
+        provider: 'cpu',
+        debug: false
+      },
+      maxNumSentences: 1,
+      ruleFsts: file(NATURAL_KOKORO.rules)
+    }) as OfflineTts
+    natural = { accent: profile.accent, engine }
+  }
+  return {
+    engine: natural.engine,
+    config: { sid: speaker - 300, speed },
+    text: prepareNaturalText(text, naturalLexicon)
+  }
+}
+
 function speak({ input }: Extract<VoiceRequest, { kind: 'speak' }>): VoiceReply {
-  const { engine, config } = input.speaker >= 100 ? pocketVoice(input.speaker)
-    : { engine: kokoro(), config: { sid: input.speaker, speed: input.speed } }
+  const { engine, config, text } = input.speaker >= 300 ? naturalVoice(input.speaker, input.text, input.speed)
+    : input.speaker >= 100 ? { ...pocketVoice(input.speaker), text: input.text }
+    : { engine: kokoro(), config: { sid: input.speaker, speed: input.speed }, text: input.text }
   const generationConfig = new sherpa.GenerationConfig(config)
-  const audio = engine.generate({ text: input.text, generationConfig, enableExternalBuffer: false })
+  const audio = engine.generate({ text, generationConfig, enableExternalBuffer: false })
   if (!(audio.samples instanceof Float32Array) || !audio.samples.length || audio.sampleRate !== 24_000) {
     throw new Error('Invalid generated audio.')
   }

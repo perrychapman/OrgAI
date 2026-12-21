@@ -2,8 +2,8 @@ import type { VoiceApi, VoiceSpeech, VoiceState } from '@shared/types'
 import { createHash } from 'node:crypto'
 import { readFile, lstat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createModelStore } from './modelStore'
-import { MODEL_ASSETS, POCKET_ASSETS, VOICE_PROFILES } from './models'
+import { createModelStore, createNaturalVoiceStore } from './modelStore'
+import { MODEL_ASSETS, NATURAL_SPEAKERS, POCKET_ASSETS, VOICE_PROFILES } from './models'
 import { resolveVoiceEngine } from './native'
 import { createWorkerClient, type VoiceReply, type VoiceRequest } from './workerClient'
 
@@ -39,7 +39,7 @@ export function createVoiceService(directory: string, bundled = false): VoiceSer
       } catch {
         return false
       }
-    }
+    }, createNaturalVoiceStore(directory)
   )
 }
 
@@ -49,7 +49,8 @@ export function makeVoiceService(
   supported: () => boolean,
   pocket?: ReturnType<typeof createModelStore>,
   bundled = false,
-  validProfile: (profile: typeof VOICE_PROFILES[number]) => Promise<boolean> = async () => true
+  validProfile: (profile: typeof VOICE_PROFILES[number]) => Promise<boolean> = async () => true,
+  natural?: ReturnType<typeof createNaturalVoiceStore>
 ): VoiceService {
   let active: Job | undefined
   let removing: Promise<void> | undefined
@@ -85,8 +86,13 @@ export function makeVoiceService(
       if (!supported()) throw new VoiceInputError('Local voice is unsupported on this computer.')
       if (!await models.ready(signal)) throw new VoiceInputError('Install local voice models first.')
       signal.throwIfAborted()
-      if (request.kind === 'speak' && request.input.speaker >= 100 && !await pocket?.ready(signal)) {
-        throw new VoiceInputError('Install Pocket TTS first.')
+      if (request.kind === 'speak') {
+        const { speaker } = request.input
+        if (speaker >= 300) {
+          if (!await natural?.ready(signal)) throw new VoiceInputError('This local voice is unavailable.')
+        } else if (speaker >= 100 && !await pocket?.ready(signal)) {
+          throw new VoiceInputError('Install Pocket TTS first.')
+        }
       }
       return worker.run(request, signal)
     }, 'Local voice processing failed.')
@@ -99,16 +105,18 @@ export function makeVoiceService(
       const phase: VoiceState['phase'] = active?.kind === 'install' && !removing ? 'installing' :
         ready && !removing ? 'ready' : 'missing'
       const extra = phase === 'ready' && await pocket?.ready(signal)
+      const naturalReady = phase === 'ready' && await natural?.ready(signal)
       if (bundled && !ready) return { bundled, phase: 'unsupported', progress: 0, downloadBytes: 0, speakers: [] }
+      const legacy = bundled ? (extra ? (await Promise.all(VOICE_PROFILES.map(async profile =>
+        await validProfile(profile) ? [profile] : []))).flat() : [])
+        : phase === 'ready' ? [...SPEAKERS, ...(extra ? pocketSpeakers : [])] : []
       return {
         phase,
         ...(bundled ? { bundled } : {}),
         ...(!bundled && pocket && !extra ? { pocketBytes: pocket.downloadBytes } : {}),
         progress: phase === 'installing' ? progress : Number(phase === 'ready'),
         downloadBytes: bundled ? 0 : models.downloadBytes,
-        speakers: bundled ? (extra ? (await Promise.all(VOICE_PROFILES.map(async profile =>
-          await validProfile(profile) ? [{ id: profile.id, name: profile.name }] : []))).flat() : [])
-          : phase === 'ready' ? [...SPEAKERS, ...(extra ? pocketSpeakers : [])].map(speaker => ({ ...speaker })) : []
+        speakers: [...(naturalReady ? NATURAL_SPEAKERS : []), ...legacy].map(({ id, name }) => ({ id, name }))
       }
     },
     async install(pack) {
@@ -131,6 +139,7 @@ export function makeVoiceService(
         await cancel()
         await worker.stop()
         try {
+          await natural?.remove()
           await pocket?.remove()
           await models.remove()
         } catch {
@@ -151,7 +160,8 @@ export function makeVoiceService(
     },
     async speak(input: VoiceSpeech) {
       if (!input || typeof input.text !== 'string' || !input.text.trim() || input.text.length > 400 ||
-        input.text.includes('\0') || !(bundled ? VOICE_PROFILES : [...SPEAKERS, ...pocketSpeakers]).some(({ id }) => id === input.speaker) ||
+        input.text.includes('\0') || ![...NATURAL_SPEAKERS, ...(bundled ? VOICE_PROFILES : [...SPEAKERS, ...pocketSpeakers])]
+          .some(({ id }) => id === input.speaker) ||
         !Number.isFinite(input.speed) || input.speed < 0.7 || input.speed > 1.4) {
         throw new Error('Invalid text, speaker or speed for local voice.')
       }

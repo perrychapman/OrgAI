@@ -1,10 +1,12 @@
 import type { KeyboardEvent, ReactElement, ReactNode } from 'react'
 import { useId, useMemo, useState } from 'react'
+import { AudioLines } from 'lucide-react'
 import type { Project, ProjectSpend } from '@shared/types'
 import { isVirtualProjectId } from '@shared/types'
 import { setupPending } from '@shared/setup'
 import { newRunDraftKey, useAppStore } from '../../store/useAppStore'
 import Composer from '../Composer'
+import { useVoiceState } from '../voice/voiceSession'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
 import { Chip } from '../ui/Chip'
@@ -74,6 +76,7 @@ export function HomeAskBox({
   after?: ReactNode
 }): ReactElement {
   const noteId = useId()
+  const voice = useVoiceState()
   const { preview, blocked, retry, project: runProject, provider, label, unavailable, connections, catalog, tierModels, quickRunModel } = useProjectRunProvider(project)
   const selectedId = useAppStore((s) => s.selectedProjectId)
   const [busy, setBusy] = useState(false)
@@ -175,6 +178,9 @@ export function HomeAskBox({
         settings={
           <>
             {chips}
+            {!virtual && !setupPending(project) && voice?.phase === 'ready' && voice.speakers.length > 0 &&
+              <Button icon={AudioLines} testId="home-open-jarvis" inert={busy} title="Open the voice canvas with your draft. The microphone stays off."
+                onClick={() => openNewRunWith(project.id, '', mode, 'jarvis')}>Open Jarvis</Button>}
             <Button variant="secondary" testId={configureTestId} ariaDescribedBy={noteId} onClick={() => openNewRunWith(project.id, '', mode)}>
               Configure run
             </Button>

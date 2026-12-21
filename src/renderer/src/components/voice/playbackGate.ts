@@ -7,7 +7,7 @@ export interface OutputControl {
 
 /** Use silence from our own output as a reference. Require fresh microphone
  * frames after output suspension and device decay before accepting a turn. */
-export function playbackGate(fail: (error: Error) => void, pauseMs = 1200) {
+export function playbackGate(fail: (error: Error) => void, pauseMs = 1200, interruptible = true) {
   let output: OutputControl | undefined
   let probing = false
   let quietSince = 0
@@ -78,6 +78,7 @@ export function playbackGate(fail: (error: Error) => void, pauseMs = 1200) {
         else if (!tail) tailRisk = Math.max(0, tailRisk - frame.length)
       }
       if (!current) return tail ? [] : [frame]
+      if (!interruptible) return []
       const voiced = sustainedLevel(frame) > 0.008
       if (!probing && !voiced) return []
       if (!probing) {

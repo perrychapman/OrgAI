@@ -8,6 +8,29 @@
   display: block;
   padding: 0;
 }
+.nr-entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+.nr-entry-actions .nr-jarvis-launch {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-color: var(--accent-soft-border);
+}
+.nr-entry-actions .nr-jarvis-launch:hover {
+  border-color: var(--accent-text);
+}
+.nr-jarvis {
+  position: relative;
+  height: clamp(330px, 47vh, 585px);
+  min-height: 330px;
+  flex: none;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--glass-line);
+}
+.jarvis-compact-host:empty { display: none; }
 
 /* The cards under the line sit in a wrapper only for the stray-click guard; the Page gutter still spaces them. */
 .nr-below {

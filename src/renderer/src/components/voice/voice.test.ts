@@ -1,12 +1,51 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { captureVoice, monoSamples, waveBytes } from './voiceAudio'
-import { speakTurn, voicePreferences } from './voicePlayback'
+import { speakTurn, speechGain, voicePreferences } from './voicePlayback'
 import { cancelVoice, claimVoice, finishVoice, refreshVoice } from './voiceSession'
-import { appendDictation, echoOfReply, restoreDraft, speechChunks, spokenPhrases, turnReply } from './voiceText'
+import { appendDictation, echoOfReply, restoreDraft, speechChunks, spokenPhrases, turnReply, turnReplies } from './voiceText'
 
 afterEach(() => vi.unstubAllGlobals())
 
 describe('voice payloads', () => {
+  it('reports a missing output device without silently switching to another speaker', async () => {
+    const setSinkId = vi.fn(async () => { throw new Error('gone') })
+    const close = vi.fn(async () => {})
+    vi.stubGlobal('AudioContext', class {
+      setSinkId = setSinkId
+      close = close
+      createGain() { return { gain: { value: 1 }, connect() {} } }
+    })
+    await expect(speakTurn('Hello', { speaker: 324, volume: 100, speed: 1, output: 'headset' },
+      new AbortController().signal)).rejects.toThrow(/System default/)
+    expect(setSinkId).toHaveBeenCalledWith('headset')
+    expect(close).toHaveBeenCalledOnce()
+  })
+  it('raises quiet speech, protects peaks and rejects silent or unusable audio', () => {
+    expect(speechGain(new Float32Array([0, .008, -.008]))).toBe(3.2)
+    expect(speechGain(new Float32Array([.06, -.06, 1]))).toBeLessThanOrEqual(.97)
+    expect(() => speechGain(new Float32Array([0, 0, .0001]))).toThrow(/no sound/)
+    expect(() => speechGain(new Float32Array([.6, NaN]))).toThrow(/no sound/)
+  })
+  it('offers a neural counterpart on upgrade and keeps an explicit classic choice, mute and output', () => {
+    const speakers = [{ id: 200, name: 'Arthur' }, { id: 202, name: 'Nora' }, { id: 324, name: 'Daniel' }, { id: 303, name: 'Heart' }]
+    let prefs = {}
+    vi.stubGlobal('localStorage', { getItem: () => JSON.stringify(prefs) })
+    expect(voicePreferences(speakers)).toMatchObject({ speaker: 324, speed: 1, delivery: 'expressive', greeting: true, volume: 100 })
+    prefs = { speaker: 202, volume: 0 }
+    expect(voicePreferences(speakers)).toMatchObject({ speaker: 303, volume: 0 })
+    prefs = { version: 2, speaker: 200, output: 'headset', greeting: false, interruptible: false }
+    expect(voicePreferences(speakers)).toMatchObject(prefs)
+  })
+  it('queues every completed lead block in order and rejects an unowned user turn', () => {
+    const lead = { agentId: 'root', at: 1 }
+    const user = { ...lead, id: 'asked', block: { kind: 'user' as const, text: 'Review' } }
+    const say = (id: string) => ({ ...lead, id, block: { kind: 'text' as const, text: '**' + id + '**' } })
+    const nudge = { ...user, id: 'nudge', source: 'harness' as const }
+    const entries = [user, say('a'), { ...say('internal'), agentId: 'child' }, nudge, say('b'), say('c')]
+    expect(turnReplies(entries, new Set(), 'root', 'Review')).toEqual(['a', 'b', 'c'].map(id => ({ id, text: id })))
+    expect(turnReplies(entries, new Set(['asked', 'a']), 'root')?.map(e => e.id)).toEqual(['b', 'c'])
+    expect(() => turnReplies(entries, new Set(), 'root')).toThrow(/Another message/)
+  })
   it('resumes before the next chunk when the first ends during a pending pause', async () => {
     let pending: (() => void) | undefined
     let clips = 0
@@ -31,7 +70,7 @@ describe('voice payloads', () => {
       }
       async close() {}
     })
-    vi.stubGlobal('window', { orgai: { voice: { speak: async () => ({ sampleRate: 24000, samples: Float32Array.of(0) }) } } })
+    vi.stubGlobal('window', { orgai: { voice: { speak: async () => ({ sampleRate: 24000, samples: Float32Array.of(0.12) }) } } })
     await speakTurn('x'.repeat(500), { speed: 1, volume: 100, speaker: 200 }, new AbortController().signal,
       control => { if (clips === 1) void control?.pause() })
     expect(clips).toBe(2)

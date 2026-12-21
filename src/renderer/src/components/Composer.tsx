@@ -438,7 +438,7 @@ export default function Composer({ voiceRunId, voiceCanvas, voiceRequest, draftK
         {voiceRunId && panel === voiceRunId && !voiceBlocked &&
           <VoiceConversation key={draftKey} runId={voiceRunId} draftKey={draftKey} origin={headset}
             canvas={voiceCanvas?.current} request={voiceRequest}
-            close={closeVoice} error={message => setNotice({ text: message, tone: 'warning' })} />}
+            close={closeVoice} error={message => setNotice(message ? { text: message, tone: 'warning' } : null)} />}
         <div className="composer-row">
           <input
             ref={fileRef}

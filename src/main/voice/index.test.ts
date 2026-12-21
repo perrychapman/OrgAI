@@ -24,6 +24,29 @@ function dependencies(supported = true) {
 }
 
 describe('local voice service', () => {
+  it('lists the verified natural voices first and sends their speed directly to local synthesis', async () => {
+    const { models, worker } = dependencies()
+    const natural = dependencies().models
+    const pocket = dependencies().models
+    const service = makeVoiceService(models, worker, () => true, pocket, true, undefined, natural)
+    models.ready.mockResolvedValue(true)
+    pocket.ready.mockResolvedValue(true)
+    natural.ready.mockResolvedValue(true)
+    const input = { speaker: 324, text: 'Ready?', speed: 1.25 }
+    const audio = { sampleRate: 24000, samples: new Float32Array([0]) }
+    worker.run.mockResolvedValue({ kind: 'speak', audio })
+
+    expect((await service.status()).speakers.map(speaker => speaker.id))
+      .toEqual([324, 303, 321, 316, 326, 322, 318, 200, 201, 202, 203])
+    pocket.ready.mockResolvedValue(false)
+    await expect(service.speak(input)).resolves.toEqual(audio)
+    expect(worker.run).toHaveBeenCalledWith({ kind: 'speak', input }, expect.any(AbortSignal))
+    natural.ready.mockResolvedValue(false)
+    expect((await service.status()).speakers).toEqual([])
+    await expect(service.speak(input)).rejects.toThrow('unavailable')
+    expect(worker.run).toHaveBeenCalledOnce()
+  })
+
   it('uses the shipped voice files without installing, removing or repairing them in place', async () => {
     const { models, worker } = dependencies()
     const pocket = dependencies().models

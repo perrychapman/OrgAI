@@ -28,6 +28,8 @@ describe('voice canvas', () => {
   })
   it('summarizes the actual plan and counts only working agents', () => {
     expect(voiceBrief('idle', [])).toBe('Ready for your next message.')
+    expect(voiceBrief('running', [{ state: 'delegating', parentId: null }, { state: 'thinking', parentId: 'root' },
+      { state: 'tool', parentId: 'build' }, { state: 'done', parentId: 'root' }])).toBe('I’m working with 2 subagents.')
     const steps = [
       { id: 'a', status: 'done' as const, title: 'First' },
       { id: 'b', status: 'in_progress' as const, title: '**Test** the changes' },

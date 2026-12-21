@@ -14,16 +14,22 @@ export function echoOfReply(heard: string, spoken: string): boolean {
 }
 
 export function turnReply(entries: TranscriptEntry[], before: Set<string>, root: string, words: string): string | undefined {
+  const replies = turnReplies(entries, before, root, words)
+  return replies ? replies.at(-1)?.text ?? '' : undefined
+}
+
+/** Completed lead messages for one turn. An automatic continuation expects
+ * no user message at all. A competing user turn must never inherit the mic. */
+export function turnReplies(entries: TranscriptEntry[], before: Set<string>, root: string, words?: string): { id: string; text: string }[] | undefined {
   const fresh = entries.filter(e => e.agentId === root && e.source !== 'harness' && !before.has(e.id))
   const users = fresh.filter(e => e.block.kind === 'user')
-  if (!users.length) return undefined
+  if (words !== undefined && !users.length) return undefined
   const first = users[0]
-  if (users.length !== 1 || first.block.kind !== 'user' || first.block.text.trim() !== words) {
+  if (words === undefined ? !!users.length : users.length !== 1 || first.block.kind !== 'user' || first.block.text.trim() !== words) {
     throw new Error('Another message arrived. Voice stopped.')
   }
-  const last = fresh.slice(fresh.indexOf(first) + 1).reverse().find(e => e.block.kind === 'text')?.block
-  if (last?.kind !== 'text') return ''
-  return spokenText(last.text)
+  return fresh.slice(first ? fresh.indexOf(first) + 1 : 0).flatMap(e =>
+    e.block.kind === 'text' ? [{ id: e.id, text: spokenText(e.block.text) }] : []).filter(r => !!r.text)
 }
 
 /** A listening copy of a root response. Never change the text in the transcript. */

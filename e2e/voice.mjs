@@ -51,7 +51,8 @@ try {
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await page.getByRole('button', { name: 'Set up voice dictation' }).waitFor()
   } else check(initial.phase === 'missing', 'Fresh app has the native runtime and no voice packs')
-  await app.evaluate(({ ipcMain, Menu }) => {
+  await app.evaluate(({ ipcMain, Menu, BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0].webContents.setAudioMuted(true)
     const state = { phase: 'missing', downloadBytes: 1000, pocketBytes: 98337865, progress: 0, speakers: [{ id: 0, name: 'A' }, { id: 101, name: 'B' }, { id: 9, name: 'George' }] }
     const calls = globalThis.voiceTest = { spoken: [], recordings: 0 }
     const mock = (operation, fn) => {
@@ -73,7 +74,7 @@ try {
     })
     mock('speak', (_, request) => {
       calls.spoken.push(request)
-      return { samples: new Float32Array(16000 * 5), sampleRate: 16000 }
+      return { samples: Float32Array.from({ length: 16000 * 5 }, (_, i) => Math.sin(i * 0.1) * 0.08), sampleRate: 16000 }
     })
     Menu.getApplicationMenu().getMenuItemById('ask-about-orgai').click()
   })

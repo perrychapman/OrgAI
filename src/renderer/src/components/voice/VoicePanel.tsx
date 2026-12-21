@@ -1,18 +1,26 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactElement, type RefObject } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type RefObject } from 'react'
 import { Activity, AudioLines, Maximize2, Mic, MicOff, Minimize2, Pause, Play, RotateCcw, Settings2, SkipForward, Square, Volume2, VolumeX } from 'lucide-react'
 import { useReducedMotion } from '../../lib/canvas'
 import { useAppStore } from '../../store/useAppStore'
 import { Button } from '../ui/Button'
 import { IconButton } from '../ui/IconButton'
-import { VoiceOrb } from './VoiceOrb'
+import { Switch } from '../ui/Switch'
+import { VoiceNetwork } from './VoiceNetwork'
 import { VoiceSetup } from './VoiceSetup'
-import { phaseLabel, voiceBrief, type VoiceCommand, type VoicePhase } from './voiceRun'
+import { lastReply, phaseLabel, voiceBrief, type VoiceCommand, type VoicePhase } from './voiceRun'
+import { spokenText } from './voiceText'
+import { readVoice, voicePreferences } from './voicePlayback'
+import { discardVoice, useVoiceActivity, useVoiceOwner, useVoiceState } from './voiceSession'
 import type { VoiceMeters } from './voiceSignal'
 import '../../styles/voice-canvas.css'
 
 interface Props {
   box: RefObject<HTMLDivElement | null>
   runId: string
+  lead?: string
+  typed?: { enabled: boolean; setEnabled: (enabled: boolean) => void; spoken: Set<string> }
+  hasDraft: boolean
+  opening: boolean
   active: boolean
   busy: boolean
   expanded: boolean
@@ -36,11 +44,66 @@ interface Props {
   onPreferences: () => void
 }
 
-export function VoicePanel({ box, runId, active, busy, expanded, meters, stage, heard, phrase, speaker, pauseMs,
+export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, active, busy, expanded, meters, stage, heard, phrase, speaker, pauseMs,
   volume, muted, still, onMotion, command, toggleCanvas, onPause, onStart, onSkip, onMute, onClose, onPreferences }: Props): ReactElement {
   const description = useId()
   const [preferences, setPreferences] = useState(false)
   const reduced = useReducedMotion()
+  const player = useMemo(() => ({}), [])
+  const reading = useVoiceActivity(player) === 'own'
+  useVoiceOwner(player, reading, box)
+  const voice = useVoiceState()
+  const prefs = voicePreferences(voice?.speakers ?? [])
+  const [readError, setReadError] = useState('')
+  const [tested, setTested] = useState(false)
+  const [preview, setPreview] = useState('')
+  const root = useAppStore(s => {
+    const agents = s.runs[runId]?.agents
+    return agents?.root ?? (agents && Object.values(agents).find(agent => agent.parentId === null))
+  })
+  const current = useAppStore(s => s.runs[runId]?.transcript)
+  const latest = useMemo(() => current ? lastReply(current, root?.id ?? 'root') : '', [current, root?.id])
+  const audition = (text: string) => {
+    setReadError('')
+    setPreview('')
+    void readVoice(player, text, prefs, setReadError, { meters, phrase: setPreview })
+  }
+  // Only an explicitly typed "Start in Jarvis" opts in. This path never
+  // acquires a microphone or forwards content. Ignore existing sessions and
+  // text from any agent other than the lead, including hidden harness prompts.
+  const typedReplies = useMemo(() => {
+    if (!typed || !current?.length) return []
+    const leadId = root?.id ?? 'root'
+    const user = current.findLastIndex(e => e.agentId === leadId && e.source !== 'harness' && e.block.kind === 'user')
+    return user < 0 ? [] : current.slice(user + 1).filter(e =>
+      e.agentId === leadId && e.source !== 'harness' && e.block.kind === 'text')
+  }, [current, root?.id, !!typed])
+  useLayoutEffect(() => {
+    if (!typed || !runId || !typedReplies.length) return
+    // The run can already have a reply while React is moving the panel out
+    // of the vanished draft surface. Leave that reply for the mounted panel.
+    if (!box.current?.isConnected || !box.current.getClientRects().length) return
+    const visible = document.hasFocus() && !document.hidden &&
+      !document.querySelector('dialog[open], [aria-modal="true"]')
+    if (!typed.enabled || !volume || !visible || active || preferences || readError) {
+      for (const entry of typedReplies) typed.spoken.add(entry.id)
+      return
+    }
+    if (reading || busy || hasDraft || opening) return
+    for (const entry of typedReplies) {
+      if (typed.spoken.has(entry.id) || entry.block.kind !== 'text') continue
+      typed.spoken.add(entry.id)
+      const text = spokenText(entry.block.text)
+      if (!text) continue
+      audition(text)
+      return
+    }
+  })
+  useLayoutEffect(() => {
+    const stop = () => discardVoice(player)
+    window.addEventListener('blur', stop)
+    return () => window.removeEventListener('blur', stop)
+  }, [player])
   const caption = useRef<HTMLDivElement>(null)
   const waiting = stage === 'waiting' || stage === 'queued'
   const status = useAppStore(s => {
@@ -48,11 +111,15 @@ export function VoicePanel({ box, runId, active, busy, expanded, meters, stage, 
     return waiting && run ? voiceBrief(run.summary.status, Object.values(run.agents), run.plan) : ''
   })
   const mic = active && stage !== 'starting'
-  const phase = active ? stage : stage === 'paused' ? 'paused' : 'ready'
+  const phase: VoicePhase = reading ? preview ? 'speaking' : 'preparing' : active ? stage : stage === 'paused' ? 'paused' : 'ready'
   const delay = pauseMs / 1000 + ' s'
   const canPlay = mic && !onSkip && (phase === 'listening' || phase === 'waiting')
-  const instructions = 'After ' + delay + ' of silence, your words go to this run’s provider and may start paid work. The mic stays on for replies.'
-  const detail = !active ? instructions
+  const instructions = !runId ? 'After ' + delay + ' of silence, your first request starts a run with the settings below. It can cost money. The mic stays on for replies.'
+    : 'After ' + delay + ' of silence, your words go to this run’s provider and may start paid work. The mic stays on for replies.'
+  const detail = reading ? preview || 'Preparing audio…'
+    : !active ? readError || (opening ? 'Your run is starting. Voice will be available shortly.'
+      : hasDraft ? runId ? 'Send or clear your draft before talking.' : 'Start with your draft below, or clear it to speak first. Your microphone stays off when you type.'
+        : !volume ? 'Your voice volume is zero. Open Voice preferences to turn it up.' : instructions)
     : heard || phrase || status || (phase === 'listening' ? 'Ask a question, or say “Run status”, “Repeat reply” or “Stop listening”.'
       : phase === 'hearing' ? 'Speak naturally. A pause sends your message.' : '')
   useLayoutEffect(() => {
@@ -68,27 +135,29 @@ export function VoicePanel({ box, runId, active, busy, expanded, meters, stage, 
     <div className="voice-options">
       {mic && <IconButton icon={MicOff} label="Pause microphone and playback" testId="voice-pause-mic" onClick={onPause} />}
       <span data-voice-primary="">
-        <Button size={expanded ? 'md' : 'sm'} variant="primary" icon={active ? Square : Mic}
-          testId={active ? 'voice-turn-stop' : 'voice-turn-start'} inert={busy}
+        <Button size={expanded ? 'md' : 'sm'} variant="primary" icon={active || reading ? Square : Mic}
+          testId={reading ? 'voice-stop-sample' : active ? 'voice-turn-stop' : 'voice-turn-start'}
+          inert={!reading && (busy || (!active && (hasDraft || opening || !volume)))}
           ariaDescribedBy={active ? undefined : description}
-          onClick={active ? onClose : onStart}>
-          {active ? 'Stop voice' : phase === 'paused' ? 'Resume listening' : 'Start conversation'}
+          onClick={reading ? () => { if (runId) typed?.setEnabled(false); discardVoice(player) } : active ? onClose : () => { setReadError(''); onStart() }}>
+          {reading ? 'Stop playback' : active ? 'Stop voice' : phase === 'paused' ? 'Resume listening' : runId ? 'Start conversation' : 'Talk to start'}
         </Button>
       </span>
       {onSkip && <Button icon={SkipForward} size="sm" testId="voice-skip" onClick={onSkip}>Skip reply</Button>}
       {mic && <IconButton icon={muted || !volume ? VolumeX : Volume2} testId="voice-mute"
         label={!volume ? 'Voice volume is zero' : muted ? 'Turn on spoken replies' : 'Mute spoken replies'}
         inert={!volume} onClick={onMute} />}
-      {!active && <Button size="sm" variant="ghost" onClick={onClose}>Cancel</Button>}
+      {!active && !reading && !!runId && <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>}
       {!expanded && toggle}
     </div>
   )
   const copy = (
     <div className="voice-turn-copy">
       <strong role="status" aria-atomic="true">
-        {phaseLabel[phase]}
+        {phase === 'ready' && !runId ? hasDraft ? 'Ready to start' : 'What should we work on?' : phaseLabel[phase]}
         {!expanded && mic && ' · Mic on'}
-        {phase === 'speaking' && <span> · Talk to interrupt</span>}
+        {phase === 'speaking' && active && <span>{prefs.interruptible === false ? ' · Tap Skip to interrupt' : ' · Talk to interrupt'}</span>}
+        {mic && (muted || !volume) && <span> · Replies muted</span>}
         {(phase === 'listening' || phase === 'hearing') && <span> · Sends after {delay}</span>}
         {phase === 'queued' && <span> · Sends when this turn ends</span>}
         {phase === 'waiting' && <span> · Keep talking</span>}
@@ -114,19 +183,31 @@ export function VoicePanel({ box, runId, active, busy, expanded, meters, stage, 
               testId="voice-motion" onClick={onMotion} />}
             {toggle}
           </header>
-          <div className="voice-art"><VoiceOrb meters={meters} phase={phase} still={still} /></div>
+          <VoiceNetwork runId={runId} lead={lead ?? 'Orchestrator'} meters={meters} phase={phase} still={still} />
           <div className="voice-console">
             {copy}
             {controls}
-            {mic && <div className="voice-shortcuts" role="group" aria-label="Local voice shortcuts">
+            {mic && !!runId && <div className="voice-shortcuts" role="group" aria-label="Local voice shortcuts">
               <Button variant="ghost" size="sm" icon={Activity} testId="voice-status" inert={!canPlay}
                 title="Say “Run status” for a local update" onClick={() => command('status')}>Run status</Button>
               <Button variant="ghost" size="sm" icon={RotateCcw} testId="voice-repeat" inert={!canPlay}
                 title="Say “Repeat reply” to hear the latest response" onClick={() => command('repeat')}>Repeat reply</Button>
             </div>}
-            {!mic && <div className="voice-hint">Talk over a reply to interrupt. Press Esc to leave voice.</div>}
+            {!active && !reading && <div className="voice-shortcuts" role="group" aria-label="Playback without microphone">
+              {typed && !!volume && (hasDraft || !!runId) && <label className="voice-read-typed">
+                <Switch label="Read replies aloud" testId="voice-read-typed" checked={typed.enabled} onChange={typed.setEnabled} />
+                Read replies aloud
+              </label>}
+              <Button variant="ghost" size="sm" icon={Volume2} testId="voice-test-speaker" inert={busy || !volume}
+                onClick={() => { setTested(true); audition('I’m here. What would you like to work on today?') }}>Test speaker</Button>
+              {!!latest && <Button variant="ghost" size="sm" icon={RotateCcw} testId="voice-hear-last" inert={busy || !volume}
+                onClick={() => audition(latest)}>Hear last reply</Button>}
+            </div>}
+            {!active && !reading && tested && !readError && <Button size="sm" variant="link" testId="voice-output-help"
+              onClick={() => setPreferences(true)}>No sound? Check audio output</Button>}
+            {mic && !runId && <div className="voice-hint">Your first request goes to {lead ?? 'the orchestrator'}. Esc stops voice.</div>}
           </div>
-          {preferences && <VoiceSetup open onClose={() => { setPreferences(false); onPreferences() }} />}
+          {preferences && <VoiceSetup open onClose={() => { setPreferences(false); setReadError(''); setTested(false); onPreferences() }} />}
         </div>
       ) : <>{copy}{controls}</>}
     </div>

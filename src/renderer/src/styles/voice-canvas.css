@@ -65,7 +65,7 @@
   box-sizing: border-box;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(104px, 1fr) auto;
+  grid-template-rows: auto minmax(132px, 1fr) auto;
   overflow: auto;
   overscroll-behavior: contain;
   background:
@@ -125,6 +125,13 @@
   min-height: 0;
   min-width: 0;
   position: relative;
+}
+.voice-read-typed {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-small);
+  color: var(--text-secondary);
 }
 .voice-orb {
   position: absolute;
@@ -263,7 +270,7 @@
   .voice-stage .voice-caption { margin-top: var(--space-3); }
 }
 @container voice (max-height: 360px) {
-  .voice-player { grid-template-rows: auto minmax(60px, 1fr) auto; }
+  .voice-player { grid-template-rows: auto minmax(90px, 1fr) auto; }
   .voice-console { padding-block: var(--space-1) var(--space-2); gap: var(--space-1); }
   .voice-stage .voice-caption { font-size: var(--text-body); }
   .voice-stage .voice-turn-copy > strong { font-size: 20px; }
