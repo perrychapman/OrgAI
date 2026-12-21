@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events'
 import type { IpcMainInvokeEvent } from 'electron'
 import { expect, it, vi } from 'vitest'
-import { VOICE_IPC } from '@shared/types'
+import { VOICE_AUDIO, VOICE_IPC } from '@shared/types'
+import type { StudioClient } from './voice/studioClient'
 import { createVoiceController, registerVoiceIpc } from './voiceIpc'
 import { allChannels } from './host/jsonCodec'
 
@@ -54,6 +55,48 @@ it('arms a ready microphone for the requesting window', async () => {
   expect(mic.arm).toHaveBeenCalledWith(e.sender)
 })
 
+it('restricts speech frames to the listening window and preserves detection during playback cancellation', async () => {
+  const { service, mic, e } = setup()
+  const detector = { available: vi.fn(async () => true), detect: vi.fn(async (x: unknown) => !!x), stop: vi.fn() }
+  const { invoke, dispose } = createVoiceController(service, mic, detector)
+  const other = event()
+  const frame = new Float32Array(1024)
+  expect(await invoke(e, 'status')).toMatchObject({ activityDetection: true })
+  await expect(invoke(e, 'activity', frame)).rejects.toThrow()
+  await invoke(e, 'arm', true)
+  expect(detector.detect).toHaveBeenCalledWith(null)
+  await expect(invoke(other, 'activity', frame)).rejects.toThrow()
+  await expect(invoke(other, 'arm', true)).rejects.toThrow()
+  for (const bad of [undefined, [], new Float32Array(), new Float32Array(1025), frame.subarray(2), Float32Array.of(-2), Float32Array.of(NaN)]) {
+    await expect(invoke(e, 'activity', bad)).rejects.toThrow()
+  }
+  await invoke(other, 'endActivity')
+  await invoke(e, 'cancel')
+  expect(detector.stop).not.toHaveBeenCalled()
+  expect(await invoke(e, 'activity', frame)).toBe(true)
+  expect(await invoke(e, 'activity', null)).toBe(false)
+  await invoke(e, 'endActivity')
+  expect(detector.stop).toHaveBeenCalledTimes(1)
+  await expect(invoke(e, 'activity', frame)).rejects.toThrow()
+  await invoke(e, 'arm', true)
+  e.sender.emit('did-start-loading')
+  await expect(invoke(e, 'activity', frame)).rejects.toThrow()
+  await invoke(e, 'arm', true)
+  dispose()
+  expect(detector.stop).toHaveBeenCalledTimes(3)
+})
+
+it('never grants a live microphone if the requested detector failed to initialize', async () => {
+  const { service, mic, e } = setup()
+  const detector = { available: vi.fn(async () => true), detect: vi.fn(async () => { throw new Error() }), stop: vi.fn() }
+  const { invoke } = createVoiceController(service, mic, detector)
+  await expect(invoke(e, 'arm', true)).rejects.toThrow(/filtering/)
+  expect(mic.arm).not.toHaveBeenCalled()
+  expect(detector.stop).toHaveBeenCalledOnce()
+  await invoke(e, 'arm', false)
+  expect(mic.arm).toHaveBeenCalledOnce()
+})
+
 it.each(['cancel', 'navigate', 'quit'])('never grants a pending microphone request after %s', async action => {
   const { controller, service, mic, invoke, e } = setup()
   const ready = await service.status()
@@ -85,4 +128,44 @@ it('isolates busy windows and cancels on renderer loss', async () => {
   await installing
   await invoke(e, 'remove')
   expect(service.remove).toHaveBeenCalledOnce()
+})
+
+it('routes Studio output only to the requesting trusted frame and stops on navigation', async () => {
+  const { service, mic, e } = setup()
+  const send = vi.fn()
+  Object.assign(e.senderFrame!, { send })
+  const testAudio = { samples: Float32Array.of(.04, .5), sampleRate: 24000 }
+  let sendPacket!: () => void
+  const studio: StudioClient = {
+    available: async () => true, warm: vi.fn(async () => {}), dispose: vi.fn(),
+    stream: vi.fn(async (_input, signal, emit) => {
+      sendPacket = () => emit(testAudio)
+      sendPacket()
+      await new Promise<void>((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('cancelled'))))
+    })
+  }
+  const controller = createVoiceController(service, mic, undefined, studio)
+  const { invoke } = controller
+  const input = { text: 'Hi.', speaker: 400, delivery: 'expressive', speed: 1 }
+  const state = await invoke(e, 'status')
+  expect(state).toMatchObject({ speakers: expect.arrayContaining([expect.objectContaining({ id: 400 })]) })
+  await expect(invoke({ ...e, senderFrame: null }, 'warm')).rejects.toThrow()
+  await invoke(e, 'warm')
+  expect(studio.warm).toHaveBeenCalledOnce()
+  for (const bad of [{ id: -1, input }, { id: 1.8, input }, { id: 1, input: { ...input, speaker: 0 } },
+    { id: 1, input: { ...input, delivery: 'other' } }]) {
+    await expect(invoke(e, 'stream', bad)).rejects.toThrow()
+  }
+  expect(studio.stream).not.toHaveBeenCalled()
+  const pending = invoke(e, 'stream', { id: 9, input: { ...input, script: 'ignored', voiceSample: 'ignored' } })
+  await vi.waitFor(() => expect(send).toHaveBeenCalledWith(VOICE_AUDIO, 9, testAudio))
+  expect(studio.stream).toHaveBeenCalledWith(input, expect.any(AbortSignal), expect.any(Function))
+  await invoke(event(), 'cancel')
+  expect(service.cancel).not.toHaveBeenCalled()
+  e.sender.emit('did-start-loading')
+  await expect(pending).rejects.toThrow('cancelled')
+  expect(sendPacket).toThrow()
+  expect(send).toHaveBeenCalledOnce()
+  controller.dispose()
+  expect(studio.dispose).toHaveBeenCalledOnce()
 })

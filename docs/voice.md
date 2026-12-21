@@ -1,18 +1,18 @@
 # Offline voice
 
-OrgAI automatically requests microphone noise suppression and echo cancellation. Live capture filters low rumble and ignores isolated digital impulses surrounded by silence when detecting pauses. Dictation removes common sound captions. Results vary by device. Physical clicks can still be picked up, and music can delay pause detection. Nearby voices and lyrics can be transcribed and sent. Use draft dictation in noisy rooms.
+Jarvis requests microphone noise suppression and echo cancellation. **Filter background noise** uses a bundled speech detector to ignore many fans, clicks and appliances. A local comparison with the playback signal helps prevent Jarvis from interrupting itself. Nearby conversations and TV speech can still be transcribed. Try **Say “Jarvis” first**, a headset mic or draft dictation in a shared room. See the [noise and interruption evaluation](voice-noise.md).
 
-OrgAI recognizes English with Whisper Tiny.en INT8. The local Windows voice build includes seven full-precision Kokoro v1 neural voices and four classic Pocket TTS voices. Recognition and synthesis run on the CPU. Audio stays on this device. Requests you send as text, including transcribed speech, use the run’s configured provider.
+OrgAI recognizes English with Whisper Tiny.en INT8. The local Windows voice build includes seven full-precision Kokoro v1 neural voices and four classic Pocket TTS voices. Those voices and recognition run on the CPU. The [optional Studio pack](voice-studio.md) adds four voices that stream speech from a compatible local GPU. Audio stays on this device. Requests you send as text, including transcribed speech, use the run’s configured provider.
 
 Choose the microphone in Chat or a run to dictate. Voice is built into packaged OrgAI. Live dictation previews words and adds phrases to the draft on a pause. Send manually. Stop finishes the phrase. Cancel discards pending speech and keeps committed phrases. Turn off Live dictation in Voice preferences to record one clip of up to 30 seconds.
 
-Choose **Read aloud** beside a completed assistant reply. The same button stops playback. With the neural pack available, the default is Daniel at 1× with Expressive delivery. An earlier Arthur, Ivy, Nora or Miles selection maps to Daniel, Emma, Heart or Michael respectively. Choosing a voice in the new preferences saves that choice, including a classic voice. Volume, speed and delivery are retained.
+Choose **Read aloud** beside a completed assistant reply. The same button stops playback. A fresh profile starts with Aiden when Studio is installed, or Daniel with the Kokoro neural pack. Both use Expressive delivery at 1×. An earlier Arthur, Ivy, Nora or Miles selection maps to Daniel, Emma, Heart or Michael respectively. Choosing a voice in the new preferences saves that choice, including a classic voice. Volume, speed and delivery are retained.
 
 ## Start in Jarvis
 
 1. In a configured project, select **Open Jarvis** from **Home** or **Live → New run**. Opening the canvas leaves the microphone off and starts no work.
 2. Choose **Test speaker**. No sound? Open **Voice preferences**, check the application volume and **Audio output**, then preview again. OrgAI lists the devices available to it. Select **System default** if you disconnected a headset. Check the Windows volume mixer if the app is silent. OrgAI does not change system audio settings.
-3. In **Voice preferences**, select **Voice & audio** and choose the speaker’s name to see the voice list. Edit the preview text, then choose **Preview voice** or try the next named voice. The neural voices are Daniel, Heart, Emma, Michael, George, Isabella and Puck. Voice generation can take a few seconds on first use.
+3. In **Voice preferences**, select **Voice & audio** and choose the speaker’s name to see the voice list. Edit the preview text, then choose **Preview voice** or try the next named voice. With a Studio pack available, **Try Aiden** switches from a saved CPU voice to the first Studio voice. The neural CPU voices are Daniel, Heart, Emma, Michael, George, Isabella and Puck. Voice generation can take a few seconds on first use.
 4. Choose **Team** to see delegation, or **Ask one assistant** for a single recipient. Check the run settings before speaking. With an empty draft, **Talk to start** activates the mic and normally plays a greeting. Your first request starts the run after the selected pause. The same provider, planning, permission, spending and approval checks apply to spoken and typed tasks.
 5. To keep the mic off, type a task and choose **Start in Jarvis** or **Ask in Jarvis**. Switch **Read replies aloud** off before starting if you prefer silence. **Hear last reply** works without opening the mic.
 
@@ -21,7 +21,8 @@ The center is the orchestrator. Subagents appear only when the run delegates wor
 ## Voice preferences
 
 - **Voice & audio** lets you compare voices on the same line. The preview orb follows playback. Set speed, volume, delivery and your output device here.
-- **Conversation** controls the greeting, spoken progress, spoken interruptions, pause timing and draft dictation.
+- **Conversation** controls the microphone, noise filter, spoken feedback, interruptions, pause timing and draft dictation. If the selected microphone disconnects, choose a new one or System default. The app will not silently open another input.
+- **Say “Jarvis” first** is optional. Start each request, correction and command with “Jarvis” or “Hey Jarvis”. “Pause microphone” and “Stop listening” also work without the name. This local text check runs only inside a conversation you started. It does not detect who spoke. Other voices may still pause playback, and speech that mentions the name can still be mistaken for a request.
 - **Pronunciations** lets you teach Jarvis up to 24 local spellings. Put the actual term in **Written as**, enter how it should sound in **Say it like**, then use the speaker beside the pair to listen. Match capitalization. Only the spoken copy changes. These hints do not train speech recognition or change text sent to the provider.
 - **Voice commands** lists examples you can use while speaking. The microphone stays off during previews.
 
@@ -45,9 +46,9 @@ The canvas follows the mic as you speak, marks the pause before sending and show
 | Pause | Say “Pause microphone” or use the mic-off button. Resume explicitly. Clear, unsent words can return to the draft. An uncertain interruption is discarded. |
 | Leave voice mode | Say “Stop listening”, press **Stop voice** or press Esc. The run can keep working. |
 
-Recognized shortcuts stay local. Other speech becomes a message. Short commands work best without a name. For immediate control, use the buttons. The microphone stays on while the team works or speaks. Follow-ups can combine and wait for the current turn to finish. Switching windows, opening a decision or typing ends hands-free capture. After three minutes waiting without new transcript activity or playback, voice stops. Leaving voice cannot retract an accepted message.
+Recognized shortcuts stay local. Other speech becomes a message. When the address control is off, you can use short commands without a name. For immediate control, use the buttons. The microphone stays on while the team works or speaks. Follow-ups can combine and wait for the current turn to finish. Switching windows, opening a decision or typing ends hands-free capture. After three minutes waiting without new transcript activity or playback, voice stops. Leaving voice cannot retract an accepted message.
 
-Headphones help reduce feedback. If background noise keeps interrupting answers, turn off **Talk to interrupt** and use **Skip reply**. When you speak over Jarvis, playback pauses and the microphone listens for sustained speech. Only a confirmed interruption can trigger a second local check using up to 384 ms of overlapping audio. A short interjection can still be missed.
+Headphones help reduce feedback. If background noise keeps interrupting answers, turn off **Talk to interrupt** and use **Skip reply**. When you speak over Jarvis, playback pauses and the microphone listens for sustained speech. The detector can keep up to three seconds of overlapping microphone audio for a separate local check of the first words. If the overlap sounds like a brief interruption but no fresh speech is available, Jarvis can ask you to repeat the full request. A quiet interjection can still be missed.
 
 If the beginning is uncertain or may be an echo, Jarvis asks you to repeat the request. The original words are discarded. Speak the whole correction or say **Never mind** to drop it. You can do both without touching the keyboard or mouse. An acknowledgement like “yes, do it” cannot approve a discarded instruction. The microphone stays on and other team replies wait until the clarification is resolved. Muting spoken replies leaves the prompt visible and the microphone live.
 
@@ -69,7 +70,7 @@ Pocket TTS by [Kyutai](https://huggingface.co/kyutai/pocket-tts), [ONNX export b
 
 ## Installation and use
 
-Electron Builder runs scripts/bundle-voice.cjs before signing. The hook uses the existing verified stores to cache pinned releases under node_modules/.cache/orgai-models, copies only listed members and markers to resources/voice and checks the copies again. A fresh packaging machine needs network access and OS tar. The app verifies bundled files on first use and after metadata changes. No extra download or copy is needed on the user’s machine.
+Electron Builder runs scripts/bundle-voice.cjs before signing. The hook uses the existing verified stores to cache pinned releases under node_modules/.cache/orgai-models, copies only listed members and markers to resources/voice and checks the copies again. A fresh packaging machine needs network access and OS tar. The app verifies bundled files on first use and after metadata changes. The bundled CPU voices and speech detector need no separate installation. The optional GPU pack is prepared separately.
 
 The additional neural pack is local-only. Prepare it from an existing Kokoro v1 directory containing the full model.onnx, voices.bin, tokens.txt, both English lexicons and LICENSE. Run the local vite-node entry with `--config vitest.config.ts scripts/stage-voice.ts -- --prepare-natural <directory> <english_tn.fst>` using the pinned English normalization file. Preparation and packaging verify the pinned bytes. Packaging adds the two small OrgAI pronunciation lists alongside the original assets. If the optional cache is absent, packaging retains classic voices. A corrupt pack fails staging. Setting `npm_config_offline=true` makes staging fail if the required base caches are missing.
 
@@ -85,6 +86,8 @@ Four fixed clarification questions are prepared in each neural voice for Express
 | --- | --- |
 | sherpa-onnx Node native runtime | [Apache 2.0](https://github.com/k2-fsa/sherpa-onnx/blob/master/LICENSE) |
 | ONNX Runtime | [MIT](https://github.com/microsoft/onnxruntime/blob/main/LICENSE) |
+| Silero VAD | [MIT](https://github.com/snakers4/silero-vad/blob/master/LICENSE) |
+| Qwen3-TTS CustomVoice | [Apache 2.0 model](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice) |
 | Whisper Tiny.en | [MIT](https://github.com/openai/whisper/blob/main/LICENSE) |
 | Kokoro v1.0 | [Apache 2.0 model](https://huggingface.co/hexgrad/Kokoro-82M) |
 | Kokoro English v0.19 | [Apache 2.0 model](https://huggingface.co/hexgrad/kLegacy) |
@@ -92,7 +95,7 @@ Four fixed clarification questions are prepared in each neural voice for Express
 
 sherpa-onnx 2.x uses its lexicon frontend for this model. The install selects the model, voice weights and tokens from the Kokoro archive and does not unpack the archived eSpeak data. The English text normalization FST comes from the upstream [Kokoro lexicon example](https://github.com/k2-fsa/sherpa-onnx/blob/master/python-api-examples/test-offline-tts-kokoro-en-lexicon.py).
 
-The Electron build emits `out/main/voice-worker.js`. Keep the addon loader, platform addon and its shared libraries in `app.asar.unpacked` so the native loader can resolve the siblings from a real filesystem path. The macOS packaging config sets the microphone usage description and the hardened-runtime audio-input entitlement.
+The Electron build emits `out/main/voice-worker.js` and `out/main/voice-activity.js`. Keep the addon loader, platform addon and its shared libraries in `app.asar.unpacked` so the native loader can resolve the siblings from a real filesystem path. The macOS packaging config sets the microphone usage description and the hardened-runtime audio-input entitlement.
 
 ## Verification
 

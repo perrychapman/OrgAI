@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type CSSProperties, type ReactElement } from 'react'
 import { ArrowRight, Plus, Trash2, Volume2 } from 'lucide-react'
+import { studioVoice } from '@shared/studioVoices'
 import { Button } from '../ui/Button'
 import { Card } from '../ui/Card'
 import { IconButton } from '../ui/IconButton'
@@ -58,15 +59,20 @@ export function PlaybackSettings({ selected, update, outputs }: SettingsProps & 
             ...outputs.map((d, i) => ({ value: d.deviceId, label: d.label || 'Audio output ' + (i + 1) })),
             ...(missing ? [{ value: selected.output!, label: 'Saved output · unavailable', disabled: true }] : [])
           ]} onChange={output => update({ output })} />} />
+      {studioVoice(selected.speaker) && <SettingRow id={id + '-startup'} title="Keep Studio ready"
+        description="Load when OrgAI opens. Uses about 4 GB of GPU memory while the app is open. The mic stays off."
+        control={<Switch label="Keep Studio ready" describedBy={settingDescId(id + '-startup')} testId="voice-studio-startup"
+          checked={!!selected.prepareStudio} onChange={prepareStudio => update({ prepareStudio })} />} />}
     </SettingsRowsCard>
   )
 }
 
-export function ConversationSettings({ selected, update }: SettingsProps): ReactElement {
+export function ConversationSettings({ selected, update, detection, inputs }: SettingsProps & { detection?: boolean; inputs: MediaDeviceInfo[] }): ReactElement {
+  const missing = selected.input && !inputs.some(d => d.deviceId === selected.input)
   const id = useId()
-  const toggle = (field: 'greeting' | 'progress' | 'interruptible' | 'continuous', test: string, title: string, description: string) =>
+  const toggle = (field: 'greeting' | 'progress' | 'interruptible' | 'continuous' | 'noiseFilter' | 'requireAddress', test: string, title: string, description: string) =>
     <SettingRow id={id + field} title={title} description={description} control={
-      <Switch label={title} describedBy={settingDescId(id + field)} testId={'voice-' + test} checked={selected[field] !== false}
+      <Switch label={title} describedBy={settingDescId(id + field)} testId={'voice-' + test} checked={field === 'requireAddress' ? !!selected[field] : selected[field] !== false}
         onChange={value => update({ [field]: value })} />
     } />
   return <>
@@ -75,6 +81,17 @@ export function ConversationSettings({ selected, update }: SettingsProps): React
       {toggle('progress', 'progress', 'Progress updates', 'Hear what the team is doing during longer tasks.')}
     </SettingsRowsCard>
     <SettingsRowsCard id={id + '-capture'} title="Listening">
+      <SettingRow id={id + '-mic'} title="Microphone" width="select"
+        description={missing ? 'Reconnect this mic or choose System default.'
+          : inputs.length ? 'Use a headset mic when other people are talking.' : 'More inputs may appear after you start listening.'}
+        control={<Select label="Microphone" describedBy={settingDescId(id + '-mic')} testId="voice-input-device"
+          value={selected.input ?? ''} invalid={!!missing} options={[
+            { value: '', label: 'System default' },
+            ...inputs.map((d, i) => ({ value: d.deviceId, label: d.label || 'Microphone ' + (i + 1) })),
+            ...(missing ? [{ value: selected.input!, label: 'Saved mic · unavailable', disabled: true }] : [])
+          ]} onChange={input => update({ input })} />} />
+      {detection && toggle('noiseFilter', 'noise-filter', 'Filter background noise', 'Listen for speech before pausing or sending. Other voices can still be heard.')}
+      {toggle('requireAddress', 'require-address', 'Say “Jarvis” first', 'In shared spaces, start each request with “Jarvis” or “Hey Jarvis”. Nearby speech may still pause a reply.')}
       {toggle('interruptible', 'interruptible', 'Talk to interrupt', 'Start speaking to pause a reply. If words overlap, Jarvis can ask you to repeat.')}
       <SettingRow id={id + '-pause'} title="Send after" width="select"
         description={selected.adaptive ? 'Wait longer if your thought sounds unfinished.' : 'How long to wait after you stop speaking.'}
@@ -103,12 +120,12 @@ const phrases = [
   ['Stop listening', 'Close voice mode and leave the run active.']
 ] as const
 
-export function VoiceCommands(): ReactElement {
+export function VoiceCommands({ requireAddress }: { requireAddress?: boolean }): ReactElement {
   return <Card title="Voice commands" count={phrases.length}>
     <dl className="voice-command-list">
-      {phrases.map(([phrase, effect]) => <div key={phrase}><dt>“{phrase}”</dt><dd>{effect}</dd></div>)}
+      {phrases.map(([phrase, effect]) => <div key={phrase}><dt>“{requireAddress && !phrase.startsWith('Jarvis') ? 'Jarvis, ' + phrase.toLowerCase() : phrase}”</dt><dd>{effect}</dd></div>)}
     </dl>
-    <p className="voice-settings-note">Say a phrase on its own. Recognized commands stay on this device.</p>
+    <p className="voice-settings-note">{requireAddress ? 'Say “Jarvis” first, including when you repeat a request.' : 'Say a phrase on its own.'} Recognized commands stay on this device.</p>
   </Card>
 }
 

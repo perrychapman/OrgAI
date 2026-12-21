@@ -6,3 +6,14 @@ export const VOICE_CUES = {
   repeat: 'I missed that. Could you repeat the whole request?',
   entire: 'Could you repeat the whole request for me?'
 } as const
+
+// Prepared with the stock Studio speakers. Never match dynamic run answers.
+export const STUDIO_LINES = {
+  listen: 'Sure. I’m listening.',
+  done: 'No problem.',
+  warming: 'I’m with you. My first reply might take a few seconds while I get set up.',
+  welcome: 'I’m here. What should we work on?',
+  returning: 'I’m here. What would you like to know?',
+  address: 'I’m here. Start each request with my name, then tell me what you need.',
+  preview: 'I found it. The build passed, but one test is still failing. Want me to show you which one?'
+} as const

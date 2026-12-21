@@ -1,0 +1,201 @@
+import { spawn, type ChildProcessByStdio } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { lstat, readFile } from 'node:fs/promises'
+import { join, parse } from 'node:path'
+import type { Readable, Writable } from 'node:stream'
+import { spokenEnglish } from '@shared/voiceEnglish'
+import { studioVoice } from '@shared/studioVoices'
+import type { StudioSpeech, VoiceAudio } from '@shared/types'
+import worker from './studioWorker.py?raw'
+import assets from './studioModel.json'
+
+type StudioProcess = ChildProcessByStdio<Writable, Readable, null>
+interface StudioJob {
+  id: number
+  emit: (chunk: VoiceAudio) => void
+  finish: (error?: Error) => void
+  samples: number
+}
+
+export interface StudioClient {
+  available(): Promise<boolean>
+  warm(): Promise<void>
+  stream(input: StudioSpeech, signal: AbortSignal, emit: StudioJob['emit']): Promise<void>
+  dispose(): void
+}
+
+const UNAVAILABLE = 'Studio voice is unavailable. Choose a neural voice in Voice preferences.'
+const MAX_LINE = 65_536
+const MAX_PACKET = 6 * 1_920
+const MAX_AUDIO = 24_000 * 60
+const IDLE = 240_000
+
+export function createStudioClient(): StudioClient {
+  // The optional pack uses a pinned, system-installed interpreter and isolated
+  // imports. No PATH resolution, shell, renderer path, server or account.
+  const base = process.env.LOCALAPPDATA ?? ''
+  const system = process.env.SystemRoot ?? ''
+  const bin = join(parse(system).root, 'Python312')
+  const python = join(bin, 'python.exe')
+  const pack = join(base, 'OrgAI-Voice', 'Studio-v1')
+  async function verify() {
+    if (process.platform !== 'win32' || process.arch !== 'x64' || !/^[A-Za-z]:[\\/]/.test(base) ||
+        !/^[A-Za-z]:[\\/]/.test(system)) return false
+    try {
+      const marker = join(pack, 'READY')
+      if (!(await lstat(marker)).isFile() || (await readFile(marker, 'utf8')).trim() !== 'qwen-custom-1.7b-v1') return false
+      for (const dir of [pack, join(pack, 'packages'), join(pack, 'model'), join(pack, 'model', 'speech_tokenizer')]) {
+        if (!(await lstat(dir)).isDirectory()) return false
+      }
+      if (!(await lstat(python)).isFile() || createHash('sha256').update(await readFile(python)).digest('hex') !==
+          '4d6f5f81a4bca11191c4c7c6b43632694d0a4ce74e068619d8fdc161d469859a') return false
+      for (const asset of assets) {
+        const info = await lstat(join(pack, 'model', asset.path))
+        if (!info.isFile() || info.size !== asset.bytes) return false
+      }
+      return true
+    } catch { return false }
+  }
+  let checked: Promise<boolean> | undefined
+  let deadline = 0
+  function available() {
+    if (!checked || Date.now() > deadline) {
+      checked = verify()
+      deadline = Date.now() + 10_000
+    }
+    return checked
+  }
+  return studioSession(available, () => spawn(python, [
+    '-I', '-B', '-S', '-u', '-X', 'utf8', '-c', worker, pack, JSON.stringify(assets)
+  ], {
+    windowsHide: true, cwd: bin, stdio: ['pipe', 'pipe', 'ignore'],
+    env: {
+      SystemRoot: system, WINDIR: system, SystemDrive: process.env.SystemDrive,
+      PATH: join(system, 'System32') + ';' + system, TEMP: process.env.TEMP, TMP: process.env.TMP,
+      LOCALAPPDATA: base, USERPROFILE: process.env.USERPROFILE,
+      HF_HOME: join(pack, 'cache'), HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1',
+      HF_HUB_DISABLE_IMPLICIT_TOKEN: '1', HF_HUB_DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1',
+      OMP_NUM_THREADS: '4', MKL_NUM_THREADS: '4', TOKENIZERS_PARALLELISM: 'false'
+    }
+  }))
+}
+
+export function studioSession(available: () => Promise<boolean>, launch: () => StudioProcess): StudioClient {
+  let process: StudioProcess | undefined
+  let starting: Promise<void> | undefined
+  let ready: ((error?: Error) => void) | undefined
+  let job: StudioJob | undefined
+  let sequence = 0
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  let closed = false
+
+  function reset() {
+    clearTimeout(timeout)
+    const child = process
+    process = undefined
+    starting = undefined
+    ready?.(new Error(UNAVAILABLE))
+    job?.finish(new Error(UNAVAILABLE))
+    child?.kill()
+  }
+  function watchdog(ms: number) {
+    clearTimeout(timeout)
+    timeout = setTimeout(reset, ms)
+    timeout.unref()
+  }
+
+  function accept(line: string) {
+    const reply: unknown = JSON.parse(line)
+    if (!Array.isArray(reply) || reply.length !== 3) return reset()
+    const [kind, id, payload] = reply
+    if (kind === 'ready' && ready && id === 0) {
+      ready()
+      watchdog(IDLE)
+      return
+    }
+    if (!job || id !== job.id) return // A cancelled turn may still have a codec block in flight.
+    if (kind === 'done' && job.samples) return job.finish()
+    if (kind !== 'pcm' || typeof payload !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) return reset()
+    const bytes = Buffer.from(payload, 'base64')
+    if (!bytes.length || bytes.length % 4 || bytes.length > MAX_PACKET * 4) return reset()
+    const samples = new Float32Array(Uint8Array.from(bytes).buffer)
+    job.samples += samples.length
+    if (job.samples > MAX_AUDIO || !samples.every(x => Number.isFinite(x) && Math.abs(x) <= 4)) return reset()
+    job.emit({ samples, sampleRate: 24_000 })
+  }
+
+  async function warm() {
+    if (!await available() || closed) throw new Error(UNAVAILABLE)
+    if (!starting) {
+      const child = launch()
+      process = child
+      starting = new Promise<void>((resolve, reject) => {
+        ready = error => {
+          ready = undefined
+          if (error) reject(error)
+          else resolve()
+        }
+      })
+      watchdog(120_000)
+      const failed = () => { if (process === child) reset() }
+      child.on('error', failed)
+      child.once('close', failed)
+      child.stdin.on('error', failed)
+      child.stdout.on('error', failed)
+      let pending = ''
+      child.stdout.setEncoding('ascii')
+      child.stdout.on('data', (data: string) => {
+        if (process !== child) return
+        try {
+          const lines = (pending + data).split('\n')
+          pending = lines.pop()!
+          if (pending.length > MAX_LINE) return reset()
+          for (const line of lines) {
+            if (line.length > MAX_LINE) return reset()
+            accept(line)
+            if (process !== child) return
+          }
+        } catch { failed() }
+      })
+    }
+    await starting
+    if (process && !job) watchdog(IDLE)
+  }
+
+  async function stream(input: StudioSpeech, signal: AbortSignal, emit: StudioJob['emit']) {
+    const { speaker, delivery } = input
+    // Never pass tokenizer control tags or user-supplied style instructions.
+    const text = spokenEnglish(input.text).replace(/[<>|\u0000-\u001f]/g, ' ').trim()
+    if (!studioVoice(speaker) || !/[\p{L}\p{N}]/u.test(text) || text.length > 800) throw new Error('Invalid Studio speech.')
+    signal.throwIfAborted()
+    let onAbort: (() => void) | undefined
+    try {
+      await Promise.race([warm(), new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason)
+        signal.addEventListener('abort', onAbort, { once: true })
+      })])
+    } finally { if (onAbort) signal.removeEventListener('abort', onAbort) }
+    signal.throwIfAborted()
+    if (job || !process) throw new Error(UNAVAILABLE)
+    const child = process
+    const id = ++sequence
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => {
+        if (job?.id !== id) return
+        child.stdin.write(JSON.stringify({ id, cancel: true }) + '\n')
+        job.finish(signal.reason ?? new Error('Voice stopped.'))
+      }
+      job = { id, emit, samples: 0, finish(error) {
+        signal.removeEventListener('abort', abort)
+        job = undefined
+        if (process === child) watchdog(IDLE)
+        if (error) reject(error)
+        else resolve()
+      } }
+      signal.addEventListener('abort', abort, { once: true })
+      watchdog(90_000)
+      child.stdin.write(JSON.stringify({ id, text, speaker, delivery }) + '\n')
+    })
+  }
+  return { available, warm, stream, dispose() { closed = true; reset() } }
+}

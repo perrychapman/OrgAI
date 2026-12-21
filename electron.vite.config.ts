@@ -10,7 +10,8 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: resolve('src/main/index.ts'),
-          'voice-worker': resolve('src/main/voice/worker.ts')
+          'voice-worker': resolve('src/main/voice/worker.ts'),
+          'voice-activity': resolve('src/main/voice/activityWorker.ts')
         }
       }
     }

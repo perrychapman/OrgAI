@@ -1,5 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { AudioLines, Command, Headphones, Languages, MessageCircle, Play, ShieldCheck, SkipForward, Square } from 'lucide-react'
+import { studioVoice } from '@shared/studioVoices'
+import { STUDIO_LINES } from '@shared/voiceCues'
+import { microphoneOptions } from './voiceDevices'
+import { useStudio } from './useStudio'
 import { formatBytes } from '../../lib/outputs'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
@@ -13,7 +17,7 @@ import type { VoiceMeters } from './voiceSignal'
 import { cancelVoiceInstall, changeVoiceModels, discardVoice, refreshVoice, useVoiceActivity, useVoiceOwner, useVoiceSetup, useVoiceState } from './voiceSession'
 import '../../styles/voice.css'
 
-const PREVIEW = 'The team has finished the review. Would you like to hear what changed?'
+const PREVIEW = STUDIO_LINES.preview
 const sections = [
   ['sound', 'Voice & audio', AudioLines],
   ['conversation', 'Conversation', MessageCircle],
@@ -32,8 +36,10 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
   useVoiceOwner(owner, previewing, box)
   const [previewError, setPreviewError] = useState('')
   const [saved, setSaved] = useState<VoicePreferences | null>(null)
-  const [outputs, setOutputs] = useState<MediaDeviceInfo[]>([])
-  const [sample, setSample] = useState(PREVIEW)
+  const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
+  const inputs = microphoneOptions(devices)
+  const outputs = devices.filter(d => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'default')
+  const [sample, setSample] = useState<string>(PREVIEW)
   const [section, setSection] = useState<VoiceSection>('sound')
   const [playing, setPlaying] = useState(false)
   const meters = useMemo<VoiceMeters>(() => ({ pause: 0 }), [])
@@ -41,8 +47,13 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
   const george = speakers.find(s => s.name === 'George')
   const preferences = voicePreferences(speakers)
   const selected = saved && speakers.some(s => s.id === saved.speaker) ? saved : preferences
-  const natural = speakers.filter(s => s.id >= 300)
-  const nextVoice = natural.length > 1 ? natural[(natural.findIndex(s => s.id === selected.speaker) + 1) % natural.length] : undefined
+  const studio = studioVoice(selected.speaker)
+  const engine = useStudio(selected.speaker, open)
+  const modern = speakers.filter(s => s.id >= 300)
+  const featured = modern.filter(s => studioVoice(s.id))
+  const natural = modern.filter(s => !studioVoice(s.id))
+  const nextVoice = modern.length > 1 ? modern[(modern.findIndex(s => s.id === selected.speaker) + 1) % modern.length] : undefined
+  const english = (region?: string) => region && region !== 'English' ? region + ' English' : 'English'
   const update = (change: Partial<VoicePreferences>): void => {
     if (previewing) discardVoice(owner)
     setPreviewError('')
@@ -56,12 +67,12 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
 
   useEffect(() => {
     const devices = navigator.mediaDevices
-    if (!open || !devices?.enumerateDevices || !('setSinkId' in AudioContext.prototype)) return
+    if (!open || !devices?.enumerateDevices) return
     let live = true
     const refresh = () => {
       void devices.enumerateDevices().then(items => {
-        if (live) setOutputs(items.filter(d => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'default'))
-      }).catch(() => { if (live) setOutputs([]) })
+        if (live) setDevices('setSinkId' in AudioContext.prototype ? items : items.filter(d => d.kind === 'audioinput'))
+      }).catch(() => { if (live) setDevices([]) })
     }
     refresh()
     devices.addEventListener('devicechange', refresh)
@@ -88,6 +99,7 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
   const speaker = speakers.find(s => s.id === selected.speaker)
   const [speakerName, accent] = (speaker?.name ?? 'Voice').replace(/^Pocket · /, '').split(' · ')
   const groups = [
+    { label: 'Studio voices · local GPU', voices: featured },
     { label: 'Neural voices', voices: natural },
     { label: natural.length ? 'Classic voices' : 'Voices', voices: speakers.filter(s => s.id < 300) }
   ].filter(group => group.voices.length).map(group => ({
@@ -95,13 +107,17 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
     options: group.voices.map(voice => {
       const [label, region] = voice.name.replace(/^Pocket · /, '').split(' · ')
       return { value: String(voice.id), label, testId: 'voice-option-' + voice.id,
-        description: region ? region + ' English' : voice.name.startsWith('Pocket · ') ? 'Pocket TTS' : undefined }
+        description: region ? english(region) : voice.name.startsWith('Pocket · ') ? 'Pocket TTS' : undefined }
     })
   }))
   const preview = (line: string, prefs = selected) => {
     setPreviewError('')
     setPlaying(false)
-    void readVoice(owner, line, prefs, setPreviewError, { meters, phrase: () => setPlaying(true) })
+    void readVoice(owner, line, prefs, setPreviewError, { meters, phrase: () => setPlaying(true), preview: true })
+  }
+  const trySpeaker = (speaker: number) => {
+    update({ speaker })
+    preview(sample.trim() || PREVIEW, { ...selected, speaker })
   }
   const settings = { selected, update }
   useLayoutEffect(() => {
@@ -149,8 +165,8 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
                     onChange={value => update({ speaker: Number(value) })} />
                 </div>
                 <div className="voice-identity-detail">
-                  <span>{accent ? accent + ' English' : 'English'}</span>
-                  <span className="voice-technology">{selected.speaker >= 300 ? 'Neural' : selected.speaker >= 200 ? 'Classic' : 'Local'}</span>
+                  <span>{english(accent)}</span>
+                  <span className="voice-technology">{studio ? 'Studio' : selected.speaker >= 300 ? 'Neural' : selected.speaker >= 200 ? 'Classic' : 'Local'}</span>
                 </div>
               </div>
               <div className="voice-audition-actions">
@@ -162,11 +178,9 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
                   {previewing ? 'Stop preview' : 'Preview voice'}
                 </Button>
                 {nextVoice && <Button icon={SkipForward} testId="voice-next" inert={activity !== 'idle'}
-                  title="Select the next neural voice and compare the same line" onClick={() => {
-                    const speaker = nextVoice.id
-                    update({ speaker })
-                    preview(sample.trim() || PREVIEW, { ...selected, speaker })
-                  }}>Try {nextVoice.name.split(' · ')[0]}</Button>}
+                  title="Compare the same line with another voice" onClick={() => trySpeaker(nextVoice.id)}>
+                  Try {nextVoice.name.split(' · ')[0]}
+                </Button>}
               </div>
             </div>
             <div className="voice-test-line">
@@ -174,6 +188,17 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
               <Input aria-label="Preview text" maxLength={220} data-testid="voice-sample"
                 value={sample} onChange={setSample} placeholder={PREVIEW} />
             </div>
+            {!studio && featured.length > 0 && <div className="voice-engine voice-studio-offer">
+              <AudioLines size={14} aria-hidden="true" />
+              <span>Studio voices are available on this GPU.</span>
+              <Button variant="link" size="sm" testId="voice-try-studio" inert={activity !== 'idle'}
+                onClick={() => trySpeaker(featured[0].id)}>Try {featured[0].name.split(' · ')[0]}</Button>
+            </div>}
+            {studio && <div role="status" className="voice-engine" data-testid="voice-studio-state" data-state={engine}>
+              <span aria-hidden="true" />
+              {engine === 'ready' ? 'Studio ready on this GPU' : engine === 'unavailable'
+                ? 'Studio unavailable. Select a neural voice.' : 'Warming up the GPU for live speech…'}
+            </div>}
             <span className="sr-only" role="status">{previewing ? playing ? 'Playing ' + speakerName : 'Preparing voice preview' : ''}</span>
           </section>
           {previewError && <Banner tone="danger">{previewError}</Banner>}
@@ -190,9 +215,9 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
             {speakers.some(s => s.id === 110) && <span className="voice-settings-note">Pocket TTS · Kyutai / KevinAHM · CC BY 4.0</span>}
           </div>}
         </>}
-        {hasVoices && section === 'conversation' && <ConversationSettings {...settings} />}
+        {hasVoices && section === 'conversation' && <ConversationSettings {...settings} inputs={inputs} detection={state?.activityDetection} />}
         {hasVoices && section === 'pronunciations' && <PronunciationSettings {...settings} play={preview} busy={activity !== 'idle'} />}
-        {hasVoices && section === 'commands' && <VoiceCommands />}
+        {hasVoices && section === 'commands' && <VoiceCommands requireAddress={selected.requireAddress} />}
         {state && !state.bundled && state.phase !== 'unsupported' && (!hasVoices || section === 'sound') && (
           <div className="voice-model-actions" data-ready={ready || undefined}>
             <div role="status">

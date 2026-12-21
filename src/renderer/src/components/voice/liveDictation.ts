@@ -3,6 +3,7 @@ import { speechOnly, sustainedLevel } from './voiceNoise'
 const RATE = 16_000
 const PAUSE = RATE * 0.55
 const UPDATE = RATE * 0.85
+const ACTIVITY_PRE_ROLL = RATE * 3 // quiet speech can take multiple words to confirm
 
 /** Timing hint only. Always decode the whole phrase separately for dispatch.
  * Give an unfinished sentence or hesitation room, particularly a final "don't". */
@@ -26,6 +27,7 @@ export function liveDictation(
 ) {
   let turnVoiced = 0
   let turnQuiet = 0
+  let turnStarted = false
   let pauseMs = turn?.pauseMs ?? 1200
   let checkedAt = -1
   const buffer = new Float32Array(RATE * 12)
@@ -68,29 +70,33 @@ export function liveDictation(
     }
     generation++
     preview('')
-    if (voiced >= RATE * 0.1 && (!turn || turnVoiced >= RATE * 0.18)) decode(true)
+    if (voiced >= RATE * 0.1 && (!turn || turnStarted)) decode(true)
     size = voiced = quiet = lastPreview = 0
   }
 
   return {
-    push(frame: Float32Array) {
+    push(frame: Float32Array, active?: boolean) {
       if (stopped || signal.aborted) return
       if (size + frame.length > buffer.length) {
         boundary()
         if (size) return
       }
-      const rms = sustainedLevel(frame)
-      // No guaranteed quiet interval before the first word. Keep thresholds fixed.
+      const rms = active === undefined ? sustainedLevel(frame) : 0
       if (turn) {
-        if (rms > 0.008) {
+        if (active ?? rms > 0.008) {
           turnVoiced += frame.length
           pauseMs = turn.pauseMs
-          if (turnVoiced >= RATE * 0.18 && turnVoiced - frame.length < RATE * 0.18) turn.begin?.()
+          // The detector already requires a sustained onset. A second RMS-style
+          // onset timer here would delay interruption and miss short answers.
+          if (!turnStarted && (active || turnVoiced >= RATE * 0.18)) {
+            turnStarted = true
+            turn.begin?.()
+          }
           turnQuiet = 0
         } else if (turnVoiced) {
           turnQuiet += frame.length
           if (turnQuiet >= RATE * pauseMs / 1000) {
-            if (turnVoiced >= RATE * 0.18) {
+            if (turnStarted) {
               turn.onPause?.(0)
               stopped = true
               turn.end()
@@ -99,29 +105,31 @@ export function liveDictation(
             turnVoiced = turnQuiet = 0
           }
         }
-        if (turnVoiced >= RATE * 0.18) turn.onPause?.(turnQuiet / (RATE * pauseMs / 1000))
+        if (turnStarted) turn.onPause?.(turnQuiet / (RATE * pauseMs / 1000))
       }
       buffer.set(frame, size)
       size += frame.length
-      if (rms > 0.004) {
+      if (active ?? rms > 0.004) {
         voiced += frame.length
         quiet = 0
       } else {
         quiet += frame.length
-        if (!voiced && size > RATE * 0.2) {
-          // Keep a little pre-roll to retain soft consonants.
-          buffer.copyWithin(0, size - 3200, size)
-          size = 3200
+        const preRoll = active === undefined ? 3200 : ACTIVITY_PRE_ROLL
+        if (!voiced && size > preRoll) {
+          // Keep the original PCM from before the detector confirmed an onset.
+          buffer.copyWithin(0, size - preRoll, size)
+          size = preRoll
           return
         }
       }
+      const previewSamples = active !== undefined && !lastPreview ? voiced : size - lastPreview
       if (voiced && quiet >= PAUSE && !turn) boundary()
-      else if (turn?.adaptive && turnVoiced >= RATE * 0.18 && quiet >= RATE * .32 &&
+      else if (turn?.adaptive && turnStarted && quiet >= RATE * .32 &&
         checkedAt !== turnVoiced && !pending && turnQuiet < RATE * .8) {
         checkedAt = turnVoiced
         decode(false, checkedAt)
       }
-      else if (voiced && (!turn || turnVoiced >= RATE * 0.18) && !pending && !quiet && size - lastPreview >= UPDATE) {
+      else if (voiced && (!turn || turnStarted) && !pending && !quiet && previewSamples >= UPDATE) {
         lastPreview = size
         decode(false)
       }

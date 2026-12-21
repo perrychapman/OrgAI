@@ -51,6 +51,7 @@ import { MAIN_MIN_PX, SIDEBAR_W, clampWidth, maxWidthFor, usePersistedWidth } fr
 import { toggleSidebar, useSidebarCollapsed } from './lib/useSidebarCollapsed'
 import { useBellCue } from './lib/useBellCue'
 import { useAttentionSound } from './lib/useAttentionSound'
+import { useStudioStartup } from './components/voice/useStudio'
 import { useDrawsOwnHistory, useNavAnnouncement, useNavButtonProps, useNavKeys, type NavButtons } from './lib/useNavHistory'
 
 type SectionView = 'home' | 'run' | 'history' | 'outputs' | 'knowledge' | 'todos' | 'team' | 'settings'
@@ -59,6 +60,7 @@ const SECTION_VIEWS: readonly string[] = ['home', 'run', 'history', 'outputs', '
 export default function App(): ReactElement {
   // Settings > General "Play a sound": a chime when a new decision starts waiting (off by default).
   useAttentionSound()
+  useStudioStartup()
   const init = useAppStore((s) => s.init)
   const selectedId = useAppStore((s) => s.selectedProjectId)
   const view = useAppStore((s) => s.view)

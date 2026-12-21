@@ -10800,6 +10800,7 @@ export const UPDATE_MOCK_VERSION = '99.0.0'
 /** Desktop-only local speech. PCM is transferred directly through Electron, outside the host JSON codec. */
 export interface VoiceState {
   bundled?: boolean
+  activityDetection?: boolean
   pocketBytes?: number
   phase: 'missing' | 'installing' | 'ready' | 'unsupported'
   progress: number // 0 to 1
@@ -10807,21 +10808,30 @@ export interface VoiceState {
   speakers: { id: number; name: string }[]
 }
 export interface VoiceSpeech { text: string; speaker: number; speed: number }
+export type StudioSpeech = VoiceSpeech & { delivery: 'steady' | 'conversational' | 'expressive' }
 export interface VoiceAudio { samples: Float32Array; sampleRate: number }
 export interface VoiceApi {
   status(): Promise<VoiceState>
   install(pack?: 'pocket'): Promise<void>
   remove(): Promise<void>
-  arm(): Promise<void>
+  arm(detectSpeech?: boolean): Promise<void>
+  activity(samples: Float32Array | null): Promise<boolean>
+  endActivity(): Promise<void>
   cancel(): Promise<void>
   transcribe(samples: Float32Array): Promise<string>
   speak(input: VoiceSpeech): Promise<VoiceAudio>
+  warm(): Promise<void>
+  stream(input: StudioSpeech, onAudio: (audio: VoiceAudio) => void): Promise<void>
 }
 export interface OrgAIApi { voice: VoiceApi }
 export const VOICE_IPC = {
   status: 'voice:status', install: 'voice:install', remove: 'voice:remove', arm: 'voice:arm',
+  activity: 'voice:activity', endActivity: 'voice:end-activity',
+  warm: 'voice:warm', stream: 'voice:stream',
   cancel: 'voice:cancel', transcribe: 'voice:transcribe', speak: 'voice:speak'
 } as const
+// Main to preload only. Voice PCM never enters the remote host API.
+export const VOICE_AUDIO = 'voice:audio'
 
 /** Channels of this section. Not spread into IPC (IPC is declared earlier in the file); jsonCodec.allChannels lists it. */
 export const UPDATES_IPC = {

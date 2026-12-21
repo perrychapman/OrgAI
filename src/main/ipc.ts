@@ -156,6 +156,10 @@ export const DESKTOP_ONLY_CHANNELS: readonly string[] = [
 export const DESKTOP_CHANNEL_MUTATES: Readonly<Record<string, boolean>> = {
   [VOICE_IPC.status]: false,
   [VOICE_IPC.arm]: true,
+  [VOICE_IPC.activity]: true,
+  [VOICE_IPC.endActivity]: false, // releases the detector during shutdown too
+  [VOICE_IPC.warm]: true,
+  [VOICE_IPC.stream]: true,
   [VOICE_IPC.install]: true,
   [VOICE_IPC.remove]: true,
   [VOICE_IPC.transcribe]: true,

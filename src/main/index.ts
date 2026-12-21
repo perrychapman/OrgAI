@@ -17,6 +17,8 @@ import { stopSystemCertRead, trustSystemCertificates } from './systemCerts'
 import { installAppMenu, menuActionSender, navigateSender } from './appMenu'
 import { session } from 'electron'
 import { createVoiceService } from './voice'
+import { createActivityClient } from './voice/activityClient'
+import { createStudioClient } from './voice/studioClient'
 import { createVoiceController } from './voiceIpc'
 import { microphonePermissions } from './voicePermissions'
 import { registerIpc } from './ipc'
@@ -741,7 +743,8 @@ app.whenReady().then(async () => {
   const microphone = microphonePermissions(session.defaultSession, (contents, url) =>
     liveWindowScopes().some(([win]) => win.webContents === contents) && isRenderer(url) && isRenderer(contents.getURL()))
   const voiceDirectory = join(app.isPackaged ? process.resourcesPath : dataDir, 'voice')
-  const voice = createVoiceController(createVoiceService(voiceDirectory, app.isPackaged), microphone)
+  const voice = createVoiceController(createVoiceService(voiceDirectory, app.isPackaged), microphone,
+    createActivityClient(voiceDirectory), createStudioClient())
   voiceController = voice
   app.once('will-quit', () => voice.dispose())
   registerIpc({ ...h.services, openRunWindow, events: h.events, dispatcher: h.dispatcher, cliInstall, repoClone: clones, updates, voice })

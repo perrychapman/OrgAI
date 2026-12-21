@@ -1,5 +1,12 @@
 import type { ModelAsset, ModelMember } from './download'
 
+// https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
+export const SPEECH_ACTIVITY = {
+  file: 'silero_vad.onnx',
+  bytes: 643854,
+  sha256: '9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6'
+} as const
+
 export const WHISPER = {
   encoder: 'sherpa-onnx-whisper-tiny.en/tiny.en-encoder.int8.onnx',
   decoder: 'sherpa-onnx-whisper-tiny.en/tiny.en-decoder.int8.onnx',

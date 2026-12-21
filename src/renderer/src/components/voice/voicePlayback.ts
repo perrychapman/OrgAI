@@ -1,22 +1,30 @@
 import type { VoiceAudio, VoiceState } from '@shared/types'
-import { VOICE_CUES } from '@shared/voiceCues'
+import { STUDIO_LINES, VOICE_CUES } from '@shared/voiceCues'
+import { studioVoice } from '@shared/studioVoices'
+import { speechTempo } from './speechTempo'
+import { playStudio, type StudioPhrase } from './studioPlayback'
 import { cleanIpcError } from '../../lib/ipcError'
+import { VOICE_PREFERENCES_KEY, VOICE_SETTINGS_CHANGED } from './useStudio'
 import { playChunk } from './voiceAudio'
 import { claimVoice, finishVoice } from './voiceSession'
 import { deliveryFor, SPEECH_CHUNK_LIMIT, spokenPhrases, type Delivery } from './voiceText'
 import { pronunciations } from './pronunciations'
-import { monitor, type VoiceMeters } from './voiceSignal'
+import { monitor, playbackReference, type VoiceMeters } from './voiceSignal'
 import type { OutputControl } from './playbackGate'
 
 export interface VoicePreferences {
+  prepareStudio?: boolean
   pronunciations?: string
   version?: number
+  input?: string
   output?: string
   interruptible?: boolean
   greeting?: boolean
   progress?: boolean
   pauseMs?: number
   adaptive?: boolean
+  noiseFilter?: boolean
+  requireAddress?: boolean
   delivery?: Delivery
   continuous?: boolean
   speaker: number
@@ -24,12 +32,10 @@ export interface VoicePreferences {
   volume: number
 }
 
-const KEY = 'orgai.voice'
-
 export function voicePreferences(speakers: VoiceState['speakers']): VoicePreferences {
   let saved: Partial<VoicePreferences> | null = null
   try {
-    saved = JSON.parse(localStorage.getItem(KEY) ?? 'null')
+    saved = JSON.parse(localStorage.getItem(VOICE_PREFERENCES_KEY) ?? 'null')
   } catch {
     // Ignore unavailable storage or an unreadable preference.
   }
@@ -37,18 +43,23 @@ export function voicePreferences(speakers: VoiceState['speakers']): VoicePrefere
   // Offer a direct neural counterpart on first upgrade. Once a speaker is
   // selected here, including a classic voice, that exact choice wins.
   const upgrades: Record<number, number> = { 200: 324, 201: 321, 202: 303, 203: 316 }
-  const selected = natural && !saved?.version ? upgrades[saved?.speaker ?? 200] ?? saved?.speaker : saved?.speaker
+  const selected = !saved && speakers.some(s => s.id === 400) ? 400 :
+    natural && !saved?.version ? upgrades[saved?.speaker ?? 200] ?? saved?.speaker : saved?.speaker
   const speed = speakers.some(s => s.id === selected) ? saved?.speed ?? 1 : 1
   const volume = saved?.volume ?? 100
   return {
     version: 2,
+    prepareStudio: saved?.prepareStudio === true,
     pronunciations: typeof saved?.pronunciations === 'string' ? saved.pronunciations.slice(0, 2800) : '',
+    input: typeof saved?.input === 'string' && saved.input.length <= 256 ? saved.input : '',
     output: typeof saved?.output === 'string' && saved.output.length <= 256 ? saved.output : '',
     interruptible: saved?.interruptible !== false,
     greeting: saved?.greeting !== false,
     progress: saved?.progress !== false,
     pauseMs: [800, 1200, 1800, 2500].find(ms => ms === saved?.pauseMs) ?? 1200,
     adaptive: saved?.adaptive === true || (saved?.adaptive === undefined && saved?.pauseMs === undefined),
+    noiseFilter: saved?.noiseFilter !== false,
+    requireAddress: saved?.requireAddress === true,
     delivery: saved?.delivery === 'steady' || saved?.delivery === 'conversational' || saved?.delivery === 'expressive'
       ? saved.delivery : speakers.some(s => s.id >= 200) ? 'expressive' : 'conversational',
     continuous: saved?.continuous !== false,
@@ -61,7 +72,8 @@ export function voicePreferences(speakers: VoiceState['speakers']): VoicePrefere
 
 export function saveVoicePreferences(preferences: VoicePreferences): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(preferences))
+    localStorage.setItem(VOICE_PREFERENCES_KEY, JSON.stringify(preferences))
+    window.dispatchEvent(new Event(VOICE_SETTINGS_CHANGED))
   } catch {
     // The settings still work for the open dialog if storage is unavailable.
   }
@@ -91,14 +103,16 @@ interface PlaybackFeedback {
   phrase: (text: string) => void
   current?: () => boolean
   clarification?: boolean
+  welcome?: boolean
+  preview?: boolean
+  checkEcho?: boolean
 }
 
 // These are fixed questions rendered by the same local model. Load one clip
 // only when requested. Never cache the user's speech or a model response.
 const clips = import.meta.glob<string>('./cues/*.ogg', { query: '?inline', import: 'default' })
-async function preparedQuestion(text: string, speaker: number, rate: number): Promise<VoiceAudio | undefined> {
-  if (speaker < 300 || rate !== .96) return
-  const cue = Object.entries(VOICE_CUES).find(([, line]) => line === text)?.[0]
+async function preparedLine(text: string, speaker: number, studio = false): Promise<VoiceAudio | undefined> {
+  const cue = Object.entries(studio ? { ...VOICE_CUES, ...STUDIO_LINES } : VOICE_CUES).find(([, line]) => line === text)?.[0]
   if (!cue) return
   const load = clips['./cues/' + speaker + '-' + cue + '.ogg']
   if (!load) return
@@ -153,7 +167,7 @@ async function resumeOutput(context: AudioContext, device?: string): Promise<voi
 }
 
 export async function speakTurn(text: string, { speaker, speed, volume, delivery, output: device, pronunciations: hints }: VoicePreferences, parent: AbortSignal,
-  output?: (control?: OutputControl) => void, feedback?: PlaybackFeedback): Promise<void> {
+  gate?: (control?: OutputControl) => void, feedback?: PlaybackFeedback): Promise<void> {
   const lifetime = new AbortController()
   const signal = AbortSignal.any([parent, lifetime.signal])
   signal.throwIfAborted()
@@ -170,6 +184,8 @@ export async function speakTurn(text: string, { speaker, speed, volume, delivery
     const gain = context.createGain()
     gain.gain.value = volume / 100
     gain.connect(context.destination)
+    const reference = gate && feedback?.checkEcho ? playbackReference(gain) : undefined
+    const output = gate && ((control?: OutputControl) => gate(control && reference ? { ...control, reference } : control))
     if (feedback) feedback.meters.reply = monitor(gain)
     signal.addEventListener('abort', close, { once: true })
     await resumeOutput(context, device)
@@ -177,10 +193,44 @@ export async function speakTurn(text: string, { speaker, speed, volume, delivery
     let playing = Promise.resolve()
     let resumeAt = 0
     const dictionary = pronunciations(feedback?.clarification ? undefined : hints)
+    if (studioVoice(speaker)) {
+      const fixed = feedback?.clarification || feedback?.welcome ||
+        (feedback?.preview && delivery === 'expressive' && dictionary.apply(text, SPEECH_CHUNK_LIMIT) === text)
+      const prepared = fixed ? await preparedLine(text, speaker, true) : undefined
+      signal.throwIfAborted()
+      if (prepared) {
+        if (feedback?.current && !feedback.current()) return
+        gain.gain.value = volume / 100 * speechGain(prepared.samples)
+        if (speed !== 1) {
+          const tempo = speechTempo(speed)
+          const start = tempo(prepared.samples)
+          const tail = tempo()
+          prepared.samples = new Float32Array(start.length + tail.length)
+          prepared.samples.set(start)
+          prepared.samples.set(tail, start.length)
+        }
+        try {
+          await playChunk(context, gain, prepared, signal, 1, control => {
+            output?.(control)
+            if (control) feedback?.phrase(text)
+          })
+        } finally { output?.() }
+        return
+      }
+      function* phrases(): Generator<StudioPhrase> {
+        for (const caption of spokenPhrases(text, delivery)) {
+          yield { caption, input: {
+            text: dictionary.apply(caption, SPEECH_CHUNK_LIMIT), speaker, speed, delivery: delivery ?? 'expressive'
+          } }
+        }
+      }
+      await playStudio(phrases(), { context, gain, signal, output, current: feedback?.current, phrase: feedback?.phrase })
+      return
+    }
     for (const chunk of spokenPhrases(text, delivery)) {
       signal.throwIfAborted()
       const { rate, restMs } = deliveryFor(chunk, speed, delivery)
-      const prepared = feedback?.clarification ? await preparedQuestion(chunk, speaker, rate) : undefined
+      const prepared = feedback?.clarification && speaker >= 300 && rate === .96 ? await preparedLine(chunk, speaker) : undefined
       signal.throwIfAborted()
       const audio = prepared ?? await window.orgai.voice.speak({ text: dictionary.apply(chunk, SPEECH_CHUNK_LIMIT), speaker, speed: rate })
       await playing

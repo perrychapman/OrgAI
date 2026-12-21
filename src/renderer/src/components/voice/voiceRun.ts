@@ -67,7 +67,25 @@ function responseOnly(text: string): boolean {
 
 /** Interpret the complete utterance once. An uncertain first block taints all
  * later blocks. Never keep a candidate that a subsequent "yes" could send. */
-export function voiceTurn(words: string, review: StartReview, clarifying: boolean, interrupted: boolean): VoiceTurn {
+export function voiceTurn(words: string, review: StartReview, clarifying: boolean, interrupted: boolean, requireAddress = false): VoiceTurn {
+  // This is a local transcript filter within an explicitly started session.
+  // No command opens the microphone. Stop/pause remain available at all times.
+  if (requireAddress) {
+    const address = /^\s*(?:hey[\s,!.…-]+)?jarvis(?=[\s,!.?:…-]|$)[\s,!.?:…-]*/iu.exec(words)
+    if (!address) {
+      const stop = voiceCommand(words)
+      return review !== 'echo' && (stop === 'pause' || stop === 'stop') ? { kind: 'command', action: stop } : { kind: 'ignore' }
+    }
+    const request = words.slice(address[0].length).trim()
+    const turn = voiceTurn('Jarvis ' + request, review, clarifying, interrupted)
+    if (turn.kind === 'message') {
+      // Address removal must not turn a local command into a run instruction.
+      const action = voiceCommand(request)
+      if (action) return { kind: 'command', action }
+      return request && tokens(request) ? { kind: 'message', text: request } : { kind: 'ignore' }
+    }
+    return turn
+  }
   const heard = tokens(words)
   const action = voiceCommand(words)
   if (review === 'echo') {

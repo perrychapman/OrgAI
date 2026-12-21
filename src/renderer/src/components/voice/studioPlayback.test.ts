@@ -1,0 +1,114 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { speechTempo } from './speechTempo'
+import { studioLevel, playStudio } from './studioPlayback'
+import { captureVoice } from './voiceAudio'
+import { startupSpeaker } from './useStudio'
+import { voicePreferences } from './voicePlayback'
+import type { OutputControl } from './playbackGate'
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+it.each([.7, .85, 1, 1.15, 1.4])('adjusts duration at %sx while preserving pitch and packet boundaries', rate => {
+  const pcm = Float32Array.from({ length: 48121 }, (_, i) => .55 * Math.sin(2 * Math.PI * 240 * i / 24000))
+  const process = speechTempo(rate)
+  const parts: number[] = []
+  for (let i = 0; i < pcm.length; i += 11520) parts.push(...process(pcm.subarray(i, i + 11520)))
+  parts.push(...process())
+  expect(parts.length).toBe(Math.round(pcm.length / rate))
+  expect(parts.every(x => Number.isFinite(x) && Math.abs(x) < .56)).toBe(true)
+  const crossings = parts.filter((x, i) => x >= 0 && parts[i - 1] < 0).length
+  expect(Math.abs(24000 * crossings / parts.length - 240)).toBeLessThan(2)
+  const together = speechTempo(rate)
+  const joined = [...together(pcm), ...together()]
+  expect(joined.every((x, i) => x === parts[i])).toBe(true)
+  if (rate === 1) expect(parts.every((x, i) => x === pcm[i])).toBe(true)
+})
+
+it('keeps gain continuous across chunks and gives headroom to unexpected peaks', () => {
+  const normalize = studioLevel(400)
+  const first = normalize(Float32Array.of(.07, 0, .04))
+  const second = normalize(Float32Array.of(.07, .08, 1, -1))
+  expect(first[0]).toBe(second[0])
+  expect(first[1]).toBe(0)
+  expect(first[0]).toBeGreaterThan(first[2])
+  expect(second[3]).toBeCloseTo(-second[2])
+  expect(second[2]).toBeLessThan(.98)
+  const before = normalize(new Float32Array(11520).fill(.05))
+  const after = normalize(new Float32Array(11520).fill(.34))
+  expect(after[0] / .34).toBeCloseTo(before.at(-1)! / .05)
+  expect(after.at(-1)! / after[0]).toBeGreaterThanOrEqual(.889)
+})
+
+it('keeps scheduled packets paused during an echo probe and drops all pending audio on interruption', async () => {
+  const starts: number[] = []
+  const stop = vi.fn()
+  let gate: OutputControl | undefined
+  const output = vi.fn((control?: OutputControl) => { gate = control })
+  const phrase = vi.fn()
+  const context = {
+    currentTime: .4,
+    suspend: vi.fn(async () => {}),
+    resume: vi.fn(async () => {}),
+    createBuffer: () => ({ duration: .48, copyToChannel: vi.fn() }),
+    createBufferSource: () => ({ start: (at: number) => starts.push(at), stop, connect: vi.fn(), disconnect: vi.fn() })
+  }
+  const abort = new AbortController()
+  const stream = async (_input: unknown, emit: (event: unknown) => void) => {
+    const audio = { samples: new Float32Array(11520).fill(.1), sampleRate: 24000 }
+    emit(audio)
+    expect(gate).toBeDefined()
+    await gate!.pause()
+    emit(audio)
+    emit(audio)
+    abort.abort()
+    emit(audio)
+  }
+  vi.stubGlobal('window', { orgai: { voice: { stream } } })
+  await expect(playStudio([{ caption: 'Hello.', input: { text: 'Hello.', delivery: 'expressive', speaker: 400, speed: 1 } }],
+    { context: context as unknown as AudioContext, gain: {} as GainNode, output, phrase, signal: abort.signal })).rejects.toThrow()
+  expect(starts).toHaveLength(3)
+  expect(starts[1] - starts[0]).toBeCloseTo(.48)
+  expect(starts[2] - starts[1]).toBeCloseTo(.48)
+  expect(context.suspend).toHaveBeenCalledOnce()
+  expect(context.resume).not.toHaveBeenCalled()
+  expect(phrase).not.toHaveBeenCalled()
+  expect(stop).toHaveBeenCalledTimes(3)
+  expect(output).toHaveBeenCalledTimes(2)
+  expect(gate).toBeUndefined()
+})
+
+it('uses Studio only when installed and preserves saved choices and explicit opt-outs', () => {
+  const speakers = [{ id: 400, name: 'Aiden' }, { id: 324, name: 'Daniel' }]
+  vi.stubGlobal('localStorage', { getItem: () => null })
+  expect(voicePreferences(speakers)).toMatchObject({ speaker: 400, noiseFilter: true, requireAddress: false })
+  vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ speaker: 324, noiseFilter: false, requireAddress: true, input: 'close' }) })
+  expect(voicePreferences(speakers)).toMatchObject({ speaker: 324, noiseFilter: false, requireAddress: true, input: 'close' })
+  vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ speaker: 400 }) })
+  expect(voicePreferences(speakers.slice(1)).speaker).toBe(324)
+})
+
+it('uses only the chosen microphone and reports a missing device without opening another', async () => {
+  const getUserMedia = vi.fn(async () => { throw new Error('Disconnected.') })
+  vi.stubGlobal('window', { orgai: { voice: { arm: vi.fn() } } })
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
+  await expect(captureVoice(new AbortController().signal, vi.fn(), vi.fn(), vi.fn(), vi.fn(), {
+    input: 'headset', pauseMs: 800, attach: vi.fn(), begin: vi.fn(), ready: async () => {},
+    filter: frame => [frame], respond: vi.fn()
+  })).rejects.toThrow(/Reconnect/)
+  expect(getUserMedia).toHaveBeenCalledOnce()
+  expect(getUserMedia).toHaveBeenCalledWith({
+    video: false, audio: { deviceId: { exact: 'headset' }, noiseSuppression: true, echoCancellation: true, channelCount: 1 }
+  })
+})
+
+it('only preloads a saved Studio speaker when explicitly enabled', () => {
+  for (const stored of ['null', '{', '{"speaker":400}', '{"prepareStudio":true,"speaker":324}', '{"prepareStudio":"true","speaker":402}']) {
+    vi.stubGlobal('localStorage', { getItem: () => stored })
+    expect(startupSpeaker()).toBe(0)
+  }
+  vi.stubGlobal('localStorage', { getItem: () => '{"prepareStudio":true,"speaker":402}' })
+  expect(startupSpeaker()).toBe(402)
+})

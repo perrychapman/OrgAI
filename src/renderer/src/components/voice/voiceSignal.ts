@@ -14,6 +14,22 @@ export function monitor(source: AudioNode): AnalyserNode {
   return node
 }
 
+/** Snapshot recent post-gain output only when the microphone detects speech.
+ * The analyser's rolling history is local to this turn and never persisted. */
+export function playbackReference(source: AudioNode) {
+  const node = source.context.createAnalyser()
+  node.fftSize = 32768
+  source.connect(node)
+  const buffer = new Float32Array(node.fftSize)
+  const sampleRate = node.context.sampleRate
+  const samples = buffer.subarray(-Math.round(sampleRate * .7))
+  return () => {
+    if (node.context.state !== 'running') return
+    node.getFloatTimeDomainData(buffer)
+    return { samples, sampleRate }
+  }
+}
+
 export interface Pulse {
   level: number
   low: number

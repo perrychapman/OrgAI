@@ -1,7 +1,8 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactElement, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { TranscriptEntry } from '@shared/types'
-import { VOICE_CUES } from '@shared/voiceCues'
+import { studioVoice } from '@shared/studioVoices'
+import { STUDIO_LINES, VOICE_CUES } from '@shared/voiceCues'
 import { activeRun, pendingDecisionCount, useAppStore } from '../../store/useAppStore'
 import { cleanIpcError } from '../../lib/ipcError'
 import { VoicePanel } from './VoicePanel'
@@ -87,6 +88,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
   // The bridge can acknowledge cancellation before the OS settles getUserMedia.
   // Do not reuse this owner until that capture (and any playback) has drained.
   const [capturing, setCapturing] = useState(false)
+  const [backup, setBackup] = useState<number>()
   const [, refreshPreferences] = useState(0)
   const shortcut = useRef<(command: VoiceCommand) => void>(undefined)
   // The portal moves between the canvas and the composer. Its source remains the
@@ -145,6 +147,27 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     setHeard('')
     setPhrase('')
     const { signal } = job.controller
+    const localBackup = state?.speakers.find(s => s.id === (prefs.speaker >= 402 ? 303 : 324))
+    let warming = studioVoice(prefs.speaker)
+    let studioReady = false
+    let warmNotice = false
+    let waitFrom = 0
+    let speaker = prefs.speaker
+    setBackup(undefined)
+    const useBackup = () => {
+      if (signal.aborted || !localBackup || !studioVoice(speaker)) return
+      speaker = localBackup.id
+      setBackup(speaker)
+    }
+    if (warming) {
+      void window.orgai.voice.warm().then(() => {
+        studioReady = true
+        warming = false
+      }, () => {
+        warming = false
+        useBackup()
+      })
+    }
     const root = run ? Object.values(run.agents).find(agent => agent.parentId === null)?.id ?? 'root' : 'root'
     let words = ''
     let provisional = ''
@@ -232,8 +255,30 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
       error(cleanIpcError(err, 'Conversation stopped. Check your microphone or voice setup.'))
       discardVoice(owner)
     }
-    const gate = playbackGate(fail, prefs.pauseMs, prefs.interruptible)
+    // A very short interjection may end during the acoustic decay check.
+    // Only ask a question. Neither the overlap nor an older request can be sent.
+    const gate = playbackGate(fail, prefs.pauseMs, prefs.interruptible, () => {
+      if (!speaking || speaking.signal.aborted || question || hearing || !armed ||
+          quiet.current || !prefs.volume || signal.aborted || !foreground()) return false
+      question = VOICE_CUES.entire
+      queued = words = provisional = ''
+      setHeard('')
+      setClarifying(true)
+      speaking.abort()
+      void playback?.then(() => {
+        if (signal.aborted || hearing || speaking || !question || !foreground()) return
+        guard()
+        askAgain(question)
+      }).catch(fail)
+      return true
+    })
     const play = async (reply: string, current?: () => boolean) => {
+      // Finish any backup speech in its original voice, then return to the
+      // selected speaker on the next complete reply once startup has finished.
+      if (studioReady && speaker !== prefs.speaker) {
+        speaker = prefs.speaker
+        setBackup(undefined)
+      }
       const interrupt = new AbortController()
       speaking = interrupt
       echo = question === reply ? reply : dictionary.apply(reply)
@@ -246,8 +291,9 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         release = window.orgai.voice.cancel().catch(() => {})
       }, { once: true })
       try {
-        await speakTurn(reply, prefs, AbortSignal.any([signal, interrupt.signal]), gate.output, {
-          meters, current, clarification: question === reply,
+        await speakTurn(reply, { ...prefs, speaker }, AbortSignal.any([signal, interrupt.signal]), gate.output, {
+          meters, current, clarification: question === reply, welcome: reply === STUDIO_LINES.warming || (!pending && !question && !queued),
+          checkEcho: state?.activityDetection === true && prefs.noiseFilter !== false && prefs.interruptible !== false,
           phrase(text) {
             if (interrupt.signal.aborted || signal.aborted) return
             setStage('speaking')
@@ -356,6 +402,18 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         const replies = pending.replies
         if (Date.now() > deadline) throw new Error('Reply timed out. Voice stopped.')
         if (!replies || hearing) return
+        if (warming && !queued && !quiet.current && prefs.volume && studioVoice(speaker)) {
+          waitFrom ||= Date.now()
+          if (giveUpdates && !warmNotice && pending.asked) {
+            warmNotice = true
+            setUpdating(true)
+            narrate(STUDIO_LINES.warming)
+            return
+          }
+          // Do not read a stale progress event after a long cold start.
+          if (Date.now() - waitFrom < 12_000) return
+          useBackup()
+        }
         const next = !queued && !quiet.current && prefs.volume &&
           pending.narrator.next(Date.now(), latest, root, replies, spoken, giveUpdates)
         if (next) {
@@ -406,7 +464,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         guard()
         armed = true
         if (prefs.greeting !== false && !pending && !quiet.current && prefs.volume) {
-          narrate(runId ? 'I’m here. What would you like to know?' : 'I’m here. What should we work on?')
+          narrate(prefs.requireAddress ? STUDIO_LINES.address : runId ? STUDIO_LINES.returning : STUDIO_LINES.welcome)
           return
         }
         setStage(pending ? 'waiting' : 'listening')
@@ -423,6 +481,8 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         meters,
         pauseMs: prefs.pauseMs ?? 1200,
         adaptive: prefs.adaptive,
+        input: prefs.input,
+        detectSpeech: state?.activityDetection === true && prefs.noiseFilter !== false,
         filter: gate.filter,
         attach: gate.attach,
         begin() {
@@ -467,7 +527,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
           guard()
           hearing = false
           const review = words && checkEcho && echoOfReply(words, echo) ? 'echo' : reviewStart
-          const turn = voiceTurn(words, review, !!question, interrupted)
+          const turn = voiceTurn(words, review, !!question, interrupted, prefs.requireAddress)
           words = provisional = ''
           if (turn.kind === 'clarify') {
             gate.beforeClarification(buffered)
@@ -514,7 +574,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
       unwatch()
       clearInterval(monitor)
       shortcut.current = undefined
-      const uncertain = question || reviewStart === 'clipped' || reviewStart === 'echo' || reviewStart === 'local'
+      const uncertain = prefs.requireAddress || question || reviewStart === 'clipped' || reviewStart === 'echo' || reviewStart === 'local'
       const draft = [queued, uncertain ? '' : words, paused.current && !uncertain ? provisional : ''].filter(Boolean).join(' ')
       preserve(draft)
       setClarifying(false)
@@ -535,7 +595,8 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     lead={lead} hasDraft={hasDraft} opening={!!opening || openingRun} clarifying={clarifying} updating={updating}
     still={still} onMotion={() => setStill(value => !value)}
     active={active} busy={activity === 'busy' || (capturing && !active)} heard={heard} phrase={phrase} muted={muted}
-    speaker={state?.speakers.find(s => s.id === prefs.speaker)?.name} pauseMs={prefs.pauseMs ?? 1200}
+    backup={active && backup !== undefined}
+    speaker={state?.speakers.find(s => s.id === (active && backup !== undefined ? backup : prefs.speaker))?.name} pauseMs={prefs.pauseMs ?? 1200}
     volume={prefs.volume} toggleCanvas={canvas && (!launch || compactCanvas) ? () => setCompact(value => !value) : undefined}
     command={action => shortcut.current?.(action)}
     onPreferences={() => refreshPreferences(n => n + 1)}

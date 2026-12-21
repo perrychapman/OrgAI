@@ -5,6 +5,22 @@ import { deliveryFor, spokenPhrases, spokenText } from './voiceText'
 import { liveDictation, naturalPause } from './liveDictation'
 
 describe('voice canvas', () => {
+  it('requires a fresh leading address on every turn in shared spaces, including after clarification', () => {
+    const hear = (words: string, clarifying = false) => voiceTurn(words, undefined, clarifying, false, true)
+    for (const line of ['Send that.', 'yes', 'I told Jarvis to send that', 'Jarvisian, send that', 'Jarvis’s request', 'skip reply']) {
+      expect(hear(line)).toEqual({ kind: 'ignore' })
+      expect(hear(line, true)).toEqual({ kind: 'ignore' })
+    }
+    expect(hear('Hey, Jarvis! Don’t merge the A.P.I. work.')).toEqual({ kind: 'message', text: 'Don’t merge the A.P.I. work.' })
+    expect(hear('JARVIS, status?')).toEqual({ kind: 'command', action: 'status' })
+    expect(hear('Jarvis, can you repeat that?')).toEqual({ kind: 'command', action: 'repeat' })
+    expect(hear('Jarvis, yes.', true).kind).toBe('clarify')
+    expect(hear('Jarvis.').kind).toBe('clarify')
+    expect(hear('Stop listening.')).toEqual({ kind: 'command', action: 'stop' })
+    expect(voiceTurn('Jarvis, ship that', 'clipped', false, true, true).kind).toBe('clarify')
+    expect(voiceTurn('Jarvis, ship that', 'echo', true, true, true).kind).toBe('ignore')
+  })
+
   it('keeps exact local shortcuts out of the run with or without a spoken address', () => {
     expect(voiceCommand('Run status.')).toBe('status')
     expect(voiceCommand('Repeat, reply.')).toBe('repeat')

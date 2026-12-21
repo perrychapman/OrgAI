@@ -1,5 +1,10 @@
 OrgAI offline voice
 
+Silero VAD by the Silero Team, MIT license in voice-models-v1/silero-vad/LICENSE.
+https://github.com/snakers4/silero-vad
+ONNX model distributed by sherpa-onnx:
+https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
+
 Optional Kokoro v1.0 speech weights and voices by Hexgrad under Apache 2.0
 (https://huggingface.co/hexgrad/Kokoro-82M). ONNX distribution by Kokoro-ONNX
 and sherpa-onnx (https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models).
@@ -19,7 +24,14 @@ and README.md under voice-pocket-v1 and https://creativecommons.org/licenses/by/
 
 Arthur, Ivy, Nora and Miles are synthetic reference recordings created with Qwen3-TTS
 VoiceDesign (https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign).
-No Qwen weights or user recordings are included.
+The optional Studio voices use Qwen3-TTS 12Hz 1.7B CustomVoice (Apache 2.0)
+https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice
+with faster-qwen3-tts 0.3.2 (MIT)
+https://github.com/andimarafioti/faster-qwen3-tts
+Studio greeting, preview and clarification clips are machine-generated
+from fixed OrgAI text with the stock Aiden, Ryan, Sohee and Vivian voices.
+The optional GPU runtime and Qwen weights are distributed separately from
+this application. No user recordings are included.
 
 Whisper Tiny.en by OpenAI (https://github.com/openai/whisper)
 

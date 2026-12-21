@@ -34,3 +34,10 @@ describe('English pronunciation for spoken replies', () => {
     expect(spokenEnglish('No. 5, i.e. the fifth issue.')).toBe('number 5, that is, the fifth issue.')
   })
 })
+
+it('preserves the direction of comparisons in spoken technical updates', () => {
+  expect(spokenEnglish('latency < 200 ms or >300ms')).toBe('latency less than 200 milliseconds or greater than 300 milliseconds')
+  expect(spokenEnglish('x<=5, y ≥ 2, z != 1')).toBe('x less than or equal to 5, y greater than or equal to 2, z not equal to 1')
+  expect(spokenEnglish('x>=2 || y≤1')).toBe('x greater than or equal to 2 or y less than or equal to 1')
+  expect(spokenEnglish('build -> deploy | log')).toBe('build to deploy pipe log')
+})

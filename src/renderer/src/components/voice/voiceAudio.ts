@@ -1,4 +1,6 @@
 import type { VoiceAudio } from '@shared/types'
+import { rememberMicrophones } from './voiceDevices'
+import { activityQueue } from './activityQueue'
 import { liveDictation } from './liveDictation'
 import type { OutputControl } from './playbackGate'
 import { speechOnly } from './voiceNoise'
@@ -87,7 +89,9 @@ interface Turn {
   meters?: VoiceMeters
   checkStart?: (pcm: Float32Array, text: string) => Promise<string>
   attach: (flush: () => Promise<void>) => void
-  filter: (frame: Float32Array) => Float32Array[]
+  filter: (frame: Float32Array, active?: boolean) => Float32Array[]
+  input?: string
+  detectSpeech?: boolean
   pauseMs: number
   adaptive?: boolean
   begin: () => void
@@ -100,7 +104,9 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
   const context = new AudioContext({ sampleRate: SAMPLE_RATE })
   const track = stream.getAudioTracks()[0]
   let node: AudioWorkletNode | undefined
+  let detection: ReturnType<typeof activityQueue> | undefined
   const close = (): void => {
+    detection?.close()
     stopTracks(stream)
     if (turn?.meters) {
       turn.meters.mic = undefined
@@ -126,6 +132,8 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
       }
       let finishing = false
       const backlog: Float32Array[] = []
+      const activity = new WeakMap<Float32Array, boolean>()
+      const push = (frame: Float32Array) => session.push(frame, activity.get(frame))
       async function respond(): Promise<void> {
         if (!turn || ended || finishing) return
         finishing = true
@@ -141,7 +149,7 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
         if (response === 'clarify') backlog.length = 0
         session = createSession()
         finishing = false
-        while (!ended && !finishing && backlog.length) session.push(backlog.shift()!)
+        while (!ended && !finishing && backlog.length) push(backlog.shift()!)
       }
       const createSession = (): ReturnType<typeof liveDictation> => liveDictation(signal, async (pcm, final) => {
         if (turn) await turn.ready()
@@ -168,21 +176,30 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
         flushes.push(resolve)
         capture.port.postMessage('flush')
       }))
-      capture.port.onmessage = event => {
-        if (ended || signal.aborted) return
-        if (event.data === 'flushed') {
-          flushes.shift()?.()
-          return
-        }
+      const accept = (pcm: Float32Array, active?: boolean) => {
+        if (active !== undefined) activity.set(pcm, active)
         try {
-          for (const frame of turn ? turn.filter(event.data) : [event.data]) {
-            if (!finishing) session.push(frame)
+          for (const frame of turn ? turn.filter(pcm, active) : [pcm]) {
+            if (!finishing) push(frame)
             else if (backlog.length < 156) backlog.push(frame)
             else throw new Error('Transcription fell behind. Voice stopped. Repeat your last message.')
           }
         } catch (error) {
           fail(error)
         }
+      }
+      if (turn?.detectSpeech) {
+        detection = activityQueue(frame => window.orgai.voice.activity(frame), accept, fail)
+        detection.push(() => {})
+      }
+      capture.port.onmessage = event => {
+        if (ended || signal.aborted) return
+        if (event.data === 'flushed') {
+          const complete = flushes.shift()
+          if (detection && complete) detection.push(complete)
+          else complete?.()
+        } else if (detection) detection.push(event.data)
+        else accept(event.data)
       }
       capture.onprocessorerror = () => fail(new Error('Microphone processing stopped.'))
       track.onended = () => fail(new Error('The microphone disconnected.'))
@@ -217,18 +234,24 @@ export async function captureVoice(
   turn?: Turn
 ): Promise<string> {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('This window cannot access the microphone.')
-  await window.orgai.voice.arm()
-  signal.throwIfAborted()
-  let stream: MediaStream
+  const detectSpeech = turn?.detectSpeech === true
+  let stream: MediaStream | undefined
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }, video: false
-    })
-  } catch {
-    throw new Error('Could not access the microphone. Check your microphone permissions and try again.')
-  }
-  try {
+    await window.orgai.voice.arm(detectSpeech)
     signal.throwIfAborted()
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1, echoCancellation: true, noiseSuppression: true,
+          ...(turn?.input ? { deviceId: { exact: turn.input } } : {})
+        }, video: false
+      })
+    } catch {
+      if (turn?.input) throw new Error('Could not use that microphone. Reconnect it or choose System default in Voice preferences.')
+      throw new Error('Could not access the microphone. Check your microphone permissions and try again.')
+    }
+    signal.throwIfAborted()
+    if (turn) rememberMicrophones(stream)
     if (preview && commit) return await listen(stream, signal, onStart, onStop, preview, commit, turn)
     const clip = await record(stream, signal, onStart, onStop)
     signal.throwIfAborted()
@@ -239,7 +262,8 @@ export async function captureVoice(
     const pcm = monoSamples(Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i)))
     return pcm.length ? speechOnly(await window.orgai.voice.transcribe(pcm)) : ''
   } finally {
-    stopTracks(stream)
+    if (stream) stopTracks(stream)
+    if (detectSpeech) void window.orgai.voice.endActivity().catch(() => {})
   }
 }
 

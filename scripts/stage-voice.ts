@@ -3,7 +3,7 @@ import { chmod, copyFile, lstat, mkdir, readFile, realpath, rm, writeFile } from
 import { join, resolve } from 'node:path'
 import { createModelStore, createNaturalVoiceStore } from '../src/main/voice/modelStore'
 import { TEAM_VOCABULARY } from '../src/main/voice/naturalText'
-import { MODEL_ASSETS, NATURAL_KOKORO, NATURAL_KOKORO_FILES, POCKET_ASSETS, VOICE_PROFILES } from '../src/main/voice/models'
+import { MODEL_ASSETS, NATURAL_KOKORO, NATURAL_KOKORO_FILES, POCKET_ASSETS, SPEECH_ACTIVITY, VOICE_PROFILES } from '../src/main/voice/models'
 import { createHash } from 'node:crypto'
 
 const root = await realpath(process.cwd())
@@ -100,6 +100,16 @@ if (args[0] === '--prepare-natural' && args.length === 3) {
   await mkdir(destination)
   await chmod(destination, 0o755)
   await stage(destination, 'voice-models-v1', [MODEL_ASSETS[0]])
+  const detector = join(destination, 'voice-models-v1', 'silero-vad')
+  await mkdir(detector)
+  const vad = join(detector, SPEECH_ACTIVITY.file)
+  await copyFile(join(root, 'build', SPEECH_ACTIVITY.file), vad, constants.COPYFILE_EXCL)
+  if (createHash('sha256').update(await readFile(vad)).digest('hex') !== SPEECH_ACTIVITY.sha256) {
+    throw new Error('Unexpected Silero speech detector')
+  }
+  await copyFile(join(root, 'build', 'silero-license.txt'), join(detector, 'LICENSE'))
+  await chmod(vad, 0o644)
+  await chmod(join(detector, 'LICENSE'), 0o644)
   for (const { file, sha256 } of VOICE_PROFILES) {
     const target = join(destination, file)
     await copyFile(join(root, 'build', file), target, constants.COPYFILE_EXCL)

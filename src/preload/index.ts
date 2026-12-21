@@ -24,7 +24,7 @@ import type {
   TeamFilesStatus,
   TeamReviewSummary
 } from '../shared/types'
-import { VOICE_IPC } from '../shared/types'
+import { VOICE_AUDIO, VOICE_IPC, type VoiceAudio } from '../shared/types'
 import { IPC, isMenuAction } from '../shared/types'
 import { SELF_KNOWLEDGE_IPC, type AppNavigateEvent, type AppReferenceQuery } from '../shared/types'
 import { isAtlasSurfaceId } from '../shared/view/atlas'
@@ -48,6 +48,7 @@ const scheduleTargetArg = (target: ScheduleTarget | undefined): ScheduleTarget |
 
 // Only the trusted click dispatch (including keyboard activation) can request a microphone grant.
 let dictationClick = false
+let voiceStreamId = 0
 // The preload is compiled with the Node tsconfig, without browser globals.
 type CaptureClick = { isTrusted: boolean; target?: { closest?(selector: string): unknown } }
 const frame = globalThis as unknown as {
@@ -470,14 +471,29 @@ const api: OrgAIApi = {
     status: () => ipcRenderer.invoke(VOICE_IPC.status),
     install: pack => ipcRenderer.invoke(VOICE_IPC.install, pack),
     remove: () => ipcRenderer.invoke(VOICE_IPC.remove),
-    arm: () => {
+    arm: detectSpeech => {
       if (!dictationClick) return Promise.reject(new Error('Choose Dictate message to use the microphone.'))
       dictationClick = false
-      return ipcRenderer.invoke(VOICE_IPC.arm)
+      return ipcRenderer.invoke(VOICE_IPC.arm, detectSpeech === true)
     },
+    activity: samples => ipcRenderer.invoke(VOICE_IPC.activity, samples),
+    endActivity: () => ipcRenderer.invoke(VOICE_IPC.endActivity),
     cancel: () => ipcRenderer.invoke(VOICE_IPC.cancel),
     transcribe: samples => ipcRenderer.invoke(VOICE_IPC.transcribe, samples),
-    speak: input => ipcRenderer.invoke(VOICE_IPC.speak, input)
+    speak: input => ipcRenderer.invoke(VOICE_IPC.speak, input),
+    warm: () => ipcRenderer.invoke(VOICE_IPC.warm),
+    stream: async (input, onAudio) => {
+      const id = ++voiceStreamId
+      const listener = (_event: IpcRendererEvent, key: number, audio: VoiceAudio) => {
+        if (key === id) onAudio(audio)
+      }
+      ipcRenderer.on(VOICE_AUDIO, listener)
+      try {
+        await ipcRenderer.invoke(VOICE_IPC.stream, { id, input })
+      } finally {
+        ipcRenderer.off(VOICE_AUDIO, listener)
+      }
+    }
   },
   updates: {
     get: () => ipcRenderer.invoke(UPDATES_IPC.updatesGet),

@@ -15,7 +15,9 @@ const SPEAKERS = [
   'Emma', 'Isabella', 'George', 'Lewis'
 ].map((name, id) => ({ id, name }))
 
-type VoiceService = Omit<VoiceApi, 'arm' | 'status'> & { status(signal?: AbortSignal): Promise<VoiceState> }
+export type VoiceService = Pick<VoiceApi, 'install' | 'remove' | 'cancel' | 'transcribe' | 'speak'> & {
+  status(signal?: AbortSignal): Promise<VoiceState>
+}
 const pocketSpeakers = SPEAKERS.map(({ id, name }) => ({ id: id + 100, name: 'Pocket · ' + name }))
 type JobKind = 'install' | VoiceRequest['kind']
 interface Job {
