@@ -1,4 +1,6 @@
 import { createRequire } from 'node:module'
+import { availableParallelism } from 'node:os'
+import { spokenEnglish } from '../../shared/voiceEnglish'
 import { join } from 'node:path'
 import type { VoiceReply, VoiceRequest } from './workerClient'
 import { KOKORO, NATURAL_KOKORO, NATURAL_SPEAKERS, POCKET, VOICE_PROFILES, WHISPER } from './models'
@@ -27,8 +29,7 @@ let tts: OfflineTts | undefined
 let pocket: OfflineTts | undefined
 let seed: { speaker: number; samples: Float32Array } | undefined
 type NaturalAccent = typeof NATURAL_SPEAKERS[number]['accent']
-let natural: { accent: NaturalAccent; engine: OfflineTts } | undefined
-let naturalLexicon: Set<string> | undefined
+let natural: { accent: NaturalAccent; engine: OfflineTts; lexicon: ReadonlySet<string> } | undefined
 
 function pocketVoice(speaker: number) {
   const file = (name: string) => join(directory, '..', 'voice-pocket-v1', POCKET, name)
@@ -109,17 +110,17 @@ function kokoro(): OfflineTts {
   return tts
 }
 
-function naturalVoice(speaker: number, text: string, speed: number) {
+async function naturalVoice(speaker: number, text: string, speed: number) {
   const profile = NATURAL_SPEAKERS.find(item => item.id === speaker)
   if (!profile) throw new Error('Unknown voice.')
-  const file = (name: string) => join(directory, '..', NATURAL_KOKORO.folder, name)
-  const { british, american } = NATURAL_KOKORO.lexicons
-  // Sherpa loads lexicons in order and the last entry for each word wins.
-  const lexicons = (profile.accent === 'british' ? [american, british] : [british, american]).map(file)
-  lexicons.push(file(TEAM_VOCABULARY[profile.accent].filename))
-  naturalLexicon ??= loadNaturalLexicon(lexicons)
   if (natural?.accent !== profile.accent) {
-    const engine = new sherpa.OfflineTts({
+    const file = (name: string) => join(directory, '..', NATURAL_KOKORO.folder, name)
+    const { british, american } = NATURAL_KOKORO.lexicons
+    // Sherpa loads lexicons in order and the last entry for each word wins.
+    const lexicons = (profile.accent === 'british' ? [american, british] : [british, american]).map(file)
+    lexicons.push(file(TEAM_VOCABULARY[profile.accent].filename))
+    const cores = availableParallelism()
+    const loading = sherpa.OfflineTts.createAsync({
       model: {
         kokoro: {
           model: file(NATURAL_KOKORO.model),
@@ -127,26 +128,31 @@ function naturalVoice(speaker: number, text: string, speed: number) {
           tokens: file(NATURAL_KOKORO.tokens),
           lexicon: lexicons.join(',')
         },
-        numThreads: 4,
+        numThreads: Math.min(cores, cores >= 16 ? 8 : 4),
         provider: 'cpu',
         debug: false
       },
       maxNumSentences: 1,
       ruleFsts: file(NATURAL_KOKORO.rules)
-    }) as OfflineTts
-    natural = { accent: profile.accent, engine }
+    }) as Promise<OfflineTts>
+    // Load the native model and read the pronunciation keys in parallel on first use.
+    const [engine, lexicon] = await Promise.all([
+      loading,
+      natural?.lexicon ?? Promise.resolve().then(() => loadNaturalLexicon(lexicons))
+    ])
+    natural = { accent: profile.accent, engine, lexicon }
   }
   return {
     engine: natural.engine,
     config: { sid: speaker - 300, speed },
-    text: prepareNaturalText(text, naturalLexicon)
+    text: prepareNaturalText(text, natural.lexicon)
   }
 }
 
-function speak({ input }: Extract<VoiceRequest, { kind: 'speak' }>): VoiceReply {
-  const { engine, config, text } = input.speaker >= 300 ? naturalVoice(input.speaker, input.text, input.speed)
-    : input.speaker >= 100 ? { ...pocketVoice(input.speaker), text: input.text }
-    : { engine: kokoro(), config: { sid: input.speaker, speed: input.speed }, text: input.text }
+async function speak({ input }: Extract<VoiceRequest, { kind: 'speak' }>): Promise<VoiceReply> {
+  const { engine, config, text } = input.speaker >= 300 ? await naturalVoice(input.speaker, input.text, input.speed)
+    : input.speaker >= 100 ? { ...pocketVoice(input.speaker), text: spokenEnglish(input.text) }
+    : { engine: kokoro(), config: { sid: input.speaker, speed: input.speed }, text: spokenEnglish(input.text) }
   const generationConfig = new sherpa.GenerationConfig(config)
   const audio = engine.generate({ text, generationConfig, enableExternalBuffer: false })
   if (!(audio.samples instanceof Float32Array) || !audio.samples.length || audio.sampleRate !== 24_000) {
@@ -155,9 +161,9 @@ function speak({ input }: Extract<VoiceRequest, { kind: 'speak' }>): VoiceReply 
   return { kind: 'speak', audio }
 }
 
-process.on('message', (request: VoiceRequest) => {
+process.on('message', async (request: VoiceRequest) => {
   try {
-    const reply = request.kind === 'transcribe' ? transcribe(request.samples) : speak(request)
+    const reply = request.kind === 'transcribe' ? transcribe(request.samples) : await speak(request)
     process.send?.(reply)
   } catch {
     process.send?.({ kind: 'error' } satisfies VoiceReply)

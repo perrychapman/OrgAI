@@ -858,6 +858,23 @@ describe('CodexAdapter session', () => {
     await session.stop()
     await expect(session.switchModel!({ model: 'gpt-next' })).rejects.toThrow('not live')
   })
+  it('sends conversational instructions to the model without editing the voice transcript', async () => {
+    const { adapter, servers } = setup()
+    const ctx = ctxFor({ autoContinue: false, hiddenContext: 'Spoken style for the opener.' })
+    session = await adapter.start(ctx)
+    const s = servers[0]!
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+    expect(JSON.stringify(s.turnStarts('th-1')[0].params.input)).toContain('Spoken style for the opener.')
+    s.push('turn/completed', turnDone('th-1', 'tu-1'))
+    await vi.waitFor(() => expect(session!.settlement!().rootIdle).toBe(true))
+    const guard = vi.fn()
+    await session.send('Where are we?', undefined, guard, 'voice')
+    expect(guard).toHaveBeenCalled()
+    expect(JSON.stringify(s.turnStarts('th-1')[1].params.input)).toContain('live conversation')
+    expect(ctx.events).toContainEqual(expect.objectContaining({
+      type: 'transcript', entry: expect.objectContaining({ block: { kind: 'user', text: 'Where are we?' } })
+    }))
+  })
   it('setEffort (F5 A2): the next root turn/start carries the effort, report threads keep theirs, refusals change nothing', async () => {
     let pending = 0
     const { adapter, servers } = setup()

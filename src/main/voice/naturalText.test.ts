@@ -18,8 +18,8 @@ describe('natural voice text preparation', () => {
   })
 
   it('speaks technical aliases and spells unknown words without dropping neighbouring numbers', () => {
-    const lexicon = new Set(['git', 'hub', 'actions', 'version', 'configuration', 'dot', 'jason'])
+    const lexicon = new Set(['git', 'hub', 'actions', 'version', 'point', 'configuration', 'dot', 'jason'])
     expect(prepareNaturalText('GitHub Actions version 2.1: config.json, CPU7.', lexicon))
-      .toBe('git hub Actions version 2.1: configuration dot jason, C P U 7.')
+      .toBe('git hub Actions version 2 point 1: configuration dot jason, C P U 7.')
   })
 })

@@ -587,7 +587,7 @@ interface AppState {
   applyTemplate(projectId: string, template: Pick<OrgTemplateInfo, 'id' | 'name'>): Promise<void>
 
   /** `team: 'single'` starts an Ask run (one assistant, conversation layout). */
-  startRun(prompt: string, opts?: { scaffold?: boolean; images?: ImageAttachment[]; team?: RunTeam; goal?: StaffingGoal; extraVerification?: boolean } & Pick<StartRunInput, 'recommendedModel' | 'useModelApproval' | 'expectedPermissionMode' | 'expectedProjectUpdatedAt' | 'expectedRunProvider' | 'expectedProjectConnection' | 'modelSelection' | 'effort' | 'permissionMode' | 'excludeRoleIds' | 'maxBudgetUsd' | 'planning'>, onCreated?: (runId: string) => void): Promise<void>
+  startRun(prompt: string, opts?: { voiceConversation?: boolean; scaffold?: boolean; images?: ImageAttachment[]; team?: RunTeam; goal?: StaffingGoal; extraVerification?: boolean } & Pick<StartRunInput, 'recommendedModel' | 'useModelApproval' | 'expectedPermissionMode' | 'expectedProjectUpdatedAt' | 'expectedRunProvider' | 'expectedProjectConnection' | 'modelSelection' | 'effort' | 'permissionMode' | 'excludeRoleIds' | 'maxBudgetUsd' | 'planning'>, onCreated?: (runId: string) => void): Promise<void>
   /**
    * One-shot: the Team / Ask mode the next New run page opens in (set by a caller such as Home's Start, read once by
    * NewRunPage on open via takeNewRunMode, then cleared). Never persisted; the page's sticky mode is left alone.
@@ -2029,6 +2029,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const summary = await window.orgai.runs.start({
       projectId: project.id,
       prompt,
+      ...(opts?.voiceConversation ? { voiceConversation: true } : {}),
       scaffold: opts?.scaffold,
       expectedRunProvider: opts?.expectedRunProvider,
       ...(opts?.recommendedModel ? { recommendedModel:true } : {}),

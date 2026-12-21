@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import { checkedCommand, compareInterruption, lastReply, voiceBrief, voiceCommand } from './voiceRun'
+import { compareInterruption, lastReply, voiceBrief, voiceCommand, voiceTurn } from './voiceRun'
 import { makeSampler, SILENT } from './voiceSignal'
 import { deliveryFor, spokenPhrases, spokenText } from './voiceText'
-import { liveDictation } from './liveDictation'
+import { liveDictation, naturalPause } from './liveDictation'
 
 describe('voice canvas', () => {
   it('keeps exact local shortcuts out of the run with or without a spoken address', () => {
@@ -49,12 +49,40 @@ describe('voice canvas', () => {
     expect(compareInterruption('Stop listening', 'Please stop listening').review).toBe(true)
     expect(compareInterruption('A request', '').review).toBe(true)
   })
-  it('holds uncertain starts across recognition blocks until the whole turn can be checked', () => {
-    expect(checkedCommand('Stop listening.', 'local')).toBe('stop')
-    expect(() => checkedCommand('Stop listening for changes. Then retry.', 'local')).toThrow(/draft/)
-    expect(() => checkedCommand('Publish the release. Include the new documentation.', 'echo')).toThrow(/echo/)
-    expect(() => checkedCommand('Continue with the second part.', 'clipped')).toThrow(/draft/)
-    expect(checkedCommand('Continue with the second part.', undefined)).toBeUndefined()
+  it('asks for fresh speech when the opening is uncertain, even across recognition blocks', () => {
+    expect(voiceTurn('Stop listening.', 'local', false, true)).toEqual({ kind: 'command', action: 'stop' })
+    expect(voiceTurn('Stop listening for changes. Then retry.', 'local', false, true).kind).toBe('clarify')
+    expect(voiceTurn('Publish the release. Include new documentation.', 'echo', false, true).kind).toBe('clarify')
+    const result = voiceTurn('Do not change the release notes.', 'clipped', false, true)
+    expect(result.kind).toBe('clarify')
+    expect(JSON.stringify(result)).not.toContain('release notes')
+    expect(voiceTurn('Check the next file.', undefined, true, false)).toEqual({ kind: 'message', text: 'Check the next file.' })
+    expect(voiceTurn('Check the next file.', undefined, false, true)).toEqual({ kind: 'message', text: 'Check the next file.' })
+    expect(voiceTurn('Hey Jarvis.', undefined, false, false).kind).toBe('clarify')
+    expect(voiceTurn('Wait.', undefined, false, true).kind).toBe('clarify')
+    expect(voiceTurn('Stop.', undefined, false, true)).toEqual({ kind: 'command', action: 'skip' })
+  })
+  it('offers verbal cancellation and never treats agreement as approval of a discarded guess', () => {
+    for (const answer of ['Yes.', 'No', 'OK', 'Go ahead.', 'Sure!', 'Do it.', 'That’s right.', 'Yes, do it.',
+      'Go ahead with that', 'Yes, that’s right, go ahead.', 'Please approve it.', 'Okay, yes please.']) {
+      expect(voiceTurn(answer, undefined, true, false).kind).toBe('clarify')
+      expect(voiceTurn(answer, undefined, false, false).kind).toBe('message')
+    }
+    for (const cancel of ['Never mind.', 'Jarvis, cancel that.', 'Forget it!', 'No, never mind.', 'Scratch that.', 'Never mind, please.']) {
+      expect(voiceTurn(cancel, undefined, true, false).kind).toBe('dismiss')
+    }
+    expect(voiceTurn('Never mind the logs, check the package.', undefined, true, false).kind).toBe('message')
+    expect(voiceTurn('Yes, check the test logs.', undefined, true, false).kind).toBe('message')
+    expect(voiceTurn('Pause microphone.', 'clipped', true, true)).toEqual({ kind: 'command', action: 'pause' })
+    expect(voiceTurn('Stop listening.', undefined, true, false)).toEqual({ kind: 'command', action: 'stop' })
+  })
+  it('does not talk to itself when its own question echoes or a silent interval follows', () => {
+    expect(voiceTurn('Could you say that again?', 'echo', true, true).kind).toBe('ignore')
+    expect(voiceTurn('', undefined, true, false).kind).toBe('ignore')
+    expect(voiceTurn('', 'clipped', true, true).kind).toBe('ignore')
+    expect(voiceTurn('', 'clipped', false, true).kind).toBe('clarify')
+    expect(voiceTurn('[inaudible]', undefined, false, true).kind).toBe('clarify')
+    expect(voiceTurn('Check changes.', 'clipped', true, true).kind).toBe('clarify')
   })
   it('replays only the latest visible root text and removes markup and code for speech', () => {
     const entry = { agentId: 'lead', at: 1, id: 'a', block: { kind: 'text' as const, text: '## Ready\n[One result](https://example.com)\n~~~ts\nalert()\n~~~' } }
@@ -110,5 +138,39 @@ describe('voice canvas', () => {
     for (let i = 0; i < 10; i++) live.push(quiet)
     expect(onPause).toHaveBeenLastCalledWith(0)
     expect(end).toHaveBeenCalledOnce()
+  })
+  it('adjusts the pause without dispatching the timing preview or cutting off a continuation', async () => {
+    for (const unfinished of ['I want to', 'Try this and...', 'One moment,', 'Actually.', "Don't.", 'Before']) {
+      expect(naturalPause(unfinished)).toBe(1800)
+    }
+    expect(naturalPause('Can you check it?')).toBe(720)
+    expect(naturalPause('Check the report')).toBe(1050)
+    const end = vi.fn()
+    const preview = vi.fn()
+    const commit = vi.fn()
+    let partial = 'Please check the build and'
+    const recognize = vi.fn(async (_pcm: Float32Array, final: boolean) => final ? 'Please check the build and the tests.' : partial)
+    const live = liveDictation(new AbortController().signal, recognize, preview, commit, vi.fn(), vi.fn(),
+      { pauseMs: 1200, adaptive: true, end })
+    const sound = new Float32Array(1600).fill(.06)
+    const quiet = new Float32Array(1600)
+    const frames = (data: Float32Array, count: number) => { for (let i = 0; i < count; i++) live.push(data) }
+    frames(sound, 4)
+    frames(quiet, 4)
+    await vi.waitFor(() => expect(preview).toHaveBeenCalledWith('Please check the build and'))
+    frames(quiet, 10)
+    expect(end).not.toHaveBeenCalled()
+    frames(sound, 5)
+    // The pre-pause preview is still running when speech resumes. Let that
+    // preview drain before the worklet delivers the next silence frames.
+    await vi.waitFor(() => expect(preview).toHaveBeenCalledTimes(2))
+    partial = 'Check the tests.'
+    frames(quiet, 4)
+    await vi.waitFor(() => expect(preview).toHaveBeenCalledWith('Check the tests.'))
+    frames(quiet, 4)
+    expect(end).toHaveBeenCalledOnce()
+    expect(commit).not.toHaveBeenCalled()
+    expect(await live.stop()).toBe('Please check the build and the tests.')
+    expect(recognize.mock.calls.at(-1)?.[1]).toBe(true)
   })
 })

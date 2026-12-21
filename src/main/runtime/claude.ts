@@ -94,6 +94,7 @@ import {
 import { SHELL_TOOLS, isUnsafeSegment, matchOptionsFor, matchingRule, programRunsProgram, ruleCoversButRefused, splitCommand, unwrapShellCommand, type MatchOptions } from './ruleMatch'
 import { ContinuationDriver, PROVIDER_RECOVERY_ACTIVITY, agentSlots, compactionStateText, nextNudge, rootRoleNames, stepActivity } from './continuation'
 import { LIST_AGENTS_TOOL, MESSAGE_TOOL, buildRolePrompt, peerMessageText, canWrite, composeFirstMessage, isArchitectureFile } from './prompts'
+import { VOICE_CONVERSATION } from './voiceDelivery'
 import { staffingProfileDep, withRootStaffingBrief } from '../store/staffingProfile'
 import { firstMessageHiddenContext, spawnKnowledge, userMessageKnowledge, withSpawnKnowledge, withUserMessageKnowledge } from './knowledgeDelivery'
 import { HandleNamer, mapSendMessage, messageTranscriptText, spawnHandle } from './network'
@@ -2169,7 +2170,7 @@ export class ClaudeSession implements RuntimeSession {
 
   // ---------- public API ----------
 
-  async send(text: string, images?: ImageAttachment[], beforeDispatch?: () => void): Promise<void> {
+  async send(text: string, images?: ImageAttachment[], beforeDispatch?: () => void, delivery?: 'voice'): Promise<void> {
     if (this.ending || this.abort.signal.aborted) throw new Error('The Claude session has ended.')
     const message: SDKUserMessage = { type: 'user', message: { role: 'user', content: [] }, parent_tool_use_id: null }
     if (beforeDispatch) {
@@ -2178,7 +2179,7 @@ export class ClaudeSession implements RuntimeSession {
         this.guardedSends.set(message, {
           dispatch: () => {
             beforeDispatch()
-            this.prepareUserInput(message, text, images)
+            this.prepareUserInput(message, text, images, delivery)
             this.turnInFlight = true
             this.setState(ROOT_ID, 'thinking', 'Thinking…')
             this.backgroundRootShells()
@@ -2190,12 +2191,12 @@ export class ClaudeSession implements RuntimeSession {
         this.input.push(message)
       })
     }
-    this.prepareUserInput(message, text, images)
+    this.prepareUserInput(message, text, images, delivery)
     this.pushInput(message, { userTurn: true })
     this.setState(ROOT_ID, 'thinking', 'Thinking…')
   }
 
-  private prepareUserInput(message: SDKUserMessage, text: string, images?: ImageAttachment[]): void {
+  private prepareUserInput(message: SDKUserMessage, text: string, images?: ImageAttachment[], delivery?: 'voice'): void {
     this.continuation.userMessage()
     this.held = false
     // After a window-cap stop, the orchestrator learns why with the user's next message, and the cap
@@ -2211,7 +2212,8 @@ export class ClaudeSession implements RuntimeSession {
     }
     // The transcript entry is what the user typed; the knowledge block's own row follows it.
     this.transcript(ROOT_ID, userBlock(text, images))
-    const body = withUserMessageKnowledge(text, userMessageKnowledge(this.ctx, text, (m) => this.log('warn', m)))
+    const forModel = delivery === 'voice' ? composeFirstMessage(text, VOICE_CONVERSATION) : text
+    const body = withUserMessageKnowledge(forModel, userMessageKnowledge(this.ctx, text, (m) => this.log('warn', m)))
     const compose = (parts: string[]) => {
       const n = parts.length ? parts.join('\n\n') : null
       return userContent(n ? (body ? `${n}\n\n---\n${body}` : n) : body, images)

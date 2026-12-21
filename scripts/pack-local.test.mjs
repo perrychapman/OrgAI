@@ -107,7 +107,7 @@ function setupFixture(t) {
     fs.mkdirSync(dir, { recursive: true })
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ bin: 'cli.js' }))
   }
-  function build(commit, fail = false) {
+  function build(commit, fail = false, flags = []) {
     const exec = (_cmd, args) => {
       if (!args.includes('--win')) return
       if (typeof fail === 'function') fail()
@@ -121,10 +121,21 @@ function setupFixture(t) {
       if (fail === 'throw') throw new Error('pack failed')
       if (fail !== true) fs.writeFileSync(path.join(stage, 'OrgAI-Setup-9.9.9.exe'), 'setup')
     }
-    main(['--setup'], root, () => {}, { platform: 'win32', release, commit, exec })
+    main(['--setup', ...flags], root, () => {}, { platform: 'win32', release, commit, exec })
   }
   return { root, release, build }
 }
+
+test('Setup can preserve an older build in use without changing normal rotation', (t) => {
+  const { root, release, build } = setupFixture(t)
+  build('11111111')
+  build('22222222')
+  build('33333333', false, ['--keep-existing'])
+  assert.deepEqual(fs.readdirSync(release).sort(), ['11111111', '22222222', '33333333'])
+  assert.throws(() => main(['--keep-existing'], root, () => {}), /requires --setup/)
+  build('44444444')
+  assert.deepEqual(fs.readdirSync(release).sort(), ['33333333', '44444444'])
+})
 
 test('Setup keeps two complete builds even on repeated revisions and ignores unmanaged directories', (t) => {
   const { release, build } = setupFixture(t)

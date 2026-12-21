@@ -1029,7 +1029,7 @@ export interface RuntimeSession {
    * empty when images are present. The user transcript block records both.
    */
   /** A guarded desktop follow-up must recheck spend immediately before each provider dispatch, after any queue or wait. Throwing cancels delivery. */
-  send(text: string, images?: ImageAttachment[], beforeDispatch?: () => void): Promise<void>
+  send(text: string, images?: ImageAttachment[], beforeDispatch?: () => void, delivery?: 'voice'): Promise<void>
   /** Interrupt the current turn but keep the session open. */
   interrupt(): Promise<void>
   /** End the session. */

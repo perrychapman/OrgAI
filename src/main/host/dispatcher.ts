@@ -153,6 +153,7 @@ import { createScratchDir } from '../quick/scratch'
 import { folderConfigReview } from '../runtime/folderConfigTrust'
 import { addRules, listIgnoredRules, listRules, removeRule } from '../runtime/permissionRules'
 import type { RunManager, StartUserChoice } from '../runtime/runManager'
+import { VOICE_CONVERSATION } from '../runtime/voiceDelivery'
 import type { HostItemChange, HostProjectChange } from '../runtime/hostChange'
 import { terminalUpsertField, upsertFieldsOf } from '../runtime/hostChange'
 import { lockedForProcess } from '../store/shared/storeSync'
@@ -737,6 +738,7 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
 
   handle(IPC.runsStart, async (ctx, raw: unknown) => {
     const input = startRunArgs(raw)
+    if (input.voiceConversation && ctx.surface !== 'desktop') throw new HostRpcFailure('bad_request', 'Voice conversation starts in the desktop app.')
     const project = projects.get(input.projectId)
     if (!project) throw new Error('Project not found')
     const o = checkRunOverrides(ctx, project, input.overrides)
@@ -774,6 +776,7 @@ function buildHandlers(services: HostServices, env: HostDispatchEnv, events: Hos
     return runs.start({
       project,
       prompt: input.prompt,
+      ...(input.voiceConversation ? { hiddenContext: VOICE_CONVERSATION } : {}),
       ...(projectRunProvider ? { projectRunProvider } : {}),
       ...(ctx.surface === 'desktop' && input.recommendedModel ? {recommendedModel:true} : {}),
       ...(ctx.surface === 'desktop' && input.useModelApproval ? { useModelApproval: true } : {}),

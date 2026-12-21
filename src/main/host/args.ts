@@ -1211,6 +1211,7 @@ function maxBudgetArg(v: unknown): number | undefined {
 /** runs:start: { projectId, prompt, scaffold?, images?, team?, overrides?, modelSelection?, effort?, permissionMode?, evolve?, evolveWindowRuns?, excludeRoleIds?, maxBudgetUsd? }, rebuilt; team only 'single'. The last two are the desktop's alone (the dispatcher refuses them from any other surface). */
 export function startRunArgs(input: unknown): StartRunInput & { evolveWindowRuns?: number } {
   if (!isPlain(input)) throw badInput('Unknown run input.')
+  if (input.voiceConversation !== undefined && typeof input.voiceConversation !== 'boolean') throw badInput('voiceConversation must be true or false.')
   if (!isValidId(input.projectId)) throw badInput('Project not found')
   const { text, images } = messageParts(input.prompt, input.images, 'prompt')
   if (input.scaffold !== undefined && input.scaffold !== null && typeof input.scaffold !== 'boolean') throw badInput('scaffold must be true or false.')
@@ -1232,6 +1233,7 @@ export function startRunArgs(input: unknown): StartRunInput & { evolveWindowRuns
   return {
     projectId: input.projectId,
     prompt: text,
+    ...(input.voiceConversation === true ? { voiceConversation: true } : {}),
     ...(input.expectedRunProvider !== undefined ? { expectedRunProvider: input.expectedRunProvider === null ? null : connectionIdArg(input.expectedRunProvider) } : {}),
     ...(input.expectedProjectConnection !== undefined ? { expectedProjectConnection: connectionIdArg(input.expectedProjectConnection) } : {}),
     ...(isPermissionMode(input.expectedPermissionMode) ? { expectedPermissionMode: input.expectedPermissionMode } : {}),

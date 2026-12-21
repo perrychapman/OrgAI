@@ -1,19 +1,25 @@
 import type { AgentInstance, RunPlan, RunStatus, TranscriptEntry } from '@shared/types'
+import { VOICE_CUES } from '@shared/voiceCues'
 import { isWorkingAgent } from '../../lib/agentActivity'
 import { spokenText } from './voiceText'
 
-export type VoiceCommand = 'status' | 'repeat' | 'stop' | 'skip' | 'pause' | 'mute' | 'unmute'
+export type VoiceCommand = 'status' | 'repeat' | 'full' | 'stop' | 'skip' | 'pause' | 'mute' | 'unmute' | 'quiet' | 'updates'
 
 const tokens = (text: string): string => text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu)?.join(' ') ?? ''
 
 /** Only exact phrases control the session. No shortcut operates on the run itself. */
 export function voiceCommand(text: string): VoiceCommand | undefined {
   const command = tokens(text)
-  if (command === 'jarvis status') return 'status'
-  if (/^jarvis (?:repeat that|repeat|read that again)$/.test(command)) return 'repeat'
+  if (command === 'jarvis status' || /^(?:jarvis )?(?:how(?: s| is) it going|what(?: s| is) the status|any updates|where are we|what are you working on|who(?: s| is) working on (?:it|this)|are you still there)$/.test(command)) return 'status'
+  if (/^jarvis (?:repeat that|repeat|read that again)$/.test(command) || /^(?:can|could) you (?:repeat|say) that(?: again)?$/.test(command)) return 'repeat'
   switch (command.replace(/^jarvis /, '')) {
     case 'run status': return 'status'
     case 'repeat reply': return 'repeat'
+    case 'read full reply':
+    case 'read the full reply': return 'full'
+    case 'quiet updates':
+    case 'pause updates': return 'quiet'
+    case 'resume updates': return 'updates'
     case 'stop voice':
     case 'stop listening': return 'stop'
     case 'skip reply':
@@ -25,8 +31,8 @@ export function voiceCommand(text: string): VoiceCommand | undefined {
 }
 
 /** Never let material heard over the speakers add a new instruction. If two
- * local decodes disagree about content (especially a lost "don't"), review
- * the combined version in the draft. Only fixed lead-ins can be restored. */
+ * local decodes disagree about content (especially a lost "don't"), ask for
+ * a fresh utterance. Only fixed lead-ins can be restored. */
 export function compareInterruption(clean: string, complete: string): { text: string; review: boolean; localOnly?: boolean } {
   const tail = tokens(clean)
   const full = tokens(complete)
@@ -44,22 +50,58 @@ export function compareInterruption(clean: string, complete: string): { text: st
 
 export type StartReview = 'echo' | 'clipped' | 'local' | undefined
 
-/** Apply the opening block's constraint only once the whole utterance is known.
- * A later 12-second block cannot turn a recovered local command into a send. */
-export function checkedCommand(words: string, review: StartReview): VoiceCommand | undefined {
-  const action = voiceCommand(words)
-  if (review === 'echo') throw new Error('Possible speaker echo. Check the draft before sending.')
-  if (review === 'clipped' || (review === 'local' && !action)) {
-    throw new Error('I may have missed the start of your interruption. Check the draft before sending.')
-  }
-  return action
+export type VoiceTurn =
+  | { kind: 'command'; action: VoiceCommand }
+  | { kind: 'clarify'; prompt: string }
+  | { kind: 'dismiss' }
+  | { kind: 'ignore' }
+  | { kind: 'message'; text: string }
+
+// Require a new request. Handle conversational fillers and combinations
+// such as "yes, that's right, go ahead" without swallowing a real instruction
+// such as "yes, check the test logs".
+function responseOnly(text: string): boolean {
+  const rest = text.replace(/^(?:(?:yes|yep|yeah|yup|no|nope|okay|ok|sure|right|correct|exactly|please|absolutely|that s right|that is right)(?: |$))+/u, '')
+  return !rest || /^(?:go ahead(?: with (?:it|that))?|(?:do|send|approve|confirm|repeat|try|run|use|say) (?:it|that)(?: again)?|proceed(?: with (?:it|that))?|as i said|what i said|the same(?: thing)?|that one|that|it|what|huh|uh huh|repeat|again|that s correct|that is correct)$/.test(rest)
 }
 
-export function lastReply(entries: readonly TranscriptEntry[], root: string): string {
+/** Interpret the complete utterance once. An uncertain first block taints all
+ * later blocks. Never keep a candidate that a subsequent "yes" could send. */
+export function voiceTurn(words: string, review: StartReview, clarifying: boolean, interrupted: boolean): VoiceTurn {
+  const heard = tokens(words)
+  const action = voiceCommand(words)
+  if (review === 'echo') {
+    // A microphone picking up the clarification itself must not create a loop.
+    return clarifying ? { kind: 'ignore' } : { kind: 'clarify', prompt: VOICE_CUES.echo }
+  }
+  if (action === 'pause' || action === 'stop') return { kind: 'command', action }
+  const reply = heard.replace(/^(?:jarvis )?(?:please )?/, '').replace(/ (?:please|thanks|thank you|jarvis)$/, '')
+  if (clarifying && /^(?:no )?(?:never ?mind|cancel that|cancel|forget (?:it|that)|scratch that|ignore that)$/.test(reply)) {
+    return { kind: 'dismiss' }
+  }
+  const empty = !heard || /^\s*(?:\[.*\]|\(.*\))\s*$/s.test(words)
+  if (clarifying && empty) return { kind: 'ignore' }
+  if (review === 'clipped' || (review === 'local' && !action) || (empty && interrupted)) {
+    return { kind: 'clarify', prompt: clarifying ? VOICE_CUES.repeat : VOICE_CUES.clipped }
+  }
+  if (empty) return { kind: 'ignore' }
+  if (action) return { kind: 'command', action }
+  if (/^(?:(?:hi|hey|hello) )?jarvis$/.test(heard) ||
+      (interrupted && /^(?:wait|one moment|hold on|hang on|just a second)$/.test(heard))) {
+    return { kind: 'clarify', prompt: 'Sure. I’m listening.' }
+  }
+  if (interrupted && /^(?:jarvis )?stop$/.test(heard)) return { kind: 'command', action: 'skip' }
+  if (clarifying && responseOnly(reply)) {
+    return { kind: 'clarify', prompt: 'What would you like me to do? Please say the full request.' }
+  }
+  return { kind: 'message', text: words }
+}
+
+export function lastReply(entries: readonly TranscriptEntry[], root: string, format = spokenText): string {
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i]
     if (entry.agentId !== root || entry.source === 'harness' || entry.block.kind !== 'text') continue
-    const text = spokenText(entry.block.text)
+    const text = format(entry.block.text)
     if (text) return text
   }
   return ''
@@ -82,7 +124,7 @@ export function voiceBrief(status: RunStatus, agents: readonly (Pick<AgentInstan
     title ? 'In progress, ' + title : ''].filter(Boolean).join(' ')
 }
 
-export type VoicePhase = 'ready' | 'paused' | 'starting' | 'listening' | 'hearing' | 'finishing' |
+export type VoicePhase = 'ready' | 'paused' | 'starting' | 'listening' | 'clarifying' | 'hearing' | 'finishing' |
   'waiting' | 'queued' | 'preparing' | 'speaking' | 'stopping'
 
 export const phaseLabel: Record<VoicePhase, string> = {
@@ -90,6 +132,7 @@ export const phaseLabel: Record<VoicePhase, string> = {
   paused: 'Microphone off',
   starting: 'Starting microphone…',
   listening: 'Listening',
+  clarifying: 'Listening again',
   hearing: 'Listening',
   finishing: 'Finishing your words…',
   waiting: 'Waiting for reply',

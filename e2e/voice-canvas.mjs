@@ -123,8 +123,10 @@ try {
     }
   }
   await voice('canvas-settings').click()
-  check(await voice('delivery').inputValue() === 'expressive', 'A new built-in voice profile defaults to expressive delivery')
-  await voice('speaker').selectOption('202')
+  check(await voice('delivery').locator('input:checked').inputValue() === 'expressive', 'A new built-in voice profile defaults to expressive delivery')
+  await voice('speaker').click()
+  await voice('option-202').click()
+  await voice('nav-conversation').click()
   await voice('greeting').click()
   await voice('pause').selectOption('800')
   await page.keyboard.press('Escape')
@@ -231,6 +233,14 @@ try {
   await speak('Unmute replies.')
   await voice('mute').and(page.getByRole('button', { name: 'Mute spoken replies' })).waitFor()
   check((await turns()).length === sent.length, 'The spoken mute controls never submit messages')
+  await speak('Quiet updates.')
+  await phase('speaking').filter({ hasText: /save the updates/ }).waitFor()
+  await listen()
+  await sleep(400)
+  await speak('Resume updates.')
+  await phase('speaking').filter({ hasText: /keep you posted/ }).waitFor()
+  await listen()
+  check((await turns()).length === sent.length, 'Progress preferences can be changed by voice without a provider request')
   const push = event => app.evaluate(({ BrowserWindow }, event) => BrowserWindow.getAllWindows()[0].webContents.send('runs:event', event), event)
   await push({ type: 'question.request', runId, question: {
     id: 'q_voice', runId, agentId: 'root', question: 'Which build should we inspect?', allowMultiple: false,
@@ -240,6 +250,9 @@ try {
   await page.waitForFunction(() => window.testTrack.readyState === 'ended')
   check(!await voice('conversation').count() && (await turns()).length === sent.length,
     'A pending decision releases the microphone and leaves the answer to the user')
+  await page.waitForFunction(async () => document.querySelector('[data-testid=voice-turn]') === null)
+  check((await report()).spoken.at(-1).text.includes('question for you') && !(await report()).spoken.at(-1).text.includes('Which build'),
+    'The user hears an attention cue without reading private decision content')
   await push({ type: 'question.resolved', runId, questionId: 'q_voice', answer: { selected: [] }, cancelled: true })
   await voice('conversation').waitFor()
   check(!await voice('turn').count(), 'Closing a decision cannot rearm the microphone')
@@ -252,18 +265,41 @@ try {
     globalThis.fixture.finalCalls = 0
     globalThis.fixture.complete = 'Do not change the release notes.'
   })
+  const armedBefore = (await report()).armed
+  const awaitingRepeat = () => phase('clarifying').waitFor()
+  const asking = () => phase('speaking').and(page.locator('[data-clarifying=true]')).waitFor()
   await speak('Change the release notes.')
-  await voice('turn').waitFor({ state: 'hidden' })
-  check(await captured() === 'ended' && (await turns()).length === sent.length &&
-    await page.locator('.composer textarea').inputValue() === 'Do not change the release notes.',
-    'A clipped negation stops voice for review and never reaches the run')
+  await asking()
+  const prompt = (await report()).spoken.at(-1)
+  check(await captured() === 'live' && (await turns()).length === sent.length &&
+    await page.locator('.composer textarea').inputValue() === '' && prompt.speaker === 202 &&
+    /say that again/i.test(prompt.text) && !/release notes/i.test(prompt.text),
+    'A disputed negation prompts a local question in the selected voice without reading, sending or drafting either version')
+  await shot('verbal-question')
   await app.evaluate(() => { globalThis.fixture.complete = undefined })
-  await page.locator('.composer textarea').fill('')
+  await awaitingRepeat()
+  await shot('clarifying')
+  await sleep(380)
+  await speak('Yes, do it.')
+  await asking()
+  check((await turns()).length === sent.length, 'An acknowledgement cannot approve an uncertain instruction')
+  const asked = (await report()).spoken
+  await speak(asked.at(-1).text)
+  await awaitingRepeat()
+  check((await report()).spoken.length === asked.length && (await turns()).length === sent.length,
+    'Echo of the question neither sends nor starts a speech loop')
+  await sleep(420)
+  const correction = 'Leave the release notes alone and check only the tests.'
+  await speak(correction)
+  await page.waitForFunction(async ([id, text]) => (await window.orgai.runs.get(id)).transcript
+    .some(e => e.block.kind === 'user' && e.block.text === text), [runId, correction])
+  await listen()
+  const clarified = await turns()
+  check(clarified.length === sent.length + 1 && clarified.at(-1) === correction &&
+    await captured() === 'live' && (await report()).armed === armedBefore && !await page.locator('.composer textarea').inputValue(),
+    'Only the clarified request reaches the original run once, without a click or another microphone grant')
   if (process.env.ORGAI_VOICE_LAYOUT === '1') {
     // An onset during the gap after the last clip must not silently drop initial words.
-    await voice('conversation').click()
-    await voice('turn-start').click()
-    await listen()
     await voice('repeat').click()
     await phase('speaking').waitFor()
     await app.evaluate(() => { globalThis.fixture.words = 'Check the next release' })
@@ -277,28 +313,39 @@ try {
     })
     await phase('hearing').filter({ hasText: 'Check the next release' }).waitFor()
     await pause()
-    await voice('turn').waitFor({ state: 'hidden' })
-    check((await turns()).length === sent.length && await page.locator('.composer textarea').inputValue() === 'Check the next release',
-      'Speech across natural speaker decay goes to review')
-    await page.locator('.composer textarea').fill('')
-    // A second, novel 12-second block cannot turn an uncertain first block into a clean send.
-    await voice('conversation').click()
-    await voice('turn-start').click()
+    await awaitingRepeat()
+    check((await turns()).length === clarified.length && await captured() === 'live' && !await page.locator('.composer textarea').inputValue(),
+      'Speech across speaker decay asks for clarification and leaves the mic live')
+    await sleep(420)
+    await speak('Never mind.')
     await listen()
+    check((await turns()).length === clarified.length, 'Never mind drops the interruption without touching the run')
+    // A second, novel 12-second block cannot turn an uncertain first block into a clean send.
     await voice('repeat').click()
     await phase('speaking').waitFor()
-    await app.evaluate(() => {
-      globalThis.fixture.words = 'Tell me what changed in the release'
+    await app.evaluate((_, words) => {
+      globalThis.fixture.words = words
       globalThis.fixture.rolling = true
-    })
+    }, correction)
     await page.evaluate(() => { window.testGain.gain.value = 0.075 })
     await phase('hearing').filter({ hasText: 'A different part' }).waitFor({ timeout: t(30000) })
     await pause()
+    await asking()
+    check((await turns()).length === clarified.length && !await page.locator('.composer textarea').inputValue(),
+      'An echo-like first block keeps the entire multi-block utterance out of the provider and composer')
+    await push({ type: 'question.request', runId, question: {
+      id: 'q_clarify', runId, agentId: 'root', question: 'Can I proceed?', allowMultiple: false,
+      allowFreeText: false, createdAt: Date.now(), options: [{ label: 'Yes' }, { label: 'No' }]
+    } })
     await voice('turn').waitFor({ state: 'hidden' })
-    const held = await page.locator('.composer textarea').inputValue()
-    check((await turns()).length === sent.length && held.includes('what changed') && held.includes('different part'),
-      'An echo-like first block holds the whole multi-block utterance for review')
-    await page.locator('.composer textarea').fill('')
+    await page.waitForFunction(() => window.testTrack.readyState === 'ended')
+    check((await captured()) === 'ended' && (await turns()).length === clarified.length,
+      'A real decision interrupts the local clarification and releases the mic')
+    await push({ type: 'question.resolved', runId, questionId: 'q_clarify', answer: { selected: [] }, cancelled: true })
+    await voice('conversation').waitFor()
+  } else {
+    await voice('turn-stop').click()
+    await voice('turn').waitFor({ state: 'hidden' })
   }
   // Keep the real bridge for all preceding turns. Model delayed refusal only at the end.
   await app.evaluate(({ ipcMain }) => {

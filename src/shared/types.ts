@@ -5010,6 +5010,8 @@ export interface OrgExportResult {
 
 /** runs:start. `scaffold` marks a new project's first build run so the setup banner can step aside. */
 export interface StartRunInput {
+  /** Desktop Jarvis entry. Give the lead a spoken-response style for this run. */
+  voiceConversation?: boolean
   recommendedModel?: boolean
   useModelApproval?: boolean
   expectedPermissionMode?: PermissionMode

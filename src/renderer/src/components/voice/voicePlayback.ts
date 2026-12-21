@@ -1,17 +1,22 @@
-import type { VoiceState } from '@shared/types'
+import type { VoiceAudio, VoiceState } from '@shared/types'
+import { VOICE_CUES } from '@shared/voiceCues'
 import { cleanIpcError } from '../../lib/ipcError'
 import { playChunk } from './voiceAudio'
 import { claimVoice, finishVoice } from './voiceSession'
-import { deliveryFor, spokenPhrases, type Delivery } from './voiceText'
+import { deliveryFor, SPEECH_CHUNK_LIMIT, spokenPhrases, type Delivery } from './voiceText'
+import { pronunciations } from './pronunciations'
 import { monitor, type VoiceMeters } from './voiceSignal'
 import type { OutputControl } from './playbackGate'
 
 export interface VoicePreferences {
+  pronunciations?: string
   version?: number
   output?: string
   interruptible?: boolean
   greeting?: boolean
+  progress?: boolean
   pauseMs?: number
+  adaptive?: boolean
   delivery?: Delivery
   continuous?: boolean
   speaker: number
@@ -37,10 +42,13 @@ export function voicePreferences(speakers: VoiceState['speakers']): VoicePrefere
   const volume = saved?.volume ?? 100
   return {
     version: 2,
+    pronunciations: typeof saved?.pronunciations === 'string' ? saved.pronunciations.slice(0, 2800) : '',
     output: typeof saved?.output === 'string' && saved.output.length <= 256 ? saved.output : '',
     interruptible: saved?.interruptible !== false,
     greeting: saved?.greeting !== false,
+    progress: saved?.progress !== false,
     pauseMs: [800, 1200, 1800, 2500].find(ms => ms === saved?.pauseMs) ?? 1200,
+    adaptive: saved?.adaptive === true || (saved?.adaptive === undefined && saved?.pauseMs === undefined),
     delivery: saved?.delivery === 'steady' || saved?.delivery === 'conversational' || saved?.delivery === 'expressive'
       ? saved.delivery : speakers.some(s => s.id >= 200) ? 'expressive' : 'conversational',
     continuous: saved?.continuous !== false,
@@ -78,7 +86,34 @@ export async function readVoice(
   }
 }
 
-interface PlaybackFeedback { meters: VoiceMeters; phrase: (text: string) => void }
+interface PlaybackFeedback {
+  meters: VoiceMeters
+  phrase: (text: string) => void
+  current?: () => boolean
+  clarification?: boolean
+}
+
+// These are fixed questions rendered by the same local model. Load one clip
+// only when requested. Never cache the user's speech or a model response.
+const clips = import.meta.glob<string>('./cues/*.ogg', { query: '?inline', import: 'default' })
+async function preparedQuestion(text: string, speaker: number, rate: number): Promise<VoiceAudio | undefined> {
+  if (speaker < 300 || rate !== .96) return
+  const cue = Object.entries(VOICE_CUES).find(([, line]) => line === text)?.[0]
+  if (!cue) return
+  const load = clips['./cues/' + speaker + '-' + cue + '.ogg']
+  if (!load) return
+  try {
+    const url = await load()
+    if (!url.startsWith('data:audio/ogg;base64,')) return
+    const bytes = Uint8Array.from(atob(url.slice(url.indexOf(',') + 1)), c => c.charCodeAt(0))
+    const decoder = new OfflineAudioContext(1, 1, 24000)
+    const decoded = await decoder.decodeAudioData(bytes.buffer)
+    return { samples: decoded.getChannelData(0), sampleRate: decoded.sampleRate }
+  } catch {
+    // Missing decoder support or a damaged clip falls back to local synthesis.
+    return
+  }
+}
 
 /** Bring quiet clips toward a consistent listening level without clipping
  * speech peaks or overriding a user's chosen volume. */
@@ -117,7 +152,7 @@ async function resumeOutput(context: AudioContext, device?: string): Promise<voi
   } finally { clearTimeout(timer) }
 }
 
-export async function speakTurn(text: string, { speaker, speed, volume, delivery, output: device }: VoicePreferences, parent: AbortSignal,
+export async function speakTurn(text: string, { speaker, speed, volume, delivery, output: device, pronunciations: hints }: VoicePreferences, parent: AbortSignal,
   output?: (control?: OutputControl) => void, feedback?: PlaybackFeedback): Promise<void> {
   const lifetime = new AbortController()
   const signal = AbortSignal.any([parent, lifetime.signal])
@@ -141,10 +176,13 @@ export async function speakTurn(text: string, { speaker, speed, volume, delivery
     signal.throwIfAborted()
     let playing = Promise.resolve()
     let resumeAt = 0
+    const dictionary = pronunciations(feedback?.clarification ? undefined : hints)
     for (const chunk of spokenPhrases(text, delivery)) {
       signal.throwIfAborted()
       const { rate, restMs } = deliveryFor(chunk, speed, delivery)
-      const audio = await window.orgai.voice.speak({ text: chunk, speaker, speed: rate })
+      const prepared = feedback?.clarification ? await preparedQuestion(chunk, speaker, rate) : undefined
+      signal.throwIfAborted()
+      const audio = prepared ?? await window.orgai.voice.speak({ text: dictionary.apply(chunk, SPEECH_CHUNK_LIMIT), speaker, speed: rate })
       await playing
       signal.throwIfAborted()
       // Synthesis of the next chunk overlaps playback. Count that time toward the pause.
@@ -155,6 +193,7 @@ export async function speakTurn(text: string, { speaker, speed, volume, delivery
       // Queue resume even if the pending suspend has not updated state yet.
       await resumeOutput(context)
       signal.throwIfAborted()
+      if (feedback?.current && !feedback.current()) return
       gain.gain.value = volume / 100 * speechGain(audio.samples)
       playing = playChunk(context, gain, audio, signal, speaker >= 100 && speaker < 300 ? rate : 1, control => {
         output?.(control)

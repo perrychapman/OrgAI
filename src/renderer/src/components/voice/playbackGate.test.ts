@@ -3,6 +3,20 @@ import { playbackGate } from './playbackGate'
 
 afterEach(() => vi.useRealTimers())
 
+it('never accepts the tail of buffered speech as a fresh answer to a clarification', () => {
+  const gate = playbackGate(vi.fn(), 800)
+  const speech = new Float32Array(1024).fill(.05)
+  const silence = new Float32Array(1024)
+  gate.beforeClarification([silence, speech])
+  gate.filter(speech)
+  expect(gate.takeOverlap()).toBeNull()
+  gate.beforeClarification([speech])
+  for (let i = 0; i < 14; i++) gate.filter(silence)
+  expect(gate.takeOverlap()).toBeUndefined()
+  gate.beforeClarification([silence])
+  expect(gate.takeOverlap()).toBeUndefined()
+})
+
 it('never releases old audio after a delayed worklet acknowledgement', async () => {
   vi.useFakeTimers()
   const gate = playbackGate(vi.fn())

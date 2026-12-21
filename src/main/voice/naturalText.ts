@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { spokenEnglish } from '../../shared/voiceEnglish'
 
 // Kokoro's English dictionaries omit several words that occur routinely in
 // team updates. Use the model's own phoneme alphabet and the speaker's accent.
@@ -13,6 +14,26 @@ function teamVocabulary(british: boolean) {
     'dependencies d ' + (british ? 'ɪ' : 'ə') + ' p ˈ ɛ n d ᵊ n s i z',
     'tokens t ˈ ' + o + ' k ᵊ n z',
     'jarvis ʤ ˈ ɑ ' + r + ' v ɪ s',
+    "jarvis's ʤ ˈ ɑ " + r + ' v ɪ s ɪ z',
+    'miz m ˈ ɪ z',
+    'orglettera ˈ A',
+    'ack ˈ ' + (british ? 'a' : 'æ') + ' k',
+    'chen ʧ ˈ ɛ n',
+    'kim k ˈ ɪ m',
+    'patel p ə t ˈ ɛ l',
+    'nguyen w ˈ ɪ n',
+    'garcia ɡ ɑ ' + r + ' s ˈ i ə',
+    'lopez l ˈ ' + o + ' p ɛ z',
+    'lovelace l ˈ ʌ v l A s',
+    'tolkien t ˈ ' + o + ' l k i n',
+    "nasa's n ˈ " + (british ? 'a' : 'æ') + ' s ə z',
+    'milliseconds m ˈ ɪ l ɪ s ˌ ɛ k ᵊ n d z',
+    'kilobytes k ˈ ɪ l ' + o + ' b I t s',
+    'terabytes t ˈ ɛ ɹ ə b I t s',
+    "v's v ˈ i z",
+    "r's ˈ ɑ " + r + ' z',
+    "w's d ˈ ʌ b ᵊ l j u z",
+    "z's z ˈ i z",
     'orgai ˌ ɔ ' + r + ' ɡ ˌ A ˈ I',
     'github ɡ ˈ ɪ t h ˌ ʌ b',
     'config k ˈ ' + (british ? 'ɒ' : 'ɑ') + ' n f ɪ ɡ',
@@ -59,12 +80,13 @@ const pronunciations = new Map([
   ['wifi', 'why fie']
 ])
 
-const titles = new Map([
-  ['mr.', 'mister'], ['mrs.', 'missus'], ['ms.', 'miz'], ['dr.', 'doctor'], ['prof.', 'professor']
-])
-
 export function loadNaturalLexicon(files: readonly string[]): Set<string> {
-  return new Set(files.flatMap(file => readFileSync(file, 'utf8').split(/\r?\n/).map(line => line.split(/\s+/, 1)[0])))
+  const words = new Set<string>()
+  for (const file of files) {
+    const keys = readFileSync(file, 'utf8').match(/^\S+/gm) ?? []
+    for (const key of keys) words.add(key)
+  }
+  return words
 }
 
 function pronounce(word: string, lexicon: ReadonlySet<string>): string {
@@ -79,24 +101,24 @@ function pronounce(word: string, lexicon: ReadonlySet<string>): string {
   const parts = plain.split(/-|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/)
   if (parts.length > 1) return parts.map(part => pronounce(part, lexicon)).join(' ')
   const possessive = /^(.+)'s$/i.exec(plain)
-  if (possessive) return `${pronounce(possessive[1], lexicon)} apostrophe s`
+  if (possessive) {
+    const inflected = possessive[1] + 's'
+    if (lexicon.has(inflected.toLowerCase())) return inflected
+    return pronounce(possessive[1], lexicon)
+  }
   // The input is English. Keep unrecognized words audible instead of letting Sherpa drop them.
   if (/^[a-z']+$/i.test(plain)) return Array.from(plain, char => char === "'" ? 'apostrophe' : char).join(' ')
   return word
 }
 
 export function prepareNaturalText(text: string, lexicon: ReadonlySet<string>): string {
-  return text.normalize('NFKC')
-    .replace(/[‘’]/g, "'")
+  return spokenEnglish(text, lexicon.has('orglettera') ? 'orglettera' : 'A')
     .replace(/(?<!\p{L})'|'(?!\p{L})/gu, ' ')
     .replace(/[\[\](){}"“”`]+/g, ' ')
-    .replace(/[–—−]/g, mark => mark === '−' ? '-' : ', ')
-    .replace(/\b(?:mr|mrs|ms|dr|prof)\.(?=\s)/gi, title => titles.get(title.toLowerCase()) ?? title)
+    .replace(/−/g, '-')
     .replace(/(?<=[\p{L}\p{N}])\.(?=\p{L})/gu, ' dot ')
     .replace(/_/g, ' underscore ')
     .replace(/\\/g, ' backslash ')
-    .replace(/&/g, ' and ')
-    .replace(/@/g, ' at ')
     .replace(/(?<=\d)(?:st|nd|rd|th)(?![\p{L}\p{N}])|\p{L}[\p{L}\p{M}]*(?:['-]\p{L}[\p{L}\p{M}]*)*/gu,
       (word, offset: number, source: string) => {
         const afterNumber = /\d/.test(source.charAt(offset - 1))

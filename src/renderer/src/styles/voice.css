@@ -23,14 +23,6 @@
   gap: var(--space-2);
 }
 
-.voice-options,
-.voice-section {
-  grid-column: 1 / -1;
-}
-
-.voice-section {
-  color: var(--accent-text);
-}
 
 .voice-turn {
   padding: var(--space-3);
@@ -54,11 +46,6 @@
   font-size: var(--text-small);
 }
 
-.voice-mode-note {
-  grid-column: 1 / -1;
-  margin: 0;
-  font-size: var(--text-small);
-}
 
 .voice-live-preview {
   padding: var(--space-2);
@@ -110,8 +97,7 @@
 }
 
 .voice-model-actions,
-.voice-progress,
-.voice-preferences {
+.voice-progress {
   width: 100%;
 }
 
@@ -136,31 +122,226 @@
   font-variant-numeric: tabular-nums;
 }
 
-.voice-preferences {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+/* Use the same split Dialog, setting rows and segmented choices as the
+   project settings panes. Only the audition header is specific to voice. */
+.dialog:has(.voice-nav-item) .dialog-split {
+  height: min(530px, calc(100dvh - 148px));
+  background: color-mix(in srgb, var(--surface-0) 42%, transparent);
+}
+.dialog:has(.voice-nav-item) .dialog-head { padding: var(--space-4) var(--space-5); align-items: center; }
+.dialog:has(.voice-nav-item) .dialog-foot { align-items: center; padding-inline: var(--space-5); }
+.dialog:has(.voice-nav-item) .dialog-nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-2);
+  background: color-mix(in srgb, var(--surface-1) 50%, transparent);
+}
+.voice-nav-item {
+  display: flex;
+  flex: none;
   align-items: center;
-  gap: var(--space-2) var(--space-3);
-}
-.voice-preferences .voice-sample {
-  min-width: 0;
-  width: 100%;
-  box-sizing: border-box;
-  background: var(--field-bg);
-  border: 1px solid var(--border-input);
-  border-radius: var(--radius-md);
+  gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
-  color: var(--text-primary);
+  min-height: 38px;
   font: inherit;
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+  border: 0;
+  background: transparent;
+  border-radius: var(--radius-md);
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms cubic-bezier(.2,0,0,1), color 150ms cubic-bezier(.2,0,0,1);
 }
-
-.voice-preferences > .btn,
-.voice-preferences > .banner {
-  grid-column: 1 / -1;
-  justify-self: start;
+.voice-nav-item svg { color: var(--text-tertiary); flex-shrink: 0; }
+.voice-nav-item:hover { color: var(--text-primary); background: var(--tile); }
+.voice-nav-item[aria-current] { background: var(--accent-soft); color: var(--accent-text); }
+.voice-nav-item[aria-current] svg { color: currentColor; }
+.voice-privacy {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-small);
+  color: var(--text-secondary);
 }
-
-.voice-range > input:focus-visible {
+.voice-privacy svg { color: var(--success-text); flex-shrink: 0; }
+.voice-setup-body.voice-config {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-4);
+  container: voice-config / inline-size;
+  min-width: 0;
+}
+.voice-config > * { flex-shrink: 0; min-width: 0; }
+.voice-config .settings-rows > .setting-row { gap: var(--space-2) var(--space-4); }
+.voice-config .setting-row.w-select > .setting-row-side { flex: 0 1 310px; min-width: min(100%, 258px); }
+.voice-config .setting-row-control > [data-testid="voice-delivery"] { margin-inline-start: auto; max-width: 100%; }
+.voice-settings-note { color: var(--text-secondary); font-size: var(--text-small); line-height: 1.5; }
+.voice-command-list { margin: 0; }
+.voice-command-list > div {
+  display: grid;
+  grid-template-columns: minmax(160px, 28%) minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--space-3);
+  padding-block: var(--space-3);
+}
+.voice-command-list > div + div { border-top: 1px solid var(--border-subtle); }
+.voice-command-list dt { font-weight: var(--weight-semibold); }
+.voice-command-list dd { margin: 0; color: var(--text-secondary); font-size: var(--text-small); }
+.voice-range { width: 100%; min-height: 32px; }
+.voice-range > span { min-width: 5ch; font-weight: var(--weight-medium); }
+.voice-range > input {
+  height: 28px;
+  appearance: none;
+  margin: 0;
+  cursor: pointer;
+  background: transparent;
+  border-radius: var(--radius-sm);
+}
+.voice-range > input::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, var(--accent) var(--voice-level), var(--border-strong) var(--voice-level));
+  height: 5px;
+  border-radius: 5px;
+}
+.voice-range > input::-webkit-slider-thumb {
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  margin-top: -5px;
+  border-radius: 50%;
+  border: 3px solid var(--accent);
+  background: var(--text-on-accent);
+  box-shadow: 0 1px 4px rgba(0,0,0,.2);
+}
+.voice-range > input:focus-visible,
+.voice-nav-item:focus-visible,
+.voice-identity-picker .ui-sel:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
+}
+
+.voice-audition {
+  --voice-primary: var(--info);
+  --voice-secondary: var(--accent);
+  --voice-edge: var(--info-text);
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--glass-line);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  background:
+    radial-gradient(ellipse at 9% 30%, color-mix(in srgb, var(--info) 15%, transparent), transparent 52%),
+    linear-gradient(110deg, var(--surface-1), color-mix(in srgb, var(--accent) 9%, var(--surface-1)));
+}
+.voice-audition[data-previewing] { --voice-edge: var(--accent-text); --voice-secondary: var(--info); }
+.voice-audition-head, .voice-audition-actions, .voice-identity-detail { display: flex; align-items: center; }
+.voice-audition-head { gap: var(--space-3); margin-bottom: var(--space-3); }
+.voice-audition-art {
+  width: 98px;
+  height: 92px;
+  flex: none;
+  position: relative;
+}
+.voice-audition-art canvas { width: 100%; height: 100%; position: absolute; inset: 0; }
+.voice-identity { flex: 1; min-width: 0; }
+.voice-identity-picker { margin-inline-start: calc(-1 * var(--space-2)); }
+.voice-identity-picker .popover-wrap { width: 100%; }
+.voice-identity-picker .ui-sel.compact {
+  height: 36px;
+  padding-inline: var(--space-2);
+  width: max-content;
+  gap: var(--space-2);
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-primary);
+  font: var(--weight-semibold) 23px/1.24 var(--font-display);
+  letter-spacing: -.025em;
+}
+.voice-identity-picker .ui-sel-value { padding-inline-end: 1px; }
+.voice-identity-picker .ui-sel.compact:is(:hover, [aria-expanded='true']) { background: var(--tile); border-color: var(--border-default); }
+.voice-identity-picker .ui-sel-chevron svg { width: 18px; height: 18px; color: var(--text-secondary); }
+.voice-identity-detail {
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+.voice-technology {
+  padding: 1px var(--space-1h);
+  border: 1px solid var(--border-subtle);
+  background: var(--tile);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+}
+.voice-audition-actions { gap: var(--space-2); flex-wrap: wrap; }
+.voice-audition-actions .btn { min-height: 36px; }
+.voice-play-icon { position: relative; display: grid; place-items: center; width: 16px; height: 16px; }
+.voice-play-icon svg {
+  position: absolute;
+  opacity: 1;
+  scale: 1;
+  filter: blur(0);
+  transition: opacity 150ms cubic-bezier(.2,0,0,1), scale 150ms cubic-bezier(.2,0,0,1), filter 150ms cubic-bezier(.2,0,0,1);
+}
+.voice-play-icon svg:first-child { margin-inline-start: 2px; }
+.voice-play-icon[data-playing] svg:first-child,
+.voice-play-icon:not([data-playing]) svg:last-child { opacity: 0; scale: .25; filter: blur(4px); }
+.voice-test-line { position: relative; }
+.voice-test-line > svg {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  inset-inline-start: var(--space-3);
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+.voice-test-line .input {
+  padding-inline-start: 38px;
+  width: 100%;
+  height: 38px;
+  background: color-mix(in srgb, var(--surface-0) 57%, transparent);
+}
+.voice-dict { display: grid; gap: var(--space-2); }
+.voice-pair {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) 15px minmax(0,1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+}
+.voice-pair > svg { color: var(--text-tertiary); }
+.voice-pair .input { width: 100%; min-width: 0; }
+.voice-pair-labels { font-size: var(--text-small); font-weight: var(--weight-medium); margin-top: var(--space-2); }
+.voice-pair-labels::after { content: ''; width: 68px; }
+.voice-pair-actions { display: flex; gap: 4px; }
+.voice-dict > p:last-child { margin-block: var(--space-2); }
+@media (max-height: 700px) {
+  .voice-audition-art { width: 74px; height: 70px; }
+  .voice-audition-head { margin-bottom: var(--space-2); }
+  .voice-setup-body.voice-config { gap: var(--space-3); }
+  .voice-config .settings-rows > .setting-row, .voice-command-list > div { padding-block: var(--space-2); }
+  .dialog:has(.voice-nav-item) .dialog-head { padding-block: var(--space-3); }
+  .dialog:has(.voice-nav-item) .dialog-split { height: calc(100dvh - 144px); }
+}
+@media (max-width: 760px) {
+  .dialog:has(.voice-nav-item) .dialog-nav { flex-direction: row; padding: var(--space-2); }
+  .voice-nav-item { padding: var(--space-2); min-height: 34px; }
+  .voice-privacy { flex: 1 1 180px; }
+}
+@container voice-config (max-width: 570px) {
+  .voice-command-list > div { grid-template-columns: 1fr; gap: var(--space-1); }
+  .voice-audition-head { flex-wrap: wrap; gap: var(--space-2); }
+  .voice-audition-art { height: 72px; width: 76px; }
+  .voice-audition-actions { flex-basis: 100%; }
+  .voice-config .setting-row.w-select > .setting-row-side { flex: 1 1 100%; min-width: 0; }
+  .voice-config .setting-row.w-select .setting-row-control { width: 100%; justify-content: start; }
+  .voice-config .setting-row-control > [data-testid="voice-delivery"] { margin-inline-start: 0; }
+  .voice-pair { gap: var(--space-1h); }
+  .voice-pair-actions, .voice-pair-labels::after { grid-column: 1 / -1; justify-self: end; }
+  .voice-pair { grid-template-columns: minmax(0,1fr) 15px minmax(0,1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-nav-item, .voice-play-icon svg { transition: none; }
 }

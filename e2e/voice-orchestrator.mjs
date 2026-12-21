@@ -15,17 +15,20 @@ if (native) {
   }
 }
 const file = join(DATA_DIR, 'voice-team.json')
+const greeting = 'I’ll ask the team to check the build.'
+const details = '\n\n## Technical details\n- `npm run build`\n- `src/main/voice/worker.ts`'
 writeFileSync(file,JSON.stringify({
   delayMs: 450,
   work: [
-    { type:'text', text:'Of course. I’ll ask the team to check the build and review the changes.' },
+    { type:'text', text:greeting + details,
+      partials:Array.from({length:9},(_,i)=>greeting + details.slice(0,3 + i*7)) },
     { type:'spawn', id:'build', name:'build', role:'implementer', description:'Checking the latest build' },
     { type:'spawn', id:'review', name:'review', role:'reviewer', description:'Reviewing recent changes' },
     { type:'spawn', id:'unit', name:'tests', role:'tester', parent:'build', description:'Running the test suite' },
     { type:'spawn', id:'pack', name:'package', role:'packager', parent:'build', description:'Checking the Windows package' },
     { type:'spawn', id:'research', name:'notes', role:'researcher', parent:'review', description:'Checking release notes' },
     { type:'spawn', id:'design', name:'design', role:'designer', parent:'review', description:'Reviewing the layout' },
-    { type:'wait', ms:3600 },
+    { type:'wait', ms:11500 },
     { type:'finish', id:'unit', result:'The tests passed.' },
     { type:'finish', id:'pack', result:'The package is ready.' },
     { type:'finish', id:'research', result:'The notes are current.' },
@@ -49,28 +52,49 @@ try {
     mock('status',()=>({phase:'ready',progress:1,bundled:true,downloadBytes:0,speakers:[{id:324,name:'Daniel · British'},{id:303,name:'Heart · American'}]}))
     mock('arm',()=>{})
     mock('cancel',()=>{})
-    mock('transcribe',()=> 'Please check the latest changes.')
-    mock('speak',()=>({sampleRate:24000,samples:Float32Array.from({length:24000},(_,i)=>0.08*Math.sin(i*.07))}))
+    mock('transcribe',()=>globalThis.testWords ?? 'Please check the latest changes.')
+    mock('speak',(_,request)=>{
+      globalThis.lastVoiceRequest=request
+      return {sampleRate:24000,samples:Float32Array.from({length:24000},(_,i)=>0.08*Math.sin(i*.07))}
+    })
   },!!native)
   await page.evaluate(async useNative=>{
     document.hasFocus=()=>true
     Object.defineProperty(document,'hidden',{configurable:true,value:false})
     window.dispatchEvent(new Event('focus'))
-    localStorage.setItem('orgai.voice',JSON.stringify({pauseMs:800,delivery:'expressive'}))
+    localStorage.setItem('orgai.voice',JSON.stringify(useNative ? {adaptive:true,delivery:'expressive'} : {pauseMs:800,delivery:'expressive'}))
     const ctx=new AudioContext()
     const stream=ctx.createMediaStreamDestination()
-    const audio=useNative ? await window.orgai.voice.speak({speaker:303,text:'Please check the latest changes.',speed:1}) :
-      {sampleRate:24000,samples:Float32Array.from({length:39000},(_,i)=>0.06*Math.sin(i*.12))}
-    const buffer=ctx.createBuffer(1,audio.samples.length,audio.sampleRate)
-    buffer.copyToChannel(new Float32Array(audio.samples),0)
-    window.utter=async()=>{
+    const generate=async text=>{
+      const audio=useNative ? await window.orgai.voice.speak({speaker:303,text,speed:1}) :
+        {sampleRate:24000,samples:Float32Array.from({length:39000},(_,i)=>0.06*Math.sin(i*.12))}
+      const buffer=ctx.createBuffer(1,audio.samples.length,audio.sampleRate)
+      buffer.copyToChannel(new Float32Array(audio.samples),0)
+      return buffer
+    }
+    const clips={
+      first:await generate('Please check the latest changes.'),
+      interrupt:await generate('Actually, check the second file instead.'),
+      correction:await generate('Please check the second file instead.')
+    }
+    window.utter=async(which='first')=>{
       await ctx.resume()
       const source=ctx.createBufferSource()
-      source.buffer=buffer
+      source.buffer=clips[which]
       source.connect(stream)
       source.start()
     }
     window.opens=0
+    window.speech=[]
+    const seen=new Set()
+    new MutationObserver(()=>{
+      const el=document.querySelector('[data-testid=voice-turn][data-phase=speaking]')
+      const phrase=el?.querySelector('.voice-caption')?.textContent
+      if(!el || !phrase){seen.clear();return}
+      if(seen.has(phrase))return
+      seen.add(phrase)
+      window.speech.push({text:phrase,at:Date.now()})
+    }).observe(document.body,{childList:true,attributes:true,characterData:true,subtree:true,attributeFilter:['data-phase']})
     navigator.mediaDevices.getUserMedia=async opts=>{
       if(opts.video || !opts.audio?.noiseSuppression)throw Error('Unexpected capture')
       window.opens++
@@ -117,21 +141,63 @@ try {
   check(await page.evaluate(()=>window.opens===0),'Test speaker plays through the output without recording or starting a run')
   await by('voice-output-help').click()
   await by('voice-speaker').waitFor()
-  check(await by('voice-speaker').inputValue()==='324' && await by('voice-output').inputValue()==='',
+  check(await by('voice-speaker-name').innerText()==='Daniel' && await by('voice-output').inputValue()==='',
     'Daniel opens at the system output and output preferences are one click from the speaker test')
-  await by('voice-sample').fill('Jarvis, which agents are working?')
+  check(await by('voice-speaker-name').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'The active speaker name is fully readable')
+  await shot('audio')
+  await by('voice-nav-conversation').click()
+  await shot('conversation')
+  await by('voice-nav-commands').click()
+  await shot('commands')
+  await by('voice-nav-pronunciations').click()
+  await by('voice-term-0').fill('ACME')
+  await by('voice-reading-0').fill('ack me')
+  await by('voice-add-word').click()
+  await by('voice-term-1').fill('SRE')
+  await by('voice-reading-1').fill('S R E')
+  await by('voice-play-word-1').click()
+  await by('voice-preview').filter({hasText:'Stop preview'}).waitFor()
+  check(await page.evaluate(()=>!window.opens),'Individual pronunciations can be heard without recording')
+  await by('voice-preview').filter({hasText:'Preview voice'}).waitFor()
+  await by('voice-remove-word-1').click()
+  const line='Dr. A. J. Smith checked the ACME API.'
+  await by('voice-sample').fill(line)
+  await shot('pronunciations')
   await by('voice-next').click()
   await by('voice-preview').filter({hasText:'Stop preview'}).waitFor()
-  check(await by('voice-speaker').inputValue()==='303' && await page.evaluate(()=>!window.opens),
+  check(await by('voice-speaker-name').innerText()==='Heart' && await page.evaluate(()=>!window.opens),
     'A second natural voice previews the custom sentence with the microphone off')
+  check(await by('voice-sample').inputValue()===line &&
+    (native || await app.evaluate(()=>globalThis.lastVoiceRequest.text==='Dr. A. J. Smith checked the ack me API.')),
+    'A custom pronunciation changes the audible copy without editing the source')
   await by('voice-preview').filter({hasText:'Preview voice'}).waitFor()
-  await by('voice-speaker').selectOption('324')
+  await by('voice-speaker').click()
+  await by('voice-option-324').click()
   await page.keyboard.press('Escape')
+  await by('voice-setup-dialog').waitFor({state:'hidden'})
+  await by('voice-canvas-settings').click()
+  await by('voice-nav-pronunciations').click()
+  check(await by('voice-term-0').inputValue()==='ACME' && await by('voice-reading-0').inputValue()==='ack me' &&
+    !await by('voice-term-1').count(),'The pronunciation list survives reopening voice preferences')
+  await by('voice-settings-done').click()
   await by('voice-setup-dialog').waitFor({state:'hidden'})
   await by('voice-turn-start').click()
   await phase('speaking').waitFor()
   check((await runs()).length===0,'The greeting is local and does not contact the run provider')
-  await phase('listening').waitFor()
+  if(!native){
+    await app.evaluate(()=>{globalThis.testWords='I’m here. What should we work on?'})
+    await page.evaluate(()=>window.utter())
+    await phase('hearing').waitFor()
+    await phase('clarifying').waitFor()
+    await sleep(380)
+    await app.evaluate(()=>{globalThis.testWords='Yes, go ahead.'})
+    await page.evaluate(()=>window.utter())
+    await phase('hearing').waitFor()
+    await phase('clarifying').waitFor()
+    check((await runs()).length===0 && await page.evaluate(()=>window.opens===1 && window.track.readyState==='live') &&
+      !await page.locator('.new-run .composer textarea').inputValue(), 'An uncertain interruption plus assent during the greeting cannot start a paid run')
+    await app.evaluate(()=>{globalThis.testWords=undefined})
+  } else await phase('listening').waitFor()
   await sleep(420)
   await page.evaluate(()=>window.utter())
   await phase('hearing').waitFor()
@@ -139,6 +205,9 @@ try {
   const [session]=await runs()
   console.log('Initial message',session.prompt)
   check(/check.*changes/i.test(session.prompt) && (await runs()).length===1,'Speech starts the intended project run exactly once')
+  await phase('speaking').filter({hasText:greeting}).waitFor()
+  const early=await page.evaluate(async id=>!(await window.orgai.runs.get(id)).transcript.some(e=>e.block.kind==='text'&&e.agentId==='root'),session.id)
+  check(early,'A complete spoken thought plays before the long written answer finishes streaming')
   await by('jarvis-agent').nth(1).waitFor()
   await sleep(500)
   await shot('team')
@@ -164,9 +233,43 @@ try {
       rects.every((b,j)=>i===j || a.bottom<=b.top || a.top>=b.bottom || a.right<=b.left || a.left>=b.right))
   })
   check(await geometry(),'All team nodes and labels fit at desktop size')
+  await phase('speaking').filter({hasText:'Run update'}).waitFor({timeout:t(19000)})
+  await shot('progress')
+  const spoken=await page.evaluate(()=>window.speech.map(s=>s.text))
+  check(spoken.filter(s=>s===greeting).length===1 && !spoken.some(s=>/worker\.ts|npm run|Technical details/.test(s)) &&
+    spoken.some(s=>/6 agents|six agents/i.test(s)), 'Spoken detail is concise, once only, and includes a live team update during silence')
+  check(await page.evaluate(async id=>(await window.orgai.runs.get(id)).transcript.some(e=>
+    e.block.kind==='text'&&e.agentId==='root'&&e.block.text.includes('worker.ts')),session.id), 'The exact technical details stay in the transcript')
   await phase('speaking').filter({hasText:/Good news|build passed|review is complete/i}).waitFor()
   await shot('reply')
   check(await by('jarvis-agent').count()===6,'Finished agents stay visible with the result')
+  const requests=()=>page.evaluate(async id=>(await window.orgai.runs.get(id)).transcript
+    .filter(e=>e.agentId==='root' && e.block.kind==='user' && e.source!=='harness').map(e=>e.block.text),session.id)
+  await phase('speaking').filter({hasText:/review is complete/i}).waitFor()
+  if(!native) await app.evaluate(()=>{globalThis.testWords='The build passed, and the review is complete.'})
+  await page.evaluate(()=>window.utter('interrupt'))
+  await phase('hearing').waitFor()
+  const ask=page.locator('[data-testid=voice-turn][data-clarifying=true][data-phase=speaking]')
+  const answer=phase('speaking').filter({hasText:/second file/i})
+  await ask.or(answer).first().waitFor()
+  const clarified=await ask.isVisible()
+  if(clarified){
+    check((await requests()).length===1 && await page.evaluate(()=>window.track.readyState==='live'),
+      'A local clarification is spoken with no provider turn and the original mic still live')
+    await shot('clarification')
+    await phase('clarifying').waitFor()
+    await sleep(380)
+    if(!native) await app.evaluate(()=>{globalThis.testWords='Please check the second file instead.'})
+    await page.evaluate(()=>window.utter('correction'))
+    await phase('hearing').waitFor()
+    await answer.waitFor()
+    await shot('clarified')
+  }
+  const submitted=await requests()
+  console.log('Spoken follow-up', {clarified, submitted})
+  check((native || clarified) && submitted.length===2 && (clarified ? /^please check the second file/i : /^actually.*second file/i).test(submitted[1]) &&
+    (await runs()).length===1 && await page.evaluate(()=>window.opens===1 && window.track.readyState==='live'),
+    'One hands-free follow-up reaches the same orchestrator without a draft, click or second mic grant')
   await phase('listening').waitFor()
   await setWindowSize(app,page,1024,640)
   await setThemeAndWait(page,'light')

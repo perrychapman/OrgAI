@@ -89,9 +89,10 @@ interface Turn {
   attach: (flush: () => Promise<void>) => void
   filter: (frame: Float32Array) => Float32Array[]
   pauseMs: number
+  adaptive?: boolean
   begin: () => void
   ready: () => Promise<void>
-  respond: () => void
+  respond: (buffered: readonly Float32Array[]) => 'clarify' | void
 }
 
 async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: () => void) => void,
@@ -133,8 +134,11 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
         signal.throwIfAborted()
         if (ended) return
         commit(last)
-        turn.respond()
+        const response = turn.respond(backlog)
         signal.throwIfAborted()
+        // Audio collected while the ambiguous turn was being transcribed
+        // predates the question. It cannot be an answer to that question.
+        if (response === 'clarify') backlog.length = 0
         session = createSession()
         finishing = false
         while (!ended && !finishing && backlog.length) session.push(backlog.shift()!)
@@ -154,7 +158,7 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
           fail(new Error('The microphone stopped because transcription fell behind. Check your draft and repeat any missing words.'))
         }, fail)
       }, turn && {
-        pauseMs: turn.pauseMs, begin: turn.begin, end: () => { void respond().catch(fail) },
+        pauseMs: turn.pauseMs, adaptive: turn.adaptive, begin: turn.begin, end: () => { void respond().catch(fail) },
         onPause: fraction => { if (turn.meters) turn.meters.pause = fraction }
       })
       let session = createSession()

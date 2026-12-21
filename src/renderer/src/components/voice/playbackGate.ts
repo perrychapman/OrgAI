@@ -49,6 +49,11 @@ export function playbackGate(fail: (error: Error) => void, pauseMs = 1200, inter
   }
   let frames: Float32Array[] = []
   return {
+    beforeClarification(buffered: readonly Float32Array[]) {
+      // If someone was already talking over the decode, a trailing fragment
+      // must not be treated as a whole answer (it could have lost "don't").
+      if (buffered.some(frame => sustainedLevel(frame) > 0.004)) tailRisk = pauseSamples
+    },
     takeOverlap() {
       const sample = tailRisk ? null : confirmed
       confirmed = undefined

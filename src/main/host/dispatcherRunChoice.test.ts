@@ -75,6 +75,18 @@ async function failure(p: Promise<unknown>): Promise<InstanceType<typeof HostRpc
 const CHOICE = { modelSelection: { model: 'claude-opus', connection: 'anthropic' }, effort: 'high', permissionMode: 'plan' }
 
 describe('runs:start per-run root choices', () => {
+  it('passes only a fixed spoken style to a Jarvis lead and preserves the original prompt', async () => {
+    const { d, runs } = setup()
+    const prompt = 'Check the last change for me.'
+    const input = { projectId: 'proj_a', prompt, voiceConversation: true }
+    await d.invoke(IPC.runsStart, [input], DESKTOP)
+    expect(runs.start.mock.calls[0][0]).toMatchObject({ prompt, hiddenContext: expect.stringContaining('live conversation') })
+    await d.invoke(IPC.runsStart, [{ projectId: 'proj_a', prompt }], DESKTOP)
+    expect(runs.start.mock.calls[1][0]).not.toHaveProperty('hiddenContext')
+    await expect(d.invoke(IPC.runsStart, [input], rpc(ALL))).rejects.toThrow(/desktop/)
+    await expect(d.invoke(IPC.runsStart, [{ ...input, voiceConversation: 'extra words' }], DESKTOP)).rejects.toThrow(/voiceConversation/)
+    expect(runs.start).toHaveBeenCalledTimes(2)
+  })
   it('refuses recommendations approved against stale project permissions before starting', async () => {
     const { d, runs } = setup()
     for (const baseline of [{ expectedPermissionMode: 'bypassPermissions' }, { expectedProjectUpdatedAt: 'stale' }]) {

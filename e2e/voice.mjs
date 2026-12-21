@@ -112,7 +112,7 @@ try {
         await setThemeAndWait(page, theme)
         await by('speaker').focus()
         await page.keyboard.press('Tab')
-        check(await by('speed').evaluate(el => el === document.activeElement), 'Keyboard reaches speed from speaker')
+        check(await by('preview').evaluate(el => el === document.activeElement), 'Keyboard reaches preview from speaker')
         const size = await by('preview').evaluate(el => {
           const rect = el.getBoundingClientRect()
           return [innerWidth, innerHeight, rect.bottom <= innerHeight && rect.right <= innerWidth]
@@ -123,17 +123,22 @@ try {
     }
   }
   await by('british-assistant').click()
+  await by('delivery').getByText('Steady',{exact:true}).click()
+  check(await by('speaker-name').innerText() === 'George' && await by('speed').inputValue() === '0.9', 'British assistant selects George and measured speed')
+  await by('nav-conversation').click()
   await by('pause').selectOption('800')
-  await by('delivery').selectOption('steady')
-  check(await by('speaker').inputValue() === '9' && await by('speed').inputValue() === '0.9', 'British assistant selects George and measured speed')
   await by('live').click()
   await page.keyboard.press('Escape')
   await by('setup').click()
+  await by('nav-conversation').click()
   check(await by('live').getAttribute('aria-checked') === 'false', 'Live switch survives reopening')
-  check(await by('pause').inputValue() === '800' && await by('delivery').inputValue() === 'steady', 'Conversation preferences survive reopening')
-  await by('delivery').selectOption('conversational')
+  check(await by('pause').inputValue() === '800', 'Conversation preferences survive reopening')
   await by('live').click()
-  await by('speaker').selectOption({ index: 1 })
+  await by('nav-sound').click()
+  check(await by('delivery').locator('input:checked').inputValue()==='steady','Delivery setting survives reopening')
+  await by('delivery').getByText('Conversational',{exact:true}).click()
+  await by('speaker').click()
+  await by('option-101').click()
   await by('speed').press('Home')
   await by('volume').press('End')
   await by('volume').press('ArrowLeft')
@@ -141,7 +146,7 @@ try {
   await sleep(300)
   await page.keyboard.press('Escape')
   await by('setup').click()
-  check(await by('speaker').inputValue() === '101' && await by('speed').inputValue() === '0.7' &&
+  check(await by('speaker-name').innerText() === 'B' && await by('speed').inputValue() === '0.7' &&
     await by('volume').inputValue() === '95', 'Speaker, speed and volume survive reopening settings')
   await page.keyboard.press('Escape')
   await field.fill('Keep this')
@@ -243,12 +248,20 @@ try {
   // The stage now captions both sides. Wait for the mic's words, not the identical playback caption.
   await page.locator('[data-testid=voice-turn][data-phase=hearing]').filter({ hasText: 'Mock reply to:' }).waitFor()
   await page.evaluate(() => window.voiceOscillator.stop())
-  await by('turn').waitFor({ state: 'hidden' })
-  await page.waitForFunction(() => window.voiceTrack.readyState === 'ended')
+  await page.locator('[data-testid=voice-turn][data-clarifying=true][data-phase=speaking]').waitFor()
   const draft = page.locator('.composer textarea:visible').last()
-  check(await draft.inputValue() === 'Mock reply to: Please repeat the first point' &&
-    await page.locator('.entry.user').count() === beforeEcho, 'An uncertain repeated phrase stops voice and stays in the draft')
-  await draft.fill('')
+  check(await draft.inputValue() === '' && await page.locator('.entry.user').count() === beforeEcho &&
+    await page.evaluate(() => window.voiceTrack.readyState === 'live'), 'Speaker overlap gets a local verbal question on the same mic without writing a draft')
+  await page.locator('[data-testid=voice-turn][data-phase=clarifying]').waitFor()
+  await sleep(370)
+  await app.evaluate(() => { globalThis.voiceTest.nextWords = 'Never mind.' })
+  await page.evaluate(() => window.resumeSpeech())
+  await page.locator('[data-testid=voice-turn][data-phase=hearing]').filter({ hasText: 'Never mind.' }).waitFor()
+  await page.evaluate(() => window.voiceOscillator.stop())
+  await page.locator('[data-testid=voice-turn]:not([data-clarifying])').waitFor()
+  check(await draft.inputValue() === '' && await page.locator('.entry.user').count() === beforeEcho, 'Spoken dismissal sends nothing to the provider')
+  await by('turn-stop').click()
+  await page.waitForFunction(() => window.voiceTrack.readyState === 'ended')
   await app.evaluate(() => { globalThis.voiceTest.nextWords = 'dictated words' })
   await by('setup').click()
   await by('remove').press('Enter')
@@ -280,7 +293,7 @@ try {
   await shot('built-in')
   await by('setup').press('Enter')
   await by('speaker').waitFor()
-  check(await by('speaker').inputValue() === '200' && await by('speed').inputValue() === '1',
+  check(await by('speaker-name').innerText() === 'Arthur' && await by('speed').inputValue() === '1',
     'Built-in voice starts on Arthur without setup')
   check(!await by('install').count() && !await by('pocket').count() && !await by('remove').count(),
     'Bundled voice preferences have no model management')

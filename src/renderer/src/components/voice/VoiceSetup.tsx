@@ -1,15 +1,26 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { AudioLines, Command, Headphones, Languages, MessageCircle, Play, ShieldCheck, SkipForward, Square } from 'lucide-react'
 import { formatBytes } from '../../lib/outputs'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
-import { Select } from '../ui/Select'
-import { Switch } from '../ui/Switch'
+import { Input } from '../ui/Input'
+import { Selector } from '../ui/Selector'
+import { VoiceOrb } from './VoiceOrb'
+import { ConversationSettings, PlaybackSettings, PronunciationSettings, VoiceCommands } from './VoiceSettingsPanes'
 import { readVoice, saveVoicePreferences, voicePreferences, type VoicePreferences } from './voicePlayback'
+import type { VoiceMeters } from './voiceSignal'
 import { cancelVoiceInstall, changeVoiceModels, discardVoice, refreshVoice, useVoiceActivity, useVoiceOwner, useVoiceSetup, useVoiceState } from './voiceSession'
 import '../../styles/voice.css'
 
 const PREVIEW = 'The team has finished the review. Would you like to hear what changed?'
+const sections = [
+  ['sound', 'Voice & audio', AudioLines],
+  ['conversation', 'Conversation', MessageCircle],
+  ['pronunciations', 'Pronunciations', Languages],
+  ['commands', 'Voice commands', Command]
+] as const
+type VoiceSection = typeof sections[number][0]
 
 export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => void }): ReactElement {
   const state = useVoiceState()
@@ -23,13 +34,9 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
   const [saved, setSaved] = useState<VoicePreferences | null>(null)
   const [outputs, setOutputs] = useState<MediaDeviceInfo[]>([])
   const [sample, setSample] = useState(PREVIEW)
-  const outputId = useId()
-  const sampleId = useId()
-  const speakerId = useId()
-  const speedId = useId()
-  const volumeId = useId()
-  const pauseId = useId()
-  const deliveryId = useId()
+  const [section, setSection] = useState<VoiceSection>('sound')
+  const [playing, setPlaying] = useState(false)
+  const meters = useMemo<VoiceMeters>(() => ({ pause: 0 }), [])
   const speakers = state?.speakers ?? []
   const george = speakers.find(s => s.name === 'George')
   const preferences = voicePreferences(speakers)
@@ -72,106 +79,121 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
   const close = (): void => {
     discardVoice(owner)
     setSaved(null)
+    setSection('sound')
     setPreviewError('')
     onClose()
   }
 
+  const hasVoices = ready && speakers.length > 0
+  const speaker = speakers.find(s => s.id === selected.speaker)
+  const [speakerName, accent] = (speaker?.name ?? 'Voice').replace(/^Pocket · /, '').split(' · ')
+  const groups = [
+    { label: 'Neural voices', voices: natural },
+    { label: natural.length ? 'Classic voices' : 'Voices', voices: speakers.filter(s => s.id < 300) }
+  ].filter(group => group.voices.length).map(group => ({
+    label: group.label,
+    options: group.voices.map(voice => {
+      const [label, region] = voice.name.replace(/^Pocket · /, '').split(' · ')
+      return { value: String(voice.id), label, testId: 'voice-option-' + voice.id,
+        description: region ? region + ' English' : voice.name.startsWith('Pocket · ') ? 'Pocket TTS' : undefined }
+    })
+  }))
+  const preview = (line: string, prefs = selected) => {
+    setPreviewError('')
+    setPlaying(false)
+    void readVoice(owner, line, prefs, setPreviewError, { meters, phrase: () => setPlaying(true) })
+  }
+  const settings = { selected, update }
+  useLayoutEffect(() => {
+    const body = box.current?.closest('.dialog-body')
+    if (body) body.scrollTop = 0
+  }, [section, open])
+  const navigation = hasVoices ? <>
+    {sections.map(([key, label, Icon]) => <button type="button" key={key}
+      className="voice-nav-item" data-testid={'voice-nav-' + key} aria-current={section === key ? 'page' : undefined}
+      onClick={() => {
+        if (key === section) return
+        discardVoice(owner)
+        setPreviewError('')
+        setSection(key)
+      }}>
+      <Icon size={17} aria-hidden="true" />{label}
+    </button>)}
+  </> : undefined
   return (
-    <Dialog open={open} onClose={close} title={state?.bundled ? 'Voice preferences' : 'Voice setup'} size="md" testId="voice-setup-dialog"
-      description={state?.bundled ? 'Voice is built in. Recognition and playback run on this device.' : 'Speech recognition and playback run on this device.'}>
-      <div className="voice-setup-body" ref={box}>
+    <Dialog open={open} onClose={close} title={state?.bundled || hasVoices ? 'Voice preferences' : 'Voice setup'}
+      size={hasVoices ? 'modal' : 'md'} testId="voice-setup-dialog" nav={navigation} navLabel="Voice preferences"
+      description={hasVoices ? undefined : 'Speech recognition and playback run on this device.'}
+      footer={hasVoices && <>
+        <span className="voice-privacy"><ShieldCheck size={16} aria-hidden="true" />Audio stays on this device. Sent text goes to your provider.</span>
+        <Button variant="primary" onClick={close} testId="voice-settings-done">Done</Button>
+      </>}>
+      <div className={hasVoices ? 'voice-setup-body voice-config' : 'voice-setup-body'} ref={box}>
         {error && <Banner tone="danger">{error}</Banner>}
         <div role="status" className={state && state.phase !== 'unsupported' ? 'sr-only' : undefined}>
           {!state ? 'Voice is currently unavailable.' : state.phase === 'unsupported'
             ? 'Voice is unavailable. Check your device support or reinstall OrgAI to repair the voice files.' : ''}
         </div>
         {ready && !speakers.length && <p role="status">Dictation is available. Reinstall OrgAI to restore spoken replies.</p>}
-        {ready && speakers.length > 0 && (
-          <div className="voice-preferences">
-            <strong className="voice-section">Spoken replies</strong>
-            {speakers.some(s => s.id === 110) && <p className="voice-mode-note">Pocket TTS · Kyutai / KevinAHM · CC BY 4.0</p>}
-            <label htmlFor={speakerId}>Speaker</label>
-            <Select id={speakerId} value={String(selected.speaker)} options={speakers.map(s => ({
-              value: String(s.id), label: s.id >= 300 ? s.name + ' · Neural'
-                : s.id >= 200 && natural.length ? s.name + ' · Classic' : s.name
-            }))}
-              testId="voice-speaker" onChange={value => update({ speaker: Number(value) })} />
-            <label htmlFor={speedId}>Speed</label>
-            <div className="voice-range">
-              <input id={speedId} type="range" min="0.7" max="1.4" step="0.1" value={selected.speed}
-                aria-valuetext={`${selected.speed} times`} data-testid="voice-speed" onChange={e => update({ speed: e.target.valueAsNumber })} />
-              <span aria-hidden="true">{selected.speed}×</span>
+        {hasVoices && (section === 'sound' || section === 'pronunciations') && <>
+          <section className="voice-audition" aria-label="Voice preview" data-previewing={previewing || undefined}>
+            <div className="voice-audition-head">
+              <div className="voice-audition-art" aria-hidden="true">
+                <VoiceOrb meters={meters} phase={previewing ? playing ? 'speaking' : 'preparing' : 'ready'} still={false}
+                  testId="voice-preview-orb" />
+              </div>
+              <div className="voice-identity">
+                <div className="voice-identity-picker">
+                  <Selector compact label="Speaker" title="Choose a voice" groups={groups} value={String(selected.speaker)}
+                    testId="voice-speaker" menuTestId="voice-speaker-list" valueTestId="voice-speaker-name"
+                    onChange={value => update({ speaker: Number(value) })} />
+                </div>
+                <div className="voice-identity-detail">
+                  <span>{accent ? accent + ' English' : 'English'}</span>
+                  <span className="voice-technology">{selected.speaker >= 300 ? 'Neural' : selected.speaker >= 200 ? 'Classic' : 'Local'}</span>
+                </div>
+              </div>
+              <div className="voice-audition-actions">
+                <Button variant="primary" testId="voice-preview" inert={activity === 'busy'}
+                  onClick={() => previewing ? discardVoice(owner) : preview(sample.trim() || PREVIEW)}>
+                  <span className="voice-play-icon" data-playing={previewing || undefined} aria-hidden="true">
+                    <Play size={15} /><Square size={14} />
+                  </span>
+                  {previewing ? 'Stop preview' : 'Preview voice'}
+                </Button>
+                {nextVoice && <Button icon={SkipForward} testId="voice-next" inert={activity !== 'idle'}
+                  title="Select the next neural voice and compare the same line" onClick={() => {
+                    const speaker = nextVoice.id
+                    update({ speaker })
+                    preview(sample.trim() || PREVIEW, { ...selected, speaker })
+                  }}>Try {nextVoice.name.split(' · ')[0]}</Button>}
+              </div>
             </div>
-            <label htmlFor={volumeId}>Volume</label>
-            <div className="voice-range">
-              <input id={volumeId} type="range" min="0" max="100" step="5" value={selected.volume}
-                aria-valuetext={`${selected.volume} percent`} data-testid="voice-volume" onChange={e => update({ volume: e.target.valueAsNumber })} />
-              <span aria-hidden="true">{selected.volume}%</span>
+            <div className="voice-test-line">
+              <Headphones size={16} aria-hidden="true" />
+              <Input aria-label="Preview text" maxLength={220} data-testid="voice-sample"
+                value={sample} onChange={setSample} placeholder={PREVIEW} />
             </div>
-            <label htmlFor={outputId}>Audio output</label>
-            <Select id={outputId} testId="voice-output" value={selected.output ?? ''}
-              options={[
-                { value: '', label: 'System default' },
-                ...outputs.map((d, i) => ({ value: d.deviceId, label: d.label || 'Audio output ' + (i + 1) })),
-                ...(selected.output && !outputs.some(d => d.deviceId === selected.output)
-                  ? [{ value: selected.output, label: 'Saved output · unavailable', disabled: true }] : [])
-              ]} onChange={output => update({ output })} />
-            <label htmlFor={deliveryId}>Delivery</label>
-            <Select id={deliveryId} value={selected.delivery ?? 'conversational'} testId="voice-delivery"
-              options={[{ value: 'expressive', label: 'Expressive' }, { value: 'conversational', label: 'Conversational' }, { value: 'steady', label: 'Steady' }]}
-              onChange={value => update({ delivery: value === 'expressive' || value === 'steady' ? value : 'conversational' })} />
-            <label htmlFor={sampleId}>Try a line</label>
-            <input type="text" id={sampleId} maxLength={220} data-testid="voice-sample" className="voice-sample"
-              value={sample} onChange={event => setSample(event.target.value)} placeholder={PREVIEW} />
-            <div className="voice-options">
-            <Button size="sm" variant="primary" testId="voice-preview" inert={activity === 'busy'} onClick={() => {
-              if (previewing) discardVoice(owner)
-              else {
-                setPreviewError('')
-                void readVoice(owner, sample.trim() || PREVIEW, selected, setPreviewError)
-              }
-            }}>
-              {previewing ? 'Stop preview' : 'Preview voice'}
-            </Button>
-            {nextVoice && <Button size="sm" testId="voice-next" inert={activity !== 'idle'}
-              title="Switch to the next neural voice and hear the same line" onClick={() => {
-                const speaker = nextVoice.id
-                update({ speaker })
-                void readVoice(owner, sample.trim() || PREVIEW, { ...selected, speaker }, setPreviewError)
-              }}>Try {nextVoice.name.split(' · ')[0]}</Button>}
-            {natural.length > 0 && selected.speed !== 1 && <Button size="sm" testId="voice-normal-speed"
-              onClick={() => update({ speed: 1 })}>Reset to 1×</Button>}
+            <span className="sr-only" role="status">{previewing ? playing ? 'Playing ' + speakerName : 'Preparing voice preview' : ''}</span>
+          </section>
+          {previewError && <Banner tone="danger">{previewError}</Banner>}
+        </>}
+        {hasVoices && section === 'sound' && <>
+          <PlaybackSettings {...settings} outputs={outputs} />
+          {!state?.bundled && <div className="voice-options">
             {speakers.some(s => s.id === 110) ? <Button size="sm" testId="voice-pocket-lewis" inert={previewing}
               onClick={() => update({ speaker: 110, speed: 1, delivery: 'conversational' })}>Use Lewis at 1×</Button>
               : george && <Button size="sm" testId="voice-british-assistant" inert={previewing}
-              onClick={() => update({ speaker: george.id, speed: 0.9 })}>George · 0.9×</Button>}
-            {state.pocketBytes && <Button size="sm" testId="voice-pocket" inert={busy || !!action}
+                onClick={() => update({ speaker: george.id, speed: 0.9 })}>George · 0.9×</Button>}
+            {!!state?.pocketBytes && <Button size="sm" testId="voice-pocket" inert={busy || !!action}
               onClick={() => void changeVoiceModels('install', 'pocket')}>Add Pocket TTS · {formatBytes(state.pocketBytes)}</Button>}
-            </div>
-            {previewError && <Banner tone="danger">{previewError}</Banner>}
-            <strong className="voice-section">Conversation</strong>
-            <span>Spoken greeting</span>
-            <Switch label="Spoken greeting" testId="voice-greeting" checked={selected.greeting !== false}
-              onChange={greeting => update({ greeting })} />
-            <span>Talk to interrupt</span>
-            <Switch label="Talk to interrupt" testId="voice-interruptible" checked={selected.interruptible !== false}
-              onChange={interruptible => update({ interruptible })} />
-            <p className="voice-mode-note">If the room or speakers keep cutting replies short, turn off Talk to interrupt. You can still use Skip reply.</p>
-            <label htmlFor={pauseId}>Send after</label>
-            <Select id={pauseId} value={String(selected.pauseMs)} testId="voice-pause"
-              options={[800, 1200, 1800, 2500].map(ms => ({ value: String(ms), label: ms / 1000 + ' s of silence' }))}
-              onChange={value => update({ pauseMs: Number(value) })} />
-            <p className="voice-mode-note">Use Open Jarvis from Home or New run. Keep OrgAI in front while talking. Headphones reduce echo.</p>
-            <p className="voice-mode-note">Say “Run status”, “Repeat reply”, “Skip reply”, “Mute replies”, “Unmute replies”, “Pause microphone” or “Stop listening”. These shortcuts stay local when recognized.</p>
-            <span>Live dictation</span>
-            <Switch checked={selected.continuous !== false} label="Live dictation" testId="voice-live"
-              onChange={continuous => update({ continuous })} />
-            <p className="voice-mode-note">{selected.continuous !== false
-              ? 'The microphone adds words to your draft as you pause. You press Send.'
-              : 'The microphone records up to 30 seconds. Stop to add words to your draft.'}</p>
-          </div>
-        )}
-        {state && !state.bundled && state.phase !== 'unsupported' && (
+            {speakers.some(s => s.id === 110) && <span className="voice-settings-note">Pocket TTS · Kyutai / KevinAHM · CC BY 4.0</span>}
+          </div>}
+        </>}
+        {hasVoices && section === 'conversation' && <ConversationSettings {...settings} />}
+        {hasVoices && section === 'pronunciations' && <PronunciationSettings {...settings} play={preview} busy={activity !== 'idle'} />}
+        {hasVoices && section === 'commands' && <VoiceCommands />}
+        {state && !state.bundled && state.phase !== 'unsupported' && (!hasVoices || section === 'sound') && (
           <div className="voice-model-actions" data-ready={ready || undefined}>
             <div role="status">
               {cancelling ? 'Cancelling installation…'

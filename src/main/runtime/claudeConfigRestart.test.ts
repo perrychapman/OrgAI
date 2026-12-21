@@ -195,6 +195,19 @@ async function backgroundEnds(q: Fake, id: string, tu: string) {
 }
 
 describe('Claude config restart: the first safe boundary', () => {
+  it('keeps voice guidance on the model input and the spoken words in the transcript', async () => {
+    const { ctx, session, q1 } = await running([], { hiddenContext: 'Spoken style for the opener.' })
+    expect(texts(q1)).toContain('Spoken style for the opener.')
+    q1.emit(result)
+    await vi.waitFor(() => expect(session.settlement().rootIdle).toBe(true))
+    const guard = vi.fn()
+    await session.send('Where are we?', undefined, guard, 'voice')
+    await vi.waitFor(() => expect(texts(q1)).toContain('live conversation'))
+    expect(guard).toHaveBeenCalledOnce()
+    expect(ctx.events).toContainEqual(expect.objectContaining({
+      type: 'transcript', entry: expect.objectContaining({ block: { kind: 'user', text: 'Where are we?' } })
+    }))
+  })
   it('a turn the CLI starts on its own (init, no assistant message yet) holds the restart until its result', async () => {
     const servers: McpServerSpec[] = []
     const { session, q1 } = await running(servers)

@@ -1,10 +1,11 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactElement, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { TranscriptEntry } from '@shared/types'
+import { VOICE_CUES } from '@shared/voiceCues'
 import { activeRun, pendingDecisionCount, useAppStore } from '../../store/useAppStore'
 import { cleanIpcError } from '../../lib/ipcError'
 import { VoicePanel } from './VoicePanel'
-import { checkedCommand, compareInterruption, lastReply, voiceBrief, type StartReview, type VoiceCommand, type VoicePhase } from './voiceRun'
+import { compareInterruption, lastReply, voiceBrief, voiceTurn, type StartReview, type VoiceCommand, type VoicePhase } from './voiceRun'
 import { speechOnly } from './voiceNoise'
 import type { VoiceMeters } from './voiceSignal'
 import type { VoiceLaunch } from './voiceLaunch'
@@ -13,6 +14,10 @@ import { speakTurn, voicePreferences } from './voicePlayback'
 import { playbackGate } from './playbackGate'
 import { claimVoice, discardVoice, useVoiceActivity, useVoiceOwner, useVoiceState } from './voiceSession'
 import { echoOfReply, restoreDraft, turnReplies } from './voiceText'
+import { teamUpdate, VoiceNarrator } from './voiceNarrator'
+import { announceAttention, needsAttention } from './voiceAttention'
+import { conversationText } from './conversationText'
+import { pronunciations } from './pronunciations'
 
 const REPLY_INACTIVITY = 3 * 60 * 1000
 
@@ -69,11 +74,14 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
   const [stage, setStage] = useState<VoicePhase>('ready')
   const [heard, setHeard] = useState('')
   const [phrase, setPhrase] = useState('')
+  const [clarifying, setClarifying] = useState(false)
+  const [updating, setUpdating] = useState(false)
   const [skip, setSkip] = useState<AbortController>()
   const paused = useRef(false)
   const quiet = useRef(false)
   const [muted, setMuted] = useState(false)
   const [readTyped, setReadTyped] = useState(true)
+  const typedProgress = useMemo(() => ({ user: '', narrator: new VoiceNarrator(0) }), [])
   // The panel can remount in the dock. Keep its read position with the run.
   const spokenTyped = useMemo(() => new Set<string>(), [])
   // The bridge can acknowledge cancellation before the OS settles getUserMedia.
@@ -133,6 +141,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     error('')
     paused.current = false
     setStage('starting')
+    setClarifying(false)
     setHeard('')
     setPhrase('')
     const { signal } = job.controller
@@ -145,6 +154,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
       asked?: string
       checked?: TranscriptEntry[]
       replies?: ReturnType<typeof turnReplies>
+      narrator: VoiceNarrator
     } | undefined
     const spoken = new Set(launch?.typed ? spokenTyped : [])
     let progress = baseline
@@ -153,9 +163,15 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     let release = Promise.resolve()
     let queued = ''
     let hearing = false
+    // The question is local to this capture. Never retain a disputed instruction
+    // to confirm, put in the composer, or append to the next user message.
+    let question = ''
+    let giveUpdates = prefs.progress !== false
+    const listeningPhase = (): VoicePhase => question ? 'clarifying' : queued ? 'queued' : pending ? 'waiting' : 'listening'
     let sending = false
     let armed = false
     let echo = ''
+    const dictionary = pronunciations(prefs.pronunciations)
     let echoUntil = 0
     let deadline = 0
     // Joining an active turn binds us to its existing root message.
@@ -165,7 +181,11 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         discardVoice(owner)
         return error('Waiting for the first message. Try again shortly.')
       }
-      pending = { before: new Set(run.transcript.slice(0, run.transcript.indexOf(user)).map(e => e.id)), asked: user.block.text.trim() }
+      pending = {
+        before: new Set(run.transcript.slice(0, run.transcript.indexOf(user)).map(e => e.id)),
+        asked: user.block.text.trim(),
+        narrator: typedProgress.user === user.id ? typedProgress.narrator : new VoiceNarrator(Date.now())
+      }
       deadline = Date.now() + REPLY_INACTIVITY
     }
     setCapturing(true)
@@ -186,7 +206,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         if (anchor < 0) throw new Error('The conversation changed. Review your draft before sending.')
         // The scheduler can send a harness nudge just after idle. Stay bound
         // to this exact transcript, and reject any new human message below.
-        pending = { before: new Set(now.transcript.slice(0, anchor + 1).map(e => e.id)) }
+        pending = { before: new Set(now.transcript.slice(0, anchor + 1).map(e => e.id)), narrator: new VoiceNarrator(Date.now()) }
         deadline = Date.now() + REPLY_INACTIVITY
       }
       const last = now.transcript.at(-1)?.id
@@ -213,20 +233,21 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
       discardVoice(owner)
     }
     const gate = playbackGate(fail, prefs.pauseMs, prefs.interruptible)
-    const play = async (reply: string) => {
+    const play = async (reply: string, current?: () => boolean) => {
       const interrupt = new AbortController()
       speaking = interrupt
-      echo = reply
+      echo = question === reply ? reply : dictionary.apply(reply)
       echoUntil = Infinity
       setStage('preparing')
       setPhrase(reply.slice(0, 160))
       setSkip(interrupt)
       interrupt.signal.addEventListener('abort', () => {
+        if (interrupt.signal.reason === 'skip') pending?.narrator.skipReply()
         release = window.orgai.voice.cancel().catch(() => {})
       }, { once: true })
       try {
         await speakTurn(reply, prefs, AbortSignal.any([signal, interrupt.signal]), gate.output, {
-          meters,
+          meters, current, clarification: question === reply,
           phrase(text) {
             if (interrupt.signal.aborted || signal.aborted) return
             setStage('speaking')
@@ -239,17 +260,28 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         await release
         echoUntil = performance.now() + 1200
         if (pending) deadline = Date.now() + REPLY_INACTIVITY
+        pending?.narrator.finished(Date.now())
+        setUpdating(false)
         speaking = undefined
         if (box.current?.querySelector('[data-testid="voice-skip"]') === document.activeElement) {
           focusPrimary()
         }
         setSkip(undefined)
         setPhrase('')
-        if (!hearing && !signal.aborted) setStage(queued ? 'queued' : pending ? 'waiting' : 'listening')
+        if (!hearing && !signal.aborted) setStage(listeningPhase())
       }
     }
-    const narrate = (text: string) => {
-      playback = play(text).catch(fail)
+    const narrate = (text: string, current?: () => boolean) => {
+      playback = play(text, current).catch(fail)
+    }
+    const askAgain = (prompt: string) => {
+      question = prompt
+      setClarifying(true)
+      setHeard('')
+      if (quiet.current || !prefs.volume) {
+        setPhrase(prompt)
+        setStage('clarifying')
+      } else narrate(prompt)
     }
     const command = (action: VoiceCommand) => {
       const latest = guard()
@@ -259,22 +291,39 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         return
       }
       if (speaking || hearing || !armed) return
+      if (question && action === 'repeat') {
+        askAgain(question)
+        return
+      }
+      if (action === 'quiet' || action === 'updates') {
+        giveUpdates = action === 'updates'
+        const acknowledgement = giveUpdates ? 'I’ll keep you posted.' : 'Okay. I’ll save the updates for when you ask.'
+        if (!quiet.current && prefs.volume) narrate(acknowledgement)
+        else {
+          setPhrase(acknowledgement)
+          setStage(listeningPhase())
+        }
+        return
+      }
       if (action === 'mute' || action === 'unmute' || action === 'skip') {
+        if (action === 'skip') pending?.narrator.skipReply()
         if (action !== 'skip') {
           quiet.current = action === 'mute'
           setMuted(quiet.current)
           setPhrase(quiet.current || !prefs.volume ? 'Spoken replies are off.' : 'Spoken replies are on.')
         }
-        setStage(queued ? 'queued' : pending ? 'waiting' : 'listening')
+        if (question && action === 'unmute') askAgain(question)
+        else setStage(listeningPhase())
         return
       }
       const answer = !latest ? 'No run has started yet. Tell me what you want the team to do.' : action === 'status'
         ? sending && latest.summary.status === 'idle' ? 'I’m waiting for the run to accept your message.'
-          : voiceBrief(latest.summary.status, Object.values(latest.agents), latest.plan)
-        : lastReply(latest.transcript, root) || 'There is no reply to repeat yet.'
+          : (latest.summary.status === 'running' && teamUpdate(Object.values(latest.agents), root, latest.plan)) ||
+            voiceBrief(latest.summary.status, Object.values(latest.agents), latest.plan)
+        : lastReply(latest.transcript, root, action === 'repeat' ? conversationText : undefined) || 'There is no reply to repeat yet.'
       if (quiet.current || !prefs.volume) {
         setPhrase(answer)
-        setStage(queued ? 'queued' : pending ? 'waiting' : 'listening')
+        setStage(listeningPhase())
       } else narrate(answer)
     }
     shortcut.current = action => {
@@ -283,11 +332,14 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     const advance = () => {
       const latest = guard()
       if (!armed || sending || speaking) return
+      // Keep checking the actual run and its transcript above, but neither
+      // speak over the answer nor dispatch anything until the user is clear.
+      if (question) return
       if (!latest) {
         if (hearing || !queued || pending || !launch?.submit) return
         const instruction = queued
         queued = ''
-        pending = { before: new Set(), asked: instruction }
+        pending = { before: new Set(), asked: instruction, narrator: new VoiceNarrator(Date.now()) }
         sending = true
         deadline = Date.now() + REPLY_INACTIVITY
         setStage('waiting')
@@ -304,13 +356,11 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         const replies = pending.replies
         if (Date.now() > deadline) throw new Error('Reply timed out. Voice stopped.')
         if (!replies || hearing) return
-        // A team can keep working after the lead posts a completed text block.
-        // Speak that block now, never partial output, tools or thinking. Mark
-        // it before playback so Skip and the later idle event cannot replay it.
-        const next = replies.find(reply => !spoken.has(reply.id))
-        if (next && !queued && !quiet.current && prefs.volume) {
-          spoken.add(next.id)
-          narrate(next.text)
+        const next = !queued && !quiet.current && prefs.volume &&
+          pending.narrator.next(Date.now(), latest, root, replies, spoken, giveUpdates)
+        if (next) {
+          setUpdating(next.kind === 'progress')
+          narrate(next.text, pending.narrator.guard(next, latest, root, () => currentRun(runId, draftKey)))
           return
         }
         for (const reply of replies) spoken.add(reply.id)
@@ -327,7 +377,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
       if (!baseline) throw new Error('Wait for the first reply.')
       const text = queued
       queued = ''
-      pending = { before: new Set(latest.transcript.map(e => e.id)), asked: text }
+      pending = { before: new Set(latest.transcript.map(e => e.id)), asked: text, narrator: new VoiceNarrator(Date.now()) }
       sending = true
       deadline = Date.now() + REPLY_INACTIVITY
       setHeard('')
@@ -340,7 +390,15 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     const monitor = setInterval(() => {
       try { advance() } catch (err) { fail(err) }
     }, 100)
+    const unwatch = useAppStore.subscribe(state => {
+      if (!armed || signal.aborted || !runId) return
+      const current = activeRun(state)
+      if (current?.summary.id === runId && needsAttention(current)) {
+        void announceAttention(runId, owner, prefs, () => !quiet.current && !!prefs.volume && giveUpdates).catch(() => {})
+      }
+    })
     let checkEcho = false
+    let interrupted = false
     let overlap: ReturnType<typeof gate.takeOverlap>
     let reviewStart: StartReview
     try {
@@ -355,21 +413,23 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
       }, () => setStage('finishing'),
       text => {
         if (text) provisional = text
-        setHeard([queued, words, text].filter(Boolean).join(' '))
+        setHeard([question ? '' : queued, words, text].filter(Boolean).join(' '))
       },
       text => {
         provisional = ''
         words = [words, text].join(' ').trim()
-        setHeard([queued, words].filter(Boolean).join(' '))
+        setHeard([question ? '' : queued, words].filter(Boolean).join(' '))
       }, {
         meters,
         pauseMs: prefs.pauseMs ?? 1200,
+        adaptive: prefs.adaptive,
         filter: gate.filter,
         attach: gate.attach,
         begin() {
           guard()
           hearing = true
           overlap = gate.takeOverlap()
+          interrupted = !!speaking || overlap !== undefined
           reviewStart = undefined
           checkEcho = performance.now() < echoUntil
           speaking?.abort()
@@ -403,33 +463,61 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
           reviewStart = result.review ? 'clipped' : result.localOnly ? 'local' : undefined
           return result.text
         },
-        respond() {
+        respond(buffered) {
           guard()
           hearing = false
-          const audible = words && !/^\s*(?:\[.*\]|\(.*\)|[.\s…]+)$/s.test(words)
-          const action = audible && checkedCommand(words, checkEcho && echoOfReply(words, echo) ? 'echo' : reviewStart)
-          if (action) {
-            words = ''
-            setHeard(queued)
-            command(action)
+          const review = words && checkEcho && echoOfReply(words, echo) ? 'echo' : reviewStart
+          const turn = voiceTurn(words, review, !!question, interrupted)
+          words = provisional = ''
+          if (turn.kind === 'clarify') {
+            gate.beforeClarification(buffered)
+            // The entire unsent turn can be superseded by this correction.
+            // Stopping or pausing must not resurrect an older queued request.
+            const prompt = queued ? VOICE_CUES.entire : turn.prompt
+            queued = ''
+            if (interrupted && question === prompt) {
+              setHeard('')
+              setStage('clarifying')
+            } else askAgain(prompt)
+            return 'clarify'
+          }
+          if (turn.kind === 'command') {
+            setHeard(question ? '' : queued)
+            command(turn.action)
             return
           }
-          if (audible) {
-            queued = [queued, words].filter(Boolean).join(' ')
+          if (turn.kind === 'ignore') {
+            setHeard(question ? '' : queued)
+            setStage(listeningPhase())
+            return
           }
-          words = ''
+          question = ''
+          setClarifying(false)
+          setPhrase('')
+          if (turn.kind === 'dismiss') {
+            queued = ''
+            setHeard('')
+            if (!quiet.current && prefs.volume) narrate('No problem.')
+            else setStage(listeningPhase())
+            return
+          }
+          queued = [queued, turn.text].filter(Boolean).join(' ')
+          if (pending) deadline = Date.now() + REPLY_INACTIVITY
           setHeard(queued)
-          setStage(queued && pending ? 'queued' : pending ? 'waiting' : 'listening')
+          setStage(listeningPhase())
           advance()
         }
       })
     } catch (err) {
       fail(err)
     } finally {
+      unwatch()
       clearInterval(monitor)
       shortcut.current = undefined
-      const draft = [queued, words, paused.current ? provisional : ''].filter(Boolean).join(' ')
+      const uncertain = question || reviewStart === 'clipped' || reviewStart === 'echo' || reviewStart === 'local'
+      const draft = [queued, uncertain ? '' : words, paused.current && !uncertain ? provisional : ''].filter(Boolean).join(' ')
       preserve(draft)
+      setClarifying(false)
       discardVoice(owner)
       await playback
       setCapturing(false)
@@ -443,8 +531,8 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
   }
 
   const panel = <VoicePanel box={box} runId={displayedId} expanded={expanded} meters={meters} stage={stage}
-    typed={launch && (!displayedId || launch.typed) ? { enabled: readTyped, setEnabled: setReadTyped, spoken: spokenTyped } : undefined}
-    lead={lead} hasDraft={hasDraft} opening={!!opening || openingRun}
+    typed={launch && (!displayedId || launch.typed) ? { enabled: readTyped, setEnabled: setReadTyped, spoken: spokenTyped, progress: typedProgress } : undefined}
+    lead={lead} hasDraft={hasDraft} opening={!!opening || openingRun} clarifying={clarifying} updating={updating}
     still={still} onMotion={() => setStill(value => !value)}
     active={active} busy={activity === 'busy' || (capturing && !active)} heard={heard} phrase={phrase} muted={muted}
     speaker={state?.speakers.find(s => s.id === prefs.speaker)?.name} pauseMs={prefs.pauseMs ?? 1200}
@@ -452,6 +540,10 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     command={action => shortcut.current?.(action)}
     onPreferences={() => refreshPreferences(n => n + 1)}
     onMute={() => {
+      if (quiet.current && stage === 'clarifying') {
+        shortcut.current?.('unmute')
+        return
+      }
       quiet.current = !quiet.current
       setMuted(quiet.current)
       if (quiet.current) skip?.abort()
@@ -467,7 +559,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     }}
     onSkip={skip ? () => {
       focusPrimary()
-      skip.abort()
+      skip.abort('skip')
       setStage('stopping')
     } : undefined} />
   return expanded && canvas ? createPortal(panel, canvas) : compactCanvas ? createPortal(panel, compactCanvas) : panel

@@ -1,13 +1,15 @@
 import type { TranscriptEntry } from '@shared/types'
+import { joinsNext, speechSentences, spokenEnglish } from '@shared/voiceEnglish'
+import { conversationText } from './conversationText'
 
 export const SPEECH_CHUNK_LIMIT = 400
 
 /** Suppress recently spoken fragments, including minor transcription differences. */
 export function echoOfReply(heard: string, spoken: string): boolean {
   const tokens = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
-  const words = tokens(heard)
+  const words = tokens(spokenEnglish(heard))
   if (!words.length) return true
-  const source = tokens(spoken)
+  const source = tokens(spokenEnglish(spoken))
   if ((' ' + source.join(' ') + ' ').includes(' ' + words.join(' ') + ' ')) return true
   const vocabulary = new Set(source)
   return words.length >= 3 && words.filter(w => vocabulary.has(w)).length >= words.length * 0.75
@@ -29,7 +31,7 @@ export function turnReplies(entries: TranscriptEntry[], before: Set<string>, roo
     throw new Error('Another message arrived. Voice stopped.')
   }
   return fresh.slice(first ? fresh.indexOf(first) + 1 : 0).flatMap(e =>
-    e.block.kind === 'text' ? [{ id: e.id, text: spokenText(e.block.text) }] : []).filter(r => !!r.text)
+    e.block.kind === 'text' ? [{ id: e.id, text: conversationText(e.block.text) }] : []).filter(r => !!r.text)
 }
 
 /** A listening copy of a root response. Never change the text in the transcript. */
@@ -50,7 +52,7 @@ export function* spokenPhrases(text: string, delivery?: Delivery): Generator<str
   if (delivery === 'expressive') return yield* expressivePhrases(text)
   if (delivery === 'steady') return yield* speechChunks(text)
   let phrase = ''
-  for (const sentence of text.split(/(?<=[.!?])\s+(?=[A-Z])/)) {
+  for (const sentence of speechSentences(text)) {
     if (phrase.length >= 40 && phrase.length + sentence.length > 120) {
       yield* speechChunks(phrase)
       phrase = ''
@@ -63,11 +65,9 @@ export function* spokenPhrases(text: string, delivery?: Delivery): Generator<str
 // Preserve punctuation for the neural voice. Respect paragraph boundaries and start
 // playback while the next sentence is being synthesized.
 function* expressivePhrases(text: string): Generator<string> {
-  const sentences = new Intl.Segmenter('en', { granularity: 'sentence' })
   for (const paragraph of text.split(/\n+/)) {
     let phrase = ''
-    for (const { segment } of sentences.segment(paragraph)) {
-      const sentence = segment.trim()
+    for (const sentence of speechSentences(paragraph)) {
       if (!sentence) continue
       if (phrase && (phrase.length + sentence.length > 132 || /[?!][”"']?$/.test(phrase))) {
         yield* splitSpeech(phrase, 160)
@@ -103,8 +103,16 @@ function* splitSpeech(text: string, limit: number): Generator<string> {
     if (end < text.length) {
       const window = text.slice(offset, end)
       const half = limit / 2
-      const sentence = window.lastIndexOf('. ')
-      const space = window.search(/\s\S*$/)
+      let sentence = window.lastIndexOf('. ')
+      while (sentence > 0 && joinsNext(window.slice(0, sentence + 1), text.slice(offset + sentence + 2))) {
+        sentence = window.lastIndexOf('. ', sentence - 1)
+      }
+      let space = window.search(/\s\S*$/)
+      while (space > 0 && joinsNext(window.slice(0, space), text.slice(offset + space))) {
+        const earlier = window.lastIndexOf(' ', space - 1)
+        if (earlier < 0) break
+        space = earlier
+      }
       const clause = limit < SPEECH_CHUNK_LIMIT ? Math.max(window.lastIndexOf(', '), window.lastIndexOf('; '), window.lastIndexOf(': ')) : -1
       if (sentence >= half) end = offset + sentence + 1
       else if (clause >= half) end = offset + clause + 1

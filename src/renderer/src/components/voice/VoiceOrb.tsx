@@ -136,8 +136,8 @@ function draw(ctx: CanvasRenderingContext2D, w: number, h: number, palette: Pale
   ctx.restore()
 }
 
-export function VoiceOrb({ meters, phase, still, working = false }: {
-  meters: VoiceMeters; phase: VoicePhase; still: boolean; working?: boolean
+export function VoiceOrb({ meters, phase, still, working = false, testId = 'voice-orb' }: {
+  meters: VoiceMeters; phase: VoicePhase; still: boolean; working?: boolean; testId?: string
 }): ReactElement {
   const canvas = useRef<HTMLCanvasElement>(null)
   const clock = useRef(0)
@@ -203,6 +203,6 @@ export function VoiceOrb({ meters, phase, still, working = false }: {
       cancelAnimationFrame(frame)
     }
   }, [meters, phase, reduced, still, working])
-  return <canvas className="voice-orb" data-testid="voice-orb" ref={canvas} aria-hidden="true"
+  return <canvas className="voice-orb" data-testid={testId} ref={canvas} aria-hidden="true"
     data-motion={reduced || still ? 'off' : 'on'} />
 }

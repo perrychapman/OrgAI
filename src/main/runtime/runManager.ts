@@ -7889,7 +7889,7 @@ export class RunManager {
           provider?.rootIdle === false || provider?.rootTurnGen !== generation) throw new Error(refused)
     }
     guard(false)
-    await this.sendTurn(runId, text, undefined, () => guard(true))
+    await this.sendTurn(runId, text, undefined, () => guard(true), 'voice')
   }
 
   async send(runId: string, text: string, rawImages?: ImageAttachment[]): Promise<void> {
@@ -7897,7 +7897,7 @@ export class RunManager {
     return this.sendTurn(runId, text, rawImages)
   }
 
-  private async sendTurn(runId: string, text: string, rawImages?: ImageAttachment[], beforeDispatch?: () => void): Promise<void> {
+  private async sendTurn(runId: string, text: string, rawImages?: ImageAttachment[], beforeDispatch?: () => void, delivery?: 'voice'): Promise<void> {
     this.refuseWhileQuitting()
     const active = this.runs.get(runId)
     // "Still starting" only while the run really is opening: a run that is finalizing without a session (a pre-launch budget
@@ -7929,7 +7929,7 @@ export class RunManager {
             refused = true
             throw error
           }
-        })
+        }, delivery)
       } catch (error) {
         if (refused && !authorized && active.activityRevision === activity && active.session.settlement?.()?.rootIdle !== false &&
             active.summary.status === 'running' && this.runs.get(runId) === active && !active.finalizing && !active.userStopped && !active.spendStopped) {

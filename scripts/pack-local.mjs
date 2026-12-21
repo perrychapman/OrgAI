@@ -3,6 +3,7 @@
 //
 //   npm run pack                              rotate, build, pack, record
 //   npm run pack -- --setup                   Windows Setup and portable, rotate after success
+//   npm run pack -- --setup --keep-existing   keep older builds, e.g. while one is in use
 //   node scripts/pack-local.mjs --dry-run     print what it would do, change nothing
 //
 // --setup writes to the primary checkout's release/<revision>/, including BUILD.txt.
@@ -244,13 +245,14 @@ function recordedBuilds(release, log) {
   return builds.sort((a, b) => b.time - a.time || b.dir.localeCompare(a.dir))
 }
 
-function packSetup(root, release, commit, exec, log, dryRun) {
+function packSetup(root, release, commit, exec, log, dryRun, keepExisting) {
   if (!/^[0-9a-f]{7,40}$/.test(commit)) throw new Error('Cannot identify the build revision')
   const version = readVersion(root)
   if (!/^[\w.+-]+$/.test(version)) throw new Error('Invalid package version')
   const exists = isRealDir(release)
   if (dryRun) {
-    log(`Would build Windows Setup and portable with --publish never in ${release}, then retain the newest two recorded builds.`)
+    const retention = keepExisting ? 'keep all existing builds' : 'retain the newest two recorded builds'
+    log(`Would build Windows Setup and portable with --publish never in ${release}, then ${retention}.`)
     return
   }
   directoryId(path.dirname(release))
@@ -299,6 +301,7 @@ function packSetup(root, release, commit, exec, log, dryRun) {
     }
     const current = { dir: target, id: stageId, info, version }
     verifyBuild(current)
+    if (keepExisting) return
     if (builds.length) verifyBuild(builds[0])
     for (const candidate of builds.slice(1)) {
       verifyBuild(current)
@@ -328,13 +331,15 @@ function packSetup(root, release, commit, exec, log, dryRun) {
  */
 export function main(argv = process.argv.slice(2), root = ROOT, log = console.log, options = {}) {
   const { platform = process.platform, env = process.env, exec = execFileSync } = options
-  const unknown = argv.filter((a) => a !== '--dry-run' && a !== '--setup')
-  if (unknown.length) throw new Error(`Unknown argument(s): ${unknown.join(' ')}. Use --dry-run or --setup.`)
+  const unknown = argv.filter((a) => !['--dry-run', '--setup', '--keep-existing'].includes(a))
+  if (unknown.length) throw new Error(`Unknown argument(s): ${unknown.join(' ')}. Use --dry-run or --setup [--keep-existing].`)
+  const keepExisting = argv.includes('--keep-existing')
+  if (keepExisting && !argv.includes('--setup')) throw new Error('--keep-existing requires --setup')
   const dryRun = argv.includes('--dry-run')
   if (argv.includes('--setup')) {
     if (platform !== 'win32') throw new Error('--setup requires Windows')
     const commit = options.commit ?? setupGit(root, ['rev-parse', '--short', 'HEAD']).trim()
-    return packSetup(root, options.release ?? setupRelease(root), commit, exec, log, dryRun)
+    return packSetup(root, options.release ?? setupRelease(root), commit, exec, log, dryRun, keepExisting)
   }
   const p = plan(root, platform)
   const rel = (x) => path.relative(root, x)

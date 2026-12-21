@@ -45,7 +45,7 @@ export function VoiceNetwork({ runId, lead, phase, meters, still }: {
     () => voiceTree(agents, rootId, width, height), [agents, rootId, width, height])
   const selected = agents.find(a => a.id === inspect)
   const label = root?.name || lead
-  const labelState = phase === 'speaking' ? 'Replying' : root?.state === 'idle' && phase === 'listening' ? 'Listening'
+  const labelState = phase === 'speaking' ? 'Replying' : phase === 'clarifying' || (root?.state === 'idle' && phase === 'listening') ? 'Listening'
     : root && agentWord[root.state]
   const names = useMemo(() => {
     const counts = new Map<string, number>()

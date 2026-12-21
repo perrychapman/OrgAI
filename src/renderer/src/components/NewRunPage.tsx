@@ -303,6 +303,7 @@ export default function NewRunPage({ project, voice }: { project: Project; voice
     const shownBefore = useAppStore.getState().activeRunByProject[project.id]
     await startRun(text, {
       ...preview,
+      ...(jarvis ? { voiceConversation: true } : {}),
       ...(useModelApproval ? {useModelApproval:true} : {}),
       ...(images ? { images } : {}),
       ...(ask ? { team: 'single' as const } : {}),

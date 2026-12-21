@@ -45,10 +45,11 @@ try {
     }
     const question = await create('Please check the latest changes and tell me what you find.')
     const interruption = await create('Wait a moment. Please check the second file instead.')
+    const clarification = await create('Please check the second file instead.')
     window.syntheticSpeech = async (which) => {
       await context.resume()
       const source = context.createBufferSource()
-      source.buffer = which === 'question' ? question : interruption
+      source.buffer = which === 'question' ? question : which === 'clarify' ? clarification : interruption
       source.connect(signal)
       source.start()
     }
@@ -93,10 +94,19 @@ try {
   await phase('hearing').waitFor({ timeout: t(3500) })
   check(!await voice('skip').count(), 'Sustained speech cuts off actual synthesized playback')
   await phase('speaking').waitFor()
+  const uncertain = await voice('turn').getAttribute('data-clarifying') === 'true'
+  if (uncertain) {
+    check((await turns()).length === count + 1, 'Unclear speech produces only a local question')
+    await phase('clarifying').waitFor()
+    await sleep(400)
+    await page.evaluate(() => window.syntheticSpeech('clarify'))
+    await phase('hearing').waitFor()
+    await phase('speaking').waitFor()
+  }
   const follow = await turns()
   console.log('Interrupt transcription', follow.at(-1))
-  check(follow.length === count + 2 && /wait.*second file/i.test(follow.at(-1)),
-    'One transcribed follow-up retains its opening word and stays on the same run', follow.at(-1))
+  check(follow.length === count + 2 && (uncertain ? /^please check the second file/i : /wait.*second file/i).test(follow.at(-1)),
+    'One complete spoken follow-up stays on the same run', follow.at(-1))
   await voice('skip').click()
   await phase('listening').waitFor()
   await page.keyboard.press('Escape')

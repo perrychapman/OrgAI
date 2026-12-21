@@ -1,0 +1,173 @@
+import { useId, useRef, useState, type CSSProperties, type ReactElement } from 'react'
+import { ArrowRight, Plus, Trash2, Volume2 } from 'lucide-react'
+import { Button } from '../ui/Button'
+import { Card } from '../ui/Card'
+import { IconButton } from '../ui/IconButton'
+import { Input } from '../ui/Input'
+import { Select } from '../ui/Select'
+import { SegmentedControl } from '../ui/SegmentedControl'
+import { SettingRow, settingDescId } from '../ui/SettingRow'
+import { Switch } from '../ui/Switch'
+import { SettingsRowsCard } from '../settingsFrame/SettingsBlocks'
+import { pronunciations } from './pronunciations'
+import type { VoicePreferences } from './voicePlayback'
+
+interface SettingsProps {
+  selected: VoicePreferences
+  update: (preferences: Partial<VoicePreferences>) => void
+}
+
+function Range({ name, label, value, min, max, step, display, change }: {
+  name: string; label: string; value: number; min: number; max: number; step: number; display: string; change: (n: number) => void
+}): ReactElement {
+  return (
+    <div className="voice-range">
+      <input type="range" min={min} max={max} step={step} value={value} aria-label={label} aria-valuetext={display}
+        style={{ '--voice-level': (value - min) / (max - min) * 100 + '%' } as CSSProperties}
+        data-testid={'voice-' + name} onChange={event => change(event.currentTarget.valueAsNumber)} />
+      <span aria-hidden="true">{display}</span>
+    </div>
+  )
+}
+
+export function PlaybackSettings({ selected, update, outputs }: SettingsProps & { outputs: MediaDeviceInfo[] }): ReactElement {
+  const id = useId()
+  const delivery = selected.delivery ?? 'conversational'
+  const hint = { expressive: 'Varies pace and emphasis.', conversational: 'Groups short thoughts together.', steady: 'Keeps an even pace through long passages.' }
+  const missing = selected.output && !outputs.some(d => d.deviceId === selected.output)
+  const adjusted = selected.speed !== 1
+  return (
+    <SettingsRowsCard id={id} title="Playback" action={adjusted &&
+      <Button variant="link" size="sm" testId="voice-normal-speed" onClick={() => update({ speed: 1 })}>Reset speed</Button>}>
+      <SettingRow title="Delivery" description={hint[delivery]} width="select"
+        control={<div data-testid="voice-delivery">
+          <SegmentedControl label="Delivery" value={delivery} options={[
+            { value: 'expressive', label: 'Expressive' }, { value: 'conversational', label: 'Conversational' },
+            { value: 'steady', label: 'Steady' }
+          ]} onChange={value => update({ delivery: value })} />
+        </div>} />
+      <SettingRow title="Speed" width="select" control={<Range name="speed" label="Speed" value={selected.speed}
+        min={.7} max={1.4} step={.1} display={selected.speed.toFixed(1) + '×'} change={speed => update({ speed })} />} />
+      <SettingRow title="Volume" width="select" control={<Range name="volume" label="Volume" value={selected.volume}
+        min={0} max={100} step={5} display={selected.volume + '%'} change={volume => update({ volume })} />} />
+      <SettingRow id={id + '-device'} title="Audio output" width="select"
+        description={missing ? 'Reconnect this device or choose System default.' : 'Where you’ll hear Jarvis.'}
+        control={<Select label="Audio output" describedBy={settingDescId(id + '-device')} testId="voice-output"
+          value={selected.output ?? ''} invalid={!!missing} options={[
+            { value: '', label: 'System default' },
+            ...outputs.map((d, i) => ({ value: d.deviceId, label: d.label || 'Audio output ' + (i + 1) })),
+            ...(missing ? [{ value: selected.output!, label: 'Saved output · unavailable', disabled: true }] : [])
+          ]} onChange={output => update({ output })} />} />
+    </SettingsRowsCard>
+  )
+}
+
+export function ConversationSettings({ selected, update }: SettingsProps): ReactElement {
+  const id = useId()
+  const toggle = (field: 'greeting' | 'progress' | 'interruptible' | 'continuous', test: string, title: string, description: string) =>
+    <SettingRow id={id + field} title={title} description={description} control={
+      <Switch label={title} describedBy={settingDescId(id + field)} testId={'voice-' + test} checked={selected[field] !== false}
+        onChange={value => update({ [field]: value })} />
+    } />
+  return <>
+    <SettingsRowsCard id={id + '-speech'} title="Spoken feedback">
+      {toggle('greeting', 'greeting', 'Greeting', 'Hear a welcome when you start listening.')}
+      {toggle('progress', 'progress', 'Progress updates', 'Hear what the team is doing during longer tasks.')}
+    </SettingsRowsCard>
+    <SettingsRowsCard id={id + '-capture'} title="Listening">
+      {toggle('interruptible', 'interruptible', 'Talk to interrupt', 'Start speaking to pause a reply. If words overlap, Jarvis can ask you to repeat.')}
+      <SettingRow id={id + '-pause'} title="Send after" width="select"
+        description={selected.adaptive ? 'Wait longer if your thought sounds unfinished.' : 'How long to wait after you stop speaking.'}
+        control={<Select label="Send after" describedBy={settingDescId(id + '-pause')}
+          value={selected.adaptive ? 'natural' : String(selected.pauseMs)} testId="voice-pause"
+          options={[{ value: 'natural', label: 'Natural pauses · 0.7–1.8 s' },
+            ...[800, 1200, 1800, 2500].map(ms => ({ value: String(ms), label: ms / 1000 + ' s of silence' }))]}
+          onChange={value => update(value === 'natural' ? { adaptive: true, pauseMs: 1200 } : { adaptive: false, pauseMs: Number(value) })} />} />
+      {toggle('continuous', 'live', 'Live dictation', selected.continuous !== false
+        ? 'The dictation mic adds words to a draft as you pause. You choose when to send.'
+        : 'Record up to 30 seconds. Stop to add the words to your draft.')}
+    </SettingsRowsCard>
+    <p className="voice-settings-note">Keep OrgAI in front while talking. A decision or a switch to another app stops the microphone.</p>
+  </>
+}
+
+const phrases = [
+  ['How’s it going?', 'Hear current team activity and plan progress.'],
+  ['Repeat reply', 'Hear the last spoken summary again.'],
+  ['Read full reply', 'Read the longer version from the conversation.'],
+  ['Quiet updates', 'Pause check-ins. Say “Resume updates” to bring them back.'],
+  ['Skip reply', 'Stop the current reply and keep listening.'],
+  ['Never mind', 'Drop a request when Jarvis asks for clarification.'],
+  ['Mute replies', 'Switch to captions. Say “Unmute replies” to hear Jarvis again.'],
+  ['Pause microphone', 'Pause speech and listening until you resume.'],
+  ['Stop listening', 'Close voice mode and leave the run active.']
+] as const
+
+export function VoiceCommands(): ReactElement {
+  return <Card title="Voice commands" count={phrases.length}>
+    <dl className="voice-command-list">
+      {phrases.map(([phrase, effect]) => <div key={phrase}><dt>“{phrase}”</dt><dd>{effect}</dd></div>)}
+    </dl>
+    <p className="voice-settings-note">Say a phrase on its own. Recognized commands stay on this device.</p>
+  </Card>
+}
+
+interface WordPair { id: number; term: string; reading: string }
+
+export function PronunciationSettings({ selected, update, play, busy }: SettingsProps & {
+  play: (line: string) => void; busy: boolean
+}): ReactElement {
+  const [rows, setRows] = useState<WordPair[]>(() => {
+    const source = (selected.pronunciations ?? '').split('\n').filter(Boolean)
+    return (source.length ? source : ['']).map((entry, id) => {
+      const [term, ...rest] = entry.split('=')
+      return { id, term: term.trim(), reading: rest.join('=').trim() }
+    })
+  })
+  const next = useRef(rows.length)
+  const box = useRef<HTMLDivElement>(null)
+  const lines = rows.map(row => !row.term.trim() && !row.reading.trim() ? '' : row.term.trim() + ' = ' + row.reading.trim())
+  const dictionary = pronunciations(lines.join('\n'))
+  const change = (items: WordPair[], focus?: number) => {
+    const pronunciations = items.filter(row => row.term.trim() || row.reading.trim())
+      .map(row => row.term.trim() + ' = ' + row.reading.trim()).join('\n')
+    setRows(items)
+    update({ pronunciations })
+    if (focus !== undefined) requestAnimationFrame(() => {
+      box.current?.querySelectorAll<HTMLInputElement>('[data-voice-term]')[focus]?.focus()
+    })
+  }
+  const append = () => change([...rows, { id: next.current++, term: '', reading: '' }], rows.length)
+  const remove = (index: number) => {
+    const items = rows.filter((_, i) => index !== i)
+    change(items.length ? items : [{ id: next.current++, term: '', reading: '' }], Math.max(0, index - 1))
+  }
+  return <Card title="Pronunciations" count={dictionary.size} testId="voice-dictionary"
+    action={<Button icon={Plus} size="sm" testId="voice-add-word" inert={rows.length >= 24} onClick={append}>Add term</Button>}>
+    <div className="voice-dict" ref={box}>
+      <p className="voice-settings-note">Teach Jarvis how to say a name or acronym. Match the spelling and capitalization in your text.</p>
+      <div className="voice-pair voice-pair-labels" aria-hidden="true"><span>Written as</span><span /><span>Say it like</span></div>
+      {rows.map((row, i) => {
+        const bad = dictionary.invalid.includes(i + 1)
+        const changeField = (key: 'term' | 'reading', value: string) =>
+          change(rows.map(other => other === row ? { ...row, [key]: value.replaceAll('=', '') } : other))
+        return <div className="voice-pair" key={row.id}>
+          <Input aria-label={'Written term ' + (i + 1)} data-voice-term="" data-testid={'voice-term-' + i}
+            value={row.term} maxLength={48} placeholder="ACME" invalid={bad && !row.term.trim()} onChange={value => changeField('term', value)} />
+          <ArrowRight size={15} aria-hidden="true" />
+          <Input aria-label={'Pronunciation ' + (i + 1)} data-testid={'voice-reading-' + i}
+            value={row.reading} maxLength={64} placeholder="ack me" invalid={bad && !!row.reading}
+            onChange={value => changeField('reading', value)} />
+          <div className="voice-pair-actions">
+            <IconButton icon={Volume2} label={'Listen to ' + (row.term || 'term ' + (i + 1))} inert={busy || bad || !lines[i]}
+              testId={'voice-play-word-' + i} onClick={() => play(row.term.trim())} />
+            <IconButton icon={Trash2} label={'Remove term ' + (i + 1)} testId={'voice-remove-word-' + i} onClick={() => remove(i)} />
+          </div>
+        </div>
+      })}
+      <p className="voice-settings-note" role="status">{dictionary.invalid.length
+        ? 'Complete both fields with a unique term and a pronunciation using words or letters.'
+        : 'These changes affect speech only. Your written text stays the same.'}</p>
+    </div>
+  </Card>
+}

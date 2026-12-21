@@ -67,6 +67,7 @@ import { ContinuationDriver, PROVIDER_RECOVERY_ACTIVITY, agentSlots, rootRoleNam
 import { HOST_CHANGE_LEAD, HOST_NOTICE_LIST_CAP, hostChangeNotice } from './hostConfigNotice'
 import { obligationsFor } from './delegation'
 import { buildRolePrompt, peerMessageText, canWrite, composeFirstMessage, isArchitectureFile } from './prompts'
+import { VOICE_CONVERSATION } from './voiceDelivery'
 import { staffingProfileDep, withRootStaffingBrief } from '../store/staffingProfile'
 import { firstMessageHiddenContext, spawnKnowledge, userMessageKnowledge, withSpawnKnowledge, withUserMessageKnowledge } from './knowledgeDelivery'
 import { PROVIDER_FAILED_ACTIVITY, describeTool, isAuthFailure } from './activity'
@@ -768,12 +769,13 @@ class CodexSession implements RuntimeSession {
 
   // ---------- public API ----------
 
-  async send(text: string, images?: ImageAttachment[], beforeDispatch?: () => void): Promise<void> {
+  async send(text: string, images?: ImageAttachment[], beforeDispatch?: () => void, delivery?: 'voice'): Promise<void> {
     if (this.ending) throw SEND_ENDED
     const generation = this.interruptGeneration
     if (!beforeDispatch) this.transcript(ROOT_AGENT_ID, userBlock(text, images))
     // The transcript keeps what the user typed; the knowledge block goes only to the model.
-    const typed = withUserMessageKnowledge(text, userMessageKnowledge(this.ctx, text, (m) => this.log('warn', m)))
+    const forModel = delivery === 'voice' ? composeFirstMessage(text, VOICE_CONVERSATION) : text
+    const typed = withUserMessageKnowledge(forModel, userMessageKnowledge(this.ctx, text, (m) => this.log('warn', m)))
     let recorded = false
     const checkDelivery = beforeDispatch && (() => {
       beforeDispatch()

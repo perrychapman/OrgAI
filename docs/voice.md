@@ -12,38 +12,58 @@ Choose **Read aloud** beside a completed assistant reply. The same button stops 
 
 1. In a configured project, select **Open Jarvis** from **Home** or **Live → New run**. Opening the canvas leaves the microphone off and starts no work.
 2. Choose **Test speaker**. No sound? Open **Voice preferences**, check the application volume and **Audio output**, then preview again. OrgAI lists the devices available to it. Select **System default** if you disconnected a headset. Check the Windows volume mixer if the app is silent. OrgAI does not change system audio settings.
-3. In **Voice preferences**, edit **Try a line**, then choose **Preview voice** or try the next named voice. The neural voices are Daniel, Heart, Emma, Michael, George, Isabella and Puck. Voice generation can take a few seconds on first use.
+3. In **Voice preferences**, select **Voice & audio** and choose the speaker’s name to see the voice list. Edit the preview text, then choose **Preview voice** or try the next named voice. The neural voices are Daniel, Heart, Emma, Michael, George, Isabella and Puck. Voice generation can take a few seconds on first use.
 4. Choose **Team** to see delegation, or **Ask one assistant** for a single recipient. Check the run settings before speaking. With an empty draft, **Talk to start** activates the mic and normally plays a greeting. Your first request starts the run after the selected pause. The same provider, planning, permission, spending and approval checks apply to spoken and typed tasks.
 5. To keep the mic off, type a task and choose **Start in Jarvis** or **Ask in Jarvis**. Switch **Read replies aloud** off before starting if you prefer silence. **Hear last reply** works without opening the mic.
 
 The center is the orchestrator. Subagents appear only when the run delegates work. Each line connects a report to its actual manager, including nested teams. Select a node for its activity or result. The subagent count opens the complete roster when space is tight. Inspecting a report leaves the conversation addressed to the lead.
 
+## Voice preferences
+
+- **Voice & audio** lets you compare voices on the same line. The preview orb follows playback. Set speed, volume, delivery and your output device here.
+- **Conversation** controls the greeting, spoken progress, spoken interruptions, pause timing and draft dictation.
+- **Pronunciations** lets you teach Jarvis up to 24 local spellings. Put the actual term in **Written as**, enter how it should sound in **Say it like**, then use the speaker beside the pair to listen. Match capitalization. Only the spoken copy changes. These hints do not train speech recognition or change text sent to the provider.
+- **Voice commands** lists examples you can use while speaking. The microphone stays off during previews.
+
+The English speech pass distinguishes punctuation in names, titles, letter-by-letter abbreviations, times, version numbers, units and ordinary sentences. It also keeps name initials together when choosing where to pause. Some names, ambiguous abbreviations and text in other languages can still sound wrong. Use the preview and a local pronunciation if needed.
+
 ## Hands-free conversation
 
 In an existing Chat or an open run, go to the lead’s conversation and clear the draft. Choose **Voice** beside the microphone, or open **View → Jarvis voice canvas** in a run. Opening the canvas leaves the microphone off. Choose the settings icon to preview a voice.
 
-Select **Start conversation** to turn on hands-free sending. After 1.2 seconds of silence by default, OrgAI sends your transcribed words to the run’s current provider. This can spend tokens and trigger work with the current permissions. Recognition mistakes or nearby voices can send unintended messages. Use the ordinary dictation microphone to review words before sending.
+Select **Start conversation** to turn on hands-free sending. OrgAI sends your transcribed words to the run’s current provider after a pause. New profiles default to **Natural pauses**. A local preview helps the app wait about 0.7 seconds after a complete thought, or up to 1.8 seconds after a hesitation or unfinished sentence. The final transcription uses the full recorded phrase. Existing fixed timings are preserved. Change **Send after** in Voice preferences at any time while the mic is off. This can spend tokens and trigger work with the current permissions. Recognition mistakes or nearby voices can send unintended messages. Use the ordinary dictation microphone to review words before sending.
 
 The canvas follows the mic as you speak, marks the pause before sending and shows the phrase being played. Its motion control and the app’s Reduce motion setting keep the drawing still. Minimize the canvas to see the chart or chat while you talk. Expand the compact controls to return.
 
 | What you want | What to do |
 | --- | --- |
-| Hear local progress | Say “Run status” or “Jarvis, status”. The answer uses agent counts and plan steps. |
-| Hear the latest reply | Say “Repeat reply” or “Jarvis, repeat that”. |
+| Hear local progress | Say “How’s it going?”, “Any updates?” or “Run status”. The answer uses current team and plan activity. |
+| Change update frequency | Say “Quiet updates” or “Resume updates” for this conversation. **Spoken progress** sets the default in Voice preferences. |
+| Hear the latest answer | Say “Repeat reply” for the spoken summary or “Read full reply” to hear the longer version. |
 | Cut in | Start speaking, say “Skip reply” or press **Skip reply**. The written response stays in the run. |
 | Control spoken replies | Say “Mute replies” or “Unmute replies”, or use the speaker button. |
-| Pause | Say “Pause microphone” or use the mic-off button. Resume explicitly. Unsent words return to your draft for review. |
+| Pause | Say “Pause microphone” or use the mic-off button. Resume explicitly. Clear, unsent words can return to the draft. An uncertain interruption is discarded. |
 | Leave voice mode | Say “Stop listening”, press **Stop voice** or press Esc. The run can keep working. |
 
 Recognized shortcuts stay local. Other speech becomes a message. Short commands work best without a name. For immediate control, use the buttons. The microphone stays on while the team works or speaks. Follow-ups can combine and wait for the current turn to finish. Switching windows, opening a decision or typing ends hands-free capture. After three minutes waiting without new transcript activity or playback, voice stops. Leaving voice cannot retract an accepted message.
 
-Headphones help reduce feedback. If background noise keeps interrupting answers, turn off **Talk to interrupt** and use **Skip reply**. When you speak over a reply, OrgAI pauses output and waits for continued speech. It can check the opening against up to 384 ms of overlapping sound held temporarily in memory. A conflicting instruction, possible echo or uncertain start goes to the editable draft. A short interjection can still be missed. Check the draft and the run transcript before relying on a correction.
+Headphones help reduce feedback. If background noise keeps interrupting answers, turn off **Talk to interrupt** and use **Skip reply**. When you speak over Jarvis, playback pauses and the microphone listens for sustained speech. Only a confirmed interruption can trigger a second local check using up to 384 ms of overlapping audio. A short interjection can still be missed.
+
+If the beginning is uncertain or may be an echo, Jarvis asks you to repeat the request. The original words are discarded. Speak the whole correction or say **Never mind** to drop it. You can do both without touching the keyboard or mouse. An acknowledgement like “yes, do it” cannot approve a discarded instruction. The microphone stays on and other team replies wait until the clarification is resolved. Muting spoken replies leaves the prompt visible and the microphone live.
+
+## Listening without watching
+
+A Jarvis start asks the lead for a short spoken answer first, including important caveats or decisions. It can put details below that paragraph. Spoken follow-ups use the same guidance in Claude and Codex. This changes the presentation for the conversation without editing saved team instructions, the original user prompt, knowledge lookup or the approval path.
+
+Jarvis can start on a stable, complete sentence of visible lead text while the rest streams. A later revision can differ from what you heard. The final reply stays on screen. Automatic speech leaves out most commands, long paths, tables and code. The local formatter tries to retain conditions, warnings and questions. Use **Read full reply** or the transcript when precision matters.
+
+During longer turns Jarvis can give a brief spoken update based on the actual roster, plan, active tool type or blocker. It allows time for an answer first, spaces updates apart, and avoids repeating the same state. It makes no extra provider requests for local status. A foreground decision can trigger a short notice after capture stops. Answer permission and decision cards in OrgAI. Spoken clarification never bypasses those checks or restarts the microphone.
 
 Voice preferences control the pause length, delivery, speaker, speed and volume. **Expressive** varies pace and spacing around questions, emphasis and numbers. **Conversational** groups short sentences. **Steady** uses longer passages. Pocket playback speed changes preserve pitch.
 
 The classic voices use fixed Arthur, Ivy, Nora and Miles references generated with [Qwen3 VoiceDesign](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign). Pocket generates those replies locally. The neural voices synthesize English directly with Kokoro v1 at the requested pace and use separate British and American pronunciation lists. Microphone input is never a voice reference.
 
-The small mic beside an AI request, schedule, question or decision adds words to the draft. Review the text and submit explicitly. Playback pauses briefly to distinguish speaker sound from continued speech. If an interruption closely repeats playback, voice stops with the uncertain words in a draft.
+The small mic beside an AI request, schedule, question or decision adds words to the draft. Review the text and submit explicitly.
 
 Pocket TTS by [Kyutai](https://huggingface.co/kyutai/pocket-tts), [ONNX export by KevinAHM](https://github.com/KevinAHM/pocket-tts-onnx-export), [quantized distribution by sherpa-onnx](https://k2-fsa.github.io/sherpa/onnx/tts/pocket.html). Weights under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), installed unchanged with the license and attribution.
 
@@ -56,6 +76,8 @@ The additional neural pack is local-only. Prepare it from an existing Kokoro v1 
 Unpackaged development builds retain installation and removal for testing under data/voice. Packaged builds refuse both operations and leave previous downloads untouched. Updates ship models with the application.
 
 Dictation accepts 16 kHz mono floating-point samples for up to 30 seconds per request. Live mode uses 12-second windows at most, checks for pauses after 550 ms of quiet and requests partial text about every 850 ms when the local worker is available. Recognition time varies with CPU speed. Speech accepts up to 400 UTF-16 code units per request at 0.7–1.4× speed and returns 24 kHz mono audio. Unrecognized English words can be spelled aloud. Names, code, non-English speech and accented speech may be mispronounced or misheard. The normalization model handles common forms such as dates, times and numbers.
+
+Four fixed clarification questions are prepared in each neural voice for Expressive delivery at 1×. These short, bundled Opus clips contain no user audio or project content. Other settings, unavailable clips and decoder errors use live local synthesis. To regenerate the clips from verified assets, use the local vite-node entry with `--config vitest.config.ts scripts/render-voice-cues.ts <resources/voice>` after compiling the worker, with FFmpeg and libopus available. This optional authoring step is separate from normal builds.
 
 ## Dependencies and notices
 
@@ -82,4 +104,4 @@ Build the app, set `ORGAI_VOICE_MODEL_FIXTURE` to an absolute path to a local de
 
 Run `node e2e/voice-canvas.mjs` for a mock work run with synthetic input and output. Set `ORGAI_VOICE_LAYOUT=1` for both themes, narrow views and longer interruption checks. With the existing development fixture above, `node e2e/voice-loopback.mjs` sends synthesized speech through the AudioWorklet, Whisper, a mock chat and local speech playback. It uses a sibling `voice-pocket-v1` when present. It never fetches models or uses a physical microphone.
 
-Run `node e2e/voice-orchestrator.mjs` for Home, a fresh spoken team run, two levels of reporting, timed playback, a typed start and a rejected duplicate submission. By default the test uses synthetic audio doubles and a mock adapter. To exercise the actual neural voices, set both `ORGAI_VOICE_MODEL_FIXTURE` to the existing development pack and `ORGAI_VOICE_NATURAL_FIXTURE` to a staged voice-natural-v1 directory including the OrgAI lexicons. The same pair selects neural voices in `e2e/voice-loopback.mjs`. These checks use virtual input and muted test windows. They cannot verify physical speakers, microphone quality or room echo.
+Run `node e2e/voice-orchestrator.mjs` for Home, a fresh spoken team run, two levels of reporting, early speech, spoken activity, hands-free clarification, a typed start and a rejected duplicate submission. By default the test uses synthetic audio doubles and a mock adapter. To exercise the actual neural voices, set both `ORGAI_VOICE_MODEL_FIXTURE` to the existing development pack and `ORGAI_VOICE_NATURAL_FIXTURE` to a staged voice-natural-v1 directory including the OrgAI lexicons. The same pair selects neural voices in `e2e/voice-loopback.mjs`. These checks use virtual input and muted test windows. They cannot verify physical speakers, microphone quality or room echo.

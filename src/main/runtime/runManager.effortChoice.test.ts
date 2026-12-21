@@ -264,6 +264,24 @@ describe('team preferences', () => {
     expect(result.preferenceError).not.toContain('private provider details')
     expect(result.status).toBe(change === 'busy' || change === 'timeout' ? 'running' : 'idle')
   })
+  it('requests conversational delivery only for a guarded spoken follow-up', async () => {
+    const r = rig()
+    const run = await r.m.start({ project: makeProject({ path: folder() }), prompt: 'work' })
+    const ctx = r.ctx()
+    ctx.emit({ type: 'transcript', runId: run.id, entry: {
+      id: 'voice-anchor', agentId: 'root', at: Date.now(), block: { kind: 'text', text: 'Ready.' }
+    } })
+    idle(ctx)
+    const sent: unknown[] = []
+    r.started[0].session.send = async (text, _images, guard, delivery) => {
+      guard?.()
+      sent.push({ text, delivery })
+    }
+    await r.m.sendVoice(run.id, 'Check the build', 'voice-anchor')
+    idle(ctx)
+    await r.m.send(run.id, 'Show the full report')
+    expect(sent).toEqual([{ text: 'Check the build', delivery: 'voice' }, { text: 'Show the full report', delivery: undefined }])
+  })
   it('refuses a stale voice reply and checks the provider again at dispatch', async () => {
     const r = rig()
     const run = await r.m.start({ project: makeProject({ path: folder() }), prompt: 'work' })
