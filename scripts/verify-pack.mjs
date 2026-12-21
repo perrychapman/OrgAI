@@ -226,7 +226,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     log(`${ok ? 'ok  ' : 'fail'}  ${id}  ${detail}`)
   }
   log(`Checking the packaged app in ${paths.unpackedDir}`)
-  const voiceFiles = ['voice-models-v1/.verified-models', 'voice-pocket-v1/.verified-models', 'arthur.wav', 'ivy.wav', 'NOTICE.txt', 'Apache-2.0.txt']
+  const voiceFiles = ['voice-models-v1/.verified-models', 'voice-pocket-v1/.verified-models', 'arthur.wav', 'ivy.wav', 'nora.wav', 'miles.wav', 'NOTICE.txt', 'Apache-2.0.txt']
   const missingVoice = voiceFiles.filter(file => {
     const packed = path.join(paths.resourcesDir, 'voice', file)
     const info = fs.lstatSync(packed, { throwIfNoEntry: false })

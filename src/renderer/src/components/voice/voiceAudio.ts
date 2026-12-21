@@ -2,6 +2,7 @@ import type { VoiceAudio } from '@shared/types'
 import { liveDictation } from './liveDictation'
 import type { OutputControl } from './playbackGate'
 import { speechOnly } from './voiceNoise'
+import { monitor, type VoiceMeters } from './voiceSignal'
 import processorUrl from './captureProcessor.js?url&no-inline'
 
 const CAPTURE_SECONDS = 30
@@ -83,6 +84,8 @@ function record(
 }
 
 interface Turn {
+  meters?: VoiceMeters
+  checkStart?: (pcm: Float32Array, text: string) => Promise<string>
   attach: (flush: () => Promise<void>) => void
   filter: (frame: Float32Array) => Float32Array[]
   pauseMs: number
@@ -98,6 +101,10 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
   let node: AudioWorkletNode | undefined
   const close = (): void => {
     stopTracks(stream)
+    if (turn?.meters) {
+      turn.meters.mic = undefined
+      turn.meters.pause = 0
+    }
     node?.port.close()
     node?.disconnect()
     if (context.state !== 'closed') void context.close().catch(() => {})
@@ -132,10 +139,12 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
         finishing = false
         while (!ended && !finishing && backlog.length) session.push(backlog.shift()!)
       }
-      const createSession = (): ReturnType<typeof liveDictation> => liveDictation(signal, async pcm => {
+      const createSession = (): ReturnType<typeof liveDictation> => liveDictation(signal, async (pcm, final) => {
         if (turn) await turn.ready()
         signal.throwIfAborted()
-        return window.orgai.voice.transcribe(pcm)
+        const text = await window.orgai.voice.transcribe(pcm)
+        signal.throwIfAborted()
+        return final && turn?.checkStart ? turn.checkStart(pcm, speechOnly(text)) : text
       }, preview, commit, fail, () => {
         ended = true
         close()
@@ -144,7 +153,10 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
           if (!signal.aborted && text) commit(text)
           fail(new Error('The microphone stopped because transcription fell behind. Check your draft and repeat any missing words.'))
         }, fail)
-      }, turn && { pauseMs: turn.pauseMs, begin: turn.begin, end: () => { void respond().catch(fail) } })
+      }, turn && {
+        pauseMs: turn.pauseMs, begin: turn.begin, end: () => { void respond().catch(fail) },
+        onPause: fraction => { if (turn.meters) turn.meters.pause = fraction }
+      })
       let session = createSession()
       const flushes: Array<() => void> = []
       turn?.attach(() => new Promise<void>(resolve => {
@@ -175,6 +187,7 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
       rumble.type = 'highpass'
       rumble.frequency.value = 80
       source.connect(rumble).connect(capture).connect(context.destination)
+      if (turn?.meters) turn.meters.mic = monitor(rumble)
       function stop(): void {
         if (ended) return
         ended = true

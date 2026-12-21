@@ -11,6 +11,13 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const all = loadChain()
 const sel = (...changedFiles) => selectE2e({ changedFiles, allScripts: all })
 
+test('a voice canvas change exercises both hands-free and dictation walks', () => {
+  const result = sel('src/renderer/src/styles/voice-canvas.css')
+  assert.ok(result.scripts.includes('voice'))
+  assert.ok(result.scripts.includes('voice-canvas'))
+  assert.ok(result.scripts.length < all.length)
+})
+
 test('the chain is parsed from package.json e2e:free, in order', () => {
   assert.deepEqual(parseChain({ scripts: { 'e2e:free': 'node e2e/a.mjs && node e2e/b-c.mjs' } }), ['a', 'b-c'])
   assert.deepEqual(parseChain({}), [])

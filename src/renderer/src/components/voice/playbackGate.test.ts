@@ -21,6 +21,8 @@ it('never releases old audio after a delayed worklet acknowledgement', async () 
   expect(gate.filter(fresh)).toEqual([])
   vi.advanceTimersByTime(64)
   expect(gate.filter(fresh)).toEqual([fresh, fresh, fresh])
+  expect(gate.takeOverlap()).toBeNull()
+  expect(gate.takeOverlap()).toBeUndefined()
 })
 
 it('resumes after an echo and interrupts only when speech continues without playback', async () => {
@@ -39,6 +41,7 @@ it('resumes after an echo and interrupts only when speech continues without play
     expect(gate.filter(i < 3 ? speech : silence)).toEqual([])
   }
   expect(control.resume).toHaveBeenCalledOnce()
+  expect(gate.takeOverlap()).toBeUndefined()
   expect(gate.filter(speech)).toEqual([])
   await Promise.resolve()
   let captured = 0
@@ -47,9 +50,32 @@ it('resumes after an echo and interrupts only when speech continues without play
     captured += gate.filter(speech).length
   }
   expect(captured).toBe(5)
+  expect(gate.takeOverlap()).toHaveLength(4)
+  expect(gate.takeOverlap()).toBeUndefined()
   expect(flush).toHaveBeenCalledTimes(2)
   expect(control.pause).toHaveBeenCalledTimes(2)
   expect(control.resume).toHaveBeenCalledOnce()
+})
+
+it('marks a clipped start during natural speaker decay, including a partial worklet frame', async () => {
+  vi.useFakeTimers()
+  const gate = playbackGate(vi.fn(), 800)
+  gate.attach(async () => {})
+  const speech = new Float32Array(1024).fill(0.05)
+  const silence = new Float32Array(1024)
+  const endClip = async () => {
+    gate.output({ pause: async () => {}, resume() {} })
+    gate.output()
+    expect(gate.filter(speech.subarray(0, 128))).toEqual([])
+    await vi.advanceTimersByTimeAsync(240)
+  }
+  await endClip()
+  for (let i = 0; i < 3; i++) expect(gate.filter(speech)).toEqual([speech])
+  expect(gate.takeOverlap()).toBeNull()
+  await endClip()
+  for (let i = 0; i < 13; i++) gate.filter(silence)
+  gate.filter(speech)
+  expect(gate.takeOverlap()).toBeUndefined()
 })
 
 it.each(['pause', 'flush'])('ends capture when %s stalls', async operation => {

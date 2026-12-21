@@ -32,7 +32,7 @@ describe('local voice service', () => {
     pocket.ready.mockResolvedValue(true)
     const state = await service.status()
     expect(state).toMatchObject({ bundled: true, phase: 'ready', downloadBytes: 0 })
-    expect(state.speakers.map(s => s.id)).toEqual([200, 201])
+    expect(state.speakers.map(s => s.id)).toEqual([200, 201, 202, 203])
     const partial = makeVoiceService(models, worker, () => true, pocket, true, async p => p.id === 201)
     expect((await partial.status()).speakers.map(s => s.id)).toEqual([201])
     await expect(service.speak({ speaker: 110, text: 'Hello', speed: 1 })).rejects.toThrow('Invalid')

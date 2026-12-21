@@ -239,7 +239,8 @@ try {
   const beforeEcho = await page.locator('.entry.user').count()
   await app.evaluate(() => { globalThis.voiceTest.nextWords = 'Mock reply to: Please repeat the first point' })
   await page.evaluate(() => window.resumeSpeech())
-  await by('turn').filter({ hasText: 'Mock reply to:' }).waitFor()
+  // The stage now captions both sides. Wait for the mic's words, not the identical playback caption.
+  await page.locator('[data-testid=voice-turn][data-phase=hearing]').filter({ hasText: 'Mock reply to:' }).waitFor()
   await page.evaluate(() => window.voiceOscillator.stop())
   await by('turn').waitFor({ state: 'hidden' })
   await page.waitForFunction(() => window.voiceTrack.readyState === 'ended')

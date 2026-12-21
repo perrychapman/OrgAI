@@ -96,6 +96,7 @@ export default function AssistantThread({ id, project, runId, onBack }: { id: Vi
   const [said, setSaid] = useState<{ text: string; n: number }>({ text: '', n: 0 })
   const say = useCallback((text: string) => setSaid((s) => ({ text, n: s.n + 1 })), [])
   const decisionsRef = useRef<HTMLElement>(null)
+  const voiceCanvas = useRef<HTMLDivElement>(null)
   const loadEarlierRef = useRef<HTMLDivElement>(null)
   const guard = useSendKeyGuard()
   const endHelpId = useId()
@@ -413,7 +414,7 @@ export default function AssistantThread({ id, project, runId, onBack }: { id: Vi
           ))}
       </header>
 
-      <div className="chat-thread-body" data-testid="run-conversation">
+      <div className="chat-thread-body" data-testid="run-conversation" ref={voiceCanvas}>
         <RunStageTabs
           runId={runId}
           agent={rootAgent}
@@ -450,6 +451,7 @@ export default function AssistantThread({ id, project, runId, onBack }: { id: Vi
           </div>
         ) : (
           <Composer
+            voiceCanvas={voiceCanvas}
             voiceRunId={sendMode === 'reply' && !openCards && !summary.hold ? runId : undefined}
             form="compact"
             iconSend

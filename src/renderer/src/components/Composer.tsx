@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from 'react'
+import type { ReactElement, ReactNode, RefObject } from 'react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Headphones } from 'lucide-react'
 import { VoiceConversation } from './voice/VoiceConversation'
@@ -8,7 +8,7 @@ import { MAX_IMAGES_PER_MESSAGE } from '@shared/defaults'
 import { useAppStore } from '../store/useAppStore'
 import { ComposerImages, filesToImages } from './ImageAttachments'
 import { ArrowUp, CircleHelp, Paperclip, Square } from 'lucide-react'
-import { Button } from './ui/Button'
+import { Button, buttonClass } from './ui/Button'
 import { IconButton } from './ui/IconButton'
 import { Popover } from './ui/Popover'
 import { useFrameAnnounce } from './layout/frameAnnounce'
@@ -78,6 +78,9 @@ function DraftMeasure({ text }: { text: string }): ReactElement {
 
 interface Props {
   voiceRunId?: string
+  /** The run's own stage. Opening a canvas never starts a microphone. */
+  voiceCanvas?: RefObject<HTMLElement | null>
+  voiceRequest?: number
   /** Key of the draft in the store: a run's chain key (one draft per conversation), or newRunDraftKey(projectId). */
   draftKey: string
   /** Says what the primary button does ("Replying to Orchestrator", "New run: 2 open runs keep going"). */
@@ -163,7 +166,7 @@ export interface ComposerSendApi {
  * The message box shared by the run page and the New run page. Its text and images live in the store under
  * `draftKey`, so a half-typed task survives switching tabs, runs and projects and never lands in the wrong run.
  */
-export default function Composer({ voiceRunId, draftKey, modeLabel, primaryLabel, placeholder, modeSwitch, settings, form = 'page', stop, primaryVariant = 'primary', notices, describedBy, autoFocus, focusToken, onSubmit, onFail, side, sendInSide, handoff, sendBlocked, hint, labelAs, testId, fieldTestId, primaryTestId, pasteAnywhere, fieldLabel, actions, iconSend }: Props): ReactElement {
+export default function Composer({ voiceRunId, voiceCanvas, voiceRequest, draftKey, modeLabel, primaryLabel, placeholder, modeSwitch, settings, form = 'page', stop, primaryVariant = 'primary', notices, describedBy, autoFocus, focusToken, onSubmit, onFail, side, sendInSide, handoff, sendBlocked, hint, labelAs, testId, fieldTestId, primaryTestId, pasteAnywhere, fieldLabel, actions, iconSend }: Props): ReactElement {
   const compact = form === 'compact'
   const voiceState = useVoiceState()
   const [panel, setPanel] = useState<string>()
@@ -172,7 +175,6 @@ export default function Composer({ voiceRunId, draftKey, modeLabel, primaryLabel
     setPanel(undefined)
     headset.current?.querySelector('button')?.focus()
   }, [])
-  useEffect(() => setPanel(undefined), [voiceRunId, draftKey])
   // The keyboard hint row already says Enter and Shift+Enter, so the placeholder never repeats it.
   const fieldPlaceholder = placeholder
   const draft = useAppStore((s) => s.composerDrafts[draftKey])
@@ -184,6 +186,18 @@ export default function Composer({ voiceRunId, draftKey, modeLabel, primaryLabel
   const [busy, setBusy] = useState(false)
   const voiceOwner = useMemo(() => ({}), [draftKey])
   const [liveWords, setLiveWords] = useState<string | null>(null)
+  const voiceBlocked = !!text || !!images.length || busy || !!sendBlocked || liveWords !== null
+  useEffect(() => setPanel(undefined), [voiceRunId, draftKey, voiceBlocked])
+  const lastVoiceRequest = useRef(voiceRequest)
+  useEffect(() => {
+    if (lastVoiceRequest.current === voiceRequest) return
+    lastVoiceRequest.current = voiceRequest
+    if (!voiceRequest || !voiceRunId) return
+    if (voiceBlocked) {
+      setNotice({ text: 'Finish dictation and send or clear your draft before starting a voice conversation.', tone: 'warning' })
+      ref.current?.focus()
+    } else setPanel(voiceRunId)
+  }, [voiceRequest, voiceRunId, voiceBlocked])
   // Notices (the ended-session line) enter only when they appear while the user is looking, never on mount (motion.md 3.20).
   const noticesAbsentBefore = useRef(false)
   if (!notices) noticesAbsentBefore.current = true
@@ -421,8 +435,9 @@ export default function Composer({ voiceRunId, draftKey, modeLabel, primaryLabel
         {liveWords !== null && <div className="voice-live-preview" data-testid="voice-live-preview">
           <strong>Mic on</strong> {liveWords || 'Listening… Pause to add words to your draft.'}
         </div>}
-        {voiceRunId && panel === voiceRunId && !text && !images.length && !busy && !sendBlocked &&
-          <VoiceConversation key={draftKey} runId={voiceRunId} draftKey={draftKey}
+        {voiceRunId && panel === voiceRunId && !voiceBlocked &&
+          <VoiceConversation key={draftKey} runId={voiceRunId} draftKey={draftKey} origin={headset}
+            canvas={voiceCanvas?.current} request={voiceRequest}
             close={closeVoice} error={message => setNotice({ text: message, tone: 'warning' })} />}
         <div className="composer-row">
           <input
@@ -484,9 +499,13 @@ export default function Composer({ voiceRunId, draftKey, modeLabel, primaryLabel
             onError={(message) => setNotice({ text: message, tone: 'warning' })}
           />
           {voiceRunId && voiceState?.phase === 'ready' && voiceState.speakers.length > 0 && <span className="voice-mic-controls" ref={headset}>
-            <IconButton icon={Headphones} size="sm" label="Voice conversation" expanded={panel === voiceRunId}
-              testId="voice-conversation" inert={!!text || !!images.length || busy || !!sendBlocked || liveWords !== null}
-              onClick={() => setPanel(panel ? undefined : voiceRunId)} />
+            <button type="button" className={buttonClass('ghost', 'sm', 'voice-launch')} aria-label="Voice conversation"
+              aria-expanded={panel === voiceRunId} aria-disabled={voiceBlocked || undefined} data-testid="voice-conversation"
+              title={voiceBlocked ? 'Finish dictation and send or clear your draft to use voice' : panel ? 'Close voice mode' : 'Open the Jarvis voice canvas'}
+              onKeyDown={e => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault() }}
+              onClick={() => { if (!voiceBlocked) setPanel(panel ? undefined : voiceRunId) }}>
+              <Icon icon={Headphones} size="sm" /><span>Voice</span>
+            </button>
           </span>}
           {compact && mode}
           {settings && <div className="composer-foot-settings">{settings}</div>}

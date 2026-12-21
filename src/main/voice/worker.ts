@@ -48,7 +48,7 @@ function pocketVoice(speaker: number) {
     if (statSync(path).size > 480044) throw new Error('Oversized reference.')
     const wav = readFileSync(path)
     if (createHash('sha256').update(wav).digest('hex') !== profile.sha256) throw new Error('Invalid voice reference.')
-    // Both pinned files are mono PCM16 at 24 kHz with a standard 44-byte header.
+    // All pinned files are mono PCM16 at 24 kHz with a standard 44-byte header.
     const samples = new Float32Array((wav.length - 44) / 2)
     for (let i = 0; i < samples.length; i++) samples[i] = wav.readInt16LE(44 + i * 2) / 32768
     seed = { speaker, samples }

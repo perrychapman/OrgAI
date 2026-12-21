@@ -85,8 +85,9 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
             </div>
             <label htmlFor={deliveryId}>Delivery</label>
             <Select id={deliveryId} value={selected.delivery ?? 'conversational'} testId="voice-delivery"
-              options={[{ value: 'conversational', label: 'Conversational' }, { value: 'steady', label: 'Steady' }]}
-              onChange={value => update({ delivery: value === 'steady' ? 'steady' : 'conversational' })} />
+              options={[{ value: 'expressive', label: 'Expressive' }, { value: 'conversational', label: 'Conversational' }, { value: 'steady', label: 'Steady' }]}
+              onChange={value => update({ delivery: value === 'expressive' || value === 'steady' ? value : 'conversational' })} />
+            {selected.delivery === 'expressive' && <p className="voice-mode-note">Varies pace and pauses for questions, emphasis and numbers.</p>}
             <div className="voice-options">
             <Button size="sm" variant="primary" testId="voice-preview" inert={activity === 'busy'} onClick={() => {
               if (previewing) discardVoice(owner)
@@ -110,7 +111,8 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
             <Select id={pauseId} value={String(selected.pauseMs)} testId="voice-pause"
               options={[800, 1200, 1800, 2500].map(ms => ({ value: String(ms), label: ms / 1000 + ' s of silence' }))}
               onChange={value => update({ pauseMs: Number(value) })} />
-            <p className="voice-mode-note">Start with the headphones icon. Speak during a reply to interrupt it. Use headphones to reduce echo.</p>
+            <p className="voice-mode-note">Open Voice in a chat or run. Speak over a reply to interrupt it. Headphones reduce echo.</p>
+            <p className="voice-mode-note">Say “Run status”, “Repeat reply”, “Skip reply”, “Mute replies”, “Unmute replies”, “Pause microphone” or “Stop listening”. These shortcuts stay local when recognized.</p>
             <span>Live dictation</span>
             <Switch checked={selected.continuous !== false} label="Live dictation" testId="voice-live"
               onChange={continuous => update({ continuous })} />

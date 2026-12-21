@@ -2,12 +2,13 @@ import type { VoiceState } from '@shared/types'
 import { cleanIpcError } from '../../lib/ipcError'
 import { playChunk } from './voiceAudio'
 import { claimVoice, finishVoice } from './voiceSession'
-import { spokenPhrases } from './voiceText'
+import { deliveryFor, spokenPhrases, type Delivery } from './voiceText'
+import { monitor, type VoiceMeters } from './voiceSignal'
 import type { OutputControl } from './playbackGate'
 
 export interface VoicePreferences {
   pauseMs?: number
-  delivery?: 'steady' | 'conversational'
+  delivery?: Delivery
   continuous?: boolean
   speaker: number
   speed: number
@@ -27,7 +28,8 @@ export function voicePreferences(speakers: VoiceState['speakers']): VoicePrefere
   const volume = saved?.volume ?? 100
   return {
     pauseMs: [800, 1200, 1800, 2500].find(ms => ms === saved?.pauseMs) ?? 1200,
-    delivery: saved?.delivery === 'steady' ? 'steady' : 'conversational',
+    delivery: saved?.delivery === 'steady' || saved?.delivery === 'conversational' || saved?.delivery === 'expressive'
+      ? saved.delivery : speakers.some(s => s.id >= 200) ? 'expressive' : 'conversational',
     continuous: saved?.continuous !== false,
     speaker: speakers.find(speaker => speaker.id === saved?.speaker)?.id ??
       speakers.find(speaker => speaker.id === 110)?.id ?? speakers[0]?.id ?? 0,
@@ -63,7 +65,7 @@ export async function readVoice(
 }
 
 export async function speakTurn(text: string, { speaker, speed, volume, delivery }: VoicePreferences, parent: AbortSignal,
-  output?: (control?: OutputControl) => void): Promise<void> {
+  output?: (control?: OutputControl) => void, feedback?: { meters: VoiceMeters; phrase: (text: string) => void }): Promise<void> {
   const lifetime = new AbortController()
   const signal = AbortSignal.any([parent, lifetime.signal])
   signal.throwIfAborted()
@@ -76,25 +78,38 @@ export async function speakTurn(text: string, { speaker, speed, volume, delivery
     const gain = context.createGain()
     gain.gain.value = volume / 100
     gain.connect(context.destination)
+    if (feedback) feedback.meters.reply = monitor(gain)
     signal.addEventListener('abort', close, { once: true })
     await context.resume()
     signal.throwIfAborted()
     let playing = Promise.resolve()
+    let resumeAt = 0
     for (const chunk of spokenPhrases(text, delivery)) {
       signal.throwIfAborted()
-      const rate = speed
+      const { rate, restMs } = deliveryFor(chunk, speed, delivery)
       const audio = await window.orgai.voice.speak({ text: chunk, speaker, speed: rate })
       await playing
+      signal.throwIfAborted()
+      // Synthesis of the next chunk overlaps playback. Count that time toward the pause.
+      const remaining = resumeAt - performance.now()
+      if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining))
       signal.throwIfAborted()
       // A probe can suspend the shared output just as the preceding clip ends.
       // Queue resume even if the pending suspend has not updated state yet.
       await context.resume()
       signal.throwIfAborted()
-      playing = playChunk(context, gain, audio, signal, speaker >= 100 ? rate : 1, output).finally(() => output?.())
+      playing = playChunk(context, gain, audio, signal, speaker >= 100 ? rate : 1, control => {
+        output?.(control)
+        if (control) feedback?.phrase(chunk)
+      }).finally(() => {
+        resumeAt = performance.now() + restMs
+        output?.()
+      })
       void playing.catch(() => {})
     }
     await playing
   } finally {
+    if (feedback) feedback.meters.reply = undefined
     lifetime.abort()
     signal.removeEventListener('abort', close)
     close()

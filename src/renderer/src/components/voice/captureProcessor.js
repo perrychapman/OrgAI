@@ -3,6 +3,9 @@ class CaptureProcessor extends AudioWorkletProcessor {
   constructor() {
     super()
     this.port.onmessage = () => {
+      // Report the partial tail before acknowledging the flush so the playback
+      // gate can flag speech that began in the last fraction of a batch.
+      if (this.position) this.port.postMessage(this.frame.slice(0, this.position))
       this.position = 0
       this.port.postMessage('flushed')
     }

@@ -2,21 +2,36 @@
 
 OrgAI automatically requests microphone noise suppression and echo cancellation. Live capture filters low rumble and ignores isolated digital impulses surrounded by silence when detecting pauses. Dictation removes common sound captions. Results vary by device. Physical clicks can still be picked up, and music can delay pause detection. Nearby voices and lyrics can be transcribed and sent. Use draft dictation in noisy rooms.
 
-OrgAI runs English dictation with Whisper Tiny.en INT8 and generates speech with Pocket TTS with two synthetic British voices. The desktop application owns the models and the renderer owns capture and playback. Voice inference works on CPU and does not send audio, text or transcripts over the network.
+OrgAI runs English dictation with Whisper Tiny.en INT8 and generates speech with Pocket TTS using four synthetic voices. The desktop application owns the models and the renderer owns capture and playback. Voice inference works on CPU and does not send audio, text or transcripts over the network.
 
 Choose the microphone in Chat or a run to dictate. Voice is built into packaged OrgAI. Live dictation previews words and adds phrases to the draft on a pause. Send manually. Stop finishes the phrase. Cancel discards pending speech and keeps committed phrases. Turn off Live dictation in Voice preferences to record one clip of up to 30 seconds.
 
-Choose **Read aloud** beside a completed assistant reply. The same button stops playback. New profiles start with Arthur at 1× with conversational delivery. Available saved choices take precedence.
+Choose **Read aloud** beside a completed assistant reply. The same button stops playback. Packaged builds start with Arthur at 1× and Expressive delivery. Saved choices take precedence.
 
 ## Hands-free conversation
 
-With an existing Chat or root run open, clear the draft and choose the headphones, then **Start conversation**. Speech is recognized locally. After 1.2 seconds of silence by default, OrgAI sends your words to the current provider as a normal message. This can spend tokens and trigger work with the current run permissions. Nearby voices or recognition errors can also send messages. Use ordinary dictation when you need to review text first.
+In an existing Chat or an open run, go to the lead’s conversation and clear the draft. Choose **Voice** beside the microphone, or open **View → Jarvis voice canvas** in a run. Opening the canvas leaves the microphone off. Choose the settings icon to preview a voice.
 
-The mic stays on while OrgAI works and speaks. Talk over a spoken reply to cut off playback. The text stays in the transcript. If a turn is still running, OrgAI combines follow-ups and sends them when that turn finishes. Stop voice or Escape ends the session. Switching windows or receiving a decision also stops voice. Stopping voice does not retract an accepted message or stop the run. Use headphones to minimize feedback. Echo detection can mistake a repeated phrase for playback or miss sound from speakers.
+Select **Start conversation** to turn on hands-free sending. After 1.2 seconds of silence by default, OrgAI sends your transcribed words to the run’s current provider. This can spend tokens and trigger work with the current permissions. Recognition mistakes or nearby voices can send unintended messages. Use the ordinary dictation microphone to review words before sending.
 
-Voice preferences let you set the pause, delivery, speaker, speed and volume. Conversational delivery groups short sentences so the voice can carry a thought across punctuation. Steady delivery uses longer passages. Custom Pocket playback speeds use pitch preservation.
+The canvas follows the mic as you speak, marks the pause before sending and shows the phrase being played. Its motion control and the app’s Reduce motion setting keep the drawing still. Minimize the canvas to see the chart or chat while you talk. Expand the compact controls to return.
 
-The packaged app uses fixed Arthur and Ivy references generated with [Qwen3 VoiceDesign](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign). It ships no Qwen or Kokoro weights. Pocket generates each reply locally without Qwen emotion instructions. Only development builds use Kokoro for reference audio. Microphone input is never a voice reference.
+| What you want | What to do |
+| --- | --- |
+| Hear local progress | Say “Run status” or “Jarvis, status”. The answer uses agent counts and plan steps. |
+| Hear the latest reply | Say “Repeat reply” or “Jarvis, repeat that”. |
+| Cut in | Start speaking, say “Skip reply” or press **Skip reply**. The written response stays in the run. |
+| Control spoken replies | Say “Mute replies” or “Unmute replies”, or use the speaker button. |
+| Pause | Say “Pause microphone” or use the mic-off button. Resume explicitly. Unsent words return to your draft for review. |
+| Leave voice mode | Say “Stop listening”, press **Stop voice** or press Esc. The run can keep working. |
+
+Recognized shortcuts stay local. Other speech becomes a message. Short commands work best without a name. For immediate control, use the buttons. The microphone stays on while the team works or speaks. Follow-ups can combine and wait for the current turn to finish. Switching windows, opening a decision or typing ends hands-free capture. After three minutes waiting for a reply, voice stops. Leaving voice cannot retract an accepted message.
+
+Headphones help reduce feedback. When you speak over a reply, OrgAI pauses output and waits for continued speech. It can check the opening against up to 384 ms of overlapping sound held temporarily in memory. A conflicting instruction, possible echo or uncertain start goes to the editable draft. A short interjection can still be missed. Check the draft and the run transcript before relying on a correction.
+
+Voice preferences control the pause length, delivery, speaker, speed and volume. **Expressive** varies pace and spacing around questions, emphasis and numbers. **Conversational** groups short sentences. **Steady** uses longer passages. Pocket playback speed changes preserve pitch.
+
+The packaged app uses fixed Arthur, Ivy, Nora and Miles references generated with [Qwen3 VoiceDesign](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign). It ships no Qwen or Kokoro weights. Pocket generates each reply locally without Qwen emotion instructions. Only development builds use Kokoro for reference audio. Microphone input is never a voice reference.
 
 The small mic beside an AI request, schedule, question or decision adds words to the draft. Review the text and submit explicitly. Hands-free sending works in an existing open conversation. Playback pauses briefly to distinguish speaker sound from continued speech. If an interruption closely repeats playback, voice stops with the uncertain words in a draft.
 
@@ -50,4 +65,6 @@ Voice unit tests use fake model files and simulated download responses to check 
 
 To test a fresh installation, set `ORGAI_VOICE_INSTALL_FIXTURE=1` for that test file. This downloads the public models into a new temporary directory and prints the path for the offline fixture. Unset the install flag before the offline test.
 
-Build the app, set `ORGAI_VOICE_MODEL_FIXTURE` to an absolute path to an installed `voice-models-v1` directory, and run `npx vitest run src/main/voice/workerClient.test.ts` for the CPU-only fixture. It generates a sentence with two Kokoro voices and feeds the first result back into Whisper. The native fixture is skipped by default.
+Build the app, set `ORGAI_VOICE_MODEL_FIXTURE` to an absolute path to a local development `voice-models-v1` directory that includes Kokoro and Whisper, and run `npm test -- src/main/voice/workerClient.test.ts` for the CPU-only fixture. It generates a sentence with two Kokoro voices and feeds the first result back into Whisper. The native fixture is skipped by default.
+
+Run `node e2e/voice-canvas.mjs` for a mock work run with synthetic input and output. Set `ORGAI_VOICE_LAYOUT=1` for both themes, narrow views and longer interruption checks. With the existing development fixture above, `node e2e/voice-loopback.mjs` sends synthesized speech through the AudioWorklet, Whisper, a mock chat and local speech playback. It uses a sibling `voice-pocket-v1` when present. It never fetches models or uses a physical microphone.

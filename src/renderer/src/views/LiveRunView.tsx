@@ -27,6 +27,7 @@ import { useProjectRunProvider } from '../lib/useProjectRunProvider'
 import { openNewRunWith } from '../components/home/startRun'
 import { withOfficeDepartments } from '../lib/office/departments'
 import { CanvasViewMenu } from '../components/canvas/CanvasViewMenu'
+import { useVoiceState } from '../components/voice/voiceSession'
 import { planToolbar, type ToolbarInput, type ToolbarPlan } from '../lib/canvasToolbar'
 import { CanvasThemeMenu } from '../components/canvas/CanvasThemeMenu'
 import { PlanStrip } from '../components/canvas/PlanStrip'
@@ -485,6 +486,8 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   // The feed is off screen (hidden, or the narrow-window rail that the toolbar button can still open).
   const dockClosed = dockHidden || (dockState === 'rail' && dockReport.auto && !dockReport.noRoom)
   const [dockShowRequest, setDockShowRequest] = useState(0)
+  const [voiceRequest, setVoiceRequest] = useState(0)
+  const voiceState = useVoiceState()
   // The canvas drawer (top-left of the stage): the user's collapse choice is kept for every run (lib/runDetails.ts).
   const [drawerCollapsed, setDrawerCollapsed] = useState(() => readDrawerCollapsed(typeof window === 'undefined' ? undefined : window.localStorage))
   const drawerBodyId = `canvas-drawer-${useId().replace(/:/g, '')}`
@@ -1698,6 +1701,7 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
   const ciStatus = ci && (!sessionOpen && ['watching', 'queued', 'running', 'retrying'].includes(ci.state)
     ? ciLabels.stopped : ciLabels[ci.state])
   const sceneInspector = usesScenePalette(options.presentation) || factoryOn
+  const voiceRunId = sendMode === 'reply' && !openCardCount && !session && !run.summary.hold ? runId : undefined
   const officeMessages = usesScenePalette(options.presentation) && selectedAgent ? (messages ?? []).filter((m) => m.from === selectedAgent.id || m.to === selectedAgent.id) : []
 
   return (
@@ -1780,6 +1784,10 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
                 )}
                 {toolbar.view !== 'none' && (
                   <CanvasViewMenu
+                    openVoice={voiceRunId && voiceState?.phase === 'ready' && voiceState.speakers.length ? () => {
+                      if (dockHidden) showDock(false)
+                      setVoiceRequest(n => n + 1)
+                    } : undefined}
                     plan={toolbar}
                     nodeStyle={options.nodeStyle}
                     counts={counts}
@@ -2040,7 +2048,9 @@ function RunView({ project, runId }: { project: Project; runId: string }): React
             </div>
           ) : (
             <Composer
-              voiceRunId={sendMode === 'reply' && !openCardCount && !session && !run.summary.hold ? runId : undefined}
+              voiceRunId={voiceRunId}
+              voiceCanvas={canvasRef}
+              voiceRequest={voiceRequest}
               form="compact"
               draftKey={chainIds[chainIds.length - 1]}
               modeLabel={modeLabel}

@@ -1,7 +1,11 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactElement, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
 import { activeRun, pendingDecisionCount, useAppStore } from '../../store/useAppStore'
 import { cleanIpcError } from '../../lib/ipcError'
-import { Button } from '../ui/Button'
+import { VoicePanel } from './VoicePanel'
+import { checkedCommand, compareInterruption, lastReply, voiceBrief, type StartReview, type VoiceCommand, type VoicePhase } from './voiceRun'
+import { speechOnly } from './voiceNoise'
+import type { VoiceMeters } from './voiceSignal'
 import { captureVoice } from './voiceAudio'
 import { speakTurn, voicePreferences } from './voicePlayback'
 import { playbackGate } from './playbackGate'
@@ -11,6 +15,9 @@ import { echoOfReply, restoreDraft, turnReply } from './voiceText'
 interface Props {
   runId: string
   draftKey: string
+  origin: RefObject<HTMLElement | null>
+  canvas?: HTMLElement | null
+  request?: number
   close: () => void
   error: (text: string) => void
 }
@@ -25,20 +32,36 @@ function currentRun(runId: string, draftKey: string) {
   return run
 }
 
-export function VoiceConversation({ runId, draftKey, close, error }: Props): ReactElement {
-  const description = useId()
+export function VoiceConversation({ runId, draftKey, origin, canvas, request, close, error }: Props): ReactElement {
   const owner = useMemo(() => ({}), [])
   const box = useRef<HTMLDivElement>(null)
+  const meters = useMemo<VoiceMeters>(() => ({ pause: 0 }), [])
+  const [compact, setCompact] = useState(false)
+  const [still, setStill] = useState(false)
+  const expanded = !!canvas && !compact
   const activity = useVoiceActivity(owner)
   const active = activity === 'own'
   const state = useVoiceState()
   const prefs = voicePreferences(state?.speakers ?? [])
-  const [stage, setStage] = useState('Starting microphone…')
+  const [stage, setStage] = useState<VoicePhase>('ready')
   const [heard, setHeard] = useState('')
+  const [phrase, setPhrase] = useState('')
   const [skip, setSkip] = useState<AbortController>()
-  useVoiceOwner(owner, active, box)
+  const paused = useRef(false)
+  const quiet = useRef(false)
+  const [muted, setMuted] = useState(false)
+  // The bridge can acknowledge cancellation before the OS settles getUserMedia.
+  // Do not reuse this owner until that capture (and any playback) has drained.
+  const [capturing, setCapturing] = useState(false)
+  const [, refreshPreferences] = useState(0)
+  const shortcut = useRef<(command: VoiceCommand) => void>(undefined)
+  // The portal moves between the canvas and the composer. Its source remains the
+  // visibility guard, including when a user hides the entire dock.
+  useVoiceOwner(owner, active, origin)
+  useLayoutEffect(() => { setCompact(false) }, [request])
+  const focusPrimary = () => box.current?.querySelector<HTMLElement>('[data-voice-primary] button')?.focus({ preventScroll: true })
+  useLayoutEffect(focusPrimary, [expanded])
   useLayoutEffect(() => {
-    box.current?.querySelector('button')?.focus()
     const stop = () => discardVoice(owner)
     window.addEventListener('blur', stop)
     const key = (event: KeyboardEvent) => {
@@ -52,7 +75,7 @@ export function VoiceConversation({ runId, draftKey, close, error }: Props): Rea
     window.addEventListener('keydown', key, true)
     return () => {
       if (box.current?.contains(document.activeElement)) {
-        const field = box.current.closest('.composer')?.querySelector('textarea')
+        const field = origin.current?.closest('.composer')?.querySelector('textarea')
         requestAnimationFrame(() => {
           if (document.activeElement === document.body) field?.focus({ preventScroll: true })
         })
@@ -60,19 +83,26 @@ export function VoiceConversation({ runId, draftKey, close, error }: Props): Rea
       window.removeEventListener('blur', stop)
       window.removeEventListener('keydown', key, true)
     }
-  }, [owner, close])
+  }, [owner, close, origin])
 
   async function start() {
+    if (capturing) return
     const run = currentRun(runId, draftKey)
     if (!run || !['idle', 'running'].includes(run.summary.status)) return error('Wait for the conversation to open and clear your draft.')
     const job = claimVoice(owner, 'dictation', true)
     if (!job) return
+    paused.current = false
+    setStage('starting')
+    setHeard('')
+    setPhrase('')
     const { signal } = job.controller
     const root = Object.values(run.agents).find(agent => agent.parentId === null)?.id ?? 'root'
     let words = ''
+    let provisional = ''
     let baseline = run.transcript.at(-1)?.id
     let pending: { before: Set<string>; asked: string } | undefined
     let speaking: AbortController | undefined
+    let playback: Promise<void> | undefined
     let release = Promise.resolve()
     let queued = ''
     let hearing = false
@@ -91,10 +121,11 @@ export function VoiceConversation({ runId, draftKey, close, error }: Props): Rea
       pending = { before: new Set(run.transcript.slice(0, run.transcript.indexOf(user)).map(e => e.id)), asked: user.block.text.trim() }
       deadline = Date.now() + 180000
     }
+    setCapturing(true)
     const guard = () => {
       signal.throwIfAborted()
       const now = currentRun(runId, draftKey)
-      if (!now || !box.current?.getClientRects().length || !['idle', 'running'].includes(now.summary.status) ||
+      if (!now || !box.current?.getClientRects().length || !origin.current?.getClientRects().length || !['idle', 'running'].includes(now.summary.status) ||
         (!pending && (now.summary.status !== 'idle' || now.transcript.at(-1)?.id !== baseline))) {
         throw new Error('Conversation changed. Voice stopped.')
       }
@@ -110,19 +141,27 @@ export function VoiceConversation({ runId, draftKey, close, error }: Props): Rea
       error(cleanIpcError(err, 'Conversation stopped. Check your microphone or voice setup.'))
       discardVoice(owner)
     }
-    const gate = playbackGate(fail)
+    const gate = playbackGate(fail, prefs.pauseMs)
     const play = async (reply: string) => {
       const interrupt = new AbortController()
       speaking = interrupt
       echo = reply
       echoUntil = Infinity
-      setStage('Speaking · Talk to interrupt')
+      setStage('preparing')
+      setPhrase(reply.slice(0, 160))
       setSkip(interrupt)
       interrupt.signal.addEventListener('abort', () => {
         release = window.orgai.voice.cancel().catch(() => {})
       }, { once: true })
       try {
-        await speakTurn(reply, prefs, AbortSignal.any([signal, interrupt.signal]), gate.output)
+        await speakTurn(reply, prefs, AbortSignal.any([signal, interrupt.signal]), gate.output, {
+          meters,
+          phrase(text) {
+            if (interrupt.signal.aborted || signal.aborted) return
+            setStage('speaking')
+            setPhrase(text)
+          }
+        })
       } catch (err) {
         if (!interrupt.signal.aborted) throw err
       } finally {
@@ -130,11 +169,44 @@ export function VoiceConversation({ runId, draftKey, close, error }: Props): Rea
         echoUntil = performance.now() + 1200
         speaking = undefined
         if (box.current?.querySelector('[data-testid="voice-skip"]') === document.activeElement) {
-          box.current?.querySelector('button')?.focus()
+          focusPrimary()
         }
         setSkip(undefined)
-        if (!hearing) setStage('Listening')
+        setPhrase('')
+        if (!hearing && !signal.aborted) setStage(queued ? 'queued' : pending ? 'waiting' : 'listening')
       }
+    }
+    const narrate = (text: string) => {
+      playback = play(text).catch(fail)
+    }
+    const command = (action: VoiceCommand) => {
+      const latest = guard()
+      if (action === 'stop' || action === 'pause') {
+        paused.current = action === 'pause'
+        discardVoice(owner)
+        return
+      }
+      if (speaking || hearing || !armed) return
+      if (action === 'mute' || action === 'unmute' || action === 'skip') {
+        if (action !== 'skip') {
+          quiet.current = action === 'mute'
+          setMuted(quiet.current)
+          setPhrase(quiet.current || !prefs.volume ? 'Spoken replies are off.' : 'Spoken replies are on.')
+        }
+        setStage(queued ? 'queued' : pending ? 'waiting' : 'listening')
+        return
+      }
+      const answer = action === 'status'
+        ? sending && latest.summary.status === 'idle' ? 'I’m waiting for the run to accept your message.'
+          : voiceBrief(latest.summary.status, Object.values(latest.agents), latest.plan)
+        : lastReply(latest.transcript, root) || 'There is no reply to repeat yet.'
+      if (quiet.current || !prefs.volume) {
+        setPhrase(answer)
+        setStage(queued ? 'queued' : pending ? 'waiting' : 'listening')
+      } else narrate(answer)
+    }
+    shortcut.current = action => {
+      try { command(action) } catch (err) { fail(err) }
     }
     const advance = () => {
       const latest = guard()
@@ -145,11 +217,14 @@ export function VoiceConversation({ runId, draftKey, close, error }: Props): Rea
         if (latest.summary.status !== 'idle' || reply === undefined) return
         baseline = latest.transcript.at(-1)?.id
         pending = undefined
-        if (!hearing && !queued && reply) {
-          void play(reply).catch(fail)
+        if (!hearing && !queued && reply && !quiet.current && prefs.volume) {
+          narrate(reply)
           return
         }
-        if (!hearing && !queued) setStage('Listening')
+        if (!hearing && !queued) {
+          setPhrase(reply)
+          setStage('listening')
+        }
       }
       if (hearing || !queued) return
       if (!baseline) throw new Error('Wait for the first reply.')
@@ -159,7 +234,7 @@ export function VoiceConversation({ runId, draftKey, close, error }: Props): Rea
       sending = true
       deadline = Date.now() + 180000
       setHeard('')
-      setStage('Waiting for reply · Keep talking')
+      setStage('waiting')
       void window.orgai.runs.send({ runId, text, voiceAfter: baseline }).catch(err => {
         preserve(text)
         fail(err)
@@ -169,41 +244,81 @@ export function VoiceConversation({ runId, draftKey, close, error }: Props): Rea
       try { advance() } catch (err) { fail(err) }
     }, 100)
     let checkEcho = false
+    let opening: ReturnType<typeof gate.takeOverlap>
+    let reviewStart: StartReview
     try {
       await captureVoice(signal, () => {
         guard()
         armed = true
-        setStage(pending ? 'Waiting for reply · Keep talking' : 'Listening')
-      }, () => setStage('Finishing your words…'),
-      text => setHeard([queued, words, text].filter(Boolean).join(' ')),
+        setStage(pending ? 'waiting' : 'listening')
+      }, () => setStage('finishing'),
       text => {
+        if (text) provisional = text
+        setHeard([queued, words, text].filter(Boolean).join(' '))
+      },
+      text => {
+        provisional = ''
         words = [words, text].join(' ').trim()
         setHeard([queued, words].filter(Boolean).join(' '))
       }, {
+        meters,
         pauseMs: prefs.pauseMs ?? 1200,
         filter: gate.filter,
         attach: gate.attach,
         begin() {
           guard()
           hearing = true
+          opening = gate.takeOverlap()
+          reviewStart = undefined
           checkEcho = performance.now() < echoUntil
           speaking?.abort()
-          setStage(pending ? 'Listening · Follow-up waits for this turn' : 'Listening')
+          setPhrase('')
+          setStage('hearing')
         },
-        ready: () => release,
+        ready: async () => {
+          await release
+          if (speaking?.signal.aborted) await playback
+        },
+        async checkStart(pcm, text) {
+          const start = opening
+          opening = undefined
+          if (start === undefined) return text
+          if (!start || !text || echoOfReply(text, echo)) {
+            reviewStart = text && echoOfReply(text, echo) ? 'echo' : 'clipped'
+            return text
+          }
+          // Independently decode the short overlap plus the first clean phrase.
+          // The playback gate has already confirmed sustained, fresh speech.
+          const combined = new Float32Array(start.reduce((n, frame) => n + frame.length, 0) + pcm.length)
+          let offset = 0
+          for (const frame of start) {
+            combined.set(frame, offset)
+            offset += frame.length
+          }
+          combined.set(pcm, offset)
+          const complete = speechOnly(await window.orgai.voice.transcribe(combined))
+          signal.throwIfAborted()
+          const result = compareInterruption(text, complete)
+          reviewStart = result.review ? 'clipped' : result.localOnly ? 'local' : undefined
+          return result.text
+        },
         respond() {
           guard()
           hearing = false
           const audible = words && !/^\s*(?:\[.*\]|\(.*\)|[.\s…]+)$/s.test(words)
-          if (audible && checkEcho && echoOfReply(words, echo)) {
-            throw new Error('Possible speaker echo. Check the draft before sending.')
+          const action = audible && checkedCommand(words, checkEcho && echoOfReply(words, echo) ? 'echo' : reviewStart)
+          if (action) {
+            words = ''
+            setHeard(queued)
+            command(action)
+            return
           }
           if (audible) {
             queued = [queued, words].filter(Boolean).join(' ')
           }
           words = ''
           setHeard(queued)
-          setStage(queued && pending ? 'Follow-up queued · Keep talking' : pending ? 'Waiting for reply · Keep talking' : 'Listening')
+          setStage(queued && pending ? 'queued' : pending ? 'waiting' : 'listening')
           advance()
         }
       })
@@ -211,34 +326,46 @@ export function VoiceConversation({ runId, draftKey, close, error }: Props): Rea
       fail(err)
     } finally {
       clearInterval(monitor)
-      preserve([queued, words].filter(Boolean).join(' '))
+      shortcut.current = undefined
+      const draft = [queued, words, paused.current ? provisional : ''].filter(Boolean).join(' ')
+      preserve(draft)
       discardVoice(owner)
-      if (box.current) close()
+      await playback
+      setCapturing(false)
+      if (box.current && paused.current && !draft) {
+        setStage('paused')
+        setPhrase('')
+        setHeard('')
+        focusPrimary()
+      } else if (box.current) close()
     }
   }
 
-  return (
-    <div ref={box} className="voice-turn" data-testid="voice-turn"
-      onKeyDown={e => { if (e.repeat && e.key === 'Enter') e.preventDefault() }}>
-      <div className="voice-turn-copy">
-        <strong role="status">{active ? stage : 'Voice conversation'}
-          {active && stage === 'Listening' && ' · Sends after ' + (prefs.pauseMs ?? 1200) / 1000 + ' s of silence'}
-          {active && stage !== 'Starting microphone…' && ' · Mic on'}
-        </strong>
-        <div id={description}>{active ? heard || (stage === 'Listening' ? 'Speak now' : '')
-          : 'The mic stays on during replies. Speak to interrupt. Pauses send to your provider and may cost money. Follow-ups wait for the current turn. Esc stops voice.'}</div>
-      </div>
-      <div className="voice-options">
-        <Button size="sm" variant="primary" testId={active ? 'voice-turn-stop' : 'voice-turn-start'} inert={activity === 'busy'}
-          ariaDescribedBy={active ? undefined : description}
-          onClick={() => active ? discardVoice(owner) : void start()}>{active ? 'Stop voice' : 'Start conversation'}</Button>
-        {skip && <Button size="sm" testId="voice-skip" onClick={() => {
-          box.current?.querySelector('button')?.focus()
-          skip.abort()
-          setStage('Stopping playback…')
-        }}>Skip reply</Button>}
-        {!active && <Button size="sm" onClick={close}>Cancel</Button>}
-      </div>
-    </div>
-  )
+  const panel = <VoicePanel box={box} runId={runId} expanded={expanded} meters={meters} stage={stage}
+    still={still} onMotion={() => setStill(value => !value)}
+    active={active} busy={activity === 'busy' || (capturing && !active)} heard={heard} phrase={phrase} muted={muted}
+    speaker={state?.speakers.find(s => s.id === prefs.speaker)?.name} pauseMs={prefs.pauseMs ?? 1200}
+    volume={prefs.volume} toggleCanvas={canvas ? () => setCompact(value => !value) : undefined}
+    command={action => shortcut.current?.(action)}
+    onPreferences={() => refreshPreferences(n => n + 1)}
+    onMute={() => {
+      quiet.current = !quiet.current
+      setMuted(quiet.current)
+      if (quiet.current) skip?.abort()
+    }}
+    onPause={() => {
+      paused.current = true
+      discardVoice(owner)
+    }}
+    onStart={() => void start()} onClose={() => {
+      paused.current = false
+      discardVoice(owner)
+      close()
+    }}
+    onSkip={skip ? () => {
+      focusPrimary()
+      skip.abort()
+      setStage('stopping')
+    } : undefined} />
+  return expanded && canvas ? createPortal(panel, canvas) : panel
 }

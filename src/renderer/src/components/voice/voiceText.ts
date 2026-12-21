@@ -23,12 +23,25 @@ export function turnReply(entries: TranscriptEntry[], before: Set<string>, root:
   }
   const last = fresh.slice(fresh.indexOf(first) + 1).reverse().find(e => e.block.kind === 'text')?.block
   if (last?.kind !== 'text') return ''
-  return last.text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)/g, 'Code is in the transcript.')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[*#\x60]/g, '').trim()
+  return spokenText(last.text)
 }
 
+/** A listening copy of a root response. Never change the text in the transcript. */
+export function spokenText(text: string): string {
+  return text
+    .replace(/(\x60{3}|~{3})[\s\S]*?(?:\1|$)/g, 'Code is in the transcript.')
+    .replace(/!?\[([^\]\n]*)\]\([^\n)]*\)/g, '$1')
+    .replace(/https?:\/\/[^\s<>]+/gi, 'link in the transcript')
+    .replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|>\s?)/gm, '')
+    .replace(/[*\x60]/g, '')
+    .replace(/[ \t]+/g, ' ').trim()
+}
+
+export type Delivery = 'steady' | 'conversational' | 'expressive'
+
 /** Keep short replies together so the voice can carry intonation across sentences. */
-export function* spokenPhrases(text: string, delivery?: 'steady' | 'conversational'): Generator<string> {
+export function* spokenPhrases(text: string, delivery?: Delivery): Generator<string> {
+  if (delivery === 'expressive') return yield* expressivePhrases(text)
   if (delivery === 'steady') return yield* speechChunks(text)
   let phrase = ''
   for (const sentence of text.split(/(?<=[.!?])\s+(?=[A-Z])/)) {
@@ -41,17 +54,54 @@ export function* spokenPhrases(text: string, delivery?: 'steady' | 'conversation
   yield* speechChunks(phrase)
 }
 
+// Preserve punctuation for the neural voice. Respect paragraph boundaries and start
+// playback while the next sentence is being synthesized.
+function* expressivePhrases(text: string): Generator<string> {
+  const sentences = new Intl.Segmenter('en', { granularity: 'sentence' })
+  for (const paragraph of text.split(/\n+/)) {
+    let phrase = ''
+    for (const { segment } of sentences.segment(paragraph)) {
+      const sentence = segment.trim()
+      if (!sentence) continue
+      if (phrase && (phrase.length + sentence.length > 132 || /[?!][”"']?$/.test(phrase))) {
+        yield* splitSpeech(phrase, 160)
+        phrase = ''
+      }
+      phrase = phrase ? phrase + ' ' + sentence : sentence
+    }
+    yield* splitSpeech(phrase, 160)
+  }
+}
+
+/** Small, pitch-preserving tempo changes and a breath between thoughts. */
+export function deliveryFor(text: string, speed: number, delivery?: Delivery): { rate: number; restMs: number } {
+  if (delivery !== 'expressive') return { rate: speed, restMs: 0 }
+  const question = /\?[”"']?$/.test(text)
+  const emphatic = /![”"']?$/.test(text)
+  const measured = /\d|[;:]/.test(text)
+  const tempo = question ? 0.96 : emphatic ? 1.04 : measured ? 0.97 : 1
+  const rate = Math.min(1.4, Math.max(0.7, Math.round(100 * speed * tempo) / 100))
+  const restMs = question ? 180 : /[.!…][”"']?$/.test(text) ? 110 : /[,;:]$/.test(text) ? 65 : 0
+  return { rate, restMs }
+}
+
+export function speechChunks(text: string): Generator<string> {
+  return splitSpeech(text, SPEECH_CHUNK_LIMIT)
+}
+
 /** Prefer sentence and word breaks while preserving the 400 UTF-16 unit IPC bound. */
-export function* speechChunks(text: string): Generator<string> {
+function* splitSpeech(text: string, limit: number): Generator<string> {
   let offset = 0
   while (offset < text.length) {
-    let end = Math.min(offset + SPEECH_CHUNK_LIMIT, text.length)
+    let end = Math.min(offset + limit, text.length)
     if (end < text.length) {
       const window = text.slice(offset, end)
-      const half = SPEECH_CHUNK_LIMIT / 2
+      const half = limit / 2
       const sentence = window.lastIndexOf('. ')
       const space = window.search(/\s\S*$/)
+      const clause = limit < SPEECH_CHUNK_LIMIT ? Math.max(window.lastIndexOf(', '), window.lastIndexOf('; '), window.lastIndexOf(': ')) : -1
       if (sentence >= half) end = offset + sentence + 1
+      else if (clause >= half) end = offset + clause + 1
       else if (space >= half) end = offset + space + 1
       else if (/[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end])) end--
     }

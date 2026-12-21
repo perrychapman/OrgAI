@@ -1,0 +1,328 @@
+// Uses the real run bridge with a mock adapter, real AudioWorklet and synthetic audio.
+// No microphone, model downloads, credentials or paid requests.
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { check, cleanup, createProject, findProject, finish, launch, makeFixtureRepo, setReduceMotion, setThemeAndWait,
+  setWindowSize, sleep, t, TMP } from './lib.mjs'
+
+process.env.ORGAI_MOCK = '1'
+const name = 'Release readiness'
+const base = mkdtempSync(join(TMP, 'orgai-voice-canvas-'))
+const repo = join(base, 'repo')
+makeFixtureRepo('voice', { at: repo })
+const { app, page, shot } = await launch({ shotPrefix: 'voice-canvas', fakeMedia: true })
+const voice = id => page.getByTestId('voice-' + id)
+const phase = value => page.locator('[data-testid="voice-turn"][data-phase="' + value + '"]')
+const listen = () => phase('listening').waitFor()
+const captured = () => page.evaluate(() => window.testTrack?.readyState)
+const pause = () => page.evaluate(() => { window.testGain.gain.value = 0 })
+const speak = async text => {
+  await app.evaluate((_, words) => { globalThis.fixture.words = words }, text)
+  await page.evaluate(() => { window.testGain.gain.value = 0.075 })
+  await phase('hearing').filter({ hasText: text }).waitFor()
+  await pause()
+}
+const report = () => app.evaluate(() => globalThis.fixture)
+page.setDefaultTimeout(t(16000))
+try {
+  await app.evaluate(({ ipcMain, BrowserWindow }) => {
+    // The test signal must reach the analyser, never the user's speakers.
+    BrowserWindow.getAllWindows()[0].webContents.setAudioMuted(true)
+    const fixture = globalThis.fixture = { words: '', spoken: [], armed: 0, cancelled: 0 }
+    const mock = (operation, handler) => {
+      ipcMain.removeHandler('voice:' + operation)
+      ipcMain.handle('voice:' + operation, handler)
+    }
+    mock('status', () => ({ phase: 'ready', progress: 1, bundled: true, speakers: [
+      { id: 200, name: 'Arthur · British' }, { id: 201, name: 'Ivy · British' },
+      { id: 202, name: 'Nora · American' }, { id: 203, name: 'Miles · American' }
+    ] }))
+    mock('arm', () => { fixture.armed++ })
+    mock('cancel', () => { fixture.cancelled++ })
+    mock('transcribe', (_, pcm) => {
+      if (fixture.rolling && pcm.length >= 191000) {
+        const first = fixture.words
+        fixture.words = 'A different part needs detailed documentation and a separate testing plan'
+        fixture.rolling = false
+        return first
+      }
+      if (fixture.complete && pcm.subarray(-1600).every(value => Math.abs(value) < 0.002)) {
+        if (++fixture.finalCalls === 2) return fixture.complete
+      }
+      return fixture.words
+    })
+    mock('speak', (_, request) => {
+      fixture.spoken.push(request)
+      return { samples: Float32Array.from({ length: 96000 }, (_, i) => 0.08 * Math.sin(i * 0.2)), sampleRate: 24000 }
+    })
+  })
+  await page.evaluate(() => {
+    document.hasFocus = () => true
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+    window.dispatchEvent(new Event('focus'))
+    const ctx = new AudioContext()
+    const sample = AnalyserNode.prototype.getFloatTimeDomainData
+    window.measured = { input: 0, output: 0 }
+    AnalyserNode.prototype.getFloatTimeDomainData = function (data) {
+      sample.call(this, data)
+      const target = this.context.sampleRate === 16000 ? 'input' : 'output'
+      window.measured[target] = Math.max(window.measured[target], Math.max(...data))
+    }
+    navigator.mediaDevices.getUserMedia = async request => {
+      if (request.video !== false || !request.audio.echoCancellation || !request.audio.noiseSuppression) throw Error('Unexpected device constraints')
+      if (window.delayCapture) await new Promise(resolve => { window.grantCapture = resolve })
+      await ctx.resume()
+      const destination = ctx.createMediaStreamDestination()
+      const oscillator = ctx.createOscillator()
+      const gain = ctx.createGain()
+      gain.gain.value = 0
+      oscillator.connect(gain).connect(destination)
+      oscillator.start()
+      window.testTrack = destination.stream.getAudioTracks()[0]
+      window.testGain = gain
+      return destination.stream
+    }
+  })
+  await createProject(page, { mode: 'existing', path: repo, name })
+  const project = await findProject(page, name)
+  await page.getByRole('tablist', { name: 'Project sections' }).getByRole('tab', { name: 'Live', exact: true }).click()
+  await page.locator('.new-run').waitFor()
+  await page.locator('.composer textarea').fill('Check the release plan [mock:staffing]')
+  await page.locator('.composer .btn.primary').click()
+  await page.getByTestId('canvas-drawer').waitFor()
+  await page.waitForFunction(async id => (await window.orgai.runs.list(id))[0]?.status === 'idle', project.id)
+  const runId = await page.evaluate(async id => (await window.orgai.runs.list(id))[0].id, project.id)
+  const turns = () => page.evaluate(async id => (await window.orgai.runs.get(id)).transcript.filter(line =>
+    line.agentId === 'root' && line.block.kind === 'user' && !line.source).map(line => line.block.text), runId)
+  const initial = await turns()
+  await setWindowSize(app, page, 1280, 800)
+  await setThemeAndWait(page, 'dark')
+  await page.getByTestId('canvas-style-button').click()
+  await voice('canvas-open').click()
+  await voice('canvas').waitFor()
+  check((await report()).armed === 0 && !await captured(), 'Opening the canvas is silent and never arms capture')
+  check(await voice('turn-start').evaluate(el => el === document.activeElement), 'Keyboard focus lands on explicit Start')
+  await shot('run-ready')
+  if (process.env.ORGAI_VOICE_LAYOUT === '1') {
+    // The production window has a desktop minimum. Stress the same stage below it in this isolated mock window.
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setMinimumSize(320, 420))
+    for (const [width, height] of [[375, 812], [768, 1024], [1024, 640], [1280, 800]]) {
+      await setWindowSize(app, page, width, height, 200)
+      for (const theme of ['light', 'dark']) {
+        await setThemeAndWait(page, theme, 200)
+        const geometry = await voice('canvas').evaluate(el => {
+          const rect = el.getBoundingClientRect()
+          const primary = el.querySelector('[data-testid=voice-turn-start]').getBoundingClientRect()
+          return { viewport: [innerWidth, innerHeight], stage: [rect.width, rect.height], scroll: el.scrollWidth - el.clientWidth,
+            fits: primary.left >= 0 && primary.right <= innerWidth && primary.bottom <= innerHeight }
+        })
+        console.log('Layout', theme, JSON.stringify(geometry))
+        check(geometry.scroll < 2 && geometry.fits, 'Canvas fits at ' + width + ' in ' + theme, JSON.stringify(geometry))
+        await shot('run-' + theme + '-' + width)
+      }
+    }
+  }
+  await voice('canvas-settings').click()
+  check(await voice('delivery').inputValue() === 'expressive', 'A new built-in voice profile defaults to expressive delivery')
+  await voice('speaker').selectOption('202')
+  await voice('pause').selectOption('800')
+  await page.keyboard.press('Escape')
+  await voice('turn').filter({ hasText: 'Nora' }).waitFor()
+  await voice('turn-start').press('Enter')
+  await listen()
+  check(await captured() === 'live', 'Explicit start opens the synthetic audio track')
+  await voice('canvas-toggle').click()
+  await page.locator('.composer .voice-turn').waitFor()
+  check(await captured() === 'live' && (await report()).armed === 1, 'Returning to the team keeps the same live conversation')
+  await shot('compact')
+  await voice('canvas-toggle').click()
+  await voice('orb').waitFor()
+  await voice('motion').click()
+  const still = await voice('orb').evaluate(async canvas => {
+    const before = canvas.toDataURL()
+    await new Promise(resolve => setTimeout(resolve, 220))
+    return before.length > 2000 && canvas.toDataURL() === before
+  })
+  check(still, 'Pausing motion holds the rendered sphere without pausing audio')
+  await voice('motion').click()
+  await setReduceMotion(page, 'on')
+  await page.locator('[data-testid=voice-orb][data-motion=off]').waitFor()
+  check(!await voice('motion').count(), 'The app motion preference overrides animation')
+  await setReduceMotion(page, 'off')
+  await page.locator('[data-testid=voice-orb][data-motion=on]').waitFor()
+  await speak('Jarvis, status.')
+  await phase('speaking').waitFor()
+  await page.waitForFunction(() => window.measured.output > 0.01)
+  const status = await report()
+  check(status.spoken.at(-1).text.includes('2 of 2 steps') && status.spoken.at(-1).speaker === 202,
+    'Spoken status uses the current plan and the selected voice', JSON.stringify(status.spoken.at(-1)))
+  check(await page.evaluate(() => window.measured.input > 0.01 && window.measured.output > 0.01),
+    'The canvas sampled nonzero microphone and playback signals')
+  await shot('spoken-status')
+  await voice('skip').click()
+  await listen()
+  await voice('repeat').click()
+  await phase('speaking').waitFor()
+  check((await report()).spoken.at(-1).text.includes('Both steps are done') && (await turns()).length === initial.length,
+    'Repeat reads the root reply and neither local action bills a turn')
+  await voice('mute').click()
+  await listen()
+  await sleep(450)
+  await speak('Tell me what changed in the release')
+  await page.waitForFunction(async id => (await window.orgai.runs.get(id)).transcript
+    .some(e => e.block.kind === 'user' && e.block.text === 'Tell me what changed in the release'), runId)
+  await listen()
+  const sent = await turns()
+  check(sent.length === initial.length + 1 && sent.at(-1) === 'Tell me what changed in the release',
+    'A pause sends exactly one message to the original work run')
+  check((await report()).spoken.length === status.spoken.length + 1, 'Muted replies still appear as text without speech')
+  await voice('mute').click()
+  await voice('pause-mic').click()
+  await phase('paused').waitFor()
+  check(await captured() === 'ended', 'Pause closes the mic track before offering Resume')
+  await shot('paused')
+  await voice('turn-start').click()
+  await listen()
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+  await voice('turn').waitFor({ state: 'hidden' })
+  check(await captured() === 'ended', 'A focus change stops capture and returns to the run')
+  await voice('conversation').click()
+  await voice('turn-start').click()
+  await listen()
+  await speak('Jarvis—stop listening.')
+  await voice('turn').waitFor({ state: 'hidden' })
+  check(await captured() === 'ended' && (await turns()).length === sent.length, 'Spoken stop stays local and releases capture')
+  await voice('conversation').click()
+  await voice('turn-start').click()
+  await listen()
+  await page.locator('.composer textarea').fill('Keep this draft')
+  await voice('turn').waitFor({ state: 'hidden' })
+  await page.waitForFunction(() => window.testTrack.readyState === 'ended')
+  check(await page.locator('.composer textarea').inputValue() === 'Keep this draft', 'Typing ends voice and preserves the draft')
+  await page.locator('.composer textarea').fill('')
+  check(!await voice('turn').count(), 'Clearing a draft never reopens a previous session')
+  await voice('conversation').click()
+  await voice('turn-start').click()
+  await listen()
+  await app.evaluate(() => { globalThis.fixture.words = 'Keep my unfinished thought' })
+  await page.evaluate(() => { window.testGain.gain.value = 0.075 })
+  await phase('hearing').filter({ hasText: 'Keep my unfinished thought' }).waitFor()
+  await voice('pause-mic').click()
+  await page.waitForFunction(() => document.querySelector('.composer textarea').value === 'Keep my unfinished thought')
+  check(await captured() === 'ended' && (await turns()).length === sent.length, 'Pausing mid-utterance recovers the caption for review without sending')
+  await page.locator('.composer textarea').fill('')
+  await page.evaluate(() => { window.delayCapture = true })
+  await voice('conversation').click()
+  await voice('turn-start').click()
+  await page.waitForFunction(() => !!window.grantCapture)
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+  await voice('turn-start').waitFor()
+  await sleep(180)
+  check(await voice('turn-start').getAttribute('aria-disabled') === 'true', 'A late device grant cannot race a new capture')
+  await page.evaluate(() => { window.delayCapture = false; window.grantCapture() })
+  await voice('turn').waitFor({ state: 'hidden' })
+  check(await captured() === 'ended', 'The late track was immediately released')
+  await voice('conversation').click()
+  await voice('turn-start').click()
+  await listen()
+  await speak('Mute replies.')
+  await voice('mute').and(page.getByRole('button', { name: 'Turn on spoken replies' })).waitFor()
+  await speak('Unmute replies.')
+  await voice('mute').and(page.getByRole('button', { name: 'Mute spoken replies' })).waitFor()
+  check((await turns()).length === sent.length, 'The spoken mute controls never submit messages')
+  const push = event => app.evaluate(({ BrowserWindow }, event) => BrowserWindow.getAllWindows()[0].webContents.send('runs:event', event), event)
+  await push({ type: 'question.request', runId, question: {
+    id: 'q_voice', runId, agentId: 'root', question: 'Which build should we inspect?', allowMultiple: false,
+    allowFreeText: false, createdAt: Date.now(), options: [{ label: 'Current' }, { label: 'Previous' }]
+  } })
+  await voice('turn').waitFor({ state: 'hidden' })
+  await page.waitForFunction(() => window.testTrack.readyState === 'ended')
+  check(!await voice('conversation').count() && (await turns()).length === sent.length,
+    'A pending decision releases the microphone and leaves the answer to the user')
+  await push({ type: 'question.resolved', runId, questionId: 'q_voice', answer: { selected: [] }, cancelled: true })
+  await voice('conversation').waitFor()
+  check(!await voice('turn').count(), 'Closing a decision cannot rearm the microphone')
+  await voice('conversation').click()
+  await voice('turn-start').click()
+  await listen()
+  await voice('repeat').click()
+  await phase('speaking').waitFor()
+  await app.evaluate(() => {
+    globalThis.fixture.finalCalls = 0
+    globalThis.fixture.complete = 'Do not change the release notes.'
+  })
+  await speak('Change the release notes.')
+  await voice('turn').waitFor({ state: 'hidden' })
+  check(await captured() === 'ended' && (await turns()).length === sent.length &&
+    await page.locator('.composer textarea').inputValue() === 'Do not change the release notes.',
+    'A clipped negation stops voice for review and never reaches the run')
+  await app.evaluate(() => { globalThis.fixture.complete = undefined })
+  await page.locator('.composer textarea').fill('')
+  if (process.env.ORGAI_VOICE_LAYOUT === '1') {
+    // An onset during the gap after the last clip must not silently drop initial words.
+    await voice('conversation').click()
+    await voice('turn-start').click()
+    await listen()
+    await voice('repeat').click()
+    await phase('speaking').waitFor()
+    await app.evaluate(() => { globalThis.fixture.words = 'Check the next release' })
+    await voice('turn').evaluate(el => {
+      const observer = new MutationObserver(() => {
+        if (el.dataset.phase !== 'listening') return
+        observer.disconnect()
+        window.testGain.gain.value = 0.075
+      })
+      observer.observe(el, { attributes: true, attributeFilter: ['data-phase'] })
+    })
+    await phase('hearing').filter({ hasText: 'Check the next release' }).waitFor()
+    await pause()
+    await voice('turn').waitFor({ state: 'hidden' })
+    check((await turns()).length === sent.length && await page.locator('.composer textarea').inputValue() === 'Check the next release',
+      'Speech across natural speaker decay goes to review')
+    await page.locator('.composer textarea').fill('')
+    // A second, novel 12-second block cannot turn an uncertain first block into a clean send.
+    await voice('conversation').click()
+    await voice('turn-start').click()
+    await listen()
+    await voice('repeat').click()
+    await phase('speaking').waitFor()
+    await app.evaluate(() => {
+      globalThis.fixture.words = 'Tell me what changed in the release'
+      globalThis.fixture.rolling = true
+    })
+    await page.evaluate(() => { window.testGain.gain.value = 0.075 })
+    await phase('hearing').filter({ hasText: 'A different part' }).waitFor({ timeout: t(30000) })
+    await pause()
+    await voice('turn').waitFor({ state: 'hidden' })
+    const held = await page.locator('.composer textarea').inputValue()
+    check((await turns()).length === sent.length && held.includes('what changed') && held.includes('different part'),
+      'An echo-like first block holds the whole multi-block utterance for review')
+    await page.locator('.composer textarea').fill('')
+  }
+  // Keep the real bridge for all preceding turns. Model delayed refusal only at the end.
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('runs:send')
+    ipcMain.handle('runs:send', () => new Promise((_, reject) => {
+      globalThis.refuseTurn = () => reject(Error('Test refusal'))
+    }))
+  })
+  await voice('conversation').click()
+  await voice('turn-start').click()
+  await listen()
+  await speak('Save this if the run changes')
+  await phase('waiting').waitFor()
+  await voice('status').click()
+  await phase('speaking').waitFor()
+  check(true, 'Local status is available during delayed acceptance')
+  await app.evaluate(() => globalThis.refuseTurn())
+  await voice('turn').waitFor({ state: 'hidden' })
+  check(await captured() === 'ended' && await page.locator('.composer textarea').inputValue() === 'Save this if the run changes',
+    'A refused turn releases the mic and returns to the originating draft')
+} catch (err) {
+  await shot('failure').catch(() => {})
+  throw err
+} finally {
+  await cleanup(app, page, name)
+  rmSync(base, { recursive: true, force: true })
+}
+finish('voice-canvas')

@@ -36,7 +36,9 @@ export const POCKET_ASSETS: readonly ModelAsset[] = [{
 
 export const VOICE_PROFILES = [
   { id: 200, name: 'Arthur · British', file: 'arthur.wav', sha256: 'b0b58cc8f65e93b3764011fb8ca21b55a75b45ec52cf52ed7a5a47a7fc239dfc' },
-  { id: 201, name: 'Ivy · British', file: 'ivy.wav', sha256: '57bd3c824a6b6b9cf4e47f8d03dfa3612f8569a05c4541e60935398a20426117' }
+  { id: 201, name: 'Ivy · British', file: 'ivy.wav', sha256: '57bd3c824a6b6b9cf4e47f8d03dfa3612f8569a05c4541e60935398a20426117' },
+  { id: 202, name: 'Nora · American', file: 'nora.wav', sha256: '486b9b20c9cf496de7d37e5052714320ad55d69d62ab19531ca1b4badea953c4' },
+  { id: 203, name: 'Miles · American', file: 'miles.wav', sha256: '85eaf127719153d20aa66016fb2342e0adec07c167ebc08287b9d76557d80441' }
 ]
 
 export const MODEL_ASSETS: readonly ModelAsset[] = [

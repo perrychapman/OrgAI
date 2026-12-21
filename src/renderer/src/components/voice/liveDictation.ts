@@ -8,12 +8,12 @@ const UPDATE = RATE * 0.85
  * but keep audio for the next phrase and never drop a completed phrase silently. */
 export function liveDictation(
   signal: AbortSignal,
-  recognize: (pcm: Float32Array) => Promise<string>,
+  recognize: (pcm: Float32Array, final: boolean) => Promise<string>,
   preview: (text: string) => void,
   commit: (text: string) => void,
   fail: (error: unknown) => void,
   overload: () => void,
-  turn?: { pauseMs: number; end: () => void; begin?: () => void }
+  turn?: { pauseMs: number; end: () => void; begin?: () => void; onPause?: (fraction: number) => void }
 ) {
   let turnVoiced = 0
   let turnQuiet = 0
@@ -32,7 +32,7 @@ export function liveDictation(
     const id = generation
     const result = tail.then(async () => {
       signal.throwIfAborted()
-      const text = speechOnly(await recognize(pcm))
+      const text = speechOnly(await recognize(pcm, final))
       signal.throwIfAborted()
       if (final) { if (text) commit(text) }
       else if (!stopped && id === generation) preview(text)
@@ -76,6 +76,7 @@ export function liveDictation(
           turnQuiet += frame.length
           if (turnQuiet >= RATE * turn.pauseMs / 1000) {
             if (turnVoiced >= RATE * 0.18) {
+              turn.onPause?.(0)
               stopped = true
               turn.end()
               return
@@ -83,6 +84,7 @@ export function liveDictation(
             turnVoiced = turnQuiet = 0
           }
         }
+        if (turnVoiced >= RATE * 0.18) turn.onPause?.(turnQuiet / (RATE * turn.pauseMs / 1000))
       }
       buffer.set(frame, size)
       size += frame.length
@@ -109,7 +111,7 @@ export function liveDictation(
       await tail
       signal.throwIfAborted()
       if (voiced < RATE * 0.1) return ''
-      return speechOnly(await recognize(buffer.slice(0, size)))
+      return speechOnly(await recognize(buffer.slice(0, size), true))
     }
   }
 }

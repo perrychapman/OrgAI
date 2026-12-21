@@ -5,7 +5,7 @@ ONNX export by KevinAHM, quantized distribution by sherpa-onnx.
 Weights distributed unchanged under CC BY 4.0. See the accompanying LICENSE
 and README.md under voice-pocket-v1 and https://creativecommons.org/licenses/by/4.0/.
 
-Arthur and Ivy are synthetic reference recordings created with Qwen3-TTS
+Arthur, Ivy, Nora and Miles are synthetic reference recordings created with Qwen3-TTS
 VoiceDesign (https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign).
 No Qwen weights or user recordings are included.
 

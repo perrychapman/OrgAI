@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode } from 'react'
 import { useEffect, useRef } from 'react'
-import { MessageSquare, Network, Search, SlidersHorizontal, ZoomIn, ZoomOut } from 'lucide-react'
+import { AudioLines, MessageSquare, Network, Search, SlidersHorizontal, ZoomIn, ZoomOut } from 'lucide-react'
 import type { CanvasNodeStyle } from '@shared/types'
 import type { AgentCounts, AgentFilterValue } from '../../lib/canvasAgents'
 import type { ToolbarPlan } from '../../lib/canvasToolbar'
@@ -44,6 +44,7 @@ function ViewRows({ children }: { children: ReactNode }): ReactElement {
 }
 
 export interface CanvasViewMenuProps {
+  openVoice?: () => void
   plan: ToolbarPlan
   nodeStyle: CanvasNodeStyle
   counts: AgentCounts
@@ -61,7 +62,7 @@ export interface CanvasViewMenuProps {
  * view options above the style choices and the legend below. Which rows show comes from the toolbar plan, so a control is
  * in exactly one place: the row, or this menu.
  */
-export function CanvasViewMenu({ plan, nodeStyle, counts, agentFilter, onAgentFilter, onFind, fold, zoom, layout }: CanvasViewMenuProps): ReactElement {
+export function CanvasViewMenu({ plan, nodeStyle, counts, agentFilter, onAgentFilter, onFind, fold, zoom, layout, openVoice }: CanvasViewMenuProps): ReactElement {
   const icon = plan.view === 'icon'
   return (
     <Popover
@@ -124,6 +125,14 @@ export function CanvasViewMenu({ plan, nodeStyle, counts, agentFilter, onAgentFi
               >
                 {layout.conversation ? 'Show agents' : 'Show conversation in the stage'}
               </Button>
+            </div>
+          )
+        }
+        if (openVoice) {
+          rows.push(
+            <div className="canvas-view-row" key="voice">
+              <Button size="sm" variant="ghost" icon={AudioLines} testId="voice-canvas-open"
+                onClick={() => { close(); openVoice() }}>Jarvis voice canvas</Button>
             </div>
           )
         }

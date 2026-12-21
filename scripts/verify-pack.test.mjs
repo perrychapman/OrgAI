@@ -123,7 +123,7 @@ function fakeRelease({ unpacked = ['@anthropic-ai/claude-agent-sdk', '@openai/co
   fs.mkdirSync(path.dirname(p.appBinary), { recursive: true })
   fs.writeFileSync(p.appBinary, '')
   fs.mkdirSync(p.resourcesDir, { recursive: true })
-  for (const file of ['voice-models-v1/.verified-models', 'voice-pocket-v1/.verified-models', 'arthur.wav', 'ivy.wav', 'NOTICE.txt', 'Apache-2.0.txt']) {
+  for (const file of ['voice-models-v1/.verified-models', 'voice-pocket-v1/.verified-models', 'arthur.wav', 'ivy.wav', 'nora.wav', 'miles.wav', 'NOTICE.txt', 'Apache-2.0.txt']) {
     const target = path.join(p.resourcesDir, 'voice', file)
     fs.mkdirSync(path.dirname(target), { recursive: true })
     if (file.endsWith('.wav')) fs.copyFileSync(path.join(ROOT, 'build', file), target)
