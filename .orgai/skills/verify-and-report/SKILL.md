@@ -7,7 +7,7 @@ description: "Checklist for finishing OrgAI work: which checks to run in what or
 
 ## The local gate (before a push)
 
-Keep it fast. CI runs the full suite on Windows and macOS after every push, so do not repeat it locally.
+Use evidence from the same integrated revision and test environment. Record the commit, command, scope and result. Run missing checks and repeat a check when relevant code changes, a check fails or an unresolved concern warrants it. A review of existing evidence must identify any gaps.
 
 | Step | Command | When |
 | --- | --- | --- |
@@ -22,9 +22,11 @@ Update e2e selectors in the same change as the UI. New logic gets a `*.test.ts` 
 
 In worktrees, give Bash plain commands and edit with Edit and Write. A worktree whose `package-lock.json` changed needs `npm ci` before tests.
 
-## CI is the full gate
+## What CI covers
 
-CI (`.github/workflows/ci.yml`, windows-latest and macos-15) runs typecheck, `npm test`, build, the whole `e2e:free` and the pack jobs on every push to dev. The orchestrator checks the push's run with `gh run list`. A red run is a blocker: triage it at once (`gh run view <id> --log-failed`; e2e screenshots in the `e2e-shots-<OS>` artifacts), fix, push again. Other runs should not push on top of a red dev except to fix it.
+Check the event and revision in `.github/workflows/ci.yml`. A push to dev runs the Ubuntu smoke check for CI selection scripts. Changes confined to Markdown, docs or .orgai can skip that workflow. A pull request into dev runs desktop checks and selects packaging by diff. Main, manual and scheduled runs include the full free end-to-end suite. A green dev smoke run alone tells you nothing about desktop behavior.
+
+The orchestrator or Repo Steward checks the jobs that actually ran. Report skipped jobs and distinguish local verification from CI. Triage failures against the exact commit, platform and failing step. Use existing logs and screenshots to identify the smallest useful reproduction. Keep the red-dev and authorization rules in CLAUDE.md.
 
 The CI runners differ from a dev machine: 8.3 temp paths (`C:\Users\RUNNER~1`), the checkout on `D:` with temp on `C:`, slower CPUs, no git identity.
 

@@ -23,6 +23,7 @@ skills:
   - "better-accessibility"
   - "better-colors"
   - "better-writing"
+  - "frontend-design"
   - "run-desktop"
   - "ux-walkthrough"
 mcpServers: []

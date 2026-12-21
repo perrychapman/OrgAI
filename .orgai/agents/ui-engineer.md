@@ -29,6 +29,7 @@ skills:
   - "micro-visualisation"
   - "motion-design"
   - "pixel-scene-themes"
+  - "review-animations"
   - "run-desktop"
   - "verify-and-report"
 mcpServers: []

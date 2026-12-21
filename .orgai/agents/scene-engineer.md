@@ -27,6 +27,7 @@ skills:
   - "better-accessibility"
   - "frontend-design"
   - "motion-design"
+  - "review-animations"
   - "run-desktop"
   - "scene-3d"
   - "verify-and-report"

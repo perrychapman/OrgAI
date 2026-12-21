@@ -22,6 +22,7 @@ skills:
   - "better-accessibility"
   - "frontend-design"
   - "interface-review"
+  - "review-animations"
 mcpServers: []
 ---
 
