@@ -159,6 +159,7 @@ try {
     return requests.length === count && requests.every(r => r.speaker === 409 && r.text === response && r.ready)
   }
   check(await matches(1), 'The pending answer plays once in the same voice')
+  const firstRun = (await runs())[0].id
   await by('voice-turn-stop').click()
   await app.evaluate(() => globalThis.resetStudio())
   await page.locator('.run-tab-new').click()
@@ -166,7 +167,19 @@ try {
   await page.locator('.new-run .composer textarea').fill('Please check the tests again.')
   await by('new-run-start').click()
   await speech(/got it.*give me a moment/i)
+  const runId = (await runs()).find(run => run.id !== firstRun).id
+  const push = event => app.evaluate(({ BrowserWindow }, event) =>
+    BrowserWindow.getAllWindows()[0].webContents.send('runs:event', event), event)
+  await push({ type: 'permission.request', runId, request: {
+    id: 'p_typed', runId, agentId: 'root', toolName: 'Read', input: { file_path: 'private.txt' },
+    summary: 'Read the private document', createdAt: Date.now()
+  } })
+  await speech(/need your approval/i)
   await app.evaluate(() => globalThis.release())
+  await sleep(400)
+  check(await matches(1) && await page.evaluate(() => window.opens === 1),
+    'An approval during a typed start defers the reply and keeps the microphone off')
+  await push({ type: 'permission.resolved', runId, requestId: 'p_typed', cancelled: true })
   await speech(/tests passed/i)
   check(await page.evaluate(() => window.opens === 1) && await matches(2),
     'A typed cold start acknowledges and speaks the real answer with no extra capture')

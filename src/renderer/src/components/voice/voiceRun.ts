@@ -143,7 +143,7 @@ export function voiceBrief(status: RunStatus, agents: readonly (Pick<AgentInstan
 }
 
 export type VoicePhase = 'ready' | 'paused' | 'starting' | 'listening' | 'clarifying' | 'hearing' | 'finishing' |
-  'waiting' | 'queued' | 'preparing' | 'speaking' | 'stopping'
+  'waiting' | 'decision' | 'settling' | 'queued' | 'preparing' | 'speaking' | 'stopping'
 
 export const phaseLabel: Record<VoicePhase, string> = {
   ready: 'Ready to talk',
@@ -154,6 +154,8 @@ export const phaseLabel: Record<VoicePhase, string> = {
   hearing: 'Listening',
   finishing: 'Finishing your words…',
   waiting: 'Waiting for reply',
+  decision: 'Waiting for you',
+  settling: 'Waiting for a pause',
   queued: 'Follow-up queued',
   preparing: 'Preparing speech…',
   speaking: 'Speaking',

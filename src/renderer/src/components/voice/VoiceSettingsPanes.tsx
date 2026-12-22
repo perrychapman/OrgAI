@@ -164,7 +164,7 @@ export function ConversationSettings({ selected, update, detection, inputs }: Se
         ? 'The dictation mic adds words to a draft as you pause. You choose when to send.'
         : 'Record up to 30 seconds. Stop to add the words to your draft.')}
     </SettingsRowsCard>
-    <p className="voice-settings-note">Keep OrgAI in front while talking. A decision or a switch to another app stops the microphone.</p>
+    <p className="voice-settings-note">Answer cards in OrgAI. Your session stays open and resumes after a quiet pause. Switching apps stops the microphone.</p>
   </>
 }
 

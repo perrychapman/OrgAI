@@ -16,7 +16,7 @@ import { playbackGate } from './playbackGate'
 import { claimVoice, discardVoice, useVoiceActivity, useVoiceOwner, useVoiceState } from './voiceSession'
 import { echoOfReply, restoreDraft, turnReplies } from './voiceText'
 import { teamUpdate, VoiceNarrator } from './voiceNarrator'
-import { announceAttention, needsAttention } from './voiceAttention'
+import { announceAttention, decisionCue, needsAttention } from './voiceAttention'
 import { conversationText } from './conversationText'
 import { pronunciations } from './pronunciations'
 
@@ -51,7 +51,7 @@ function currentRun(runId: string, draftKey: string) {
   const state = useAppStore.getState()
   const run = activeRun(state)
   const draft = state.composerDrafts[draftKey]
-  if (!run || run.summary.id !== runId || pendingDecisionCount(run) || run.summary.hold ||
+  if (!run || run.summary.id !== runId || run.summary.hold ||
     draft?.text || draft?.images.length || !foreground()) return
   return run
 }
@@ -181,7 +181,15 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     // to confirm, put in the composer, or append to the next user message.
     let question = ''
     let giveUpdates = prefs.progress !== false
-    const listeningPhase = (): VoicePhase => question ? 'clarifying' : queued ? 'queued' : pending ? 'waiting' : 'listening'
+    let decision = ''
+    let announced = false
+    let resetInput: ((leavingDecision: boolean) => void) | undefined
+    let localWords = ''
+    let changing = false
+    let awaitingQuiet = false
+    let boundary = 0
+    const listeningPhase = (): VoicePhase => decision ? 'decision' : awaitingQuiet ? 'settling' :
+      question ? 'clarifying' : queued ? 'queued' : pending ? 'waiting' : 'listening'
     let sending = false
     let armed = false
     let echo = ''
@@ -215,6 +223,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
       if (!now || !box.current?.getClientRects().length || !origin.current?.getClientRects().length || (!starting && !['idle', 'running'].includes(now.summary.status))) {
         throw new Error('Conversation changed. Voice stopped.')
       }
+      if (pendingDecisionCount(now)) return now
       if (!pending && (now.summary.status !== 'idle' || now.transcript.at(-1)?.id !== baseline)) {
         const anchor = now.transcript.findIndex(e => e.id === baseline)
         if (anchor < 0) throw new Error('The conversation changed. Review your draft before sending.')
@@ -249,7 +258,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     // A very short interjection may end during the acoustic decay check.
     // Only ask a question. Neither the overlap nor an older request can be sent.
     const gate = playbackGate(fail, prefs.pauseMs, prefs.interruptible, () => {
-      if (!speaking || speaking.signal.aborted || question || hearing || !armed ||
+      if (decision || !speaking || speaking.signal.aborted || question || hearing || !armed ||
           quiet.current || !prefs.volume || signal.aborted || !foreground()) return false
       question = VOICE_CUES.entire
       queued = words = provisional = ''
@@ -322,6 +331,10 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         return
       }
       if (speaking || hearing || !armed) return
+      if (decision && action !== 'mute' && action !== 'unmute' && action !== 'skip') {
+        if (!quiet.current && prefs.volume) narrate(decision, () => !!decision, true)
+        return
+      }
       if (question && action === 'repeat') {
         askAgain(question)
         return
@@ -360,9 +373,50 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     shortcut.current = action => {
       try { command(action) } catch (err) { fail(err) }
     }
+    let checkEcho = false
+    let interrupted = false
+    let overlap: ReturnType<typeof gate.takeOverlap>
+    let reviewStart: StartReview
+    const changeDecision = (cue: string) => {
+      if (cue === decision) return
+      decision = cue
+      announced = false
+      const version = ++boundary
+      // Keep this microphone lease. Only the card can authorize a tool or
+      // answer a question. Never replay held or partially decoded words.
+      awaitingQuiet = !cue
+      resetInput?.(awaitingQuiet)
+      gate.discardInput()
+      hearing = false
+      queued = question = words = provisional = localWords = ''
+      overlap = reviewStart = undefined
+      interrupted = checkEcho = false
+      setClarifying(false)
+      setUpdating(false)
+      setHeard('')
+      setPhrase('')
+      setStage(listeningPhase())
+      if (pending) deadline = Date.now() + REPLY_INACTIVITY
+      changing = true
+      if (speaking) speaking.abort('decision')
+      else release = window.orgai.voice.cancel().catch(() => {})
+      void release.then(() => { if (version === boundary) changing = false })
+    }
     const advance = () => {
       const latest = guard()
-      if (!armed || sending || speaking) return
+      if (!armed) return
+      if (latest) changeDecision(decisionCue(latest))
+      if (sending || speaking || changing) return
+      if (decision) {
+        if (!announced && !hearing) {
+          announced = true
+          const version = boundary
+          if (!warmFailed && !quiet.current && prefs.volume && giveUpdates) {
+            narrate(decision, () => version === boundary && !!decision, true)
+          }
+        }
+        return
+      }
       if (warmFailed && !quiet.current && prefs.volume) throw new Error('The selected voice could not start. Reopen Voice preferences to try again.')
       // Keep checking the actual run and its transcript above, but neither
       // speak over the answer nor dispatch anything until the user is clear.
@@ -412,7 +466,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         spoken.clear()
         if (!hearing && !queued) {
           setPhrase(quiet.current ? replies.at(-1)?.text ?? '' : '')
-          setStage('listening')
+          setStage(listeningPhase())
         }
       }
       if (hearing || !queued) return
@@ -435,18 +489,19 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     const unwatch = useAppStore.subscribe(state => {
       if (!armed || signal.aborted || !runId) return
       const current = activeRun(state)
-      if (current?.summary.id === runId && needsAttention(current)) {
+      if (current?.summary.id !== runId) return
+      if (needsAttention(current)) {
         void announceAttention(runId, owner, prefs, () => !quiet.current && !!prefs.volume && giveUpdates).catch(() => {})
-      }
+      } else changeDecision(decisionCue(current))
     })
-    let checkEcho = false
-    let interrupted = false
-    let overlap: ReturnType<typeof gate.takeOverlap>
-    let reviewStart: StartReview
     try {
       await captureVoice(signal, () => {
-        guard()
+        const current = guard()
         armed = true
+        if (current && pendingDecisionCount(current)) {
+          changeDecision(decisionCue(current))
+          return
+        }
         if (prefs.greeting !== false && !pending && !quiet.current && prefs.volume) {
           narrate(prefs.requireAddress ? STUDIO_LINES.address : runId ? STUDIO_LINES.returning : STUDIO_LINES.welcome, undefined, true)
           return
@@ -454,11 +509,18 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         setStage(pending ? 'waiting' : 'listening')
       }, () => setStage('finishing'),
       text => {
+        if (decision || changing) return
         if (text) provisional = text
         setHeard([question ? '' : queued, words, text].filter(Boolean).join(' '))
       },
       text => {
         provisional = ''
+        if (decision || changing) {
+          // Card-side speech lives only in this local command buffer.
+          // Never copy it to the composer, captions, or provider queue.
+          localWords = [localWords, text].join(' ').trim().slice(0, 256)
+          return
+        }
         words = [words, text].join(' ').trim()
         setHeard([question ? '' : queued, words].filter(Boolean).join(' '))
       }, {
@@ -469,6 +531,12 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         detectSpeech: state?.activityDetection === true && prefs.noiseFilter !== false,
         filter: gate.filter,
         attach: gate.attach,
+        onReset(reset) { resetInput = reset },
+        onQuiet() {
+          if (!awaitingQuiet || signal.aborted) return
+          awaitingQuiet = false
+          if (!speaking && !hearing) setStage(listeningPhase())
+        },
         begin() {
           guard()
           hearing = true
@@ -484,7 +552,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
           await release
           if (speaking?.signal.aborted) await playback
         },
-        async checkStart(pcm, text) {
+        async checkStart(pcm, text, current) {
           const start = overlap
           overlap = undefined
           if (start === undefined) return text
@@ -502,17 +570,24 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
           }
           combined.set(pcm, offset)
           const complete = speechOnly(await window.orgai.voice.transcribe(combined))
-          signal.throwIfAborted()
+          current.throwIfAborted()
           const result = compareInterruption(text, complete)
           reviewStart = result.review ? 'clipped' : result.localOnly ? 'local' : undefined
           return result.text
         },
         respond(buffered) {
-          guard()
+          const current = guard()
           hearing = false
-          const review = words && checkEcho && echoOfReply(words, echo) ? 'echo' : reviewStart
-          const turn = voiceTurn(words, review, !!question, interrupted, prefs.requireAddress)
-          words = provisional = ''
+          const speech = decision ? localWords : words
+          const review = speech && checkEcho && echoOfReply(speech, echo) ? 'echo' : reviewStart
+          const turn = voiceTurn(speech, review, !!question, interrupted, prefs.requireAddress)
+          words = provisional = localWords = ''
+          if (decision || changing || (current && pendingDecisionCount(current))) {
+            setHeard('')
+            setStage(listeningPhase())
+            if (decision && turn.kind === 'command') command(turn.action)
+            return
+          }
           if (turn.kind === 'clarify') {
             gate.beforeClarification(buffered)
             // The entire unsent turn can be superseded by this correction.
@@ -560,7 +635,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
       shortcut.current = undefined
       const uncertain = prefs.requireAddress || question || reviewStart === 'clipped' || reviewStart === 'echo' || reviewStart === 'local'
       const draft = [queued, uncertain ? '' : words, paused.current && !uncertain ? provisional : ''].filter(Boolean).join(' ')
-      preserve(draft)
+      if (!decision && !changing) preserve(draft)
       setClarifying(false)
       discardVoice(owner)
       await playback

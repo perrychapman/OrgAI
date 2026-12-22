@@ -242,23 +242,51 @@ try {
   await listen()
   check((await turns()).length === sent.length, 'Progress preferences can be changed by voice without a provider request')
   const push = event => app.evaluate(({ BrowserWindow }, event) => BrowserWindow.getAllWindows()[0].webContents.send('runs:event', event), event)
+  const beforeCard = (await report()).armed
+  await page.evaluate(() => { window.beforeCard = window.testTrack })
   await push({ type: 'question.request', runId, question: {
     id: 'q_voice', runId, agentId: 'root', question: 'Which build should we inspect?', allowMultiple: false,
     allowFreeText: false, createdAt: Date.now(), options: [{ label: 'Current' }, { label: 'Previous' }]
   } })
-  await voice('turn').waitFor({ state: 'hidden' })
-  await page.waitForFunction(() => window.testTrack.readyState === 'ended')
-  check(!await voice('conversation').count() && (await turns()).length === sent.length,
-    'A pending decision releases the microphone and leaves the answer to the user')
-  await page.waitForFunction(async () => document.querySelector('[data-testid=voice-turn]') === null)
+  await phase('speaking').filter({ hasText: /question for you/ }).waitFor()
   check((await report()).spoken.at(-1).text.includes('question for you') && !(await report()).spoken.at(-1).text.includes('Which build'),
     'The user hears an attention cue without reading private decision content')
+  await push({ type: 'permission.request', runId, request: {
+    id: 'p_voice', runId, agentId: 'root', toolName: 'Read', input: { file_path: 'private.txt' },
+    summary: 'Read the private document', createdAt: Date.now()
+  } })
   await push({ type: 'question.resolved', runId, questionId: 'q_voice', answer: { selected: [] }, cancelled: true })
-  await voice('conversation').waitFor()
-  check(!await voice('turn').count(), 'Closing a decision cannot rearm the microphone')
-  await voice('conversation').click()
-  await voice('turn-start').click()
+  await phase('speaking').filter({ hasText: /need your approval/i }).waitFor()
+  await phase('decision').waitFor()
+  check(await captured() === 'live' && (await report()).armed === beforeCard && !(await report()).spoken.at(-1).text.includes('private'),
+    'Removing one of two cards keeps the original microphone and the remaining approval private')
+  await shot('approval')
+  await sleep(420)
+  await app.evaluate(() => { globalThis.fixture.words = 'Yes, approve it.' })
+  await page.evaluate(() => { window.testGain.gain.value = .075 })
+  await phase('hearing').waitFor()
+  await pause()
+  await phase('decision').waitFor()
+  check((await turns()).length === sent.length && !await page.locator('.composer textarea').inputValue() &&
+    await page.getByTestId('decisions').count() > 0, 'Spoken assent neither approves a card nor queues a request or draft')
+  await app.evaluate(() => { globalThis.fixture.words = 'This must never carry over.' })
+  await page.evaluate(() => { window.testGain.gain.value = .075 })
+  await phase('hearing').waitFor()
+  await push({ type: 'permission.resolved', runId, requestId: 'p_voice', cancelled: true })
+  await sleep(470)
+  await pause()
+  // This is a hesitation within the card-side answer, shorter than the
+  // selected 800 ms turn boundary. The second clause must also be dropped.
+  await sleep(480)
+  check(await phase('settling').isVisible(), 'A short hesitation after a decision is not the end of a turn')
+  await page.evaluate(() => { window.testGain.gain.value = .075 })
+  await sleep(1150)
+  await pause()
   await listen()
+  await sleep(1250)
+  check(await page.evaluate(() => window.beforeCard === window.testTrack && window.testTrack.readyState === 'live') &&
+    (await report()).armed === beforeCard && (await turns()).length === sent.length,
+    'Resolution resumes the same voice session without sending speech that crossed the decision')
   await voice('repeat').click()
   await phase('speaking').waitFor()
   await app.evaluate(() => {
@@ -337,12 +365,26 @@ try {
       id: 'q_clarify', runId, agentId: 'root', question: 'Can I proceed?', allowMultiple: false,
       allowFreeText: false, createdAt: Date.now(), options: [{ label: 'Yes' }, { label: 'No' }]
     } })
+    await phase('speaking').filter({ hasText: /question for you/ }).waitFor()
+    await phase('decision').waitFor()
+    check((await captured()) === 'live' && (await turns()).length === clarified.length,
+      'A real decision interrupts local clarification and leaves the session active')
+    await app.evaluate(() => {
+      globalThis.fixture.words = 'An answer meant only for the card.'
+      globalThis.fixture.rolling = true
+    })
+    await page.evaluate(() => { window.testGain.gain.value = .075 })
+    await phase('hearing').waitFor()
+    for (let i = 0; i < 80 && (await report()).rolling; i++) await sleep(250)
+    check(!(await report()).rolling, 'A full speech segment was decoded while the card was visible')
+    await voice('turn-stop').click()
     await voice('turn').waitFor({ state: 'hidden' })
-    await page.waitForFunction(() => window.testTrack.readyState === 'ended')
-    check((await captured()) === 'ended' && (await turns()).length === clarified.length,
-      'A real decision interrupts the local clarification and releases the mic')
+    await pause()
     await push({ type: 'question.resolved', runId, questionId: 'q_clarify', answer: { selected: [] }, cancelled: true })
-    await voice('conversation').waitFor()
+    await sleep(350)
+    check(await captured() === 'ended' && !(await voice('turn').count()) &&
+      !await page.locator('.composer textarea').inputValue() && (await turns()).length === clarified.length,
+      'Stopping during a card never restores its speech as a draft or restarts the mic on resolution')
   } else {
     await voice('turn-stop').click()
     await voice('turn').waitFor({ state: 'hidden' })

@@ -1,19 +1,20 @@
 // Optional asset authoring only. No network, credentials or installation.
 // Pass a verified resources/voice directory from a local Windows build.
 // Run after npm run build with the local vite-node CLI (vitest.config.ts).
-// Append --intros to render greetings and the stock short audition.
+// Append --intros for greetings and short auditions or --decisions for card notices.
 import { execFileSync } from 'node:child_process'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { createWorkerClient } from '../src/main/voice/workerClient'
 import { createNaturalVoiceStore } from '../src/main/voice/modelStore'
 import { NATURAL_SPEAKERS } from '../src/main/voice/models'
-import { VOICE_CUES, VOICE_INTROS } from '../src/shared/voiceCues'
+import { VOICE_CUES, VOICE_INTROS, VOICE_DECISIONS } from '../src/shared/voiceCues'
 import { NEURAL_SPEAKERS } from '../src/shared/studioVoices'
 
 const directory = process.argv[2]
-const intros = process.argv.includes('--intros')
-const prompts = intros ? VOICE_INTROS : VOICE_CUES
+const decisions = process.argv.includes('--decisions')
+const intros = decisions || process.argv.includes('--intros')
+const prompts = decisions ? VOICE_DECISIONS : intros ? VOICE_INTROS : VOICE_CUES
 if (!directory || !await createNaturalVoiceStore(directory).ready()) throw new Error('Use a verified local voice directory.')
 const worker = createWorkerClient(resolve(directory, 'voice-models-v1'), resolve('out/main/voice-worker.js'))
 const { signal } = new AbortController()

@@ -3,7 +3,7 @@ import { rememberMicrophones } from './voiceDevices'
 import { activityQueue } from './activityQueue'
 import { liveDictation } from './liveDictation'
 import type { OutputControl } from './playbackGate'
-import { speechOnly } from './voiceNoise'
+import { speechOnly, sustainedLevel } from './voiceNoise'
 import { monitor, type VoiceMeters } from './voiceSignal'
 import processorUrl from './captureProcessor.js?url&no-inline'
 
@@ -87,7 +87,9 @@ function record(
 
 interface Turn {
   meters?: VoiceMeters
-  checkStart?: (pcm: Float32Array, text: string) => Promise<string>
+  checkStart?: (pcm: Float32Array, text: string, current: AbortSignal) => Promise<string>
+  onReset?: (reset: (leavingDecision: boolean) => void) => void
+  onQuiet?: () => void
   attach: (flush: () => Promise<void>) => void
   filter: (frame: Float32Array, active?: boolean) => Float32Array[]
   input?: string
@@ -131,6 +133,7 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
         reject(err)
       }
       let finishing = false
+      let segment = new AbortController()
       const backlog: Float32Array[] = []
       const activity = new WeakMap<Float32Array, boolean>()
       const push = (frame: Float32Array) => session.push(frame, activity.get(frame))
@@ -138,11 +141,18 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
         if (!turn || ended || finishing) return
         finishing = true
         onStop()
-        const last = await session.stop()
+        const original = segment
+        let last: string
+        try { last = await session.stop() } catch (error) {
+          if (original.signal.aborted) return
+          throw error
+        }
+        if (original !== segment) return
         signal.throwIfAborted()
         if (ended) return
         commit(last)
         const response = turn.respond(backlog)
+        if (original !== segment) return
         signal.throwIfAborted()
         // Audio collected while the ambiguous turn was being transcribed
         // predates the question. It cannot be an answer to that question.
@@ -151,12 +161,12 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
         finishing = false
         while (!ended && !finishing && backlog.length) push(backlog.shift()!)
       }
-      const createSession = (): ReturnType<typeof liveDictation> => liveDictation(signal, async (pcm, final) => {
+      const createSession = (current = AbortSignal.any([signal, segment.signal])): ReturnType<typeof liveDictation> => liveDictation(current, async (pcm, final) => {
         if (turn) await turn.ready()
-        signal.throwIfAborted()
+        current.throwIfAborted()
         const text = await window.orgai.voice.transcribe(pcm)
-        signal.throwIfAborted()
-        return final && turn?.checkStart ? turn.checkStart(pcm, speechOnly(text)) : text
+        current.throwIfAborted()
+        return final && turn?.checkStart ? turn.checkStart(pcm, speechOnly(text), current) : text
       }, preview, commit, fail, () => {
         ended = true
         close()
@@ -171,12 +181,44 @@ async function listen(stream: MediaStream, signal: AbortSignal, onStart: (stop: 
       })
       let session = createSession()
       const flushes: Array<() => void> = []
-      turn?.attach(() => new Promise<void>(resolve => {
+      const flush = () => new Promise<void>(resolve => {
         if (signal.aborted || ended) return resolve()
         flushes.push(resolve)
         capture.port.postMessage('flush')
-      }))
+      })
+      turn?.attach(flush)
+      let draining = false
+      let quietSamples = 0
+      let requiredQuiet = 0
+      turn?.onReset?.(leavingDecision => {
+        // No pre-roll, partial transcript or in-flight decode may cross a
+        // decision boundary. Preserve the original track and detector.
+        if (ended || signal.aborted) return
+        segment.abort()
+        const fresh = new AbortController()
+        segment = fresh
+        backlog.length = 0
+        session = createSession()
+        finishing = false
+        draining = true
+        quietSamples = 0
+        // A sentence can span the click that closes a card. Wait for a
+        // complete end-of-turn pause, including the longest adaptive pause.
+        requiredQuiet = leavingDecision ? SAMPLE_RATE * (turn.adaptive ? Math.max(1800, turn.pauseMs) : turn.pauseMs) / 1000 : 0
+        if (turn.meters) turn.meters.pause = 0
+        void flush().then(() => {
+          if (segment !== fresh) return
+          draining = false
+          quietSamples = requiredQuiet
+        })
+      })
       const accept = (pcm: Float32Array, active?: boolean) => {
+        if (draining) return
+        if (quietSamples > 0) {
+          quietSamples = (active ?? sustainedLevel(pcm) > .008) ? requiredQuiet : quietSamples - pcm.length
+          if (quietSamples <= 0) turn?.onQuiet?.()
+          return
+        }
         if (active !== undefined) activity.set(pcm, active)
         try {
           for (const frame of turn ? turn.filter(pcm, active) : [pcm]) {

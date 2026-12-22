@@ -1,19 +1,24 @@
 import { activeRun, pendingDecisionCount, useAppStore, type RunState } from '../../store/useAppStore'
+import { VOICE_DECISIONS } from '@shared/voiceCues'
 import { readVoice, type VoicePreferences } from './voicePlayback'
 import { cancelVoice, discardVoice } from './voiceSession'
 
 /** A short, local cue for someone away from the screen. Never read decision
  * contents or turn a spoken response into an approval. */
+export function decisionCue(run: RunState): string {
+  if (run.questions.length) return VOICE_DECISIONS.question
+  if (pendingDecisionCount(run)) return VOICE_DECISIONS.approval
+  return ''
+}
+
 function attention(run: RunState): string {
-  if (run.questions.length) return 'I have a question for you. Please answer it in OrgAI.'
-  if (pendingDecisionCount(run)) return 'I need your approval in OrgAI before I can continue.'
   if (run.summary.status === 'error') return 'The run stopped with an error. I’ve left the details in OrgAI.'
   if (run.summary.hold || run.summary.status === 'paused') return 'The run is paused. Please check OrgAI.'
   return ''
 }
 
-/** A decision unmounts the conversation panel. Release its capture first, then
- * keep the one-off announcement scoped to the same foreground run and decision. */
+/** Pauses and errors end capture. Inline decisions are handled inside the
+ * ongoing conversation, with the same voice and microphone lease. */
 export async function announceAttention(
   runId: string, owner: object, prefs: VoicePreferences, canSpeak: () => boolean
 ): Promise<void> {

@@ -1,5 +1,5 @@
 import type { VoiceAudio, VoiceState } from '@shared/types'
-import { STUDIO_LINES, VOICE_CUES, VOICE_INTROS } from '@shared/voiceCues'
+import { STUDIO_LINES, VOICE_CUES, VOICE_DECISIONS, VOICE_INTROS } from '@shared/voiceCues'
 import { studioVoice } from '@shared/studioVoices'
 import { studioPauses } from './studioPauses'
 import { speechTempo } from './speechTempo'
@@ -119,7 +119,7 @@ interface PlaybackFeedback {
 
 // Look up a single fixed prompt only when requested. Ordinary speech and
 // custom previews always go to the user's selected local synthesizer.
-const neuralPrompts = { ...VOICE_CUES, ...VOICE_INTROS }
+const neuralPrompts = { ...VOICE_CUES, ...VOICE_INTROS, ...VOICE_DECISIONS }
 const studioPrompts = { ...VOICE_CUES, ...STUDIO_LINES }
 const clips = import.meta.glob<string>('./cues/*.ogg', { query: '?inline', import: 'default' })
 async function preparedLine(text: string, speaker: number): Promise<VoiceAudio | undefined> {

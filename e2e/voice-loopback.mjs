@@ -245,6 +245,32 @@ try {
   }
   await voice('skip').click()
   await phase('listening').waitFor()
+  // Send a real card event to Chat while using the actual recognizer,
+  // activity detector and playback engine. The input track is synthetic.
+  const push = event => app.evaluate(({ BrowserWindow }, event) =>
+    BrowserWindow.getAllWindows()[0].webContents.send('runs:event', event), event)
+  const beforeCard = (await turns()).length
+  await page.evaluate(() => { window.cardTrack = window.loopbackTrack })
+  await push({ type: 'permission.request', runId, request: {
+    id: 'p_audio', runId, agentId: 'root', toolName: 'Read', input: { file_path: 'private.txt' },
+    summary: 'Read a document', createdAt: Date.now()
+  } })
+  await phase('speaking').filter({ hasText: /need your approval/i }).waitFor()
+  await phase('decision').waitFor()
+  await sleep(450)
+  await page.evaluate(() => window.syntheticSpeech('question'))
+  await phase('hearing').waitFor()
+  await phase('decision').waitFor()
+  check((await turns()).length === beforeCard, 'Even a complete spoken request stays local while Chat waits for a decision')
+  await push({ type: 'permission.resolved', runId, requestId: 'p_audio', cancelled: true })
+  await phase('listening').waitFor()
+  await page.evaluate(() => window.syntheticSpeech('question'))
+  await phase('hearing').waitFor()
+  await phase('speaking').waitFor()
+  const resumed = await turns()
+  check(resumed.length === beforeCard + 1 && /check.*changes/i.test(resumed.at(-1)) &&
+    await page.evaluate(() => window.cardTrack === window.loopbackTrack && window.cardTrack.readyState === 'live'),
+  'The next request after a card goes to Chat once, on the original microphone')
   await page.keyboard.press('Escape')
   await voice('turn').waitFor({ state: 'hidden' })
   await sleep(120)

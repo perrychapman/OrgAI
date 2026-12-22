@@ -86,6 +86,12 @@ export function playbackGate(fail: (error: Error) => void, pauseMs = 1200, inter
   }
   let frames: Float32Array[] = []
   return {
+    discardInput() {
+      clearLead()
+      confirmed = undefined
+      frames = []
+      tailRisk = 0
+    },
     beforeClarification(buffered: readonly Float32Array[]) {
       // If someone was already talking over the decode, a trailing fragment
       // must not be treated as a whole answer (it could have lost "don't").

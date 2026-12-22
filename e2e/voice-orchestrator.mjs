@@ -29,6 +29,7 @@ writeFileSync(file,JSON.stringify({
     { type:'spawn', id:'research', name:'notes', role:'researcher', parent:'review', description:'Checking release notes' },
     { type:'spawn', id:'design', name:'design', role:'designer', parent:'review', description:'Reviewing the layout' },
     { type:'wait', ms:11500 },
+    { type:'tool', name:'Bash', input:{command:'git status --short'}, ask:true, result:'No changes.' },
     { type:'finish', id:'unit', result:'The tests passed.' },
     { type:'finish', id:'pack', result:'The package is ready.' },
     { type:'finish', id:'research', result:'The notes are current.' },
@@ -251,6 +252,16 @@ try {
   check(await geometry(),'All team nodes and labels fit at desktop size')
   await phase('speaking').filter({hasText:'Run update'}).waitFor({timeout:t(19000)})
   await shot('progress')
+  const approval = page.getByTestId('decisions').getByRole('button', { name: 'Allow once', exact: true }).first()
+  await approval.waitFor()
+  await phase('decision').waitFor()
+  check(await page.evaluate(() => window.opens === 1 && window.track.readyState === 'live'),
+    'A real permission request keeps New run Jarvis on the same microphone')
+  await shot('approval')
+  await approval.click()
+  await approval.waitFor({ state: 'hidden' })
+  check(await by('voice-turn-stop').isVisible() && await page.evaluate(() => window.opens === 1 && window.track.readyState === 'live'),
+    'Allow once continues the spoken run without another start or microphone grant')
   const spoken=await page.evaluate(()=>window.speech.map(s=>s.text))
   check(spoken.filter(s=>s===greeting).length===1 && !spoken.some(s=>/worker\.ts|npm run|Technical details/.test(s)) &&
     spoken.some(s=>/6 agents|six agents/i.test(s)), 'Spoken detail is concise, once only, and includes a live team update during silence')
