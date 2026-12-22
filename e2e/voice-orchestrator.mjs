@@ -151,6 +151,16 @@ try {
     firstName + ' opens at the system output and output preferences are one click from the speaker test')
   check(await by('voice-speaker-name').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'The active speaker name is fully readable')
   await shot('audio')
+  if (!native) {
+    check(await app.evaluate(() => !globalThis.lastVoiceRequest), 'The CPU greeting does not have to load the live synthesizer')
+    await by('voice-preview').click()
+    await by('voice-preview').filter({ hasText: 'Stop preview' }).waitFor()
+    await by('voice-setup-dialog').getByRole('status').filter({ hasText: 'Playing Daniel' }).waitFor({ state: 'attached' })
+    check(await app.evaluate(() => !globalThis.lastVoiceRequest) && await page.evaluate(() => !window.opens),
+      'The stock CPU audition uses a ready clip without capture')
+    await by('voice-preview').click()
+    await by('voice-preview').filter({ hasText: 'Preview voice' }).waitFor()
+  }
   await by('voice-nav-conversation').click()
   await shot('conversation')
   await by('voice-nav-commands').click()

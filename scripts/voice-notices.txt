@@ -13,9 +13,9 @@ license come from the local kokoro-int8-multi-lang-v1_0 release directory.
 The English text-normalization FST is the pinned sherpa-onnx english-tn
 release member also used by the legacy Kokoro English model. The original
 Apache 2.0 license is included as voice-natural-v1/LICENSE when bundled.
-The short, fixed English clarification questions in the desktop UI were
-generated locally from this same model with OrgAI's text and encoded as
-Opus audio. No microphone recordings were used to create these clips.
+The desktop app’s fixed CPU greetings, short auditions and clarification
+questions were generated locally with this model using OrgAI text.
+The clips use Opus audio. No microphone recordings were used.
 
 Pocket TTS by Kyutai (https://huggingface.co/kyutai/pocket-tts).
 ONNX export by KevinAHM, quantized distribution by sherpa-onnx.

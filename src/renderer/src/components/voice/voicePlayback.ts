@@ -1,5 +1,5 @@
 import type { VoiceAudio, VoiceState } from '@shared/types'
-import { STUDIO_LINES, VOICE_CUES } from '@shared/voiceCues'
+import { STUDIO_LINES, VOICE_CUES, VOICE_INTROS } from '@shared/voiceCues'
 import { studioVoice } from '@shared/studioVoices'
 import { studioPauses } from './studioPauses'
 import { speechTempo } from './speechTempo'
@@ -117,11 +117,13 @@ interface PlaybackFeedback {
   checkEcho?: boolean
 }
 
-// These are fixed questions rendered by the same local model. Load one clip
-// only when requested. Never cache the user's speech or a model response.
+// Look up a single fixed prompt only when requested. Ordinary speech and
+// custom previews always go to the user's selected local synthesizer.
+const neuralPrompts = { ...VOICE_CUES, ...VOICE_INTROS }
+const studioPrompts = { ...VOICE_CUES, ...STUDIO_LINES }
 const clips = import.meta.glob<string>('./cues/*.ogg', { query: '?inline', import: 'default' })
-async function preparedLine(text: string, speaker: number, studio = false): Promise<VoiceAudio | undefined> {
-  const cue = Object.entries(studio ? { ...VOICE_CUES, ...STUDIO_LINES } : VOICE_CUES).find(([, line]) => line === text)?.[0]
+async function preparedLine(text: string, speaker: number): Promise<VoiceAudio | undefined> {
+  const cue = Object.entries(studioVoice(speaker) ? studioPrompts : neuralPrompts).find(([, line]) => line === text)?.[0]
   if (!cue) return
   const load = clips['./cues/' + speaker + '-' + cue + '.ogg']
   if (!load) return
@@ -206,7 +208,7 @@ export async function speakTurn(text: string, { speaker, speed, volume, delivery
     if (studioVoice(speaker)) {
       const fixed = feedback?.clarification || feedback?.fixedPrompt ||
         (feedback?.preview && delivery === 'expressive' && dictionary.apply(text) === text)
-      const prepared = fixed ? await preparedLine(text, speaker, true) : undefined
+      const prepared = fixed ? await preparedLine(text, speaker) : undefined
       signal.throwIfAborted()
       if (prepared) {
         if (feedback?.current && !feedback.current()) return
@@ -242,7 +244,12 @@ export async function speakTurn(text: string, { speaker, speed, volume, delivery
     for (const chunk of spokenPhrases(text, delivery)) {
       signal.throwIfAborted()
       const { rate, restMs } = deliveryFor(chunk, speed, delivery)
-      const prepared = feedback?.clarification && speaker >= 300 && rate === .96 ? await preparedLine(chunk, speaker) : undefined
+      // The CPU model reloads its lexicons on accent changes. Play only
+      // unmodified stock lines at their authored rate while it is cold.
+      const intro = (feedback?.fixedPrompt || feedback?.preview) && delivery === 'expressive' &&
+        speed === 1 && text === chunk && dictionary.apply(chunk) === chunk
+      const prepared = speaker >= 300 && (intro || (feedback?.clarification && rate === .96))
+        ? await preparedLine(chunk, speaker) : undefined
       signal.throwIfAborted()
       const audio = prepared ?? await window.orgai.voice.speak({ text: dictionary.apply(chunk, SPEECH_CHUNK_LIMIT), speaker, speed: rate })
       await playing
