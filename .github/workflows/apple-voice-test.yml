@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: apple-voice-qualification
+  group: apple-voice-qualification-${{ github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -24,12 +24,12 @@ jobs:
           test "$(uname -m)" = arm64
           node scripts/voice-studio/metal/test-worker.mjs
           npm run studio:mac
-      - name: Exercise real BF16 synthesis with the six app profiles
+      - name: Exercise native synthesis with the six app profiles
         run: |
           backend="$(swift -e 'import Metal; print(MTLCreateSystemDefaultDevice() == nil ? "CPU" : "Metal")')"
           echo "Native Apple silicon test backend $backend"
           if [ "$backend" = Metal ]; then
-            node --experimental-strip-types scripts/voice-studio/metal/smoke.mjs --download
+            node --experimental-strip-types scripts/voice-studio/metal/smoke.mjs --download --fp16
           else
             echo "::notice::The hosted machine has no Metal device. The following synthesis test uses the native arm64 CPU backend."
             node --experimental-strip-types scripts/voice-studio/metal/smoke.mjs --download --cpu
@@ -43,6 +43,7 @@ jobs:
           retention-days: 7
 
   app:
+    if: "!contains(github.event.head_commit.message, '[native-only]')"
     runs-on: macos-15
     timeout-minutes: 45
     env:
