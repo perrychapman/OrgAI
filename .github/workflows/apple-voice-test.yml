@@ -10,8 +10,11 @@ concurrency:
 
 jobs:
   native:
+    if: "!contains(github.event.head_commit.message, '[app-only]')"
     runs-on: macos-15
-    timeout-minutes: 45
+    # The hosted VM lacks an Apple GPU. Allow time for the independent
+    # offline BF16 sample check on a virtual CPU, separate from the app.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -25,16 +28,7 @@ jobs:
           node scripts/voice-studio/metal/test-worker.mjs
           npm run studio:mac
       - name: Exercise native synthesis with the six app profiles
-        run: |
-          swift -e 'import Metal; if let d = MTLCreateSystemDefaultDevice() { print("Device", d.name, "Apple7", d.supportsFamily(.apple7), "Metal3", d.supportsFamily(.metal3)) }'
-          backend="$(swift -e 'import Metal; print(MTLCreateSystemDefaultDevice()?.supportsFamily(.apple7) == true ? "Metal" : "CPU")')"
-          echo "Native Apple silicon test backend $backend"
-          if [ "$backend" = Metal ]; then
-            node --experimental-strip-types scripts/voice-studio/metal/smoke.mjs --download
-          else
-            echo "::notice::This host lacks the required Apple GPU family. The following synthesis test uses the native arm64 CPU backend."
-            node --experimental-strip-types scripts/voice-studio/metal/smoke.mjs --download --cpu
-          fi
+        run: node --experimental-strip-types scripts/voice-studio/metal/smoke.mjs --download
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
@@ -89,3 +83,10 @@ jobs:
         run: |
           node e2e/voice-startup.mjs
           node e2e/voice-orchestrator.mjs
+          ORGAI_VOICE_LAYOUT=1 node e2e/voice-canvas.mjs
+      - name: Exercise bundled speech recognition and output with synthetic microphone input
+        run: |
+          node node_modules/vite-node/dist/cli.mjs --config vitest.config.ts scripts/voice-studio/metal/loopback.ts
+          export ORGAI_VOICE_MODEL_FIXTURE="$PWD/node_modules/.cache/orgai-arm64-loopback/voice-models-v1"
+          export ORGAI_VOICE_NATURAL_FIXTURE="$PWD/release/mac-arm64/OrgAI.app/Contents/Resources/voice/voice-natural-v1"
+          node e2e/voice-loopback.mjs

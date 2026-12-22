@@ -101,7 +101,8 @@ export async function build(contents) {
     }
     const binary = join(helpers, 'orgai-studio-metal')
     execFileSync('/usr/bin/xcrun', ['--sdk', 'macosx', 'clang++', '-std=c++17', '-O3', '-arch', 'arm64',
-      '-mmacosx-version-min=14.0', '-I', staging, join(here, 'worker.cpp'), '-L', frameworks,
+      '-mmacosx-version-min=14.0', '-DORGAI_APPLE_SILICON', '-I', staging, join(here, 'worker.cpp'),
+      join(here, 'device.mm'), '-framework', 'Foundation', '-framework', 'Metal', '-L', frameworks,
       '-Wl,-rpath,@executable_path/../Frameworks', '-lqwen', '-o', binary], { stdio: 'inherit' })
     checkBinary(binary)
     sign(binary)

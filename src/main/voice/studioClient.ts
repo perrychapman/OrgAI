@@ -151,6 +151,9 @@ export function studioSession(available: () => Promise<boolean>, launch: () => S
     const samples = new Float32Array(Uint8Array.from(bytes).buffer)
     job.samples += samples.length
     if (job.samples > MAX_AUDIO || !samples.every(x => Number.isFinite(x) && Math.abs(x) <= 4)) return reset()
+    // Limit silence between valid packets. A long reply under load can
+    // legitimately take longer than the first-packet timeout.
+    watchdog(90_000)
     job.emit({ samples, sampleRate: 24_000 })
   }
 

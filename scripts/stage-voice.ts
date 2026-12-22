@@ -1,9 +1,9 @@
 import { constants } from 'node:fs'
-import { chmod, copyFile, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { createModelStore, createNaturalVoiceStore } from '../src/main/voice/modelStore'
 import { TEAM_VOCABULARY } from '../src/main/voice/naturalText'
-import { MODEL_ASSETS, NATURAL_KOKORO, NATURAL_KOKORO_FILES, POCKET_ASSETS, SPEECH_ACTIVITY, STUDIO_PROFILES, VOICE_PROFILES } from '../src/main/voice/models'
+import { KOKORO, MODEL_ASSETS, NATURAL_KOKORO, NATURAL_KOKORO_FILES, POCKET_ASSETS, SPEECH_ACTIVITY, STUDIO_PROFILES, VOICE_PROFILES } from '../src/main/voice/models'
 import { createHash } from 'node:crypto'
 
 const root = await realpath(process.cwd())
@@ -69,6 +69,27 @@ async function prepareNatural(modelDirectory: string, fst: string) {
   }
 }
 
+// Each native Mac test build includes the six offline voices, even before
+// Studio is downloaded. Reuse the same hashes as the Windows voice cache.
+async function prepareMacVoices() {
+  if (await createNaturalVoiceStore(cache, 'cache').ready()) return
+  if (process.env.npm_config_offline === 'true') throw new Error('Offline Apple builds need a verified Kokoro v1 cache.')
+  const base = 'https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_0/resolve/f7b96bb6bef5c5da4d3aa4f4e0498fbbf62dc78b/'
+  const english = MODEL_ASSETS.find(a => 'members' in a.contents && a.contents.members.some(m => m.filename === KOKORO.rules))
+  if (!english) throw new Error('Missing normalization rules')
+  const raw = NATURAL_KOKORO_FILES.filter(f => f.filename !== NATURAL_KOKORO.rules).map(f => ({
+    url: base + f.filename, bytes: f.maxBytes, sha256: f.sha256, contents: { filename: f.filename }
+  }))
+  const temporary = await mkdtemp(join(cache, 'mac-voices-'))
+  try {
+    const source = createModelStore(temporary, [...raw, english])
+    await source.install(signal, () => {})
+    await prepareNatural(source.modelDirectory, join(source.modelDirectory, KOKORO.rules))
+  } finally {
+    await rm(temporary, { recursive: true, force: true })
+  }
+}
+
 async function stageNatural(destination: string) {
   const cached = createNaturalVoiceStore(cache, 'cache')
   try {
@@ -119,6 +140,7 @@ if (args[0] === '--prepare-natural' && args.length === 3) {
     await chmod(target, 0o644)
   }
   await stage(destination, 'voice-pocket-v1', POCKET_ASSETS)
+  if (process.platform === 'darwin' && process.arch === 'arm64') await prepareMacVoices()
   await stageNatural(destination)
   await copyFile('node_modules/typescript/LICENSE', join(destination, 'Apache-2.0.txt'))
   await copyFile('scripts/voice-notices.txt', join(destination, 'NOTICE.txt'))

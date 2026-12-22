@@ -31,9 +31,10 @@ export async function downloadAsset(
   onBytes: (bytes: number) => void,
   request: typeof fetch = fetch
 ): Promise<void> {
-  // Only the two pinned Metal model URLs may follow Hugging Face's CDN.
+  // Only the pinned Studio and Kokoro models may follow Hugging Face's CDN.
   // GitHub releases keep their original redirect boundary.
-  const hosts = asset.url.startsWith('https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/') ? modelHosts : allowedHosts
+  const hosts = asset.url.startsWith('https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/') ||
+    asset.url.startsWith('https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_0/resolve/') ? modelHosts : allowedHosts
   let url = releaseUrl(asset.url, hosts)
   const hash = createHash('sha256')
   let total = 0

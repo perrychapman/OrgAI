@@ -18,6 +18,10 @@
 #include <vector>
 #include "qwen.h"
 
+#ifdef ORGAI_APPLE_SILICON
+bool studioMetalAvailable();
+#endif
+
 static_assert(QT_ABI_VERSION == 5 && sizeof(float) == 4);
 struct Profile {
     int id;
@@ -258,6 +262,20 @@ int main(int argc, char** argv) {
         std::puts("OrgAI Studio Metal ABI 5");
         return 0;
     }
+    bool qualifyCPU = false;
+#ifdef ORGAI_APPLE_SILICON
+    const bool hasGPU = studioMetalAvailable();
+    const char* backend = hasGPU ? "MTL0" : "CPU";
+    if (std::strcmp(argv[1], "--device") == 0) {
+        std::puts(backend);
+        return 0;
+    }
+    // Only the explicit, offline qualification command may run on a
+    // virtual machine. Desktop launches never inherit this variable.
+    qualifyCPU = !hasGPU && std::getenv("ORGAI_STUDIO_CPU_CHECK") != nullptr;
+    if (!hasGPU && !qualifyCPU) return 4;
+    if (setenv("GGML_BACKEND", backend, 1) != 0) return 4;
+#endif
     const std::string root(argv[1]);
     struct stat st{};
     if (root.empty() || root[0] != '/' || lstat(root.c_str(), &st) || !S_ISDIR(st.st_mode)) return 4;
@@ -273,12 +291,14 @@ int main(int argc, char** argv) {
     options.max_batch = 1;
     qt_context* context = qt_init(&options);
     if (!context || qt_num_codebooks(context) != 16 || std::strcmp(qt_model_type(context), "base")) return 5;
-    const Task hello{0, &profiles[0], .64f, "Got it. Give me a moment."};
-    Result warm = Result::retry;
-    for (int attempt = 0; attempt < 3 && warm == Result::retry; ++attempt) {
-        warm = synthesize(context, hello, attempt);
+    if (!qualifyCPU) {
+        const Task hello{0, &profiles[0], .64f, "Got it. Give me a moment."};
+        Result warm = Result::retry;
+        for (int attempt = 0; attempt < 3 && warm == Result::retry; ++attempt) {
+            warm = synthesize(context, hello, attempt);
+        }
+        if (warm != Result::done) return 6;
     }
-    if (warm != Result::done) return 6;
     std::thread(readCommands).detach();
     emit("ready", 0);
     for (;;) {

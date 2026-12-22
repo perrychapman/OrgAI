@@ -39,6 +39,12 @@ export function metalCheck(resources, run = spawnSync) {
     const stat = fs.lstatSync(file, { throwIfNoEntry: false })
     if (!stat?.isFile() || !stat.size) return { ok: false, detail: 'Missing ' + path.basename(file) }
   }
+  for (const asset of ['model.onnx', 'voices.bin', 'tokens.txt', 'lexicon-us-en.txt', 'lexicon-gb-en.txt',
+    'english_tn.fst', 'orgai-gb.txt', 'orgai-us.txt', 'LICENSE']) {
+    const file = path.join(resources, 'voice', 'voice-natural-v1', asset)
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+    if (!stat?.isFile() || !stat.size) return { ok: false, detail: 'Missing bundled voice file ' + asset }
+  }
   for (const pin of metalInputs.filter(i => i.name.endsWith('.txt'))) {
     const file = path.join(resources, 'voice', pin.name)
     const stat = fs.lstatSync(file, { throwIfNoEntry: false })

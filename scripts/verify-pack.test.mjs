@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { libraries as studioLibraries } from './voice-studio/metal/build.mjs'
 import { bareImports, isNodeBuiltin, packageOf, packagedPaths } from './lib/packLayout.mjs'
 import { agentBinaries, agentBinaryCheck, bootCheck, certReaderCheck, cliEntriesInAsar, main, metalCheck, parseArgs } from './verify-pack.mjs'
 
@@ -194,6 +195,9 @@ test('Apple silicon pack rejects missing native voice binaries before executing 
     fs.mkdirSync(path.join(files, '../Helpers'), { recursive: true })
     fs.writeFileSync(path.join(files, '../Helpers/orgai-studio-metal'), 'fixture')
     assert.equal(metalCheck(files, () => assert.fail()).detail, 'Missing libqwen.dylib')
+    fs.mkdirSync(path.join(files, '../Frameworks'), { recursive: true })
+    for (const lib of studioLibraries) fs.writeFileSync(path.join(files, '../Frameworks', lib), 'fixture')
+    assert.equal(metalCheck(files, () => assert.fail()).detail, 'Missing bundled voice file model.onnx')
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

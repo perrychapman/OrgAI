@@ -18,8 +18,9 @@ describe('voice asset verification', () => {
   beforeEach(async () => { directory = await mkdtemp(join(tmpdir(), 'orgai-voice-download-')) })
   afterEach(async () => { await rm(directory, { recursive: true, force: true }) })
 
-  it('isolates Studio redirects from both untrusted and GitHub release hosts', async () => {
-    const model = { ...asset, url: 'https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/pin/example.gguf' }
+  it.each(['Serveurperso/Qwen3-TTS-GGUF', 'csukuangfj/kokoro-multi-lang-v1_0'])(
+    'isolates %s redirects from both untrusted and GitHub release hosts', async repo => {
+    const model = { ...asset, url: 'https://huggingface.co/' + repo + '/resolve/pin/example.gguf' }
     const signal = new AbortController().signal
     const target = join(directory, 'voice.gguf')
     for (const location of ['https://us.aws.cdn.hf.co.invalid/test', 'https://github.com/release', 'http://us.aws.cdn.hf.co/model']) {

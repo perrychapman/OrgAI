@@ -1,7 +1,6 @@
-// Explicit arm64 qualification. No mic, provider, or user audio. A virtual
-// Mac can explicitly test CPU inference. Production always requests MTL0.
+// Explicit arm64 qualification. No mic, provider, account or user audio.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { mkdir, readFile, lstat, writeFile } from 'node:fs/promises'
@@ -13,9 +12,12 @@ import { profileIds } from './build.mjs'
 
 assert.equal(process.arch, 'arm64')
 assert.equal(process.platform, 'darwin')
-const device = process.argv.includes('--cpu') ? 'CPU' : 'MTL0'
 const root = resolve(process.env.ORGAI_METAL_MODELS || 'node_modules/.cache/orgai-metal/qualification')
 const helper = resolve(process.env.ORGAI_METAL_HELPER || 'node_modules/.cache/orgai-metal/Contents/Helpers/orgai-studio-metal')
+const device = execFileSync(helper, ['--device'], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } }).trim()
+assert(device === 'CPU' || device === 'MTL0')
+if (process.argv.includes('--require-metal')) assert.equal(device, 'MTL0')
+console.log('Native device selected by the app helper', device)
 const dest = resolve(process.env.ORGAI_METAL_REPORT || 'node_modules/.cache/orgai-metal/report')
 const pins = JSON.parse(await readFile(new URL('../../../src/main/voice/metalModel.json', import.meta.url), 'utf8'))
 if (process.argv.includes('--download')) await mkdir(root, { recursive: true })
@@ -57,8 +59,16 @@ function wave(pcm) {
 
 await mkdir(dest, { recursive: true })
 const start = performance.now()
-const child = spawn(helper, [root], { stdio: ['pipe', 'pipe', 'inherit'], timeout: 20 * 60000,
-  env: { PATH: '/usr/bin:/bin', GGML_BACKEND: device, LC_ALL: 'C' } })
+// A VM without Apple GPU instructions can still verify the original
+// profiles offline. This is deliberately unavailable to the desktop.
+const env = { PATH: '/usr/bin:/bin', LC_ALL: 'C' }
+if (device === 'CPU') {
+  const refused = spawnSync(helper, [root], { timeout: 5000, env })
+  assert.equal(refused.status, 4, 'App should never start slow Studio synthesis on virtual CPUs')
+  env.ORGAI_STUDIO_CPU_CHECK = '1'
+  console.log('Offline profile check only. This host cannot measure Metal performance.')
+}
+const child = spawn(helper, [root], { stdio: ['pipe', 'pipe', 'inherit'], timeout: (device === 'CPU' ? 105 : 20) * 60000, env })
 const done = once(child, 'close')
 const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
 async function read() {
@@ -83,7 +93,12 @@ async function speak(speaker, text, cancel = false) {
     assert.equal(kind, 'pcm', 'Unexpected ' + kind + ' for ' + speaker)
     const block = Buffer.from(encoded, 'base64')
     assert(block.length && block.length % 4 === 0 && block.length <= 11520 * 4)
-    if (cancel) { child.stdin.write(id + '\n'); return }
+    if (cancel) {
+      child.stdin.write(id + '\n')
+      report.cancelMs = Math.round(performance.now() - t)
+      console.log('Sent cancellation on first packet after', report.cancelMs, 'ms')
+      return
+    }
     firstMs ??= Math.round(performance.now() - t)
     blocks.push(block)
   }
@@ -100,7 +115,7 @@ async function speak(speaker, text, cancel = false) {
 try {
   assert.deepEqual(await read(), ['ready', 0, null])
   report.startupMs = Math.round(performance.now() - start)
-  console.log('Ready on', device, report.startupMs, 'ms')
+  console.log('Ready on', device, report.startupMs, 'ms', device === 'CPU' ? '(model load only)' : '(including warm-up)')
   await speak(404, 'There are several files to check. I can start with the tests and let you know how it goes.', true)
   for (const id of profileIds) await speak(id, 'I checked the build. Would you like the details?')
   await speak(409, 'Doctor A J Smith checked the A P I. It took four hundred and twenty milliseconds. Want the details?')

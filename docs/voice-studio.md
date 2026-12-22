@@ -13,6 +13,14 @@ With a local Studio v2 pack, the picker offers six voices. New profiles start wi
 | Sohee | Female | American | Soft and thoughtful |
 | Isabella | Female | British | Clear and relaxed |
 
+## Apple silicon
+
+Use the **arm64** build of OrgAI on macOS 14 or newer. The app includes six built-in voices and English speech recognition. Studio also needs an Apple GPU with Metal support. A virtual Mac without that support keeps the six built-in voices. To use the same six Studio profiles as Windows, open **Jarvis → Voice preferences → Voice & audio → Studio for Apple silicon**. Choose **Download** and allow about 4.5 GB of free space. OrgAI checks the two model files before activating them. Choose a speaker and try **Long reply**, then start a conversation. The first use of the microphone requires permission from macOS.
+
+Studio uses the app's native arm64 helper, the [qwentts.cpp engine](https://github.com/ServeurpersoCom/qwentts.cpp/tree/6fae92914045cd83364d2845ceaa0f7969727319) and [Qwen3-TTS 1.7B Base BF16 weights](https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF). Speech is generated on the Mac. You can cancel a download or remove the pack in the same pane. The app keeps its bundled voices. No Python environment, separate voice service or API key is required.
+
+Answer permission requests and questions on the card. Jarvis can tell you a decision is pending without speaking its contents. Your microphone stays active for local controls, and the conversation resumes after the last card closes and you pause. Stopping the mic remains final until you start it again.
+
 ## Getting started sooner
 
 In **Voice & audio**, choose **Startup options** beside the preview to set when Jarvis prepares live speech. All three options leave the microphone off. A loaded model uses about 4–5 GB of GPU memory.
@@ -73,9 +81,9 @@ The [noise evaluation](voice-noise.md) includes noise-only, speech-over-noise, d
 
 The [Whisper variants](https://github.com/openai/whisper), [DPDFNet](https://github.com/ceva-ip/DPDFNet) and [VoxLock](https://k2-fsa.github.io/sherpa/onnx/speech-enhancement/voxlock.html) were compared offline. VoxLock used a different synthetic utterance of the intended voice for its reference. These alternatives increased latency or missed additional quiet words. Only Tiny.en is used by the app. The hands-free path does not perform speaker identification. TV speech and very noisy rooms remain difficult.
 
-## Offline preparation and verification
+## Windows preparation and verification
 
-Studio is a local Windows x64 test option. The Setup and portable executables contain the speech client, fixed synthetic profiles, prepared clips and bundled CPU voices. They do not install Python, CUDA, GPU dependencies or Qwen weights. The optional pack lives in `%LOCALAPPDATA%\OrgAI-Voice\Studio-v2`. The host checks a pinned system CPython 3.12.10 executable, pack marker, file types and model sizes. The worker checks SHA-256 digests before using any model files. The installed Python libraries must come from a trusted local cache. Use a CUDA-capable machine compatible with torch 2.8.0+cu128.
+On Windows, Studio runs on x64 with a local CUDA pack. The Setup and portable executables contain the speech client, fixed synthetic profiles, prepared clips and bundled CPU voices. They do not install Python, CUDA, GPU dependencies or Qwen weights. The optional pack lives in `%LOCALAPPDATA%\OrgAI-Voice\Studio-v2`. The host checks a pinned system CPython 3.12.10 executable, pack marker, file types and model sizes. The worker checks SHA-256 digests before using any model files. The installed Python libraries must come from a trusted local cache. Use a CUDA-capable machine compatible with torch 2.8.0+cu128.
 
 The preparation helper uses only local inputs and an existing uv cache. It refuses to overwrite an existing pack. Use the 11 assets in `src/main/voice/studioModel.json` from [revision fd4b2543](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/tree/fd4b254389122332181a7c3db7f27e918eec64e3), the pinned [accelerator wheel](https://pypi.org/project/faster-qwen3-tts/0.3.2/), and the exact cached requirements. Verification of an existing pack does not install anything.
 

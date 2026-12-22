@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
 import { lstat, statfs } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { VoiceState } from '@shared/types'
@@ -24,6 +25,13 @@ export function supportsMetal(platform: string, arch: string, kernel: string): b
   return platform === 'darwin' && arch === 'arm64' && Number(kernel.split('.')[0]) >= 23
 }
 
+async function hasStudioGPU(helper: string) {
+  const { stdout } = await promisify(execFile)(helper, ['--device'], {
+    encoding: 'utf8', timeout: 10_000, maxBuffer: 64, env: { PATH: '/usr/bin:/bin' }
+  })
+  return stdout.trim() === 'MTL0'
+}
+
 export function createAppleStudio(
   contents: string, dataDir: string, makeSession: typeof studioSession,
   store = createModelStore(join(dataDir, 'studio-voice'), METAL_WEIGHTS, undefined, undefined, 'studio-metal-v1')
@@ -33,7 +41,7 @@ export function createAppleStudio(
   const helper = join(contents, 'Helpers', 'orgai-studio-metal')
   const session = () => makeSession(verified, () => spawn(helper, [store.modelDirectory], {
     cwd: contents, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
-    env: { PATH: '/usr/bin:/bin', GGML_BACKEND: 'MTL0', LC_ALL: 'C' }
+    env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' }
   }), 'metal')
   let current = session()
   let damaged = false
@@ -41,12 +49,17 @@ export function createAppleStudio(
   let disposed = false
   let progress: number | undefined
   let verifying: Promise<boolean> | undefined
+  let device: Promise<boolean> | undefined
 
   async function supported() {
     try {
       if (disposed || removing || !(await lstat(join(contents, 'Helpers'))).isDirectory()) return false
       const file = await lstat(helper)
-      return file.isFile() && file.size > 0 && !!(file.mode & 0o111)
+      if (!file.isFile() || !file.size || !(file.mode & 0o111)) return false
+      // A virtual Mac can report arm64 and a Metal device yet lack the
+      // GPU operations needed for conversation. Keep the six bundled voices.
+      device ??= hasStudioGPU(helper).catch(() => false)
+      return await device && !disposed && !removing
     } catch { return false }
   }
 
