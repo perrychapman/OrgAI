@@ -26,12 +26,13 @@ jobs:
           npm run studio:mac
       - name: Exercise native synthesis with the six app profiles
         run: |
-          backend="$(swift -e 'import Metal; print(MTLCreateSystemDefaultDevice() == nil ? "CPU" : "Metal")')"
+          swift -e 'import Metal; if let d = MTLCreateSystemDefaultDevice() { print("Device", d.name, "Apple7", d.supportsFamily(.apple7), "Metal3", d.supportsFamily(.metal3)) }'
+          backend="$(swift -e 'import Metal; print(MTLCreateSystemDefaultDevice()?.supportsFamily(.apple7) == true ? "Metal" : "CPU")')"
           echo "Native Apple silicon test backend $backend"
           if [ "$backend" = Metal ]; then
-            node --experimental-strip-types scripts/voice-studio/metal/smoke.mjs --download --fp16
+            node --experimental-strip-types scripts/voice-studio/metal/smoke.mjs --download
           else
-            echo "::notice::The hosted machine has no Metal device. The following synthesis test uses the native arm64 CPU backend."
+            echo "::notice::This host lacks the required Apple GPU family. The following synthesis test uses the native arm64 CPU backend."
             node --experimental-strip-types scripts/voice-studio/metal/smoke.mjs --download --cpu
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

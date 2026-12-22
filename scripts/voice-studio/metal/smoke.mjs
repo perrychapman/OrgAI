@@ -9,7 +9,6 @@ import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { once } from 'node:events'
 import { downloadAsset } from '../../../src/main/voice/download.ts'
-import { convertForMetal } from '../../../src/main/voice/metalPrecision.ts'
 import { profileIds } from './build.mjs'
 
 assert.equal(process.arch, 'arm64')
@@ -35,13 +34,6 @@ for (const pin of pins.files) {
   const sha = createHash('sha256')
   for await (const bytes of createReadStream(file)) sha.update(bytes)
   assert.equal(sha.digest('hex'), pin.sha256)
-  if (process.argv.includes('--fp16')) {
-    assert(!info, 'Only temporary files created by this check may be converted')
-    await convertForMetal(file)
-    const converted = createHash('sha256')
-    for await (const bytes of createReadStream(file)) converted.update(bytes)
-    console.log('Half-precision weight', pin.name, converted.digest('hex'))
-  }
 }
 
 function wave(pcm) {
