@@ -1,0 +1,89 @@
+name: Apple silicon voice qualification
+on:
+  push:
+    branches: [codex/apple-silicon-studio]
+permissions:
+  contents: read
+concurrency:
+  group: apple-voice-qualification
+  cancel-in-progress: true
+
+jobs:
+  native:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+      - name: Build pinned native helper and test the protocol
+        run: |
+          test "$(uname -m)" = arm64
+          node scripts/voice-studio/metal/test-worker.mjs
+          npm run studio:mac
+      - name: Exercise real BF16 synthesis with the six app profiles
+        run: |
+          backend="$(swift -e 'import Metal; print(MTLCreateSystemDefaultDevice() == nil ? "CPU" : "Metal")')"
+          echo "Native Apple silicon test backend $backend"
+          if [ "$backend" = Metal ]; then
+            node --experimental-strip-types scripts/voice-studio/metal/smoke.mjs --download
+          else
+            echo "::notice::The hosted machine has no Metal device. The following synthesis test uses the native arm64 CPU backend."
+            node --experimental-strip-types scripts/voice-studio/metal/smoke.mjs --download --cpu
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: Apple-silicon-voice-samples
+          path: node_modules/.cache/orgai-metal/report
+          if-no-files-found: warn
+          retention-days: 7
+
+  app:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      ORGAI_WINDOW_LARGER_THAN_SCREEN: '1'
+      ORGAI_QUIET: '1'
+      E2E_TIME_SCALE: '2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+          cache: npm
+      - name: Check Apple silicon and prepare a disposable fixture
+        run: |
+          test "$(node -p process.arch)" = arm64
+          git config --global user.email 'fixture@example.invalid'
+          git config --global user.name 'OrgAI Test'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test -- --maxWorkers=2 src/main/voice src/renderer/src/components/voice
+      - run: npm run build
+      - name: Package arm64 app locally on the runner
+        run: |
+          node_modules/.bin/electron-builder --mac zip --arm64 --publish never
+          cd release
+          shasum -a 256 *-arm64.zip > SHA256SUMS.txt
+      - name: Verify native app boot, bundled voices and dynamic libraries
+        run: npm run pack:verify
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: OrgAI-Apple-silicon-test
+          path: |
+            release/*-arm64.zip
+            release/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Walk through Mac setup, voice and interruptions with fake media
+        run: |
+          node e2e/voice-startup.mjs
+          node e2e/voice-orchestrator.mjs
