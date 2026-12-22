@@ -20,6 +20,10 @@ sys.addaudithook(offline)
 out = sys.stdout.buffer
 sys.stdout = sys.stderr
 pack = Path(sys.argv[1])
+# Recheck at launch because the desktop's availability result is cached.
+for directory in (pack.parent, pack, pack / "packages", pack / "model", pack / "model" / "speech_tokenizer"):
+    if directory.is_symlink() or directory.is_junction() or not directory.is_dir():
+        raise RuntimeError("Unexpected Studio directory.")
 sys.path.append(str(pack / "packages"))
 jobs = queue.Queue(maxsize=1)
 latest = 0

@@ -226,14 +226,23 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     log(`${ok ? 'ok  ' : 'fail'}  ${id}  ${detail}`)
   }
   log(`Checking the packaged app in ${paths.unpackedDir}`)
-  const voiceFiles = ['voice-models-v1/.verified-models', 'voice-pocket-v1/.verified-models', 'arthur.wav', 'ivy.wav', 'nora.wav', 'miles.wav', 'NOTICE.txt', 'Apache-2.0.txt']
+  const sources = new Map([
+    ['voice-models-v1/silero-vad/silero_vad.onnx', 'silero_vad.onnx'],
+    ['voice-models-v1/silero-vad/LICENSE', 'silero-license.txt'],
+    ['studio-voices.safetensors', 'studio-voices.safetensors'],
+    ...['arthur.wav', 'ivy.wav', 'nora.wav', 'miles.wav'].map(name => [name, name])
+  ])
+  const voiceFiles = ['voice-models-v1/.verified-models', 'voice-pocket-v1/.verified-models', ...sources.keys(), 'NOTICE.txt', 'Apache-2.0.txt']
   const missingVoice = voiceFiles.filter(file => {
     const packed = path.join(paths.resourcesDir, 'voice', file)
     const info = fs.lstatSync(packed, { throwIfNoEntry: false })
     if (!info?.isFile() || !info.size) return true
-    return file.endsWith('.wav') && (info.size > 480044 || !fs.readFileSync(packed).equals(fs.readFileSync(path.join(root, 'build', file))))
+    const source = sources.get(file)
+    if (!source) return false
+    const original = fs.readFileSync(path.join(root, 'build', source))
+    return info.size !== original.length || !fs.readFileSync(packed).equals(original)
   })
-  report('Offline voice', !missingVoice.length, missingVoice.length ? 'Missing or invalid ' + missingVoice.join(', ') : 'Both voice packs, references and notices present')
+  report('Offline voice', !missingVoice.length, missingVoice.length ? 'Missing or invalid ' + missingVoice.join(', ') : 'Voice packs, detector, profiles and notices verified')
 
   report('(a) app binary', fs.existsSync(paths.appBinary), fs.existsSync(paths.appBinary) ? 'there' : `missing (${paths.appBinary})`)
   if (platform === 'win32' || platform === 'darwin') {

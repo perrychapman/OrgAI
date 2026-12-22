@@ -123,6 +123,11 @@ function fakeRelease({ unpacked = ['@anthropic-ai/claude-agent-sdk', '@openai/co
   fs.mkdirSync(path.dirname(p.appBinary), { recursive: true })
   fs.writeFileSync(p.appBinary, '')
   fs.mkdirSync(p.resourcesDir, { recursive: true })
+  const detector = path.join(p.resourcesDir, 'voice', 'voice-models-v1', 'silero-vad')
+  fs.mkdirSync(detector, { recursive: true })
+  fs.copyFileSync(path.join(ROOT, 'build', 'silero_vad.onnx'), path.join(detector, 'silero_vad.onnx'))
+  fs.copyFileSync(path.join(ROOT, 'build', 'silero-license.txt'), path.join(detector, 'LICENSE'))
+  fs.copyFileSync(path.join(ROOT, 'build', 'studio-voices.safetensors'), path.join(p.resourcesDir, 'voice', 'studio-voices.safetensors'))
   for (const file of ['voice-models-v1/.verified-models', 'voice-pocket-v1/.verified-models', 'arthur.wav', 'ivy.wav', 'nora.wav', 'miles.wav', 'NOTICE.txt', 'Apache-2.0.txt']) {
     const target = path.join(p.resourcesDir, 'voice', file)
     fs.mkdirSync(path.dirname(target), { recursive: true })
@@ -185,6 +190,19 @@ test('main: a plain desktop package passes every check', async () => {
   const r = await runMain(fakeRelease(), CLEAN_ASAR)
   assert.equal(r.code, 0, r.out)
   assert.match(r.out, /All checks passed/)
+})
+
+test('main: missing detector, altered license and substituted Studio voices all block a package', async () => {
+  const fake = fakeRelease()
+  const { resourcesDir } = packagedPaths(process.platform, process.arch, fake.release)
+  const detector = path.join(resourcesDir, 'voice', 'voice-models-v1', 'silero-vad')
+  fs.unlinkSync(path.join(detector, 'silero_vad.onnx'))
+  fs.writeFileSync(path.join(detector, 'LICENSE'), 'wrong')
+  const profiles = path.join(resourcesDir, 'voice', 'studio-voices.safetensors')
+  fs.writeFileSync(profiles, Buffer.alloc(fs.statSync(profiles).size))
+  const r = await runMain(fake, CLEAN_ASAR)
+  assert.equal(r.code, 1)
+  for (const name of ['silero_vad.onnx', 'silero-vad/LICENSE', 'studio-voices.safetensors']) assert.ok(r.out.includes(name))
 })
 
 test('main: rejects replacement artwork', { skip: !['win32', 'darwin'].includes(process.platform) }, async () => {

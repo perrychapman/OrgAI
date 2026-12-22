@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstat, readFile } from 'node:fs/promises'
-import { join, parse } from 'node:path'
+import { dirname, join, parse } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { spokenEnglish } from '@shared/voiceEnglish'
 import { studioVoice, STUDIO_SPEAKERS } from '@shared/studioVoices'
@@ -40,6 +40,14 @@ export function studioText(text: string) {
   )
 }
 
+// Do not follow a redirected OrgAI-Voice parent to a different Python pack.
+export async function studioDirectoriesPresent(pack: string): Promise<boolean> {
+  for (const dir of [dirname(pack), pack, join(pack, 'packages'), join(pack, 'model'), join(pack, 'model', 'speech_tokenizer')]) {
+    if (!(await lstat(dir)).isDirectory()) return false
+  }
+  return true
+}
+
 export function createStudioClient(resourceDir: string): StudioClient {
   // The optional pack uses a pinned, system-installed interpreter and isolated
   // imports. No PATH resolution, shell, renderer path, server or account.
@@ -53,14 +61,12 @@ export function createStudioClient(resourceDir: string): StudioClient {
     if (process.platform !== 'win32' || process.arch !== 'x64' || !/^[A-Za-z]:[\\/]/.test(base) ||
         !/^[A-Za-z]:[\\/]/.test(system)) return false
     try {
+      if (!await studioDirectoriesPresent(pack)) return false
       const marker = join(pack, 'READY')
       if (!(await lstat(marker)).isFile() || (await readFile(marker, 'utf8')).trim() !== 'qwen-base-1.7b-v2') return false
       const info = await lstat(profiles)
       if (!info.isFile() || info.size !== STUDIO_PROFILES.bytes ||
           createHash('sha256').update(await readFile(profiles)).digest('hex') !== STUDIO_PROFILES.sha256) return false
-      for (const dir of [pack, join(pack, 'packages'), join(pack, 'model'), join(pack, 'model', 'speech_tokenizer')]) {
-        if (!(await lstat(dir)).isDirectory()) return false
-      }
       if (!(await lstat(python)).isFile() || createHash('sha256').update(await readFile(python)).digest('hex') !==
           '4d6f5f81a4bca11191c4c7c6b43632694d0a4ce74e068619d8fdc161d469859a') return false
       for (const asset of assets) {

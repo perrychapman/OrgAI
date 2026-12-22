@@ -1,7 +1,10 @@
 import { EventEmitter } from 'node:events'
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
-import { studioSession, studioText } from './studioClient'
+import { studioDirectoriesPresent, studioSession, studioText } from './studioClient'
 
 const input = { text: 'Dr. A. J. Smith says the API needs latency < 200 ms.', speaker: 400, delivery: 'expressive' as const, speed: 1 }
 const samples = Buffer.from(Float32Array.from([.125, -.25, .5]).buffer).toString('base64')
@@ -31,6 +34,22 @@ function setup() {
 }
 
 afterEach(() => vi.useRealTimers())
+
+it('checks the Studio parent itself before following the path to the Python packages', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'orgai-studio-root-'))
+  const home = join(folder, 'ordinary')
+  const pack = join(home, 'Studio-v2')
+  try {
+    await mkdir(join(pack, 'packages'), { recursive: true })
+    await mkdir(join(pack, 'model', 'speech_tokenizer'), { recursive: true })
+    expect(await studioDirectoriesPresent(pack)).toBe(true)
+    const alias = join(folder, 'OrgAI-Voice')
+    await symlink(home, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    expect(await studioDirectoriesPresent(join(alias, 'Studio-v2'))).toBe(false)
+  } finally {
+    await rm(folder, { recursive: true, force: true })
+  }
+})
 
 it('buffers split frames, expands speech, and emits intact 24 kHz audio to the active request', async () => {
   const { client, send, start, commands, warm, kill } = setup()
