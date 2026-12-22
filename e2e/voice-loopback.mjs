@@ -55,7 +55,7 @@ try {
     }
     const ambient = background && await context.decodeAudioData(Uint8Array.from(atob(background), c => c.charCodeAt(0)).buffer)
     const nearby = background && await create('Please send the report to the team.')
-    const question = await create((background ? 'Jarvis, ' : '') + 'Please check the latest changes and tell me what you find.')
+    const question = await create((background ? (speaker === 400 ? 'Aiden, ' : 'Daniel, ') : '') + 'Please check the latest changes and tell me what you find.')
     const interruption = await create('Wait a moment. Please check the second file instead.')
     const clarification = await create('Please check the second file instead.')
     window.syntheticSpeech = async (which) => {
@@ -223,7 +223,7 @@ try {
     'Studio starts with streamed audio and queues contiguous output')
   }
   if (background) {
-    check(!/jarvis|send the report/i.test(first.at(-1)), 'Only the addressed instruction reaches the run')
+    check(!/aid[ea]n|daniel|send the report/i.test(first.at(-1)), 'Only the addressed instruction reaches the run')
   } else {
     await page.evaluate(() => window.syntheticSpeech('interrupt'))
     await phase('hearing').waitFor({ timeout: t(3500) })

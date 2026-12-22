@@ -28,6 +28,7 @@ export interface VoicePreferences {
   adaptive?: boolean
   noiseFilter?: boolean
   requireAddress?: boolean
+  fixedAddress?: boolean
   delivery?: Delivery
   continuous?: boolean
   speaker: number
@@ -67,6 +68,7 @@ export function voicePreferences(speakers: VoiceState['speakers']): VoicePrefere
     adaptive: saved?.adaptive === true || (saved?.adaptive === undefined && saved?.pauseMs === undefined),
     noiseFilter: saved?.noiseFilter !== false,
     requireAddress: saved?.requireAddress === true,
+    fixedAddress: saved?.fixedAddress === true,
     delivery: saved?.delivery === 'steady' || saved?.delivery === 'conversational' || saved?.delivery === 'expressive'
       ? saved.delivery : speakers.some(s => s.id >= 200) ? 'expressive' : 'conversational',
     continuous: saved?.continuous !== false,

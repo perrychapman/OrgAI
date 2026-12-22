@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type CSSProperties, type ReactElement } from 'react'
 import { ArrowRight, Plus, Trash2, Volume2 } from 'lucide-react'
+import { voiceAddress } from './voiceIdentity'
 import { studioVoice } from '@shared/studioVoices'
 import type { VoiceState } from '@shared/types'
 import { Button } from '../ui/Button'
@@ -103,7 +104,7 @@ export function PlaybackSettings({ selected, update, outputs, startupId, metal }
       <SettingRow title="Volume" width="select" control={<Range name="volume" label="Volume" value={selected.volume}
         min={0} max={100} step={5} display={selected.volume + '%'} change={volume => update({ volume })} />} />
       <SettingRow id={id + '-device'} title="Audio output" width="select"
-        description={missing ? 'Reconnect this device or choose System default.' : 'Where you’ll hear Jarvis.'}
+        description={missing ? 'Reconnect this device or choose System default.' : 'Where you’ll hear spoken replies.'}
         control={<Select label="Audio output" describedBy={settingDescId(id + '-device')} testId="voice-output"
           value={selected.output ?? ''} invalid={!!missing} options={[
             { value: '', label: 'System default' },
@@ -127,7 +128,8 @@ export function PlaybackSettings({ selected, update, outputs, startupId, metal }
   )
 }
 
-export function ConversationSettings({ selected, update, detection, inputs }: SettingsProps & { detection?: boolean; inputs: MediaDeviceInfo[] }): ReactElement {
+export function ConversationSettings({ selected, update, detection, inputs, speaker }: SettingsProps & { speaker: string; detection?: boolean; inputs: MediaDeviceInfo[] }): ReactElement {
+  const address = voiceAddress(speaker, selected)
   const missing = selected.input && !inputs.some(d => d.deviceId === selected.input)
   const id = useId()
   const toggle = (field: 'greeting' | 'progress' | 'interruptible' | 'continuous' | 'noiseFilter' | 'requireAddress', test: string, title: string, description: string) =>
@@ -151,8 +153,16 @@ export function ConversationSettings({ selected, update, detection, inputs }: Se
             ...(missing ? [{ value: selected.input!, label: 'Saved mic · unavailable', disabled: true }] : [])
           ]} onChange={input => update({ input })} />} />
       {detection && toggle('noiseFilter', 'noise-filter', 'Filter background noise', 'Listen for speech before pausing or sending. Other voices can still be heard.')}
-      {toggle('requireAddress', 'require-address', 'Say “Jarvis” first', 'In shared spaces, start each request with “Jarvis” or “Hey Jarvis”. Nearby speech may still pause a reply.')}
-      {toggle('interruptible', 'interruptible', 'Talk to interrupt', 'Start speaking to pause a reply. If words overlap, Jarvis can ask you to repeat.')}
+      {toggle('requireAddress', 'require-address', 'Require a name first',
+        selected.requireAddress ? 'Start each request with “' + address + '” or “Hey ' + address + '”. Nearby speech can still interrupt.'
+          : 'In shared spaces, wait for a name before sending a request.')}
+      {selected.requireAddress && <SettingRow id={id + '-address'} title="Listen for" width="select"
+        description="Use the speaker’s name, or choose a fixed phrase if names are often misheard."
+        control={<Select label="Listen for" describedBy={settingDescId(id + '-address')} testId="voice-address"
+          value={selected.fixedAddress ? 'fixed' : 'speaker'}
+          options={[{ value: 'speaker', label: speaker + ' · selected voice' }, { value: 'fixed', label: 'Voice Assistant' }]}
+          onChange={value => update({ fixedAddress: value === 'fixed' })} />} />}
+      {toggle('interruptible', 'interruptible', 'Talk to interrupt', 'Start speaking to pause a reply. If words overlap, you may be asked to repeat.')}
       <SettingRow id={id + '-pause'} title="Send after" width="select"
         description={selected.adaptive ? 'Wait longer if your thought sounds unfinished.' : 'How long to wait after you stop speaking.'}
         control={<Select label="Send after" describedBy={settingDescId(id + '-pause')}
@@ -174,18 +184,18 @@ const phrases = [
   ['Read full reply', 'Read the longer version from the conversation.'],
   ['Quiet updates', 'Pause check-ins. Say “Resume updates” to bring them back.'],
   ['Skip reply', 'Stop the current reply and keep listening.'],
-  ['Never mind', 'Drop a request when Jarvis asks for clarification.'],
-  ['Mute replies', 'Switch to captions. Say “Unmute replies” to hear Jarvis again.'],
+  ['Never mind', 'Drop a request during clarification.'],
+  ['Mute replies', 'Switch to captions. Say “Unmute replies” to hear replies again.'],
   ['Pause microphone', 'Pause speech and listening until you resume.'],
   ['Stop listening', 'Close voice mode and leave the run active.']
 ] as const
 
-export function VoiceCommands({ requireAddress }: { requireAddress?: boolean }): ReactElement {
+export function VoiceCommands({ requireAddress, speaker }: { requireAddress?: boolean; speaker: string }): ReactElement {
   return <Card title="Voice commands" count={phrases.length}>
     <dl className="voice-command-list">
-      {phrases.map(([phrase, effect]) => <div key={phrase}><dt>“{requireAddress && !phrase.startsWith('Jarvis') ? 'Jarvis, ' + phrase.toLowerCase() : phrase}”</dt><dd>{effect}</dd></div>)}
+      {phrases.map(([phrase, effect]) => <div key={phrase}><dt>“{requireAddress && !['Stop listening', 'Pause microphone'].includes(phrase) ? speaker + ', ' + phrase.toLowerCase() : phrase}”</dt><dd>{effect}</dd></div>)}
     </dl>
-    <p className="voice-settings-note">{requireAddress ? 'Say “Jarvis” first, including when you repeat a request.' : 'Say a phrase on its own.'} Recognized commands stay on this device.</p>
+    <p className="voice-settings-note">{requireAddress ? 'Say “' + speaker + '” first, including when you repeat a request. Pause and stop also work without a name.' : 'Say a phrase on its own.'} Recognized commands stay on this device.</p>
   </Card>
 }
 
@@ -222,7 +232,7 @@ export function PronunciationSettings({ selected, update, play, busy }: Settings
   return <Card title="Pronunciations" count={dictionary.size} testId="voice-dictionary"
     action={<Button icon={Plus} size="sm" testId="voice-add-word" inert={rows.length >= 24} onClick={append}>Add term</Button>}>
     <div className="voice-dict" ref={box}>
-      <p className="voice-settings-note">Teach Jarvis how to say a name or acronym. Match the spelling and capitalization in your text.</p>
+      <p className="voice-settings-note">Choose how to pronounce a name or acronym. Match the spelling and capitalization in your text.</p>
       <div className="voice-pair voice-pair-labels" aria-hidden="true"><span>Written as</span><span /><span>Say it like</span></div>
       {rows.map((row, i) => {
         const bad = dictionary.invalid.includes(i + 1)

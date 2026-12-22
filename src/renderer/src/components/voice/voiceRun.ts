@@ -7,12 +7,48 @@ export type VoiceCommand = 'status' | 'repeat' | 'full' | 'stop' | 'skip' | 'pau
 
 const tokens = (text: string): string => text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu)?.join(' ') ?? ''
 
+// Use a whole, leading name. A mention, possessive or partial name must
+// never enable hands-free sending. Allow only explicit spelling variants.
+function addressedRequest(text: string, variants: string[]): string | undefined {
+  const leading = text.replace(/^\s*(?:hey[\s,!.…–—-]+)?/iu, '')
+  for (const variant of variants) {
+    if (leading.slice(0, variant.length).toLowerCase() !== variant) continue
+    const rest = leading.slice(variant.length)
+    if (!rest || /^[\s,!.?:…–—-]/u.test(rest)) return rest.replace(/^[\s,!.?:…–—-]+/u, '').trim()
+  }
+}
+
+// Recognition can repeat a name on either side of a short instruction.
+// Normalize only for local classification. Keep the original request intact
+// after the one mandatory address, including names that are part of the task.
+function localPhrase(text: string, speaker: string) {
+  const name = tokens(speaker)
+  const variants = name === 'aiden' ? ['aiden', 'aidan'] : name === 'sohee' ? ['sohee', 'so hee'] : name ? [name] : []
+  const addressed = addressedRequest(text, variants)
+  let body = addressed ?? text
+  while (body) {
+    const next = addressedRequest(body, variants)
+    if (next === undefined) break
+    body = next
+  }
+  let command = tokens(body)
+  while (command) {
+    const end = variants.find(variant => command.endsWith(' ' + variant))
+    if (!end) break
+    command = command.slice(0, -end.length - 1)
+  }
+  return { addressed, command }
+}
+
 /** Only exact phrases control the session. No shortcut operates on the run itself. */
-export function voiceCommand(text: string): VoiceCommand | undefined {
-  const command = tokens(text)
-  if (command === 'jarvis status' || /^(?:jarvis )?(?:how(?: s| is) it going|what(?: s| is) the status|any updates|where are we|what are you working on|who(?: s| is) working on (?:it|this)|are you still there)$/.test(command)) return 'status'
-  if (/^jarvis (?:repeat that|repeat|read that again)$/.test(command) || /^(?:can|could) you (?:repeat|say) that(?: again)?$/.test(command)) return 'repeat'
-  switch (command.replace(/^jarvis /, '')) {
+export function voiceCommand(text: string, speaker = 'Assistant'): VoiceCommand | undefined {
+  return localCommand(localPhrase(text.replace(/^\s*["“]/, ''), speaker))
+}
+
+function localCommand({ addressed, command }: ReturnType<typeof localPhrase>): VoiceCommand | undefined {
+  if ((addressed !== undefined && command === 'status') || /^(?:how(?: s| is) it going|what(?: s| is) the status|any updates|where are we|what are you working on|who(?: s| is) working on (?:it|this)|are you still there)$/.test(command)) return 'status'
+  if ((addressed !== undefined && /^(?:repeat that|repeat|read that again)$/.test(command)) || /^(?:can|could) you (?:repeat|say) that(?: again)?$/.test(command)) return 'repeat'
+  switch (command) {
     case 'run status': return 'status'
     case 'repeat reply': return 'repeat'
     case 'read full reply':
@@ -33,14 +69,14 @@ export function voiceCommand(text: string): VoiceCommand | undefined {
 /** Never let material heard over the speakers add a new instruction. If two
  * local decodes disagree about content (especially a lost "don't"), ask for
  * a fresh utterance. Only fixed lead-ins can be restored. */
-export function compareInterruption(clean: string, complete: string): { text: string; review: boolean; localOnly?: boolean } {
+export function compareInterruption(clean: string, complete: string, speaker = 'Assistant'): { text: string; review: boolean; localOnly?: boolean } {
   const tail = tokens(clean)
   const full = tokens(complete)
   if (tail === full) return { text: clean, review: false }
   if (tail && full.endsWith(' ' + tail)) {
     const prefix = full.slice(0, -tail.length - 1)
-    if (voiceCommand(complete)) return { text: complete, review: false, localOnly: true }
-    if (!voiceCommand(clean) && /^(wait|hey|please|actually|okay|well|sorry)$/.test(prefix)) {
+    if (voiceCommand(complete, speaker)) return { text: complete, review: false, localOnly: true }
+    if (!voiceCommand(clean, speaker) && /^(wait|hey|please|actually|okay|well|sorry)$/.test(prefix)) {
       const intro = prefix[0].toUpperCase() + prefix.slice(1)
       return { text: intro + ' ' + clean.replace(/^(A|An|The)\b/, s => s.toLowerCase()), review: false }
     }
@@ -67,33 +103,22 @@ function responseOnly(text: string): boolean {
 
 /** Interpret the complete utterance once. An uncertain first block taints all
  * later blocks. Never keep a candidate that a subsequent "yes" could send. */
-export function voiceTurn(words: string, review: StartReview, clarifying: boolean, interrupted: boolean, requireAddress = false): VoiceTurn {
+export function voiceTurn(words: string, review: StartReview, clarifying: boolean, interrupted: boolean, requireAddress = false, speaker = 'Assistant'): VoiceTurn {
   // This is a local transcript filter within an explicitly started session.
   // No command opens the microphone. Stop/pause remain available at all times.
-  if (requireAddress) {
-    const address = /^\s*(?:hey[\s,!.…-]+)?jarvis(?=[\s,!.?:…-]|$)[\s,!.?:…-]*/iu.exec(words)
-    if (!address) {
-      const stop = voiceCommand(words)
-      return review !== 'echo' && (stop === 'pause' || stop === 'stop') ? { kind: 'command', action: stop } : { kind: 'ignore' }
-    }
-    const request = words.slice(address[0].length).trim()
-    const turn = voiceTurn('Jarvis ' + request, review, clarifying, interrupted)
-    if (turn.kind === 'message') {
-      // Address removal must not turn a local command into a run instruction.
-      const action = voiceCommand(request)
-      if (action) return { kind: 'command', action }
-      return request && tokens(request) ? { kind: 'message', text: request } : { kind: 'ignore' }
-    }
-    return turn
+  const interpreted = localPhrase(requireAddress ? words : words.replace(/^\s*["“]/, ''), speaker)
+  const { addressed, command } = interpreted
+  const action = localCommand(interpreted)
+  if (requireAddress && addressed === undefined) {
+    return review !== 'echo' && (action === 'pause' || action === 'stop') ? { kind: 'command', action } : { kind: 'ignore' }
   }
   const heard = tokens(words)
-  const action = voiceCommand(words)
   if (review === 'echo') {
     // A microphone picking up the clarification itself must not create a loop.
     return clarifying ? { kind: 'ignore' } : { kind: 'clarify', prompt: VOICE_CUES.echo }
   }
   if (action === 'pause' || action === 'stop') return { kind: 'command', action }
-  const reply = heard.replace(/^(?:jarvis )?(?:please )?/, '').replace(/ (?:please|thanks|thank you|jarvis)$/, '')
+  const reply = command.replace(/^please /, '').replace(/ (?:please|thanks|thank you)$/, '')
   if (clarifying && /^(?:no )?(?:never ?mind|cancel that|cancel|forget (?:it|that)|scratch that|ignore that)$/.test(reply)) {
     return { kind: 'dismiss' }
   }
@@ -104,13 +129,16 @@ export function voiceTurn(words: string, review: StartReview, clarifying: boolea
   }
   if (empty) return { kind: 'ignore' }
   if (action) return { kind: 'command', action }
-  if (/^(?:(?:hi|hey|hello) )?jarvis$/.test(heard) ||
-      (interrupted && /^(?:wait|one moment|hold on|hang on|just a second)$/.test(heard))) {
+  if ((addressed !== undefined && !command) || heard === 'hi ' + tokens(speaker) || heard === 'hello ' + tokens(speaker) ||
+      (interrupted && /^(?:wait|one moment|hold on|hang on|just a second)$/.test(command))) {
     return { kind: 'clarify', prompt: 'Sure. I’m listening.' }
   }
-  if (interrupted && /^(?:jarvis )?stop$/.test(heard)) return { kind: 'command', action: 'skip' }
+  if (interrupted && command === 'stop') return { kind: 'command', action: 'skip' }
   if (clarifying && responseOnly(reply)) {
     return { kind: 'clarify', prompt: 'What would you like me to do? Please say the full request.' }
+  }
+  if (requireAddress && addressed !== undefined) {
+    return tokens(addressed) ? { kind: 'message', text: addressed } : { kind: 'ignore' }
   }
   return { kind: 'message', text: words }
 }

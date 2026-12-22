@@ -1,6 +1,6 @@
 # Studio v2 voice guide
 
-Open **Jarvis → Voice preferences → Voice & audio** and click the speaker's name. **Short sample** is a quick introduction. Select **Long reply → Preview voice** to hear a complete three-paragraph answer. Paste up to 2,000 characters of your own text. You can stop, choose a different voice and compare the same passage. The preview never opens the microphone.
+Open **Voice Assistant → Voice preferences → Voice & audio** and click the speaker's name. **Short sample** is a quick introduction. Select **Long reply → Preview voice** to hear a complete three-paragraph answer. Paste up to 2,000 characters of your own text. You can stop, choose a different voice and compare the same passage. The preview never opens the microphone.
 
 With a local Studio v2 pack, the picker offers six voices. New profiles start with Jasper. A saved available voice stays selected. **Choose a voice** appears when a previously saved speaker is unavailable. The choice is explicit so the narrator cannot silently change after a restart. A machine without the optional pack shows six CPU voices instead.
 
@@ -13,17 +13,19 @@ With a local Studio v2 pack, the picker offers six voices. New profiles start wi
 | Sohee | Female | American | Soft and thoughtful |
 | Isabella | Female | British | Clear and relaxed |
 
+Choose a voice by its name and shape. Jasper has amber contours, Aiden has blue orbits and Daniel has cyan waves. Eva has a coral bloom, Sohee has a jade spiral and Isabella has violet loops. The shape responds to your microphone and spoken replies. It also identifies the speaker with motion paused.
+
 ## Apple silicon
 
-Use the **arm64** build of OrgAI on macOS 14 or newer. The app includes six built-in voices and English speech recognition. Studio also needs an Apple GPU with Metal support. A virtual Mac without that support keeps the six built-in voices. To use the same six Studio profiles as Windows, open **Jarvis → Voice preferences → Voice & audio → Studio for Apple silicon**. Choose **Download** and allow about 4.5 GB of free space. OrgAI checks the two model files before activating them. Choose a speaker and try **Long reply**, then start a conversation. The first use of the microphone requires permission from macOS.
+Use the **arm64** build of OrgAI on macOS 14 or newer. The app includes six built-in voices and English speech recognition. Studio also needs an Apple GPU with Metal support. A virtual Mac without that support keeps the six built-in voices. To use the same six Studio profiles as Windows, open **Voice Assistant → Voice preferences → Voice & audio → Studio for Apple silicon**. Choose **Download** and allow about 4.5 GB of free space. OrgAI checks the two model files before activating them. Choose a speaker and try **Long reply**, then start a conversation. The first use of the microphone requires permission from macOS.
 
 Studio uses the app's native arm64 helper, the [qwentts.cpp engine](https://github.com/ServeurpersoCom/qwentts.cpp/tree/6fae92914045cd83364d2845ceaa0f7969727319) and [Qwen3-TTS 1.7B Base BF16 weights](https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF). Speech is generated on the Mac. You can cancel a download or remove the pack in the same pane. The app keeps its bundled voices. No Python environment, separate voice service or API key is required.
 
-Answer permission requests and questions on the card. Jarvis can tell you a decision is pending without speaking its contents. Your microphone stays active for local controls, and the conversation resumes after the last card closes and you pause. Stopping the mic remains final until you start it again.
+Answer permission requests and questions on the card. Voice Assistant can tell you a decision is pending without speaking its contents. Your microphone stays active for local controls, and the conversation resumes after the last card closes and you pause. Stopping the mic remains final until you start it again.
 
 ## Getting started sooner
 
-In **Voice & audio**, choose **Startup options** beside the preview to set when Jarvis prepares live speech. All three options leave the microphone off. A loaded model uses about 4–5 GB of GPU memory.
+In **Voice & audio**, choose **Startup options** beside the preview to set when Voice Assistant prepares live speech. All three options leave the microphone off. A loaded model uses about 4–5 GB of GPU memory.
 
 - **When I open New run** is the default. Opening a supported draft starts one background load. If you stay in text, the model unloads after four idle minutes.
 - **Only when I use voice** waits for a voice surface or a playback request.
@@ -31,7 +33,7 @@ In **Voice & audio**, choose **Startup options** beside the preview to set when 
 
 The greeting and stock Expressive previews use prepared audio during startup. The long example switches to live synthesis once Studio is ready. Custom passages and changes to their pronunciation always use the live model. The selected speaker stays fixed throughout the session.
 
-You can give an instruction immediately. With spoken progress enabled, Jarvis acknowledges an accepted request if Studio is still loading. An unusually slow start can get one more spoken update based on the current run. The first answer is still read when the engine is ready. If loading fails, check the GPU and reopen Voice preferences. Muted sessions can keep listening.
+You can give an instruction immediately. With spoken progress enabled, Voice Assistant acknowledges an accepted request if Studio is still loading. An unusually slow start can get one more spoken update based on the current run. The first answer is still read when the engine is ready. If loading fails, check the GPU and reopen Voice preferences. Muted sessions can keep listening.
 
 ## How the voice stays consistent
 
@@ -41,7 +43,7 @@ You can give an instruction immediately. With spoken progress enabled, Jarvis ac
 - The app feeds related sentences together. Long text breaks at paragraphs and sentence or clause boundaries. At ordinary speed the waveform retains its original pitch. Other speeds use [waveform similarity overlap-add](https://www.mdpi.com/2076-3417/6/2/57) continuously across packets within a phrase. The renderer bounds excessive near-silence, keeps a short pre-roll for soft starts and applies one gradual gain adjustment per answer.
 - The worker uses [faster-qwen3-tts](https://github.com/andimarafioti/faster-qwen3-tts) and returns up to 480 ms of mono 24 kHz audio at a time. It evaluates the generated opening against the selected profile before playback. Weak matches can use up to three blocks of context. Each of at most two retries uses that same speaker. Three rejected takes give an error without playing the failed take. The check covers the opening. Mid-sentence timbre, accent and prosody can still vary.
 - The worker uses private pipes with offline model loading and pinned weights. It receives the requested text, speaker ID and delivery. There is no exposed voice enrollment, arbitrary model path, remote synthesis service or microphone audio in the process. Each new request replaces superseded work in the queue. Cancelling a turn stops scheduled output. Late audio is ignored. The worker exits after four minutes without activity or an open Studio surface's keepalive.
-- **Talk to start** enables hands-free sending under the current run permissions. In shared spaces, **Say “Jarvis” first** applies an address check to transcribed text, without identifying the speaker. When Jarvis cannot verify the first words of an interruption, it can ask for a fresh request verbally.
+- **Talk to start** enables hands-free sending under the current run permissions. In shared spaces, **Require a name first** applies an address check to transcribed text, without identifying the speaker. When Voice Assistant cannot verify the first words of an interruption, it can ask for a fresh request verbally.
 
 ## Listening and continuity checks
 

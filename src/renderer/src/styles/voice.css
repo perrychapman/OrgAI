@@ -232,12 +232,20 @@
   border: 1px solid var(--glass-line);
   padding: var(--space-3) var(--space-4) var(--space-4);
   background:
-    radial-gradient(ellipse at 9% 30%, color-mix(in srgb, var(--info) 15%, transparent), transparent 52%),
-    linear-gradient(110deg, var(--surface-1), color-mix(in srgb, var(--accent) 9%, var(--surface-1)));
+    radial-gradient(ellipse at 9% 30%, color-mix(in srgb, var(--speaker-tone) 15%, transparent), transparent 52%),
+    linear-gradient(110deg, var(--surface-1), color-mix(in srgb, var(--speaker-accent) 9%, var(--surface-1)));
 }
 .voice-audition[data-previewing] { --voice-edge: var(--accent-text); --voice-secondary: var(--info); }
 .voice-audition-head, .voice-audition-actions, .voice-identity-detail { display: flex; align-items: center; }
 .voice-audition-head { gap: var(--space-3); margin-bottom: var(--space-3); }
+.ui-opt-preview:has(.voice-option-art) { display: flex; flex: none; }
+.voice-option-art {
+  position: relative;
+  display: block;
+  width: 34px;
+  height: 34px;
+  pointer-events: none;
+}
 .voice-audition-art {
   width: 98px;
   height: 92px;

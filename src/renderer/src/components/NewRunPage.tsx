@@ -244,7 +244,7 @@ export default function NewRunPage({ project, voice }: { project: Project; voice
   const wide = canChooseMode
   const [scheduleOpen, setScheduleOpen] = useState(false)
   const draftText = useAppStore((s) => s.composerDrafts[newRunDraftKey(project.id)]?.text ?? '')
-  const startLabel = jarvis ? (ask ? 'Ask in Jarvis' : 'Start in Jarvis') : ask ? 'Ask' : 'Start run'
+  const startLabel = jarvis ? (ask ? 'Ask with Voice Assistant' : 'Start with Voice Assistant') : ask ? 'Ask' : 'Start run'
   const limitErrorId = useId()
   const guardBelow = useStrayClickGuard()
   // Cancel leaves the page; the draft text stays saved (composerDrafts). Back to the previous place, else the project's Home.
@@ -387,7 +387,7 @@ export default function NewRunPage({ project, voice }: { project: Project; voice
               {voice && canChooseMode && voiceState?.phase === 'ready' && !!voiceState.speakers.length &&
                 <Button icon={AudioLines} testId="new-run-jarvis" pressed={!!jarvis} className="nr-jarvis-launch"
                   inert={!jarvis && (submitting || busy)} onClick={jarvis ? voice.close : voice.open}>
-                  {jarvis ? 'Close Jarvis' : 'Open Jarvis'}
+                  {jarvis ? 'Close Voice Assistant' : 'Open Voice Assistant'}
                 </Button>}
               <Button variant="ghost" onClick={cancel} testId="new-run-cancel" title="Leave this page. The task text stays saved.">
                 Cancel

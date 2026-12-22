@@ -19,38 +19,38 @@ describe('voice canvas', () => {
 
   it('requires a fresh leading address on every turn in shared spaces, including after clarification', () => {
     const hear = (words: string, clarifying = false) => voiceTurn(words, undefined, clarifying, false, true)
-    for (const line of ['Send that.', 'yes', 'I told Jarvis to send that', 'Jarvisian, send that', 'Jarvis’s request', 'skip reply']) {
+    for (const line of ['Send that.', 'yes', 'I told Assistant to send that', 'Assistantian, send that', 'Assistant’s request', 'skip reply']) {
       expect(hear(line)).toEqual({ kind: 'ignore' })
       expect(hear(line, true)).toEqual({ kind: 'ignore' })
     }
-    expect(hear('Hey, Jarvis! Don’t merge the A.P.I. work.')).toEqual({ kind: 'message', text: 'Don’t merge the A.P.I. work.' })
-    expect(hear('JARVIS, status?')).toEqual({ kind: 'command', action: 'status' })
-    expect(hear('Jarvis, can you repeat that?')).toEqual({ kind: 'command', action: 'repeat' })
-    expect(hear('Jarvis, yes.', true).kind).toBe('clarify')
-    expect(hear('Jarvis.').kind).toBe('clarify')
+    expect(hear('Hey, Assistant! Don’t merge the A.P.I. work.')).toEqual({ kind: 'message', text: 'Don’t merge the A.P.I. work.' })
+    expect(hear('ASSISTANT, status?')).toEqual({ kind: 'command', action: 'status' })
+    expect(hear('Assistant, can you repeat that?')).toEqual({ kind: 'command', action: 'repeat' })
+    expect(hear('Assistant, yes.', true).kind).toBe('clarify')
+    expect(hear('Assistant.').kind).toBe('clarify')
     expect(hear('Stop listening.')).toEqual({ kind: 'command', action: 'stop' })
-    expect(voiceTurn('Jarvis, ship that', 'clipped', false, true, true).kind).toBe('clarify')
-    expect(voiceTurn('Jarvis, ship that', 'echo', true, true, true).kind).toBe('ignore')
+    expect(voiceTurn('Assistant, ship that', 'clipped', false, true, true).kind).toBe('clarify')
+    expect(voiceTurn('Assistant, ship that', 'echo', true, true, true).kind).toBe('ignore')
   })
 
   it('keeps exact local shortcuts out of the run with or without a spoken address', () => {
     expect(voiceCommand('Run status.')).toBe('status')
     expect(voiceCommand('Repeat, reply.')).toBe('repeat')
     expect(voiceCommand('Stop listening!')).toBe('stop')
-    expect(voiceCommand('Jarvis, pause microphone')).toBe('pause')
+    expect(voiceCommand('Assistant, pause microphone')).toBe('pause')
     expect(voiceCommand('Mute replies.')).toBe('mute')
     expect(voiceCommand('Unmute replies')).toBe('unmute')
     expect(voiceCommand('Stop speaking!')).toBe('skip')
     expect(voiceCommand('Skip reply')).toBe('skip')
     expect(voiceCommand('Stop listening to changes in the folder')).toBeUndefined()
-    expect(voiceCommand('Jarvis, status?')).toBe('status')
-    expect(voiceCommand('Jarvis, run status.')).toBe('status')
-    expect(voiceCommand('JARVIS, repeat that!')).toBe('repeat')
-    expect(voiceCommand('Jarvis... stop listening.')).toBe('stop')
-    expect(voiceCommand('Jarvis—stop listening.')).toBe('stop')
-    expect(voiceCommand('“Jarvis, status.”')).toBe('status')
-    expect(voiceCommand('Jarvis, status — and costs?')).toBeUndefined()
-    for (const message of ['stop', 'Stop run', 'repeat that', 'How is Jarvis?', 'Jarvis, approve this.', 'Jarvis status and next steps']) {
+    expect(voiceCommand('Assistant, status?')).toBe('status')
+    expect(voiceCommand('Assistant, run status.')).toBe('status')
+    expect(voiceCommand('ASSISTANT, repeat that!')).toBe('repeat')
+    expect(voiceCommand('Assistant... stop listening.')).toBe('stop')
+    expect(voiceCommand('Assistant—stop listening.')).toBe('stop')
+    expect(voiceCommand('“Assistant, status.”')).toBe('status')
+    expect(voiceCommand('Assistant, status — and costs?')).toBeUndefined()
+    for (const message of ['stop', 'Stop run', 'repeat that', 'How is Assistant?', 'Assistant, approve this.', 'Assistant status and next steps']) {
       expect(voiceCommand(message)).toBeUndefined()
     }
   })
@@ -86,7 +86,7 @@ describe('voice canvas', () => {
     expect(JSON.stringify(result)).not.toContain('release notes')
     expect(voiceTurn('Check the next file.', undefined, true, false)).toEqual({ kind: 'message', text: 'Check the next file.' })
     expect(voiceTurn('Check the next file.', undefined, false, true)).toEqual({ kind: 'message', text: 'Check the next file.' })
-    expect(voiceTurn('Hey Jarvis.', undefined, false, false).kind).toBe('clarify')
+    expect(voiceTurn('Hey Assistant.', undefined, false, false).kind).toBe('clarify')
     expect(voiceTurn('Wait.', undefined, false, true).kind).toBe('clarify')
     expect(voiceTurn('Stop.', undefined, false, true)).toEqual({ kind: 'command', action: 'skip' })
   })
@@ -96,7 +96,7 @@ describe('voice canvas', () => {
       expect(voiceTurn(answer, undefined, true, false).kind).toBe('clarify')
       expect(voiceTurn(answer, undefined, false, false).kind).toBe('message')
     }
-    for (const cancel of ['Never mind.', 'Jarvis, cancel that.', 'Forget it!', 'No, never mind.', 'Scratch that.', 'Never mind, please.']) {
+    for (const cancel of ['Never mind.', 'Assistant, cancel that.', 'Forget it!', 'No, never mind.', 'Scratch that.', 'Never mind, please.']) {
       expect(voiceTurn(cancel, undefined, true, false).kind).toBe('dismiss')
     }
     expect(voiceTurn('Never mind the logs, check the package.', undefined, true, false).kind).toBe('message')

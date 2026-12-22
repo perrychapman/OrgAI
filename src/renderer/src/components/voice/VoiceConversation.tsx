@@ -10,6 +10,7 @@ import { compareInterruption, lastReply, voiceBrief, voiceTurn, type StartReview
 import { speechOnly } from './voiceNoise'
 import type { VoiceMeters } from './voiceSignal'
 import type { VoiceLaunch } from './voiceLaunch'
+import { voiceAddress } from './voiceIdentity'
 import { captureVoice } from './voiceAudio'
 import { speakTurn, voicePreferences } from './voicePlayback'
 import { playbackGate } from './playbackGate'
@@ -150,7 +151,9 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     const { signal } = job.controller
     // Pin this selection across greeting, progress, replies and clarification.
     // UI refreshes and a slow GPU start must never swap the speaker.
-    setSessionSpeaker(state?.speakers.find(s => s.id === prefs.speaker)?.name)
+    const selectedSpeaker = state?.speakers.find(s => s.id === prefs.speaker)?.name
+    const name = voiceAddress(selectedSpeaker, prefs)
+    setSessionSpeaker(selectedSpeaker)
     let warming = studioVoice(prefs.speaker)
     let warmFailed = false
     if (warming) {
@@ -571,7 +574,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
           combined.set(pcm, offset)
           const complete = speechOnly(await window.orgai.voice.transcribe(combined))
           current.throwIfAborted()
-          const result = compareInterruption(text, complete)
+          const result = compareInterruption(text, complete, name)
           reviewStart = result.review ? 'clipped' : result.localOnly ? 'local' : undefined
           return result.text
         },
@@ -580,7 +583,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
           hearing = false
           const speech = decision ? localWords : words
           const review = speech && checkEcho && echoOfReply(speech, echo) ? 'echo' : reviewStart
-          const turn = voiceTurn(speech, review, !!question, interrupted, prefs.requireAddress)
+          const turn = voiceTurn(speech, review, !!question, interrupted, prefs.requireAddress, name)
           words = provisional = localWords = ''
           if (decision || changing || (current && pendingDecisionCount(current))) {
             setHeard('')

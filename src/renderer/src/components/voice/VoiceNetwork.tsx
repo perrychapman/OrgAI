@@ -14,8 +14,8 @@ import '../../styles/voice-network.css'
 
 /** A local inspector, independent of the run's selected agent. Looking at a report
  * never moves the turn's recipient or switches away from the lead's transcript. */
-export function VoiceNetwork({ runId, lead, phase, meters, still }: {
-  runId: string; lead: string; phase: VoicePhase; meters: VoiceMeters; still: boolean
+export function VoiceNetwork({ runId, lead, phase, meters, still, speaker }: {
+  runId: string; lead: string; speaker?: string; phase: VoicePhase; meters: VoiceMeters; still: boolean
 }): ReactElement {
   const source = useAppStore(s => s.runs[runId]?.agents)
   const agents = useMemo(() => Object.values(source ?? {}), [source])
@@ -81,7 +81,7 @@ export function VoiceNetwork({ runId, lead, phase, meters, still }: {
         </svg>
         <div className="jarvis-core" data-testid="jarvis-orchestrator" aria-label={label + (labelState ? ', ' + labelState : '')}
           style={{ left: center.x, top: center.y, height: radius * 2.19, width: reports.length ? radius * 2.28 : width }}>
-          <VoiceOrb meters={meters} phase={phase} still={freeze} working={!!root && isWorkingAgent(root.state)} />
+          <VoiceOrb speaker={speaker} meters={meters} phase={phase} still={freeze} working={!!root && isWorkingAgent(root.state)} />
           <div className="jarvis-lead-label">
             <b>{label}</b>
             {labelState && <span>{labelState}</span>}
