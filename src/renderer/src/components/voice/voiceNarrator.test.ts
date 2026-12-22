@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { STUDIO_LINES } from '@shared/voiceCues'
 import { conversationText, streamOpening } from './conversationText'
 import { progressCheck, teamUpdate, VoiceNarrator } from './voiceNarrator'
 import { voiceCommand } from './voiceRun'
@@ -9,6 +10,29 @@ const coding = { id: 'code', parentId: 'root', name: 'Build lead', state: 'deleg
 const run = (text = '') => ({ summary: { status: 'running' }, partial: { root: text }, agents: { root: lead } })
 
 describe('conversational speech', () => {
+  it('acknowledges a cold start once and leaves the real answer intact', () => {
+    const narrator = new VoiceNarrator(1000)
+    const done = { ...run(), summary: { status: 'idle' } }
+    const replies = [{ id: 'reply', text: 'Your changes are ready.' }]
+    expect(narrator.preparing(1200, run(), 'root', [])).toBeUndefined()
+    expect(narrator.preparing(1500, run(), 'root', [])).toBe(STUDIO_LINES.warming)
+    narrator.finished(3000)
+    expect(narrator.preparing(9000, done, 'root', replies)).toBeUndefined()
+    expect(narrator.preparing(12000, done, 'root', [])).toBeUndefined()
+    expect(narrator.preparing(12000, done, 'root', replies)).toBe(STUDIO_LINES.finishing)
+    expect(narrator.preparing(26000, done, 'root', replies)).toBeUndefined()
+    expect(narrator.next(27000, done, 'root', replies, new Set(), true)).toEqual({ kind: 'answer', text: replies[0].text })
+  })
+  it('never says it is waiting for a first update over agent work, partial speech or a reply', () => {
+    const narrator = new VoiceNarrator(0)
+    narrator.preparing(500, run(), 'root', [])
+    narrator.finished(2000)
+    expect(narrator.preparing(12000, { ...run(), agents: { review } }, 'root', [])).toBeUndefined()
+    expect(narrator.preparing(12000, run('Here is'), 'root', [])).toBeUndefined()
+    expect(narrator.preparing(12000, run(), 'root', [{ id: 'one', text: 'Done.' }])).toBeUndefined()
+    expect(narrator.preparing(12000, run(), 'root', [])).toBe(STUDIO_LINES.pending)
+    expect(narrator.preparing(22000, run(), 'root', [])).toBeUndefined()
+  })
   it('leaves technical detail on screen, retaining a material caveat and the decision', () => {
     const answer = "The build passed. I found one issue.\n\n## Artifacts\n- `C:\\repo\\release.exe`\n- [Files](https://example.com)\n\n~~~ts\nconsole.log('ignore this')\n~~~\n\nSigning failed on Windows.\n\nDo you want me to retry?"
     expect(conversationText(answer)).toBe('The build passed. I found one issue. Signing failed on Windows. Do you want me to retry?')

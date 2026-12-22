@@ -124,6 +124,12 @@ try {
     await voice('speaker').click()
     await voice('option-400').waitFor()
     check(await voice('speaker-list').getByRole('option').count() === 6, 'The picker presents only the six active voices')
+    for (const [gender, british] of [['Male', 'Daniel'], ['Female', 'Isabella']]) {
+      const group = voice('speaker-list').getByRole('group', { name: gender + ' voices', exact: true })
+      const uk = group.getByRole('option').filter({ hasText: 'British' })
+      check(await group.getByRole('option').count() === 3 && await uk.count() === 1 && (await uk.innerText()).includes(british),
+        gender + ' group includes three voices with ' + british + ' as its British speaker')
+    }
     await shot('six-voices')
     await page.keyboard.press('Escape')
     await voice('speaker-list').waitFor({ state: 'hidden' })
@@ -131,10 +137,16 @@ try {
     const example = await voice('long-sample').inputValue()
     check(example.length > 400 && example.split('\n\n').length === 3, 'The longer sample spans multiple paragraphs')
     await page.getByText('Short sample', { exact: true }).click()
-    await voice('studio-startup').click()
+    check(await voice('studio-startup').inputValue() === 'run', 'Studio prepares once on entry to New run by default')
+    await voice('studio-startup').selectOption('app')
     check(await page.evaluate(() => JSON.parse(localStorage.getItem('orgai.voice')).prepareStudio === true && !window.loopbackTrack),
       'Keeping Studio warm is an explicit output-only preference')
-    await voice('studio-startup').click()
+    await voice('studio-startup').selectOption('voice')
+    check(await page.evaluate(() => {
+      const prefs = JSON.parse(localStorage.getItem('orgai.voice'))
+      return !prefs.prepareStudio && !prefs.preloadNewRun && !window.loopbackTrack
+    }), 'On-demand mode turns off both early starts')
+    await voice('studio-startup').selectOption('run')
     await voice('preview').click()
     await page.waitForFunction(() => window.scheduled.length > 0)
     check(await page.evaluate(() => !window.loopbackTrack), 'The prepared preview starts with the microphone off')

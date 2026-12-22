@@ -1,10 +1,11 @@
+import { NEURAL_SPEAKERS } from '../../shared/studioVoices'
 import type { ModelAsset, ModelMember } from './download'
 
 // Six immutable, synthetic reference performances. No recording from a user.
 export const STUDIO_PROFILES = {
   file: 'studio-voices.safetensors',
-  bytes: 65312,
-  sha256: '98d6708b531a5442e6b469112ee93aad28c14b5c9a2089eb03f3cd547918f546'
+  bytes: 64352,
+  sha256: '19f439a5706c603ac7785c54735920b472adfe87400bff64fb21285aaeed47a3'
 } as const
 
 // https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
@@ -48,13 +49,12 @@ export const NATURAL_KOKORO_FILES: readonly ModelMember[] = [
 ]
 
 export const NATURAL_SPEAKERS = [
-  { id: 324, name: 'Daniel · British', accent: 'british' },
-  { id: 303, name: 'Heart · American', accent: 'american' },
+  ...NEURAL_SPEAKERS.map(({ id, name, accent }) => ({
+    id, name: name + ' · ' + accent, accent: accent === 'British' ? 'british' as const : 'american' as const
+  })),
+  // Retain the older internal speaker IDs for compatible offline synthesis.
   { id: 321, name: 'Emma · British', accent: 'british' },
-  { id: 316, name: 'Michael · American', accent: 'american' },
-  { id: 326, name: 'George · British', accent: 'british' },
-  { id: 322, name: 'Isabella · British', accent: 'british' },
-  { id: 318, name: 'Puck · American', accent: 'american' }
+  { id: 326, name: 'George · British', accent: 'british' }
 ] as const
 
 const releases = 'https://github.com/k2-fsa/sherpa-onnx/releases/download'

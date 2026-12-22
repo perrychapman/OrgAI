@@ -3,7 +3,7 @@ import { studioPauses } from './studioPauses'
 import { speechTempo } from './speechTempo'
 import { studioLevel, playStudio } from './studioPlayback'
 import { captureVoice } from './voiceAudio'
-import { startupSpeaker } from './useStudio'
+import { prepareInNewRun, startupSpeaker } from './useStudio'
 import { voicePreferences } from './voicePlayback'
 import type { OutputControl } from './playbackGate'
 
@@ -108,7 +108,20 @@ it('uses only the chosen microphone and reports a missing device without opening
   })
 })
 
-it('only preloads a saved Studio speaker when explicitly enabled', () => {
+it('warms Studio once in New run by default, respecting on-demand and unavailable selections', () => {
+  for (const stored of ['null', '{"speaker":408}', '{"speaker":409,"preloadNewRun":true}']) {
+    vi.stubGlobal('localStorage', { getItem: () => stored })
+    expect(prepareInNewRun()).toBe(true)
+    expect(startupSpeaker()).toBe(0)
+  }
+  for (const stored of ['{', '[]', '{"speaker":324}', '{"speaker":407}', '{"speaker":402,"prepareStudio":true}',
+    '{"speaker":409,"preloadNewRun":false}']) {
+    vi.stubGlobal('localStorage', { getItem: () => stored })
+    expect(prepareInNewRun()).toBe(false)
+  }
+})
+
+it('only preloads a saved Studio speaker on app launch when explicitly enabled', () => {
   for (const stored of ['null', '{', '{"speaker":400}', '{"prepareStudio":true,"speaker":324}', '{"prepareStudio":"true","speaker":402}']) {
     vi.stubGlobal('localStorage', { getItem: () => stored })
     expect(startupSpeaker()).toBe(0)
@@ -146,7 +159,7 @@ it('does not switch speakers between paragraphs of one response', async () => {
     emit({ samples: new Float32Array(11520).fill(.1), sampleRate: 24000 })
   })
   vi.stubGlobal('window', { orgai: { voice: { stream } } })
-  const parts = [404, 405].map(speaker => ({ caption: 'Part', input: { speaker, delivery: 'expressive' as const, text: 'Part', speed: 1 } }))
+  const parts = [404, 409].map(speaker => ({ caption: 'Part', input: { speaker, delivery: 'expressive' as const, text: 'Part', speed: 1 } }))
   await expect(playStudio(parts, {
     context: context as unknown as AudioContext, gain: {} as GainNode, signal: new AbortController().signal
   })).rejects.toThrow(/Voice changed/)

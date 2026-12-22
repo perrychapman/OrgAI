@@ -63,8 +63,7 @@ try {
   if (native) check(roster.speakers.length === 6, 'Six curated voices are available')
   const firstSpeaker = studio ? 404 : 324
   const firstName = studio ? 'Jasper' : 'Daniel'
-  const secondName = studio ? 'Celia' : 'Heart'
-  if (studio) await page.evaluate(() => window.orgai.voice.warm())
+  const secondName = studio ? 'Aiden' : native ? 'Michael' : 'Heart'
   await page.evaluate(async useNative=>{
     document.hasFocus=()=>true
     Object.defineProperty(document,'hidden',{configurable:true,value:false})

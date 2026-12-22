@@ -37,7 +37,7 @@ describe('local voice service', () => {
     worker.run.mockResolvedValue({ kind: 'speak', audio })
 
     expect((await service.status()).speakers.map(speaker => speaker.id))
-      .toEqual([324, 303, 321, 316, 326, 322, 318, 200, 201, 202, 203])
+      .toEqual([324, 316, 318, 303, 302, 322, 321, 326, 200, 201, 202, 203])
     pocket.ready.mockResolvedValue(false)
     await expect(service.speak(input)).resolves.toEqual(audio)
     expect(worker.run).toHaveBeenCalledWith({ kind: 'speak', input }, expect.any(AbortSignal))

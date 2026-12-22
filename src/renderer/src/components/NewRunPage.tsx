@@ -15,6 +15,7 @@ import { needsYou } from '../lib/runChains'
 import { AudioLines } from 'lucide-react'
 import type { NewRunVoice } from './voice/voiceLaunch'
 import { useVoiceState } from './voice/voiceSession'
+import { useNewRunStudio } from './voice/useStudio'
 import { linkedStart, useTodoDraftLinked } from '../lib/todoStart'
 import TodoDraftNote from './todos/TodoDraftNote'
 import { promptLine, runTag } from '../lib/runLabels'
@@ -110,6 +111,7 @@ export default function NewRunPage({ project, voice }: { project: Project; voice
   const engagement = kind === 'engagement'
   const rootName = project.roles.find((r) => r.reportsTo === null)?.name ?? 'the orchestrator'
   const canChooseMode = !needsSetup && !isVirtualProjectId(project.id)
+  useNewRunStudio(voiceState, !!voice && canChooseMode && !jarvis)
   // A caller (Home's Start) may ask for a mode for this opening only: read once, never written to the sticky choice.
   const [mode, setModeState] = useState<NewRunMode>(() => {
     const once = useAppStore.getState().newRunMode

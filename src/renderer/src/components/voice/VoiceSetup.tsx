@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { AudioLines, Command, Headphones, Languages, MessageCircle, Play, ShieldCheck, SkipForward, Square } from 'lucide-react'
-import { studioVoice, STUDIO_SPEAKERS } from '@shared/studioVoices'
+import { NEURAL_SPEAKERS, studioVoice, STUDIO_SPEAKERS } from '@shared/studioVoices'
 import { STUDIO_LINES } from '@shared/voiceCues'
 import { microphoneOptions } from './voiceDevices'
 import { useStudio } from './useStudio'
@@ -20,7 +20,7 @@ import { cancelVoiceInstall, changeVoiceModels, discardVoice, refreshVoice, useV
 import '../../styles/voice.css'
 
 const PREVIEW = STUDIO_LINES.preview
-const LONG_SAMPLE = 'I found the problem. Your changes were saved, but the app was still showing you an older copy. I’ve refreshed it, and the new version is there now.\n\nThere’s one thing I’d like to double-check before we move on. If you open the same file on your phone, you should see the same changes there, too. I’ll check that while we talk.\n\nOkay, that’s done. Both copies match. Would you like to go through the changes together, or should we leave it there?'
+const LONG_SAMPLE = STUDIO_LINES.long
 const sections = [
   ['sound', 'Voice & audio', AudioLines],
   ['conversation', 'Conversation', MessageCircle],
@@ -34,6 +34,7 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
   const { action, error, cancelling, busy } = useVoiceSetup()
   const owner = useMemo(() => ({}), [])
   const box = useRef<HTMLDivElement>(null)
+  const startupId = useId()
   const activity = useVoiceActivity(owner)
   const previewing = activity === 'own'
   useVoiceOwner(owner, previewing, box)
@@ -43,7 +44,7 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
   const inputs = microphoneOptions(devices)
   const outputs = devices.filter(d => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'default')
   const [short, setShort] = useState<string>(PREVIEW)
-  const [passage, setPassage] = useState(LONG_SAMPLE)
+  const [passage, setPassage] = useState<string>(LONG_SAMPLE)
   const [length, setLength] = useState<'short' | 'long'>('short')
   const sample = length === 'short' ? short.trim() || PREVIEW : passage.trim() || LONG_SAMPLE
   const [section, setSection] = useState<VoiceSection>('sound')
@@ -55,6 +56,8 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
   const selected = saved && speakers.some(s => s.id === saved.speaker) ? saved : preferences
   const studio = speakers.some(s => studioVoice(s.id))
   const engine = useStudio(selected.speaker, open && !selected.unavailable)
+  const stockSample = (sample === PREVIEW || sample === LONG_SAMPLE) && selected.delivery === 'expressive' &&
+    !selected.pronunciations?.trim()
   const modern = speakers.filter(s => s.id >= 300)
   const profile = STUDIO_SPEAKERS.find(s => s.id === selected.speaker)
   const nextVoice = modern.length > 1 ? modern[(modern.findIndex(s => s.id === selected.speaker) + 1) % modern.length] : undefined
@@ -105,19 +108,25 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
   const hasVoices = ready && speakers.length > 0
   const speaker = speakers.find(s => s.id === selected.speaker)
   const [speakerName, accent] = (speaker?.name ?? 'Voice').replace(/^Pocket · /, '').split(' · ')
-  const groups = [{
-    label: studio ? 'Studio voices' : 'Voices',
-    options: speakers.map(voice => {
-      const [label, region] = voice.name.replace(/^Pocket · /, '').split(' · ')
-      return { value: String(voice.id), label, testId: 'voice-option-' + voice.id,
-        description: STUDIO_SPEAKERS.find(s => s.id === voice.id)?.character ??
-          (region ? english(region) : voice.name.startsWith('Pocket · ') ? 'Pocket TTS' : undefined) }
-    })
-  }]
+  const roster = studio ? STUDIO_SPEAKERS : NEURAL_SPEAKERS
+  const options = speakers.map(voice => {
+    const [label, region] = voice.name.replace(/^Pocket · /, '').split(' · ')
+    const item = roster.find(s => s.id === voice.id)
+    const description = item && 'character' in item ? item.accent + ' · ' + item.character
+      : region ? english(region) : voice.name.startsWith('Pocket · ') ? 'Pocket TTS' : undefined
+    return { value: String(voice.id), label, testId: 'voice-option-' + voice.id, description, gender: item?.gender }
+  })
+  const groups = options.every(o => o.gender)
+    ? ['Male', 'Female'].map(gender => ({ label: gender + ' voices', options: options.filter(o => o.gender === gender) }))
+      .filter(group => group.options.length)
+    : [{ label: 'Voices', options }]
   const preview = (line: string, prefs = selected) => {
     setPreviewError('')
     setPlaying(false)
-    void readVoice(owner, line, prefs, setPreviewError, { meters, phrase: () => setPlaying(true), preview: true })
+    // The stock readings can play immediately during startup. Use live
+    // synthesis for edited text and for the long audition once Studio is ready.
+    const preview = line === PREVIEW || (engine === 'warming' && line === LONG_SAMPLE)
+    void readVoice(owner, line, prefs, setPreviewError, { meters, phrase: () => setPlaying(true), preview })
   }
   const trySpeaker = (speaker: number) => {
     update({ speaker })
@@ -170,7 +179,7 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
                     onChange={value => update({ speaker: Number(value) })} />
                 </div>
                 <div className="voice-identity-detail">
-                  <span>{selected.unavailable ? 'Saved voice unavailable' : profile?.character ?? english(accent)}</span>
+                  <span>{selected.unavailable ? 'Saved voice unavailable' : profile ? profile.accent + ' · ' + profile.character : english(accent)}</span>
                   <span className="voice-technology">{studio ? 'Studio' : selected.speaker >= 300 ? 'Neural' : selected.speaker >= 200 ? 'Classic' : 'Local'}</span>
                 </div>
               </div>
@@ -206,17 +215,25 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
               <Textarea aria-label="Long reply text" maxLength={2000} data-testid="voice-long-sample" rows={4}
                 value={passage} onChange={setPassage} placeholder={LONG_SAMPLE} />
             </div>}
-            {studio && !selected.unavailable && <div role="status" className="voice-engine" data-testid="voice-studio-state" data-state={engine}>
-              <span aria-hidden="true" />
-              {engine === 'ready' ? 'Studio ready on this GPU' : engine === 'unavailable'
-                ? 'Studio couldn’t start. Free some GPU memory and reopen Voice preferences.' : 'Warming up the GPU for live speech…'}
+            {studio && !selected.unavailable && <div className="voice-engine-row">
+              <div role="status" className="voice-engine" data-testid="voice-studio-state" data-state={engine}>
+                <span aria-hidden="true" />
+                {engine === 'ready' ? 'Studio ready on this GPU' : engine === 'unavailable'
+                  ? 'Studio couldn’t start. Free some GPU memory and reopen Voice preferences.'
+                  : stockSample ? 'You can preview now while Studio loads.' : 'Preparing live speech for your text…'}
+              </div>
+              {section === 'sound' && <Button size="sm" variant="link" testId="voice-startup-options" onClick={() => {
+                const control = document.getElementById(startupId)
+                control?.focus({ preventScroll: true })
+                control?.scrollIntoView({ block: 'center' })
+              }}>Startup options</Button>}
             </div>}
             <span className="sr-only" role="status">{previewing ? playing ? 'Playing ' + speakerName : 'Preparing voice preview' : ''}</span>
           </section>
           {previewError && <Banner tone="danger">{previewError}</Banner>}
         </>}
         {hasVoices && section === 'sound' && <>
-          <PlaybackSettings {...settings} outputs={outputs} />
+          <PlaybackSettings {...settings} outputs={outputs} startupId={startupId} />
           {!state?.bundled && <div className="voice-options">
             {speakers.some(s => s.id === 110) ? <Button size="sm" testId="voice-pocket-lewis" inert={previewing}
               onClick={() => update({ speaker: 110, speed: 1, delivery: 'conversational' })}>Use Lewis at 1×</Button>

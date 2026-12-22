@@ -276,11 +276,18 @@
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
 }
+.voice-engine-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
 .voice-engine {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  margin-top: var(--space-2);
   color: var(--text-secondary);
   font-size: var(--text-small);
 }

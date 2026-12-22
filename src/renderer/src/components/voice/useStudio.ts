@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { studioVoice } from '@shared/studioVoices'
+import type { VoiceState } from '@shared/types'
 
 export const VOICE_SETTINGS_CHANGED = 'orgai-voice-settings-changed'
 export const VOICE_PREFERENCES_KEY = 'orgai.voice'
@@ -9,6 +10,15 @@ export function startupSpeaker(): number {
     const value = JSON.parse(localStorage.getItem(VOICE_PREFERENCES_KEY) ?? 'null')
     return value?.prepareStudio === true && studioVoice(value.speaker) ? value.speaker : 0
   } catch { return 0 }
+}
+
+export function prepareInNewRun(): boolean {
+  try {
+    const value = JSON.parse(localStorage.getItem(VOICE_PREFERENCES_KEY) ?? 'null')
+    return value === null || (typeof value === 'object' && !Array.isArray(value) &&
+      value.prepareStudio !== true && value.preloadNewRun !== false &&
+      (value.speaker === undefined || studioVoice(value.speaker)))
+  } catch { return false }
 }
 
 function subscribe(refresh: () => void) {
@@ -24,6 +34,20 @@ function subscribe(refresh: () => void) {
 export function useStudioStartup(): void {
   const speaker = useSyncExternalStore(subscribe, startupSpeaker, () => 0)
   useStudio(speaker, !!speaker && !!window.orgai?.voice?.warm)
+}
+
+// One speculative load on entry. The main process shares it with the canvas,
+// then releases the GPU after idle time if the user sticks with text.
+export function useNewRunStudio(state: VoiceState | null, active: boolean): void {
+  const prepare = useSyncExternalStore(subscribe, prepareInNewRun, () => false)
+  const enabled = active && prepare && state?.phase === 'ready' && state.speakers.some(s => studioVoice(s.id))
+  useEffect(() => {
+    if (!enabled || !window.orgai?.voice?.warm) return
+    const timer = setTimeout(() => {
+      if (!document.hidden) void window.orgai.voice.warm().catch(() => {})
+    }, 250)
+    return () => clearTimeout(timer)
+  }, [enabled])
 }
 
 export function useStudio(speaker: number, active: boolean) {

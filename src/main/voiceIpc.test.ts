@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import type { IpcMainInvokeEvent } from 'electron'
 import { expect, it, vi } from 'vitest'
 import { VOICE_AUDIO, VOICE_IPC } from '@shared/types'
-import { STUDIO_SPEAKERS, voiceChoices } from '@shared/studioVoices'
+import { NEURAL_SPEAKERS, STUDIO_SPEAKERS, voiceChoices } from '@shared/studioVoices'
 import type { StudioClient } from './voice/studioClient'
 import { createVoiceController, registerVoiceIpc } from './voiceIpc'
 import { allChannels } from './host/jsonCodec'
@@ -132,11 +132,18 @@ it('isolates busy windows and cancels on renderer loss', async () => {
 })
 
 it('offers six distinct speakers with or without an installed Studio pack', () => {
-  const installed = [324, 303, 321, 316, 326, 322, 318, 200, 201, 202, 203].map(id => ({ id, name: String(id) }))
+  const installed = [324, 303, 321, 316, 326, 322, 318, 302, 200, 201, 202, 203].map(id => ({ id, name: String(id) }))
   const studio = voiceChoices(installed, true)
-  expect(studio.map(s => s.name)).toEqual(['Jasper', 'Celia', 'Aiden', 'Sohee', 'Arthur', 'Eva'])
-  expect(new Set(studio.map(s => s.id)).size).toBe(6)
-  expect(voiceChoices(installed, false).map(s => s.id)).toEqual([324, 303, 321, 316, 326, 322])
+  expect(studio.map(s => s.name)).toEqual(['Jasper', 'Aiden', 'Daniel', 'Eva', 'Sohee', 'Isabella'])
+  for (const roster of [STUDIO_SPEAKERS, NEURAL_SPEAKERS]) {
+    expect(new Set(roster.map(s => s.id)).size).toBe(6)
+    for (const gender of ['Male', 'Female']) {
+      const group = roster.filter(s => s.gender === gender)
+      expect(group).toHaveLength(3)
+      expect(group.filter(s => s.accent === 'British').map(s => s.name)).toEqual([gender === 'Male' ? 'Daniel' : 'Isabella'])
+    }
+  }
+  expect(voiceChoices(installed, false).map(s => s.id)).toEqual([324, 316, 318, 303, 302, 322])
   expect(voiceChoices(installed.slice(0, 2), false)).toEqual(installed.slice(0, 2))
 })
 

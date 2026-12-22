@@ -28,8 +28,10 @@ Studio v2 uses Qwen3-TTS 12Hz 1.7B Base (Apache 2.0)
 https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base
 with faster-qwen3-tts 0.3.2 (MIT)
 https://github.com/andimarafioti/faster-qwen3-tts
-The six fixed Studio profiles are derived entirely from synthetic speech
-generated with Qwen3-TTS VoiceDesign and CustomVoice (Apache 2.0).
+All six fixed Studio profiles derive from synthetic speech. Jasper, Aiden,
+Eva and Sohee use Qwen3-TTS VoiceDesign or CustomVoice (Apache 2.0).
+The British Daniel and Isabella references were generated with the
+Kokoro v1.0 voices described above (bm_daniel and bf_isabella).
 https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice
 Studio greetings, sample readings and clarification clips use those same
 profiles to speak fixed OrgAI text.

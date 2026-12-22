@@ -11,7 +11,7 @@ export interface StudioPhrase {
 // Priors are median active RMS from stock calibration lines. Accumulate voiced
 // energy over a whole phrase, with a short prior to avoid boosting a breath.
 // The gain can move at most about 1 dB per 480 ms and never jumps at a seam.
-const typicalRms: Record<number, number> = { 400: .125, 402: .134, 404: .121, 405: .094, 406: .095, 407: .102 }
+const typicalRms: Record<number, number> = { 400: .125, 402: .134, 404: .121, 406: .095, 408: .096, 409: .110 }
 export function studioLevel(speaker: number): (samples: Float32Array) => Float32Array<ArrayBuffer> {
   let count = 8500
   let energy = (typicalRms[speaker] ?? .1) ** 2 * count

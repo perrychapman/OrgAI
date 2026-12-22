@@ -1,0 +1,147 @@
+// Hold Studio at the loading boundary. Playback uses the shipped British
+// clips and real Web Audio. No model, account or physical microphone is used.
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { DATA_DIR, check, cleanup, createProject, findProject, finish, launch, makeFixtureRepo, removeFixture, sleep, t } from './lib.mjs'
+
+if (process.env.E2E_DATA_DIR) throw Error('Use an isolated profile for this walkthrough.')
+process.env.ORGAI_MOCK = '1'
+const repo = makeFixtureRepo('voice-startup')
+const name = 'Studio startup'
+const response = 'The tests passed. We can move on.'
+process.env.ORGAI_MOCK_SCRIPT = join(DATA_DIR, 'startup.json')
+// Keep automatic plan reminders silent so only the intended reply counts.
+writeFileSync(process.env.ORGAI_MOCK_SCRIPT, JSON.stringify({
+  delayMs: 120, work: [{ type: 'text', text: response }], continue: [[], [], []]
+}))
+const { app, page, shot } = await launch({ shotPrefix: 'voice-startup', fakeMedia: true })
+page.setDefaultTimeout(t(22000))
+const by = id => page.getByTestId(id)
+const phase = value => page.locator('[data-testid="voice-turn"][data-phase="' + value + '"]')
+const speech = text => phase('speaking').filter({ hasText: text }).waitFor()
+try {
+  await app.evaluate(({ BrowserWindow, ipcMain }) => {
+    BrowserWindow.getAllWindows()[0].webContents.setAudioMuted(true)
+    const mock = (name, fn) => {
+      ipcMain.removeHandler('voice:' + name)
+      ipcMain.handle('voice:' + name, fn)
+    }
+    globalThis.loads = 0
+    globalThis.requests = []
+    globalThis.resetStudio = () => {
+      globalThis.ready = false
+      globalThis.loading = new Promise(resolve => {
+        globalThis.release = () => { globalThis.ready = true; resolve() }
+      })
+    }
+    globalThis.resetStudio()
+    mock('status', () => ({ phase: 'ready', bundled: true, progress: 1, downloadBytes: 0,
+      speakers: [{ id: 408, name: 'Daniel' }, { id: 409, name: 'Isabella' }] }))
+    mock('warm', () => { globalThis.loads++; return globalThis.loading })
+    mock('arm', () => {})
+    mock('cancel', () => {})
+    mock('transcribe', () => globalThis.heard ?? 'Please check the latest changes.')
+    mock('stream', (event, { id, input }) => {
+      globalThis.requests.push({ ready: globalThis.ready, ...input })
+      const samples = Float32Array.from({ length: 24000 }, (_, i) => .075 * Math.sin(i * .077))
+      event.senderFrame.send('voice:audio', id, { samples, sampleRate: 24000 })
+    })
+  })
+  await page.evaluate(() => {
+    document.hasFocus = () => true
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+    window.dispatchEvent(new Event('focus'))
+    const context = new AudioContext()
+    const mic = context.createMediaStreamDestination()
+    window.opens = 0
+    window.clips = []
+    const start = AudioBufferSourceNode.prototype.start
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      if (this.context !== context && this.buffer?.sampleRate === 24000) {
+        window.clips.push({ duration: this.buffer.duration, peak: this.buffer.getChannelData(0).reduce((n, x) => Math.max(n, Math.abs(x)), 0) })
+      }
+      return start.apply(this, args)
+    }
+    navigator.mediaDevices.getUserMedia = async () => { window.opens++; return mic.stream }
+    window.ask = async () => {
+      await context.resume()
+      const source = context.createBufferSource()
+      source.buffer = context.createBuffer(1, 32000, 24000)
+      source.buffer.copyToChannel(Float32Array.from({ length: 32000 }, (_, i) => .08 * Math.sin(i * .12)), 0)
+      source.connect(mic)
+      source.start()
+    }
+  })
+  await createProject(page, { mode: 'existing', path: repo, name })
+  const project = await findProject(page, name)
+  const runs = () => page.evaluate(id => window.orgai.runs.list(id), project.id)
+  await page.getByRole('tablist', { name: 'Project sections' }).getByRole('tab', { name: 'Live', exact: true }).click()
+  await by('new-run-jarvis').waitFor()
+  await app.evaluate(async () => {
+    for (let i = 0; !globalThis.loads && i < 80; i++) await new Promise(resolve => setTimeout(resolve, 50))
+    if (!globalThis.loads) throw Error('New run did not request Studio')
+  })
+  check(await page.evaluate(() => window.opens === 0 && !window.clips.length) && (await runs()).length === 0,
+    'New run prepares Studio silently before opening Jarvis')
+  await by('new-run-jarvis').click()
+  await by('voice-canvas-settings').click()
+  await by('voice-studio-state').filter({ hasText: /preview now/i }).waitFor()
+  await by('voice-startup-options').click()
+  check(await by('voice-studio-startup').evaluate(el => document.activeElement === el && el.value === 'run'),
+    'Startup options beside the preview takes keyboard focus to the current setting')
+  await page.getByText('Long reply', { exact: true }).click()
+  await by('voice-preview').click()
+  await page.waitForFunction(() => window.clips.some(clip => clip.duration > 20 && clip.peak > .1))
+  await by('voice-preview').click()
+  check(await page.evaluate(() => window.opens === 0), 'A full-length Daniel preview plays while Studio loads with the mic off')
+  await by('voice-speaker').click()
+  await by('voice-option-409').click()
+  await by('voice-settings-done').click()
+  await by('voice-turn-start').click()
+  await speech(/what should we work on/i)
+  await phase('listening').waitFor()
+  check(await page.evaluate(() => window.opens === 1 && window.clips.at(-1).peak > .1), 'Isabella greets before Studio is ready')
+  // Mimic hearing the speaker at the microphone while its last words decay.
+  await app.evaluate(() => { globalThis.heard = 'I’m here. What should we work on?' })
+  await page.evaluate(() => window.ask())
+  await phase('hearing').waitFor()
+  await speech(/again|repeat/i)
+  await phase('clarifying').waitFor()
+  check(!(await runs()).length && await page.evaluate(() => window.opens === 1), 'A cold echo prompts a verbal retry without starting a run')
+  await app.evaluate(() => { globalThis.heard = undefined })
+  await sleep(480)
+  await page.evaluate(() => window.ask())
+  await phase('hearing').waitFor()
+  await speech(/got it.*give me a moment/i)
+  check((await runs()).length === 1 && await app.evaluate(() => !globalThis.requests.length),
+    'Cold speech starts exactly one run and acknowledges it without invoking the waiting model')
+  await speech(/got a reply/i)
+  await app.evaluate(() => globalThis.release())
+  await speech(/tests passed/i)
+  await phase('listening').waitFor()
+  const matches = async count => {
+    const requests = await app.evaluate(() => globalThis.requests)
+    return requests.length === count && requests.every(r => r.speaker === 409 && r.text === response && r.ready)
+  }
+  check(await matches(1), 'The pending answer plays once in the same voice')
+  await by('voice-turn-stop').click()
+  await app.evaluate(() => globalThis.resetStudio())
+  await page.locator('.run-tab-new').click()
+  await by('new-run-jarvis').click()
+  await page.locator('.new-run .composer textarea').fill('Please check the tests again.')
+  await by('new-run-start').click()
+  await speech(/got it.*give me a moment/i)
+  await app.evaluate(() => globalThis.release())
+  await speech(/tests passed/i)
+  check(await page.evaluate(() => window.opens === 1) && await matches(2),
+    'A typed cold start acknowledges and speaks the real answer with no extra capture')
+} catch (error) {
+  await shot('failure').catch(() => {})
+  console.log(await by('voice-turn').allInnerTexts())
+  throw error
+} finally {
+  await app.evaluate(() => globalThis.release()).catch(() => {})
+  await cleanup(app, page, name)
+  removeFixture(repo)
+}
+finish('voice-startup')

@@ -4,22 +4,32 @@ Open **Jarvis → Voice preferences → Voice & audio** and click the speaker's 
 
 With a local Studio v2 pack, the picker offers six voices. New profiles start with Jasper. A saved available voice stays selected. **Choose a voice** appears when a previously saved speaker is unavailable. The choice is explicit so the narrator cannot silently change after a restart. A machine without the optional pack shows six CPU voices instead.
 
-| Studio speaker | Character |
-| --- | --- |
-| Jasper | Low, warm and measured |
-| Celia | Clear, confident and direct |
-| Aiden | Bright and conversational |
-| Sohee | Soft and thoughtful |
-| Arthur | Deep and unhurried |
-| Eva | Lively and friendly |
+| Voice | Speaker | Accent | Character |
+| --- | --- | --- | --- |
+| Jasper | Male | American | Low and measured |
+| Aiden | Male | American | Bright and conversational |
+| Daniel | Male | British | Warm and composed |
+| Eva | Female | American | Lively and friendly |
+| Sohee | Female | American | Soft and thoughtful |
+| Isabella | Female | British | Clear and relaxed |
 
-**Keep Studio ready** is off initially. When enabled, the local voice model loads when OrgAI opens. It can use about 4–5 GB of GPU memory while the app stays open. The microphone stays off until you choose to listen. First startup can take a minute or more, especially during heavy disk or memory use. Prepared prompts play while the model loads. Only the selected voice can speak during a conversation. If it cannot start, retry in Voice preferences. Muted sessions can keep listening.
+## Getting started sooner
+
+In **Voice & audio**, choose **Startup options** beside the preview to set when Jarvis prepares live speech. All three options leave the microphone off. A loaded model uses about 4–5 GB of GPU memory.
+
+- **When I open New run** is the default. Opening a supported draft starts one background load. If you stay in text, the model unloads after four idle minutes.
+- **Only when I use voice** waits for a voice surface or a playback request.
+- **Keep Studio ready** loads the model when OrgAI opens and keeps it in GPU memory while the app is open. Existing startup opt-ins carry over.
+
+The greeting and stock Expressive previews use prepared audio during startup. The long example switches to live synthesis once Studio is ready. Custom passages and changes to their pronunciation always use the live model. The selected speaker stays fixed throughout the session.
+
+You can give an instruction immediately. With spoken progress enabled, Jarvis acknowledges an accepted request if Studio is still loading. An unusually slow start can get one more spoken update based on the current run. The first answer is still read when the engine is ready. If loading fails, check the GPU and reopen Voice preferences. Muted sessions can keep listening.
 
 ## How the voice stays consistent
 
 [ChatGPT Voice](https://help.openai.com/en/articles/20001274-chatgpt-voice) can use a [full-duplex voice model](https://openai.com/index/introducing-gpt-live/) to carry a conversation while other models work. OrgAI uses local speech recognition, the current run and a local audio generator. The microphone and playback can overlap, but the run still receives text. The local voices do not use ChatGPT's audio models or imitate its specific speakers.
 
-- The [Qwen3-TTS Base model](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base) receives the same fixed speaker features, audio tokens and transcript for each paragraph. Timbre, reference timing and pronunciation cues stay available even after an interruption. The profiles in `build/studio-voices.safetensors` derive from synthetic performances made with [VoiceDesign](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign) and [CustomVoice](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice). User recordings are never used for voice matching or personalization.
+- The [Qwen3-TTS Base model](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base) receives the same fixed speaker features, audio tokens and transcript for each paragraph. Timbre, reference timing and pronunciation cues stay available even after an interruption. The profiles in `build/studio-voices.safetensors` derive from synthetic performances. Jasper, Aiden, Eva and Sohee use [VoiceDesign](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign) and [CustomVoice](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice). Daniel and Isabella use synthetic British English performances from the bundled [Kokoro v1 voices](https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md). User recordings are never used for voice matching or personalization.
 - The app feeds related sentences together. Long text breaks at paragraphs and sentence or clause boundaries. At ordinary speed the waveform retains its original pitch. Other speeds use [waveform similarity overlap-add](https://www.mdpi.com/2076-3417/6/2/57) continuously across packets within a phrase. The renderer bounds excessive near-silence, keeps a short pre-roll for soft starts and applies one gradual gain adjustment per answer.
 - The worker uses [faster-qwen3-tts](https://github.com/andimarafioti/faster-qwen3-tts) and returns up to 480 ms of mono 24 kHz audio at a time. It evaluates the generated opening against the selected profile before playback. Weak matches can use up to three blocks of context. Each of at most two retries uses that same speaker. Three rejected takes give an error without playing the failed take. The check covers the opening. Mid-sentence timbre, accent and prosody can still vary.
 - The worker uses private pipes with offline model loading and pinned weights. It receives the requested text, speaker ID and delivery. There is no exposed voice enrollment, arbitrary model path, remote synthesis service or microphone audio in the process. Each new request replaces superseded work in the queue. Cancelling a turn stops scheduled output. Late audio is ignored. The worker exits after four minutes without activity or an open Studio surface's keepalive.
@@ -31,16 +41,20 @@ The evaluation compared a three-paragraph preview and a separate 200-word, six-p
 
 | Speaker | 200-word sample | Mean pairwise similarity | First to last | Mean similarity to other voices |
 | --- | ---: | ---: | ---: | ---: |
-| Jasper | 58.1 s | .844 | .845 | .231 |
-| Celia | 57.0 s | .818 | .758 | .282 |
-| Aiden | 57.8 s | .894 | .900 | .197 |
-| Sohee | 57.8 s | .885 | .901 | .304 |
-| Arthur | 56.7 s | .867 | .825 | .165 |
-| Eva | 56.9 s | .850 | .864 | .278 |
+| Jasper | 58.1 s | .844 | .845 | .185 |
+| Aiden | 57.8 s | .894 | .900 | .186 |
+| Daniel | 59.3 s | .907 | .910 | .094 |
+| Eva | 56.9 s | .850 | .864 | .237 |
+| Sohee | 57.8 s | .885 | .901 | .269 |
+| Isabella | 60.5 s | .913 | .910 | .251 |
 
-All 36 generated paragraphs were checked with a separate local Whisper Small.en recognizer. After normalizing punctuation, case and “forty” versus “40”, 35 paragraphs matched the intended words. One Sohee reading was recognized as “bill” for “build.” The check on the 66 prepared cues recovered the intended wording. No physical microphone or human listening panel was used. Check the transcript for exact figures and important decisions.
+Across the six minute-long readings, both encoders matched every 3.2-second window to its intended voice. That is 168 overlapping windows per encoder, sampled every two seconds. The comparison used separate run-update and initials readings as references for each of the six speakers.
 
-The local Windows RTX 3060 (12 GB VRAM) generated the 36 paragraphs at an average 0.60 seconds per second of audio. The median time to the first packet was 409 ms, and the 95th percentile was 734 ms. These exclude loading, microphone pauses, recognition, the run provider and output buffering. Checks on uncertain openings sometimes require a longer wait.
+All 36 generated paragraphs were checked with a separate local Whisper Small.en recognizer. After normalizing punctuation, case and “forty” versus “40”, 35 paragraphs matched the intended words. One Sohee reading was recognized as “bill” for “build.” All 102 shipped Studio clips, including the six long previews, matched their intended wording under the same check. No physical microphone or human listening panel was used. Check the transcript for exact figures and important decisions.
+
+The local Windows RTX 3060 (12 GB VRAM) generated the 36 paragraphs at an average 0.59 seconds per second of audio. The median time to the first packet was 389 ms, and the 95th percentile was 501 ms. These exclude loading, microphone pauses, recognition, the run provider and output buffering. Checks on uncertain openings sometimes require a longer wait.
+
+On this machine a fresh worker took 22.8 seconds in the original trial. The final loader started in 15.3 seconds with recently used files, and bound the verified weights directly to the model. Fourteen before-and-after recordings matched sample for sample, including one short prompt and one paragraph per speaker. Reusing the loaded weights reduced the GPU memory that PyTorch held after warm-up from 7.4 GiB in an intermediate prototype to about 4.2 GiB. Memory pressure, disk activity and a first launch after a reboot can extend startup to a minute or more.
 
 The comparative trials also included Kokoro, Pocket, [Supertonic 3](https://huggingface.co/Supertone/supertonic-3), [Chatterbox Turbo](https://huggingface.co/ResembleAI/chatterbox-turbo) and [Spero-1 adapters](https://arxiv.org/abs/2612.08475) on local Qwen Base. The Spero adapter trial used a local single-stream decoder, so it cannot establish how the complete upstream service performs. The model and profile choice prioritized clean audio, speaker consistency and streaming on this machine.
 
@@ -69,5 +83,7 @@ The preparation helper uses only local inputs and an existing uv cache. It refus
 C:\Python312\python.exe -I -B -S -X utf8 scripts/voice-studio/prepare.py --model $modelDirectory --wheel $acceleratorWheel
 C:\Python312\python.exe -I -B -S -X utf8 scripts/voice-studio/prepare.py --verify-only
 ```
+
+New packs include a local cache of imported Python modules. For an existing pack, run `C:\Python312\python.exe -I -B -S -X utf8 scripts/voice-studio/prepare.py --cache-imports` to verify it and create the cache inside the pack. Python checks the source hash before reusing a cached module. After checking every pinned model digest, it copies the speech weights to the GPU while the remaining libraries import. The cache is optional. No system Python packages are changed.
 
 For a development walkthrough, use the local fixture directories from [Voice verification](voice.md#verification). Place the detector under `voice-models-v1/silero-vad/silero_vad.onnx`. Set `ORGAI_VOICE_STUDIO=1` for the Studio path in `node e2e/voice-loopback.mjs`. Set `ORGAI_VOICE_BACKGROUND` to a short fan recording for the shared-room variant. These checks use a disposable mock run with a generated audio source, real speech processing and muted test-window output. They cannot establish physical microphone quality, Bluetooth behavior or whether the operating system is routing sound to the intended speakers.

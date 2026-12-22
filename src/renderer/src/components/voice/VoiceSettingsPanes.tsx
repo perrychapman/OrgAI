@@ -31,7 +31,7 @@ function Range({ name, label, value, min, max, step, display, change }: {
   )
 }
 
-export function PlaybackSettings({ selected, update, outputs }: SettingsProps & { outputs: MediaDeviceInfo[] }): ReactElement {
+export function PlaybackSettings({ selected, update, outputs, startupId }: SettingsProps & { outputs: MediaDeviceInfo[]; startupId: string }): ReactElement {
   const id = useId()
   const delivery = selected.delivery ?? 'conversational'
   const hint = studioVoice(selected.speaker)
@@ -61,10 +61,17 @@ export function PlaybackSettings({ selected, update, outputs }: SettingsProps & 
             ...outputs.map((d, i) => ({ value: d.deviceId, label: d.label || 'Audio output ' + (i + 1) })),
             ...(missing ? [{ value: selected.output!, label: 'Saved output · unavailable', disabled: true }] : [])
           ]} onChange={output => update({ output })} />} />
-      {studioVoice(selected.speaker) && <SettingRow id={id + '-startup'} title="Keep Studio ready"
-        description="Load when OrgAI opens. Uses about 4 GB of GPU memory while the app is open. The mic stays off."
-        control={<Switch label="Keep Studio ready" describedBy={settingDescId(id + '-startup')} testId="voice-studio-startup"
-          checked={!!selected.prepareStudio} onChange={prepareStudio => update({ prepareStudio })} />} />}
+      {studioVoice(selected.speaker) && <SettingRow id={id + '-startup'} title="Studio startup" width="select"
+        description={selected.prepareStudio
+          ? 'Loads when OrgAI opens and holds about 4 GB of GPU memory. The mic stays off.'
+          : 'Uses about 4 GB of GPU memory and releases it after four idle minutes. The mic stays off.'}
+        control={<Select id={startupId} label="Studio startup" describedBy={settingDescId(id + '-startup')} testId="voice-studio-startup"
+          value={selected.prepareStudio ? 'app' : selected.preloadNewRun === false ? 'voice' : 'run'}
+          options={[
+            { value: 'voice', label: 'Only when I use voice' },
+            { value: 'run', label: 'When I open New run' },
+            { value: 'app', label: 'Keep Studio ready' }
+          ]} onChange={value => update({ prepareStudio: value === 'app', preloadNewRun: value === 'run' })} />} />}
     </SettingsRowsCard>
   )
 }

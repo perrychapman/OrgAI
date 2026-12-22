@@ -152,7 +152,6 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     // UI refreshes and a slow GPU start must never swap the speaker.
     setSessionSpeaker(state?.speakers.find(s => s.id === prefs.speaker)?.name)
     let warming = studioVoice(prefs.speaker)
-    let warmNotice = false
     let warmFailed = false
     if (warming) {
       void window.orgai.voice.warm().then(() => { warming = false }, () => {
@@ -264,10 +263,10 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
       }).catch(fail)
       return true
     })
-    const play = async (reply: string, current?: () => boolean) => {
+    const play = async (reply: string, current?: () => boolean, fixedPrompt = false) => {
       const interrupt = new AbortController()
       speaking = interrupt
-      echo = question === reply ? reply : dictionary.apply(reply)
+      echo = question === reply || fixedPrompt ? reply : dictionary.apply(reply)
       echoUntil = Infinity
       setStage('preparing')
       setPhrase(reply.slice(0, 160))
@@ -278,7 +277,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
       }, { once: true })
       try {
         await speakTurn(reply, prefs, AbortSignal.any([signal, interrupt.signal]), gate.output, {
-          meters, current, clarification: question === reply, welcome: reply === STUDIO_LINES.warming || (!pending && !question && !queued),
+          meters, current, clarification: question === reply, fixedPrompt,
           checkEcho: state?.activityDetection === true && prefs.noiseFilter !== false && prefs.interruptible !== false,
           phrase(text) {
             if (interrupt.signal.aborted || signal.aborted) return
@@ -303,8 +302,8 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         if (!hearing && !signal.aborted) setStage(listeningPhase())
       }
     }
-    const narrate = (text: string, current?: () => boolean) => {
-      playback = play(text, current).catch(fail)
+    const narrate = (text: string, current?: () => boolean, fixedPrompt = false) => {
+      playback = play(text, current, fixedPrompt).catch(fail)
     }
     const askAgain = (prompt: string) => {
       question = prompt
@@ -329,8 +328,8 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
       }
       if (action === 'quiet' || action === 'updates') {
         giveUpdates = action === 'updates'
-        const acknowledgement = giveUpdates ? 'I’ll keep you posted.' : 'Okay. I’ll save the updates for when you ask.'
-        if (!quiet.current && prefs.volume) narrate(acknowledgement)
+        const acknowledgement = giveUpdates ? STUDIO_LINES.affirm : STUDIO_LINES.focus
+        if (!quiet.current && prefs.volume) narrate(acknowledgement, undefined, true)
         else {
           setPhrase(acknowledgement)
           setStage(listeningPhase())
@@ -352,11 +351,11 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         ? sending && latest.summary.status === 'idle' ? 'I’m waiting for the run to accept your message.'
           : (latest.summary.status === 'running' && teamUpdate(Object.values(latest.agents), root, latest.plan)) ||
             voiceBrief(latest.summary.status, Object.values(latest.agents), latest.plan)
-        : lastReply(latest.transcript, root, action === 'repeat' ? conversationText : undefined) || 'There is no reply to repeat yet.'
+        : lastReply(latest.transcript, root, action === 'repeat' ? conversationText : undefined) || STUDIO_LINES.noReply
       if (quiet.current || !prefs.volume) {
         setPhrase(answer)
         setStage(listeningPhase())
-      } else narrate(answer)
+      } else narrate(answer, undefined, answer === STUDIO_LINES.noReply)
     }
     shortcut.current = action => {
       try { command(action) } catch (err) { fail(err) }
@@ -390,11 +389,11 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         if (Date.now() > deadline) throw new Error('Reply timed out. Voice stopped.')
         if (!replies || hearing) return
         if (warming && !queued && !quiet.current && prefs.volume) {
-          if (giveUpdates && !warmNotice && pending.asked) {
-            warmNotice = true
+          const prompt = giveUpdates && pending.asked && pending.narrator.preparing(Date.now(), latest, root, replies)
+          if (prompt) {
             setUpdating(true)
-            narrate(STUDIO_LINES.warming)
-            return
+            narrate(prompt, () => warming && (prompt === STUDIO_LINES.warming ||
+              currentRun(runId, draftKey) === latest), true)
           }
           // Only select an update after warming, when we can check it is still current.
           return
@@ -449,7 +448,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         guard()
         armed = true
         if (prefs.greeting !== false && !pending && !quiet.current && prefs.volume) {
-          narrate(prefs.requireAddress ? STUDIO_LINES.address : runId ? STUDIO_LINES.returning : STUDIO_LINES.welcome)
+          narrate(prefs.requireAddress ? STUDIO_LINES.address : runId ? STUDIO_LINES.returning : STUDIO_LINES.welcome, undefined, true)
           return
         }
         setStage(pending ? 'waiting' : 'listening')
@@ -542,7 +541,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
           if (turn.kind === 'dismiss') {
             queued = ''
             setHeard('')
-            if (!quiet.current && prefs.volume) narrate('No problem.')
+            if (!quiet.current && prefs.volume) narrate(STUDIO_LINES.done, undefined, true)
             else setStage(listeningPhase())
             return
           }

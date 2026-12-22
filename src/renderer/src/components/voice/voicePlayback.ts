@@ -16,6 +16,7 @@ import type { OutputControl } from './playbackGate'
 export interface VoicePreferences {
   unavailable?: boolean
   prepareStudio?: boolean
+  preloadNewRun?: boolean
   pronunciations?: string
   version?: number
   input?: string
@@ -44,7 +45,7 @@ export function voicePreferences(speakers: VoiceState['speakers']): VoicePrefere
   const natural = speakers.some(s => s.id === 324)
   // Offer a direct neural counterpart on first upgrade. Once a speaker is
   // selected here, including a classic voice, that exact choice wins.
-  const upgrades: Record<number, number> = { 200: 324, 201: 321, 202: 303, 203: 316 }
+  const upgrades: Record<number, number> = { 200: 324, 201: 322, 202: 303, 203: 316 }
   const selected = !saved ? speakers.find(s => studioVoice(s.id))?.id
     : natural && !saved.version ? upgrades[saved.speaker ?? 200] ?? saved.speaker : saved.speaker
   // Do not substitute a new speaker on a temporary pack outage or upgrade.
@@ -55,6 +56,7 @@ export function voicePreferences(speakers: VoiceState['speakers']): VoicePrefere
   return {
     version: 2,
     prepareStudio: saved?.prepareStudio === true,
+    preloadNewRun: saved?.preloadNewRun !== false,
     pronunciations: typeof saved?.pronunciations === 'string' ? saved.pronunciations.slice(0, 2800) : '',
     input: typeof saved?.input === 'string' && saved.input.length <= 256 ? saved.input : '',
     output: typeof saved?.output === 'string' && saved.output.length <= 256 ? saved.output : '',
@@ -110,7 +112,7 @@ interface PlaybackFeedback {
   phrase: (text: string) => void
   current?: () => boolean
   clarification?: boolean
-  welcome?: boolean
+  fixedPrompt?: boolean
   preview?: boolean
   checkEcho?: boolean
 }
@@ -202,13 +204,14 @@ export async function speakTurn(text: string, { speaker, speed, volume, delivery
     let resumeAt = 0
     const dictionary = pronunciations(feedback?.clarification ? undefined : hints)
     if (studioVoice(speaker)) {
-      const fixed = feedback?.clarification || feedback?.welcome ||
-        (feedback?.preview && delivery === 'expressive' && dictionary.apply(text, SPEECH_CHUNK_LIMIT) === text)
+      const fixed = feedback?.clarification || feedback?.fixedPrompt ||
+        (feedback?.preview && delivery === 'expressive' && dictionary.apply(text) === text)
       const prepared = fixed ? await preparedLine(text, speaker, true) : undefined
       signal.throwIfAborted()
       if (prepared) {
         if (feedback?.current && !feedback.current()) return
-        prepared.samples = studioPauses()(prepared.samples)
+        // The long audition was already paced block by block when assembled.
+        if (text !== STUDIO_LINES.long) prepared.samples = studioPauses()(prepared.samples)
         gain.gain.value = volume / 100 * speechGain(prepared.samples)
         if (speed !== 1) {
           const tempo = speechTempo(speed)

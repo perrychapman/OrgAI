@@ -67,24 +67,71 @@ def verify_model():
                 raise RuntimeError("Voice assets changed.")
 
 
-# Check the weights while importing the local runtime. Generation cannot start
-# until both finish, including after a restart from idle.
-with ThreadPoolExecutor(max_workers=1) as pool:
+# The speech checkpoint must be verified before any tensor is opened. Copy its
+# tensors to the GPU while the main thread imports the model implementation.
+def stage_parameters():
+    checked.result()
+    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+        raise RuntimeError("Studio needs a compatible CUDA GPU.")
+    state = {}
+    with safe_open(str(model_dir / "model.safetensors"), framework="pt", device="cpu") as weights:
+        for key in weights.keys():
+            state[key] = weights.get_tensor(key).to("cuda", non_blocking=True)
+    torch.cuda.synchronize()
+    return state
+
+
+with ThreadPoolExecutor(max_workers=2) as pool:
     checked = pool.submit(verify_model)
     import numpy as np
     import torch
-    from faster_qwen3_tts import FasterQwen3TTS
-    from qwen_tts.inference.qwen3_tts_model import VoiceClonePromptItem
     from safetensors import safe_open
-    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
-        raise RuntimeError("Studio needs a compatible CUDA GPU.")
-    checked.result()
+    on_device = pool.submit(stage_parameters)
+    from faster_qwen3_tts import FasterQwen3TTS
+    from faster_qwen3_tts.talker_graph import TalkerGraph
+    from faster_qwen3_tts.predictor_graph import PredictorGraph
+    from qwen_tts.inference.qwen3_tts_tokenizer import Qwen3TTSTokenizer
+    from qwen_tts.inference.qwen3_tts_model import VoiceClonePromptItem, Qwen3TTSModel
+    from qwen_tts.core.models import Qwen3TTSConfig, Qwen3TTSForConditionalGeneration, Qwen3TTSProcessor
+    from transformers import Qwen2TokenizerFast
+    from accelerate import init_empty_weights
 
-model = FasterQwen3TTS.from_pretrained(
-    str(model_dir), device="cuda", dtype=torch.bfloat16, attn_implementation="sdpa",
-    max_seq_len=1024, local_files_only=True
-)
+
+def assemble(state):
+    # The pinned directory loader would reserve a second checkpoint-sized
+    # CUDA pool. Create just the module structure and bind every verified
+    # tensor in place. Keep the non-persistent rotary buffers initialized.
+    cfg = Qwen3TTSConfig.from_pretrained(str(model_dir), local_files_only=True)
+    options = dict(dtype=torch.bfloat16, attn_implementation="sdpa")
+    with init_empty_weights(include_buffers=False):
+        net = Qwen3TTSForConditionalGeneration._from_config(cfg, **options)
+    net.load_state_dict(state, strict=True, assign=True)
+    net.eval().to("cuda")
+    codec = Qwen3TTSTokenizer.from_pretrained(
+        str(model_dir / "speech_tokenizer"), device_map="cuda", local_files_only=True, **options
+    )
+    net.load_speech_tokenizer(codec)
+    defaults = json.loads((model_dir / "generation_config.json").read_text("utf8"))
+    net.load_generate_config(defaults)
+    processor = Qwen3TTSProcessor(Qwen2TokenizerFast.from_pretrained(
+        str(model_dir), fix_mistral_regex=True, local_files_only=True
+    ))
+    base = Qwen3TTSModel(model=net, processor=processor, generate_defaults=defaults)
+    predictor = net.talker.code_predictor
+    predict = PredictorGraph(
+        predictor, predictor.model.config, cfg.talker_config.hidden_size,
+        device="cuda", dtype=torch.bfloat16, do_sample=True, top_k=50, temperature=.9
+    )
+    talk = TalkerGraph(net.talker.model, cfg.talker_config,
+                       device="cuda", dtype=torch.bfloat16, max_seq_len=1024)
+    return FasterQwen3TTS(base, predict, talk, device="cuda", dtype=torch.bfloat16, max_seq_len=1024)
+
+
+model = assemble(on_device.result())
+del on_device
 model.warmup()
+
+
 # All profiles come from the fixed synthetic performances shipped with
 # this build. No user audio, run data, or renderer-provided files are accepted.
 def read_profiles():
@@ -201,6 +248,8 @@ warm_voice = next(iter(voices))
 warm = synthesize({"id": 0, "speaker": warm_voice, "text": "Hello.", "delivery": "expressive"}, 0)
 mismatch(next(warm), warm_voice, opening=True)
 warm.close()
+# Release transient codec workspaces before an idle New run holds the model.
+torch.cuda.empty_cache()
 # Import and initialize native libraries before blocking on a Windows CRT pipe.
 threading.Thread(target=read_commands, daemon=True).start()
 emit("ready")

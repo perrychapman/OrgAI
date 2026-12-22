@@ -40,9 +40,36 @@ def verify_packages(pack, requirements):
     print("Studio runtime verified on", torch.cuda.get_device_name(0))
 
 
+def cache_imports(pack):
+    # The interactive worker uses -I -B -S. Compile only already imported
+    # package files with checked source hashes so future startups can read
+    # them without changing system Python or writing on each launch.
+    import importlib.util
+    import py_compile
+    from qwen_tts.inference.qwen3_tts_model import VoiceClonePromptItem
+    from faster_qwen3_tts.talker_graph import TalkerGraph
+    from faster_qwen3_tts.predictor_graph import PredictorGraph
+    packages = (pack / "packages").resolve(strict=True)
+    paths = {Path(path) for mod in list(sys.modules.values())
+             if (path := getattr(mod, "__file__", None)) and path.endswith(".py")}
+    count = 0
+    for file in sorted(paths):
+        if not file.is_relative_to(packages) or not file.resolve().is_relative_to(packages):
+            continue
+        target = Path(importlib.util.cache_from_source(str(file)))
+        if not target.resolve().is_relative_to(packages) or target.is_symlink():
+            raise ValueError("Unexpected Studio cache path.")
+        py_compile.compile(str(file), cfile=str(target), doraise=True,
+                           invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+        count += 1
+    print("Prepared Studio import cache for", count, "modules.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--verify-only", action="store_true", help="check an existing pack")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--verify-only", action="store_true", help="check an existing pack")
+    action.add_argument("--cache-imports", action="store_true", help="verify an existing pack and cache its imports")
     parser.add_argument("--model", type=Path, help="verified Qwen3-TTS 12Hz 1.7B Base directory")
     parser.add_argument("--wheel", type=Path, help="faster-qwen3-tts 0.3.2 wheel")
     args = parser.parse_args()
@@ -58,7 +85,7 @@ def main():
     pack = Path(os.environ["LOCALAPPDATA"]) / "OrgAI-Voice/Studio-v2"
     if not pack.is_absolute() or any(p.is_symlink() or p.is_junction() for p in (pack, pack.parent)):
         raise ValueError("Studio needs an ordinary local directory.")
-    if not args.verify_only:
+    if not args.verify_only and not args.cache_imports:
         if not args.model or not args.wheel:
             parser.error("Supply --model and --wheel to prepare an offline pack.")
         if pack.exists():
@@ -83,8 +110,10 @@ def main():
     for item in assets:
         check(pack / "model" / item["path"], item["sha256"])
     verify_packages(pack, requirements)
-    marker = pack / "READY"
     if not args.verify_only:
+        cache_imports(pack)
+    marker = pack / "READY"
+    if not args.verify_only and not args.cache_imports:
         marker.write_text("qwen-base-1.7b-v2", "utf8")
     if marker.read_text("utf8").strip() != "qwen-base-1.7b-v2":
         raise RuntimeError("Studio registration is incomplete.")

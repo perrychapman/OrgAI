@@ -1,4 +1,5 @@
 import type { ActivityKind, AgentInstance, RunPlan, TranscriptEntry } from '@shared/types'
+import { STUDIO_LINES } from '@shared/voiceCues'
 import { isWorkingAgent } from '../../lib/agentActivity'
 import { conversationText, streamOpening } from './conversationText'
 
@@ -105,9 +106,29 @@ export class VoiceNarrator {
   private skipped = false
   private lastSpeech = 0
   private reportedActivity = false
+  private startupNotices = 0
   private readonly updates = new Set<string>()
 
   constructor(private readonly startedAt: number) {}
+
+  /** Called only for an accepted user turn while the selected voice loads.
+   * Keep answers unconsumed and give an almost-ready engine the first word. */
+  preparing(now: number, run: Snapshot, root: string, replies: SpokenReply[]): string | undefined {
+    if (this.startupNotices === 0 && now - this.startedAt >= 450) {
+      this.startupNotices++
+      return STUDIO_LINES.warming
+    }
+    if (this.startupNotices !== 1 || !this.lastSpeech || now - this.lastSpeech < 8500) return
+    if (run.summary.status === 'idle' && replies.some(r => r.text)) {
+      this.startupNotices++
+      return STUDIO_LINES.finishing
+    }
+    if (run.summary.status === 'running' && !replies.length && !run.partial[root] &&
+        !teamUpdate(Object.values(run.agents), root, run.plan)) {
+      this.startupNotices++
+      return STUDIO_LINES.pending
+    }
+  }
 
   finished(now: number): void {
     this.lastSpeech = now

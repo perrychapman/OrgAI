@@ -6,6 +6,7 @@ import { Button } from '../ui/Button'
 import { IconButton } from '../ui/IconButton'
 import { Switch } from '../ui/Switch'
 import { STUDIO_LINES } from '@shared/voiceCues'
+import { studioVoice } from '@shared/studioVoices'
 import { useStudio } from './useStudio'
 import { VoiceNetwork } from './VoiceNetwork'
 import { VoiceSetup } from './VoiceSetup'
@@ -75,11 +76,11 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
   const current = useAppStore(s => s.runs[runId]?.transcript)
   const latest = useMemo(() => current ? lastReply(current, root?.id ?? 'root') : '', [current, root?.id])
   const [readingUpdate, setReadingUpdate] = useState(false)
-  const audition = (text: string, update = false, current?: () => boolean, test = false) => {
+  const audition = (text: string, update = false, current?: () => boolean, fixedPrompt = false) => {
     setReadError('')
     setPreview('')
     setReadingUpdate(update)
-    return readVoice(player, text, prefs, setReadError, { meters, phrase: setPreview, current, welcome: test })
+    return readVoice(player, text, prefs, setReadError, { meters, phrase: setPreview, current, fixedPrompt })
   }
   // Only an explicitly typed "Start in Jarvis" opts in. This path never
   // acquires a microphone or forwards content. Ignore existing sessions and
@@ -118,6 +119,13 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
       const run = activeRun(useAppStore.getState())
       if (!visible() || !box.current?.getClientRects().length || !run || run.summary.id !== runId ||
           run.transcript !== current || run.summary.hold || pendingDecisionCount(run)) return false
+      if (studioVoice(prefs.speaker) && !prefs.unavailable && (studio === 'warming' || studio === 'off')) {
+        const prompt = prefs.progress !== false && narrator.preparing(Date.now(), run, leadId, replies)
+        if (!prompt) return true
+        void audition(prompt, true, () => visible() && activeRun(useAppStore.getState()) === run, true)
+          .finally(() => narrator.finished(Date.now()))
+        return false
+      }
       const next = narrator.next(Date.now(), run, leadId, replies, typed.spoken, prefs.progress !== false)
       if (next) {
         const valid = narrator.guard(next, run, leadId, () => visible() ? useAppStore.getState().runs[runId] : undefined)
