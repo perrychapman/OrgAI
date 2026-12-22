@@ -1,0 +1,15 @@
+{
+  "revision": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+  "files": [
+    {
+      "name": "qwen-talker-1.7b-base-BF16.gguf",
+      "bytes": 3876199616,
+      "sha256": "7f4567113f3aa07e842fac6d17a10a98cf3d0068c0871ac245ac9befc63affa5"
+    },
+    {
+      "name": "qwen-tokenizer-12hz-BF16.gguf",
+      "bytes": 358980384,
+      "sha256": "cc04d7352ff4cb339435cdccf59cf38e6e92f3cf789bc94a6a1b467093bafa18"
+    }
+  ]
+}

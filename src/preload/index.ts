@@ -470,7 +470,7 @@ const api: OrgAIApi = {
   voice: {
     status: () => ipcRenderer.invoke(VOICE_IPC.status),
     install: pack => ipcRenderer.invoke(VOICE_IPC.install, pack),
-    remove: () => ipcRenderer.invoke(VOICE_IPC.remove),
+    remove: pack => ipcRenderer.invoke(VOICE_IPC.remove, pack),
     arm: detectSpeech => {
       if (!dictationClick) return Promise.reject(new Error('Choose Dictate message to use the microphone.'))
       dictationClick = false

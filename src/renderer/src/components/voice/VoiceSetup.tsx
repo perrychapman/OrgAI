@@ -13,7 +13,7 @@ import { Textarea } from '../ui/Textarea'
 import { SegmentedControl } from '../ui/SegmentedControl'
 import { Selector } from '../ui/Selector'
 import { VoiceOrb } from './VoiceOrb'
-import { ConversationSettings, PlaybackSettings, PronunciationSettings, VoiceCommands } from './VoiceSettingsPanes'
+import { AppleStudioSettings, ConversationSettings, PlaybackSettings, PronunciationSettings, VoiceCommands } from './VoiceSettingsPanes'
 import { readVoice, saveVoicePreferences, voicePreferences, type VoicePreferences } from './voicePlayback'
 import type { VoiceMeters } from './voiceSignal'
 import { cancelVoiceInstall, changeVoiceModels, discardVoice, refreshVoice, useVoiceActivity, useVoiceOwner, useVoiceSetup, useVoiceState } from './voiceSession'
@@ -218,8 +218,8 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
             {studio && !selected.unavailable && <div className="voice-engine-row">
               <div role="status" className="voice-engine" data-testid="voice-studio-state" data-state={engine}>
                 <span aria-hidden="true" />
-                {engine === 'ready' ? 'Studio ready on this GPU' : engine === 'unavailable'
-                  ? 'Studio couldn’t start. Free some GPU memory and reopen Voice preferences.'
+                {engine === 'ready' ? state?.studioPack ? 'Studio ready on Apple silicon' : 'Studio ready on this GPU' : engine === 'unavailable'
+                  ? 'Studio couldn’t start. Free some memory and reopen Voice preferences.'
                   : stockSample ? 'You can preview now while Studio loads.' : 'Preparing live speech for your text…'}
               </div>
               {section === 'sound' && <Button size="sm" variant="link" testId="voice-startup-options" onClick={() => {
@@ -233,7 +233,8 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
           {previewError && <Banner tone="danger">{previewError}</Banner>}
         </>}
         {hasVoices && section === 'sound' && <>
-          <PlaybackSettings {...settings} outputs={outputs} startupId={startupId} />
+          {state?.studioPack && <AppleStudioSettings pack={state.studioPack} choose={!!selected.unavailable} />}
+          <PlaybackSettings {...settings} outputs={outputs} startupId={startupId} metal={!!state?.studioPack} />
           {!state?.bundled && <div className="voice-options">
             {speakers.some(s => s.id === 110) ? <Button size="sm" testId="voice-pocket-lewis" inert={previewing}
               onClick={() => update({ speaker: 110, speed: 1, delivery: 'conversational' })}>Use Lewis at 1×</Button>

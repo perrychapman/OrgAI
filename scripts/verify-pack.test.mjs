@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { bareImports, isNodeBuiltin, packageOf, packagedPaths } from './lib/packLayout.mjs'
-import { agentBinaries, agentBinaryCheck, bootCheck, certReaderCheck, cliEntriesInAsar, main, parseArgs } from './verify-pack.mjs'
+import { agentBinaries, agentBinaryCheck, bootCheck, certReaderCheck, cliEntriesInAsar, main, metalCheck, parseArgs } from './verify-pack.mjs'
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..')
 
@@ -164,7 +164,7 @@ function fakeRelease({ unpacked = ['@anthropic-ai/claude-agent-sdk', '@openai/co
 
 async function runMain(fake, list, boot = async () => ({ ok: true, detail: 'fake boot' })) {
   const lines = []
-  const code = await main(['--release', fake.release], { root: ROOT, log: (l) => lines.push(l), list, boot, certReader: () => ({ ok: true, detail: 'fake' }), agents: () => ({ ok: true, detail: 'fake' }) })
+  const code = await main(['--release', fake.release], { root: ROOT, log: (l) => lines.push(l), list, boot, metal: () => ({ ok: true, detail: 'fake' }), certReader: () => ({ ok: true, detail: 'fake' }), agents: () => ({ ok: true, detail: 'fake' }) })
   fs.rmSync(fake.base, { recursive: true, force: true })
   return { code, out: lines.join('\n') }
 }
@@ -184,6 +184,19 @@ test('parseArgs', () => {
 test('cliEntriesInAsar finds out/cli entries with either slash and nothing else', () => {
   assert.deepEqual(cliEntriesInAsar(['/out/cli', '\\out\\cli\\orgai.mjs', '/out/cliche/x', '/out/main/index.js', '/node_modules/out/cli/x']), ['out/cli', 'out/cli/orgai.mjs'])
   assert.deepEqual(cliEntriesInAsar(CLEAN_ASAR()), [])
+})
+
+test('Apple silicon pack rejects missing native voice binaries before executing the helper', () => {
+  const root = tempDir('metal')
+  try {
+    const files = path.join(root, 'Contents/Resources')
+    assert.deepEqual(metalCheck(files, () => assert.fail()), { ok: false, detail: 'Missing orgai-studio-metal' })
+    fs.mkdirSync(path.join(files, '../Helpers'), { recursive: true })
+    fs.writeFileSync(path.join(files, '../Helpers/orgai-studio-metal'), 'fixture')
+    assert.equal(metalCheck(files, () => assert.fail()).detail, 'Missing libqwen.dylib')
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test('main: a plain desktop package passes every check', async () => {

@@ -35,11 +35,27 @@ try {
       })
     }
     globalThis.resetStudio()
+    globalThis.pack = 'ready'
     mock('status', () => ({ phase: 'ready', bundled: true, progress: 1, downloadBytes: 0,
-      speakers: [{ id: 408, name: 'Daniel' }, { id: 409, name: 'Isabella' }] }))
+      studioPack: { phase: globalThis.pack, bytes: 4235180000, progress: globalThis.pack === 'installing' ? .36 : 0 },
+      speakers: globalThis.pack === 'ready' ? [
+        { id: 408, name: 'Daniel' }, { id: 404, name: 'Jasper' }, { id: 400, name: 'Aiden' },
+        { id: 409, name: 'Isabella' }, { id: 406, name: 'Eva' }, { id: 402, name: 'Sohee' }
+      ] : [{ id: 200, name: 'Arthur · British' }] }))
+    mock('remove', (_, pack) => {
+      if (pack !== 'studio') throw Error('Wrong pack')
+      globalThis.pack = 'missing'
+    })
+    mock('install', (_, pack) => {
+      if (pack !== 'studio') throw Error('Wrong pack')
+      globalThis.pack = 'installing'
+      return new Promise(resolve => {
+        globalThis.finishPack = state => { globalThis.pack = state; globalThis.finishPack = undefined; resolve() }
+      })
+    })
     mock('warm', () => { globalThis.loads++; return globalThis.loading })
     mock('arm', () => {})
-    mock('cancel', () => {})
+    mock('cancel', () => globalThis.finishPack?.('missing'))
     mock('transcribe', () => globalThis.heard ?? 'Please check the latest changes.')
     mock('stream', (event, { id, input }) => {
       globalThis.requests.push({ ready: globalThis.ready, ...input })
@@ -85,6 +101,25 @@ try {
     'New run prepares Studio silently before opening Jarvis')
   await by('new-run-jarvis').click()
   await by('voice-canvas-settings').click()
+  await by('voice-metal-remove').click()
+  await by('voice-metal-keep').click()
+  check(await app.evaluate(() => globalThis.pack === 'ready'), 'Cancelling removal keeps the Apple Studio pack')
+  await by('voice-metal-remove').click()
+  await by('voice-metal-confirm').click()
+  await by('voice-metal-install').waitFor()
+  check(await by('voice-speaker-name').innerText() === 'Arthur', 'Removing Studio leaves built-in voices available')
+  await shot('apple-download')
+  await by('voice-metal-install').click()
+  await page.waitForFunction(() => document.querySelector('[data-testid=voice-metal-progress]')?.value === 36)
+  await by('voice-metal-cancel').click()
+  await by('voice-metal-install').waitFor()
+  await by('voice-metal-install').click()
+  await page.waitForFunction(() => document.querySelector('[data-testid=voice-metal-progress]')?.value === 36)
+  await shot('apple-progress')
+  await app.evaluate(() => globalThis.finishPack('ready'))
+  await by('voice-metal-remove').waitFor()
+  check(await page.evaluate(() => !window.opens && !window.clips.length), 'Apple setup, cancel and retry never start a microphone or audio')
+  await shot('apple-installed')
   await by('voice-studio-state').filter({ hasText: /preview now/i }).waitFor()
   await by('voice-startup-options').click()
   check(await by('voice-studio-startup').evaluate(el => document.activeElement === el && el.value === 'run'),

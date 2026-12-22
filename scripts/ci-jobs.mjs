@@ -53,7 +53,7 @@ const NEITHER = { pack: false, npm: false }
  * wins, so narrow rules come before broad ones. A path no rule matches runs both jobs.
  */
 export const JOB_RULES = [
-  { match: ['scripts/bundle-voice.cjs', 'scripts/stage-voice.ts', 'scripts/voice-notices.txt'], ...BOTH, why: 'desktop voice packaging inputs' },
+  { match: ['scripts/bundle-voice.cjs', 'scripts/stage-voice.ts', 'scripts/voice-studio/metal/**', 'scripts/voice-notices.txt'], ...BOTH, why: 'desktop voice packaging inputs' },
   { match: ['vitest.config.ts'], ...PACK, why: 'shared alias resolution for the desktop voice hook' },
   { match: ['package.json', 'package-lock.json', 'tsconfig*.json'], ...BOTH, why: 'dependencies, scripts or compiler settings' },
   { match: ['.github/workflows/**', 'scripts/ci-jobs.mjs', 'scripts/e2e-select.mjs'], ...BOTH, why: 'the workflow or the script that decides' },

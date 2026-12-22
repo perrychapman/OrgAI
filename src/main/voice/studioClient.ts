@@ -2,6 +2,8 @@ import { spawn, type ChildProcessByStdio } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstat, readFile } from 'node:fs/promises'
 import { dirname, join, parse } from 'node:path'
+import { release } from 'node:os'
+import { createAppleStudio, supportsMetal, type MetalPack } from './appleStudio'
 import type { Readable, Writable } from 'node:stream'
 import { spokenEnglish } from '@shared/voiceEnglish'
 import { studioVoice, STUDIO_SPEAKERS } from '@shared/studioVoices'
@@ -19,6 +21,7 @@ interface StudioJob {
 }
 
 export interface StudioClient {
+  pack?: MetalPack
   available(): Promise<boolean>
   warm(): Promise<void>
   stream(input: StudioSpeech, signal: AbortSignal, emit: StudioJob['emit']): Promise<void>
@@ -48,7 +51,10 @@ export async function studioDirectoriesPresent(pack: string): Promise<boolean> {
   return true
 }
 
-export function createStudioClient(resourceDir: string): StudioClient {
+export function createStudioClient(resourceDir: string, mac?: { contents: string; dataDir: string }): StudioClient {
+  if (mac && supportsMetal(process.platform, process.arch, release())) {
+    return createAppleStudio(mac.contents, mac.dataDir, studioSession)
+  }
   // The optional pack uses a pinned, system-installed interpreter and isolated
   // imports. No PATH resolution, shell, renderer path, server or account.
   const base = process.env.LOCALAPPDATA ?? ''
@@ -101,7 +107,7 @@ export function createStudioClient(resourceDir: string): StudioClient {
   }))
 }
 
-export function studioSession(available: () => Promise<boolean>, launch: () => StudioProcess): StudioClient {
+export function studioSession(available: () => Promise<boolean>, launch: () => StudioProcess, protocol: 'json' | 'metal' = 'json'): StudioClient {
   let process: StudioProcess | undefined
   let starting: Promise<void> | undefined
   let ready: ((error?: Error) => void) | undefined
@@ -206,7 +212,7 @@ export function studioSession(available: () => Promise<boolean>, launch: () => S
     await new Promise<void>((resolve, reject) => {
       const abort = () => {
         if (job?.id !== id) return
-        child.stdin.write(JSON.stringify({ id, cancel: true }) + '\n')
+        child.stdin.write((protocol === 'metal' ? String(id) : JSON.stringify({ id, cancel: true })) + '\n')
         job.finish(signal.reason ?? new Error('Voice stopped.'))
       }
       job = { id, emit, samples: 0, finish(error) {
@@ -218,7 +224,10 @@ export function studioSession(available: () => Promise<boolean>, launch: () => S
       } }
       signal.addEventListener('abort', abort, { once: true })
       watchdog(90_000)
-      child.stdin.write(JSON.stringify({ id, text, speaker, delivery }) + '\n')
+      // studioText has removed tabs and line breaks. No renderer-supplied
+      // paths, bytes, options or style instructions enter the native helper.
+      const line = protocol === 'metal' ? [id, speaker, delivery, text].join('\t') : JSON.stringify({ id, text, speaker, delivery })
+      child.stdin.write(line + '\n')
     })
   }
   return { available, warm, stream, dispose() { closed = true; reset() } }

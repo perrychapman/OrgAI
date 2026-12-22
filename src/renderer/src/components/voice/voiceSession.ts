@@ -127,25 +127,27 @@ export function useVoiceOwner(owner: VoiceOwner, active: boolean, ref: RefObject
 }
 
 const setupOwner = {}
+const studioOwner = {}
 
-export function useVoiceSetup(): { action: 'install' | 'remove' | null; error: string; cancelling: boolean; busy: boolean } {
-  const action = useSyncExternalStore(subscribe, () => job?.owner === setupOwner ? job.kind as 'install' | 'remove' : null)
+export function useVoiceSetup(pack?: 'studio'): { action: 'install' | 'remove' | null; error: string; cancelling: boolean; busy: boolean } {
+  const owner = pack === 'studio' ? studioOwner : setupOwner
+  const action = useSyncExternalStore(subscribe, () => job?.owner === owner ? job.kind as 'install' | 'remove' : null)
   const error = useSyncExternalStore(subscribe, () => setupError)
-  const cancelling = useSyncExternalStore(subscribe, () => job?.owner === setupOwner && job.controller.signal.aborted)
-  const activity = useVoiceActivity(setupOwner)
+  const cancelling = useSyncExternalStore(subscribe, () => job?.owner === owner && job.controller.signal.aborted)
+  const activity = useVoiceActivity(owner)
   return { action, error, cancelling, busy: activity === 'busy' }
 }
 
-export async function changeVoiceModels(action: 'install' | 'remove', pack?: 'pocket'): Promise<void> {
+export async function changeVoiceModels(action: 'install' | 'remove', pack?: 'pocket' | 'studio'): Promise<void> {
   if (status?.phase !== (action === 'install' && !pack ? 'missing' : 'ready')) return
-  const current = claimVoice(setupOwner, action)
+  const current = claimVoice(pack === 'studio' ? studioOwner : setupOwner, action)
   if (!current) return
   setupError = ''
   publish()
   const timer = action === 'install' ? setInterval(() => void refreshVoice(), 500) : undefined
   try {
     if (action === 'install') await window.orgai.voice.install(pack)
-    else await window.orgai.voice.remove()
+    else await window.orgai.voice.remove(pack === 'studio' ? 'studio' : undefined)
   } catch (err) {
     if (!current.controller.signal.aborted) setupError = cleanIpcError(err, 'Could not update voice models.')
   } finally {
@@ -157,9 +159,9 @@ export async function changeVoiceModels(action: 'install' | 'remove', pack?: 'po
   }
 }
 
-export async function cancelVoiceInstall(): Promise<void> {
+export async function cancelVoiceInstall(pack?: 'studio'): Promise<void> {
   try {
-    await cancelVoice(setupOwner)
+    await cancelVoice(pack === 'studio' ? studioOwner : setupOwner)
   } catch (err) {
     setupError = cleanIpcError(err, 'Could not cancel the installation.')
     publish()

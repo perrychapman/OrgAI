@@ -87,7 +87,7 @@ mac:
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
   extendInfo:
-    NSMicrophoneUsageDescription: OrgAI uses the microphone when you dictate text locally.
+    NSMicrophoneUsageDescription: OrgAI listens when you start dictation or a Jarvis conversation. Speech is transcribed on this Mac.
   # Unsigned build: run with CSC_IDENTITY_AUTO_DISCOVERY=false (or uncomment `identity: null`); the release workflow
   # does this when the CSC_LINK secret is absent. The app then needs right-click > Open the first time. For a
   # distributable build set CSC_LINK/CSC_KEY_PASSWORD and the notarization variables (APPLE_ID,

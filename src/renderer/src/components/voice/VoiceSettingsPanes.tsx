@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type CSSProperties, type ReactElement } from 'react'
 import { ArrowRight, Plus, Trash2, Volume2 } from 'lucide-react'
 import { studioVoice } from '@shared/studioVoices'
+import type { VoiceState } from '@shared/types'
 import { Button } from '../ui/Button'
 import { Card } from '../ui/Card'
 import { IconButton } from '../ui/IconButton'
@@ -12,6 +13,7 @@ import { Switch } from '../ui/Switch'
 import { SettingsRowsCard } from '../settingsFrame/SettingsBlocks'
 import { pronunciations } from './pronunciations'
 import type { VoicePreferences } from './voicePlayback'
+import { cancelVoiceInstall, changeVoiceModels, useVoiceSetup } from './voiceSession'
 
 interface SettingsProps {
   selected: VoicePreferences
@@ -31,7 +33,54 @@ function Range({ name, label, value, min, max, step, display, change }: {
   )
 }
 
-export function PlaybackSettings({ selected, update, outputs, startupId }: SettingsProps & { outputs: MediaDeviceInfo[]; startupId: string }): ReactElement {
+export function AppleStudioSettings({ pack, choose }: {
+  pack: NonNullable<VoiceState['studioPack']>
+  choose: boolean
+}): ReactElement {
+  const id = useId()
+  const { busy, action, cancelling } = useVoiceSetup('studio')
+  const [confirm, setConfirm] = useState(false)
+  const size = (pack.bytes / 1e9).toFixed(2) + ' GB'
+  const installing = pack.phase === 'installing' || action === 'install'
+  const installed = pack.phase === 'ready'
+  const damaged = pack.phase === 'damaged'
+  const percent = Math.round(pack.progress * 100)
+  const remove = () => {
+    setConfirm(false)
+    void changeVoiceModels('remove', 'studio')
+  }
+  let description = 'Includes Daniel and Isabella with British accents. Download once from Hugging Face to speak offline.'
+  if (installed) description = choose ? 'Choose a Studio voice above to get started.' : 'Runs locally on Apple silicon. Uses ' + size + ' of storage.'
+  if (damaged) description = 'The download is incomplete or damaged. Remove it to free up space, or download a fresh copy.'
+  if (confirm) description = 'Remove Studio files from this Mac and return to the built-in voices?'
+  if (action === 'remove') description = 'Removing Studio voices…'
+  if (installing) description = cancelling ? 'Cancelling download…' : percent >= 99 ? 'Verifying the voice files…' : 'Downloading to this Mac…'
+  const download = <Button size="sm" testId="voice-metal-install" inert={busy || !!action}
+    onClick={() => void changeVoiceModels('install', 'studio')}>Download · {size}</Button>
+  const controls = installing
+    ? <Button size="sm" testId="voice-metal-cancel" inert={action !== 'install' || cancelling}
+      onClick={() => void cancelVoiceInstall('studio')}>Cancel download</Button>
+    : confirm ? <div className="voice-options">
+      <Button size="sm" testId="voice-metal-keep" onClick={() => setConfirm(false)}>Keep files</Button>
+      <Button variant="danger" size="sm" testId="voice-metal-confirm" inert={busy || !!action} onClick={remove}>Remove</Button>
+    </div> : <div className="voice-options">
+      {(installed || damaged) && <Button variant="link" size="sm" testId="voice-metal-remove" inert={busy || !!action}
+        onClick={() => setConfirm(true)}>Remove Studio…</Button>}
+      {!installed && download}
+    </div>
+  return <SettingsRowsCard id={id} title="Studio for Apple silicon">
+    <SettingRow id={id + '-model'} title={installed ? 'Studio voices installed' : 'Six Studio voices'}
+      description={description} control={controls} />
+    {installing && <div className="voice-progress" role="status">
+      <progress aria-label="Studio download" value={percent} max={100} data-testid="voice-metal-progress" />
+      <span>{percent}%</span>
+    </div>}
+  </SettingsRowsCard>
+}
+
+export function PlaybackSettings({ selected, update, outputs, startupId, metal }: SettingsProps & {
+  outputs: MediaDeviceInfo[]; startupId: string; metal?: boolean
+}): ReactElement {
   const id = useId()
   const delivery = selected.delivery ?? 'conversational'
   const hint = studioVoice(selected.speaker)
@@ -63,8 +112,10 @@ export function PlaybackSettings({ selected, update, outputs, startupId }: Setti
           ]} onChange={output => update({ output })} />} />
       {studioVoice(selected.speaker) && <SettingRow id={id + '-startup'} title="Studio startup" width="select"
         description={selected.prepareStudio
-          ? 'Loads when OrgAI opens and holds about 4 GB of GPU memory. The mic stays off.'
-          : 'Uses about 4 GB of GPU memory and releases it after four idle minutes. The mic stays off.'}
+          ? metal ? 'Loads when OrgAI opens and stays in unified memory. The mic stays off.'
+            : 'Loads when OrgAI opens and holds about 4 GB of GPU memory. The mic stays off.'
+          : metal ? 'Releases unified memory after four idle minutes. The mic stays off.'
+            : 'Uses about 4 GB of GPU memory and releases it after four idle minutes. The mic stays off.'}
         control={<Select id={startupId} label="Studio startup" describedBy={settingDescId(id + '-startup')} testId="voice-studio-startup"
           value={selected.prepareStudio ? 'app' : selected.preloadNewRun === false ? 'voice' : 'run'}
           options={[

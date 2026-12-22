@@ -15,7 +15,9 @@ const SPEAKERS = [
   'Emma', 'Isabella', 'George', 'Lewis'
 ].map((name, id) => ({ id, name }))
 
-export type VoiceService = Pick<VoiceApi, 'install' | 'remove' | 'cancel' | 'transcribe' | 'speak'> & {
+export type VoiceService = Pick<VoiceApi, 'cancel' | 'transcribe' | 'speak'> & {
+  install(pack?: 'pocket'): Promise<void>
+  remove(): Promise<void>
   status(signal?: AbortSignal): Promise<VoiceState>
 }
 const pocketSpeakers = SPEAKERS.map(({ id, name }) => ({ id: id + 100, name: 'Pocket · ' + name }))
@@ -46,10 +48,10 @@ export function createVoiceService(directory: string, bundled = false): VoiceSer
 }
 
 export function makeVoiceService(
-  models: ReturnType<typeof createModelStore>,
+  models: Omit<ReturnType<typeof createModelStore>, 'present' | 'incomplete'>,
   worker: ReturnType<typeof createWorkerClient>,
   supported: () => boolean,
-  pocket?: ReturnType<typeof createModelStore>,
+  pocket?: Omit<ReturnType<typeof createModelStore>, 'present' | 'incomplete'>,
   bundled = false,
   validProfile: (profile: typeof VOICE_PROFILES[number]) => Promise<boolean> = async () => true,
   natural?: ReturnType<typeof createNaturalVoiceStore>

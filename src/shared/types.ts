@@ -10800,6 +10800,12 @@ export const UPDATE_MOCK_VERSION = '99.0.0'
 /** Desktop-only local speech. PCM is transferred directly through Electron, outside the host JSON codec. */
 export interface VoiceState {
   bundled?: boolean
+  /** Optional, local BF16 data for the packaged Apple silicon helper. */
+  studioPack?: {
+    phase: 'missing' | 'installing' | 'ready' | 'damaged'
+    bytes: number
+    progress: number
+  }
   activityDetection?: boolean
   pocketBytes?: number
   phase: 'missing' | 'installing' | 'ready' | 'unsupported'
@@ -10812,8 +10818,8 @@ export type StudioSpeech = VoiceSpeech & { delivery: 'steady' | 'conversational'
 export interface VoiceAudio { samples: Float32Array; sampleRate: number }
 export interface VoiceApi {
   status(): Promise<VoiceState>
-  install(pack?: 'pocket'): Promise<void>
-  remove(): Promise<void>
+  install(pack?: 'pocket' | 'studio'): Promise<void>
+  remove(pack?: 'studio'): Promise<void>
   arm(detectSpeech?: boolean): Promise<void>
   activity(samples: Float32Array | null): Promise<boolean>
   endActivity(): Promise<void>
