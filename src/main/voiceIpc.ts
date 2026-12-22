@@ -26,7 +26,10 @@ function recording(input: unknown): Float32Array {
   return input
 }
 
-export function createVoiceController(service: VoiceService, mic: ReturnType<typeof microphonePermissions>, detector?: ActivityClient, studio?: StudioClient) {
+export function createVoiceController(
+  service: VoiceService, mic: ReturnType<typeof microphonePermissions>, detector?: ActivityClient,
+  studio?: StudioClient, requestMicrophone?: () => Promise<boolean>
+) {
   let owner: WebContents | undefined
   let closed = false
   // Speech activity is independent of recognition / synthesis. A barge-in
@@ -44,9 +47,13 @@ export function createVoiceController(service: VoiceService, mic: ReturnType<typ
   async function status(signal?: AbortSignal) {
     const state = await service.status(signal)
     if (state.phase !== 'ready') return state
-    const [detection, express] = await Promise.all([detector?.available(), studio?.available()])
+    const [detection, studioPack, installed] = await Promise.all([
+      detector?.available(), studio?.pack?.status(), studio?.pack ? false : studio?.available()
+    ])
+    const express = studioPack ? studioPack.phase === 'ready' : installed
     return {
       ...state,
+      ...(studioPack ? { studioPack } : {}),
       ...(detection ? { activityDetection: true } : {}),
       speakers: voiceChoices(state.speakers, !!express)
     }
@@ -105,6 +112,13 @@ export function createVoiceController(service: VoiceService, mic: ReturnType<typ
                 senderFrame !== wc.mainFrame || !mic.trusted(wc, senderFrame.url)) throw new Error('Voice is unavailable.')
           }
           check()
+          if (requestMicrophone) {
+            // A system consent sheet can outlive this window or this request.
+            // Arm the short-lived Chromium grant only after both still match.
+            const granted = await requestMicrophone()
+            check()
+            if (!granted) throw new Error('Allow OrgAI in System Settings → Privacy & Security → Microphone, then try again.')
+          }
           if (input === true) {
             if (!detector || !state.activityDetection) throw new Error('Background noise filtering is unavailable.')
             listening = wc
@@ -133,8 +147,12 @@ export function createVoiceController(service: VoiceService, mic: ReturnType<typ
         case 'cancel':
           if (owner === wc) cancelPending?.()
           return cancel(wc)
-        case 'remove': return run(wc, () => service.remove())
+        case 'remove':
+          if (input === 'studio' && studio?.pack && !listening) return run(wc, () => studio.pack!.remove())
+          if (input !== undefined) throw new Error('Close the conversation before changing Studio voices.')
+          return run(wc, () => service.remove())
         case 'install':
+          if (input === 'studio' && studio?.pack && !listening) return run(wc, signal => studio.pack!.install(signal))
           if (input !== undefined && input !== 'pocket') throw new Error('Unknown voice pack.')
           return run(wc, () => service.install(input))
         case 'transcribe': {

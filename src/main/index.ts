@@ -15,7 +15,7 @@ import { appUrlMatcher, isExternalWebUrl, scopedWindow, shouldBlockNavigation } 
 import { applyShellPath } from './shellEnv'
 import { stopSystemCertRead, trustSystemCertificates } from './systemCerts'
 import { installAppMenu, menuActionSender, navigateSender } from './appMenu'
-import { session } from 'electron'
+import { session, systemPreferences } from 'electron'
 import { createVoiceService } from './voice'
 import { createActivityClient } from './voice/activityClient'
 import { createStudioClient } from './voice/studioClient'
@@ -744,7 +744,11 @@ app.whenReady().then(async () => {
     liveWindowScopes().some(([win]) => win.webContents === contents) && isRenderer(url) && isRenderer(contents.getURL()))
   const voiceDirectory = join(app.isPackaged ? process.resourcesPath : dataDir, 'voice')
   const voice = createVoiceController(createVoiceService(voiceDirectory, app.isPackaged), microphone,
-    createActivityClient(voiceDirectory), createStudioClient(app.isPackaged ? voiceDirectory : join(app.getAppPath(), 'build')))
+    createActivityClient(voiceDirectory), createStudioClient(app.isPackaged ? voiceDirectory : join(app.getAppPath(), 'build'), {
+      dataDir,
+      contents: app.isPackaged ? join(process.resourcesPath, '..') : join(app.getAppPath(), 'node_modules', '.cache', 'orgai-metal', 'Contents')
+    }), process.platform === 'darwin' && !app.commandLine.hasSwitch('use-fake-device-for-media-stream')
+      ? () => systemPreferences.askForMediaAccess('microphone') : undefined)
   voiceController = voice
   app.once('will-quit', () => voice.dispose())
   registerIpc({ ...h.services, openRunWindow, events: h.events, dispatcher: h.dispatcher, cliInstall, repoClone: clones, updates, voice })

@@ -1,4 +1,6 @@
 import { useEffect, useRef, type ReactElement } from 'react'
+import { voiceIdentity, type VoiceIdentity } from './voiceIdentity'
+import { drawLayers } from './orbLayers'
 import { useReducedMotion } from '../../lib/canvas'
 import { makeSampler, SILENT, type Pulse, type VoiceMeters } from './voiceSignal'
 import type { VoicePhase } from './voiceRun'
@@ -12,15 +14,19 @@ interface Palette {
   surface: string
   ink: string
   glow: boolean
+  activity: string
 }
 
 /** A projected, rippling sphere. Each latitude has a front and back, with different
  * intensities. The attack follows amplitude, the two harmonics follow voice bands. */
-function draw(ctx: CanvasRenderingContext2D, w: number, h: number, palette: Palette,
+function draw(ctx: CanvasRenderingContext2D, w: number, h: number, palette: Palette, shape: VoiceIdentity['shape'],
   t: number, pulse: Pulse, pause: number): void {
   const { primary, secondary, edge, ink, surface, glow } = palette
   const { level, low, high } = pulse
-  const radius = Math.min(w * 0.33, h * 0.37)
+  // Use a light transparent endpoint on pale surfaces to avoid a dark rim.
+  const fade = glow ? 'rgba(10, 12, 20, 0)' : 'rgba(248, 249, 255, 0)'
+  const tiny = Math.min(w, h) <= 44
+  const radius = tiny ? Math.min(w, h) * .43 : Math.min(w * 0.33, h * 0.37)
   const r = radius * (1 + level * 0.095)
   ctx.clearRect(0, 0, w, h)
   ctx.save()
@@ -32,20 +38,20 @@ function draw(ctx: CanvasRenderingContext2D, w: number, h: number, palette: Pale
   const halo = ctx.createRadialGradient(0, 0, r * 0.48, 0, 0, spread)
   halo.addColorStop(0, primary)
   halo.addColorStop(0.45, primary)
-  halo.addColorStop(1, 'transparent')
+  halo.addColorStop(1, fade)
   ctx.globalAlpha = (glow ? 0.21 : 0.1) + level * 0.08
   ctx.fillStyle = halo
   ctx.fillRect(-spread, -spread, spread * 2, spread * 2)
 
   // Two fading ribbons meet the sphere at its equator.
   const thread = ctx.createLinearGradient(-w * 0.5, 0, w * 0.5, 0)
-  thread.addColorStop(0, 'transparent')
+  thread.addColorStop(0, fade)
   thread.addColorStop(0.35, primary)
   thread.addColorStop(0.65, secondary)
-  thread.addColorStop(1, 'transparent')
+  thread.addColorStop(1, fade)
   ctx.strokeStyle = thread
   ctx.lineWidth = 0.8
-  for (let strand = 0; strand < 16; strand++) {
+  for (let strand = 0; !tiny && strand < 16; strand++) {
     const s = strand / 15
     ctx.globalAlpha = 0.17 + (1 - s) * 0.22
     ctx.beginPath()
@@ -60,13 +66,12 @@ function draw(ctx: CanvasRenderingContext2D, w: number, h: number, palette: Pale
   }
   const core = ctx.createRadialGradient(0, 0, r * 0.45, 0, 0, r * 1.08)
   core.addColorStop(0, surface)
-  core.addColorStop(1, 'transparent')
+  core.addColorStop(1, fade)
   ctx.fillStyle = core
   ctx.globalAlpha = 0.94
   ctx.fillRect(-r * 1.08, -r * 1.08, r * 2.16, r * 2.16)
 
   ctx.save()
-  ctx.rotate(-0.38 + Math.sin(t * 0.67) * 0.13)
   const filament = ctx.createLinearGradient(-r * 0.82, -r * 0.4, r * 0.85, r * 0.7)
   filament.addColorStop(0, primary)
   filament.addColorStop(0.4, edge)
@@ -74,10 +79,50 @@ function draw(ctx: CanvasRenderingContext2D, w: number, h: number, palette: Pale
   filament.addColorStop(1, secondary)
   ctx.strokeStyle = filament
   if (glow) ctx.globalCompositeOperation = 'lighter'
+  if (shape === 'waves') drawWaves(ctx, r, t, pulse)
+  else drawLayers(ctx, shape, r, t, pulse, edge, glow)
+  ctx.restore()
+
+  if (tiny) { ctx.restore(); return }
+  // Sparse fixed graduations give the moving lines a still frame of reference.
+  ctx.lineWidth = 1
+  const dial = radius * 1.24
+  for (let i = 0; i < 120; i++) {
+    const a = TAU * i / 120
+    const major = i % 10 === 0
+    const end = dial + (major ? 5 : 1.5)
+    ctx.strokeStyle = major ? palette.activity : ink
+    ctx.globalAlpha = major ? 0.75 : 0.25
+    ctx.beginPath()
+    ctx.moveTo(dial * Math.cos(a), dial * Math.sin(a))
+    ctx.lineTo(end * Math.cos(a), end * Math.sin(a))
+    ctx.stroke()
+  }
+  for (let i = 0; i < 4; i++) {
+    const a = i * Math.PI / 2 + t * 0.15
+    ctx.beginPath()
+    ctx.arc(0, 0, dial - 4, a + 0.09, a + 1.02)
+    ctx.globalAlpha = 0.4
+    ctx.strokeStyle = i % 2 ? secondary : primary
+    ctx.stroke()
+  }
+  if (pause > 0) {
+    ctx.beginPath()
+    ctx.arc(0, 0, dial - 4, -Math.PI / 2, TAU * pause - Math.PI / 2)
+    ctx.strokeStyle = palette.activity
+    ctx.globalAlpha = 1
+    ctx.lineWidth = 3
+    ctx.stroke()
+  }
+  ctx.restore()
+}
+
+function drawWaves(ctx: CanvasRenderingContext2D, r: number, t: number, { low, high }: Pulse) {
+  ctx.rotate(-0.38 + Math.sin(t * 0.67) * 0.13)
   const tilt = 0.42 + Math.sin(t * 0.91) * 0.19
   const sinTilt = Math.sin(tilt)
   const cosTilt = Math.cos(tilt)
-  const density = r < 75 ? 34 : 58
+  const density = r < 19 ? 10 : r < 75 ? 34 : 58
   for (let face = -1; face <= 1; face += 2) {
     for (let j = 1; j < density; j++) {
       const lat = j / density * Math.PI
@@ -101,44 +146,12 @@ function draw(ctx: CanvasRenderingContext2D, w: number, h: number, palette: Pale
       ctx.stroke()
     }
   }
-  ctx.restore()
-
-  // Sparse fixed graduations give the moving lines a still frame of reference.
-  ctx.lineWidth = 1
-  const dial = radius * 1.24
-  for (let i = 0; i < 120; i++) {
-    const a = TAU * i / 120
-    const major = i % 10 === 0
-    const end = dial + (major ? 5 : 1.5)
-    ctx.strokeStyle = major ? primary : ink
-    ctx.globalAlpha = major ? 0.75 : 0.25
-    ctx.beginPath()
-    ctx.moveTo(dial * Math.cos(a), dial * Math.sin(a))
-    ctx.lineTo(end * Math.cos(a), end * Math.sin(a))
-    ctx.stroke()
-  }
-  for (let i = 0; i < 4; i++) {
-    const a = i * Math.PI / 2 + t * 0.15
-    ctx.beginPath()
-    ctx.arc(0, 0, dial - 4, a + 0.09, a + 1.02)
-    ctx.globalAlpha = 0.4
-    ctx.strokeStyle = i % 2 ? secondary : primary
-    ctx.stroke()
-  }
-  if (pause > 0) {
-    ctx.beginPath()
-    ctx.arc(0, 0, dial - 4, -Math.PI / 2, TAU * pause - Math.PI / 2)
-    ctx.strokeStyle = primary
-    ctx.globalAlpha = 1
-    ctx.lineWidth = 3
-    ctx.stroke()
-  }
-  ctx.restore()
 }
 
-export function VoiceOrb({ meters, phase, still, working = false, testId = 'voice-orb' }: {
-  meters: VoiceMeters; phase: VoicePhase; still: boolean; working?: boolean; testId?: string
+export function VoiceOrb({ speaker, meters, phase, still, working = false, testId = 'voice-orb' }: {
+  speaker?: string; meters: VoiceMeters; phase: VoicePhase; still: boolean; working?: boolean; testId?: string
 }): ReactElement {
+  const identity = voiceIdentity(speaker)
   const canvas = useRef<HTMLCanvasElement>(null)
   const clock = useRef(0)
   const reduced = useReducedMotion()
@@ -169,7 +182,7 @@ export function VoiceOrb({ meters, phase, still, working = false, testId = 'voic
         low: signal.low + (next.low - signal.low) * blend,
         high: signal.high + (next.high - signal.high) * blend
       }
-      draw(ctx, w, h, palette, clock.current, signal, dynamic ? meters.pause : 0)
+      draw(ctx, w, h, palette, identity.shape, clock.current, signal, dynamic ? meters.pause : 0)
     }
     const refresh = (): void => {
       cancelAnimationFrame(frame)
@@ -182,9 +195,13 @@ export function VoiceOrb({ meters, phase, still, working = false, testId = 'voic
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
       const css = getComputedStyle(el)
       const color = (name: string) => css.getPropertyValue('--' + name).trim()
+      const glow = css.colorScheme === 'dark'
+      const { hue, accent } = identity
       palette = {
-        primary: color('voice-primary'), secondary: color('voice-secondary'), edge: color('voice-edge'),
-        surface: color('surface-0'), ink: color('text-primary'), glow: css.colorScheme === 'dark'
+        primary: 'hsl(' + hue + ' 89% ' + (glow ? '65%' : '37%') + ')',
+        secondary: 'hsl(' + accent + ' 90% ' + (glow ? '64%' : '44%') + ')',
+        edge: 'hsl(' + hue + ' 100% ' + (glow ? '88%' : '28%') + ')',
+        surface: color('surface-0'), ink: color('text-primary'), activity: color('voice-primary') || color('info'), glow
       }
       render(performance.now())
     }
@@ -202,7 +219,7 @@ export function VoiceOrb({ meters, phase, still, working = false, testId = 'voic
       document.removeEventListener('visibilitychange', refresh)
       cancelAnimationFrame(frame)
     }
-  }, [meters, phase, reduced, still, working])
-  return <canvas className="voice-orb" data-testid={testId} ref={canvas} aria-hidden="true"
+  }, [identity, meters, phase, reduced, still, working])
+  return <canvas className="voice-orb" data-shape={identity.shape} data-testid={testId} ref={canvas} aria-hidden="true"
     data-motion={reduced || still ? 'off' : 'on'} />
 }

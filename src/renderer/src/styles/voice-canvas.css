@@ -69,8 +69,8 @@
   overflow: auto;
   overscroll-behavior: contain;
   background:
-    radial-gradient(ellipse at 50% 35%, color-mix(in oklab, var(--voice-primary) 10%, transparent), transparent 62%),
-    linear-gradient(150deg, var(--surface-1), var(--surface-0) 66%, color-mix(in oklab, var(--voice-secondary) 8%, var(--surface-0)));
+    radial-gradient(ellipse at 50% 35%, color-mix(in oklab, var(--speaker-tone) 10%, transparent), transparent 62%),
+    linear-gradient(150deg, var(--surface-1), var(--surface-0) 66%, color-mix(in oklab, var(--speaker-accent) 8%, var(--surface-0)));
 }
 .voice-head {
   display: flex;
@@ -79,7 +79,7 @@
   padding: var(--space-2) var(--space-3) 0;
 }
 .voice-head > svg {
-  color: var(--info-text);
+  color: color-mix(in oklab, var(--speaker-tone) 72%, var(--text-primary));
   margin-right: var(--space-1);
 }
 .voice-head > strong {
@@ -92,11 +92,9 @@
   line-height: var(--text-small-lh);
   color: var(--text-secondary);
 }
+.voice-head:has(.voice-speaker:not(:empty)) .voice-title { display: none; }
 .voice-speaker {
-  display: none;
-  border-left: 1px solid var(--border-strong);
-  padding-left: var(--space-3);
-  margin-left: var(--space-2);
+  display: block;
   white-space: nowrap;
   min-width: 0;
   overflow: hidden;
@@ -231,7 +229,12 @@
 }
 
 @container voice (min-width: 390px) {
-  .voice-speaker { display: block; }
+  .voice-head:has(.voice-speaker:not(:empty)) .voice-title { display: block; }
+  .voice-speaker:not(:empty) {
+    border-left: 1px solid var(--border-strong);
+    padding-left: var(--space-3);
+    margin-left: var(--space-2);
+  }
   .voice-mic-state { margin-right: var(--space-3); }
   .voice-stage .voice-options { gap: var(--space-2); }
 }
@@ -255,7 +258,7 @@
   .voice-player {
     grid-template-columns: 40% minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
-    background: radial-gradient(ellipse at 20% 55%, color-mix(in oklab, var(--voice-primary) 13%, transparent), transparent 60%), var(--surface-0);
+    background: radial-gradient(ellipse at 20% 55%, color-mix(in oklab, var(--speaker-tone) 13%, transparent), transparent 60%), var(--surface-0);
   }
   .voice-head { grid-column: 1 / -1; padding-top: var(--space-1); }
   .voice-console { align-self: safe center; padding-inline: var(--space-2) var(--space-5); }

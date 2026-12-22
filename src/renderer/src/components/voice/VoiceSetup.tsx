@@ -12,8 +12,9 @@ import { Input } from '../ui/Input'
 import { Textarea } from '../ui/Textarea'
 import { SegmentedControl } from '../ui/SegmentedControl'
 import { Selector } from '../ui/Selector'
+import { speakerStyle, voiceAddress } from './voiceIdentity'
 import { VoiceOrb } from './VoiceOrb'
-import { ConversationSettings, PlaybackSettings, PronunciationSettings, VoiceCommands } from './VoiceSettingsPanes'
+import { AppleStudioSettings, ConversationSettings, PlaybackSettings, PronunciationSettings, VoiceCommands } from './VoiceSettingsPanes'
 import { readVoice, saveVoicePreferences, voicePreferences, type VoicePreferences } from './voicePlayback'
 import type { VoiceMeters } from './voiceSignal'
 import { cancelVoiceInstall, changeVoiceModels, discardVoice, refreshVoice, useVoiceActivity, useVoiceOwner, useVoiceSetup, useVoiceState } from './voiceSession'
@@ -114,7 +115,10 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
     const item = roster.find(s => s.id === voice.id)
     const description = item && 'character' in item ? item.accent + ' · ' + item.character
       : region ? english(region) : voice.name.startsWith('Pocket · ') ? 'Pocket TTS' : undefined
-    return { value: String(voice.id), label, testId: 'voice-option-' + voice.id, description, gender: item?.gender }
+    const preview = <span className="voice-option-art">
+      <VoiceOrb speaker={label} meters={meters} phase="ready" still testId={'voice-mark-' + voice.id} />
+    </span>
+    return { value: String(voice.id), label, testId: 'voice-option-' + voice.id, description, gender: item?.gender, preview }
   })
   const groups = options.every(o => o.gender)
     ? ['Male', 'Female'].map(gender => ({ label: gender + ' voices', options: options.filter(o => o.gender === gender) }))
@@ -165,15 +169,15 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
         </div>
         {ready && !speakers.length && <p role="status">Dictation is available. Reinstall OrgAI to restore spoken replies.</p>}
         {hasVoices && (section === 'sound' || section === 'pronunciations') && <>
-          <section className="voice-audition" aria-label="Voice preview" data-previewing={previewing || undefined}>
+          <section className="voice-audition" style={speakerStyle(speakerName)} aria-label="Voice preview" data-previewing={previewing || undefined}>
             <div className="voice-audition-head">
               <div className="voice-audition-art" aria-hidden="true">
-                <VoiceOrb meters={meters} phase={previewing ? playing ? 'speaking' : 'preparing' : 'ready'} still={false}
+                <VoiceOrb speaker={speakerName} meters={meters} phase={previewing ? playing ? 'speaking' : 'preparing' : 'ready'} still={false}
                   testId="voice-preview-orb" />
               </div>
               <div className="voice-identity">
                 <div className="voice-identity-picker">
-                  <Selector compact label="Speaker" title="Choose a voice" groups={groups} value={String(selected.speaker)}
+                  <Selector compact width={346} label="Speaker" title="Choose a voice" groups={groups} value={String(selected.speaker)}
                     valueLabel={selected.unavailable ? 'Choose a voice' : undefined}
                     testId="voice-speaker" menuTestId="voice-speaker-list" valueTestId="voice-speaker-name"
                     onChange={value => update({ speaker: Number(value) })} />
@@ -218,8 +222,8 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
             {studio && !selected.unavailable && <div className="voice-engine-row">
               <div role="status" className="voice-engine" data-testid="voice-studio-state" data-state={engine}>
                 <span aria-hidden="true" />
-                {engine === 'ready' ? 'Studio ready on this GPU' : engine === 'unavailable'
-                  ? 'Studio couldn’t start. Free some GPU memory and reopen Voice preferences.'
+                {engine === 'ready' ? state?.studioPack ? 'Studio ready on Apple silicon' : 'Studio ready on this GPU' : engine === 'unavailable'
+                  ? 'Studio couldn’t start. Free some memory and reopen Voice preferences.'
                   : stockSample ? 'You can preview now while Studio loads.' : 'Preparing live speech for your text…'}
               </div>
               {section === 'sound' && <Button size="sm" variant="link" testId="voice-startup-options" onClick={() => {
@@ -233,7 +237,8 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
           {previewError && <Banner tone="danger">{previewError}</Banner>}
         </>}
         {hasVoices && section === 'sound' && <>
-          <PlaybackSettings {...settings} outputs={outputs} startupId={startupId} />
+          {state?.studioPack && <AppleStudioSettings pack={state.studioPack} choose={!!selected.unavailable} />}
+          <PlaybackSettings {...settings} outputs={outputs} startupId={startupId} metal={!!state?.studioPack} />
           {!state?.bundled && <div className="voice-options">
             {speakers.some(s => s.id === 110) ? <Button size="sm" testId="voice-pocket-lewis" inert={previewing}
               onClick={() => update({ speaker: 110, speed: 1, delivery: 'conversational' })}>Use Lewis at 1×</Button>
@@ -244,9 +249,9 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
             {speakers.some(s => s.id === 110) && <span className="voice-settings-note">Pocket TTS · Kyutai / KevinAHM · CC BY 4.0</span>}
           </div>}
         </>}
-        {hasVoices && section === 'conversation' && <ConversationSettings {...settings} inputs={inputs} detection={state?.activityDetection} />}
+        {hasVoices && section === 'conversation' && <ConversationSettings {...settings} speaker={speakerName} inputs={inputs} detection={state?.activityDetection} />}
         {hasVoices && section === 'pronunciations' && <PronunciationSettings {...settings} play={preview} busy={activity !== 'idle'} />}
-        {hasVoices && section === 'commands' && <VoiceCommands requireAddress={selected.requireAddress} />}
+        {hasVoices && section === 'commands' && <VoiceCommands speaker={voiceAddress(speakerName, selected)} requireAddress={selected.requireAddress} />}
         {state && !state.bundled && state.phase !== 'unsupported' && (!hasVoices || section === 'sound') && (
           <div className="voice-model-actions" data-ready={ready || undefined}>
             <div role="status">

@@ -122,6 +122,23 @@ it.each(['invalid', 'empty', 'overlong', 'nonfinite', 'closed'])('fails closed o
   expect(kill).toHaveBeenCalledOnce()
 })
 
+it('keeps a long reply alive only while its own audio keeps arriving', async () => {
+  const { client, warm, kill, send } = setup()
+  await warm()
+  vi.useFakeTimers()
+  const emit = vi.fn()
+  const stalled = expect(client.stream(input, signal, emit)).rejects.toThrow(/Studio/)
+  await vi.advanceTimersByTimeAsync(80_000)
+  send('pcm', 1, samples)
+  await vi.advanceTimersByTimeAsync(80_000)
+  expect(emit).toHaveBeenCalledOnce()
+  expect(kill).not.toHaveBeenCalled()
+  send('pcm', 0, samples)
+  await vi.advanceTimersByTimeAsync(10_001)
+  await stalled
+  expect(kill).toHaveBeenCalledOnce()
+})
+
 it('reclaims the idle worker and rejects a hung startup', async () => {
   const { client, warm, kill } = setup()
   await warm()

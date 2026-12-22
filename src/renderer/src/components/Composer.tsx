@@ -501,7 +501,7 @@ export default function Composer({ voiceRunId, voiceCanvas, voiceRequest, draftK
           {voiceRunId && voiceState?.phase === 'ready' && voiceState.speakers.length > 0 && <span className="voice-mic-controls" ref={headset}>
             <button type="button" className={buttonClass('ghost', 'sm', 'voice-launch')} aria-label="Voice conversation"
               aria-expanded={panel === voiceRunId} aria-disabled={voiceBlocked || undefined} data-testid="voice-conversation"
-              title={voiceBlocked ? 'Finish dictation and send or clear your draft to use voice' : panel ? 'Close voice mode' : 'Open the Jarvis voice canvas'}
+              title={voiceBlocked ? 'Finish dictation and send or clear your draft to use voice' : panel ? 'Close Voice Assistant' : 'Open Voice Assistant'}
               onKeyDown={e => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault() }}
               onClick={() => { if (!voiceBlocked) setPanel(panel ? undefined : voiceRunId) }}>
               <Icon icon={Headphones} size="sm" /><span>Voice</span>

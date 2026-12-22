@@ -179,6 +179,7 @@ export function SelectorMenu({
                   data-tone={o.tone}
                   onClick={() => choose(o)}
                 >
+                  {o.preview && <span className="ui-opt-preview" aria-hidden="true">{o.preview}</span>}
                   {o.icon && (
                     <span className="ui-opt-icon" aria-hidden="true">
                       <Icon icon={o.icon} size="sm" />

@@ -16,9 +16,16 @@ export const VOICE_INTROS = {
   preview: 'I found it. The build passed, but one test is still failing. Want me to show you which one?'
 } as const
 
+// Never read card contents, commands or proposed answers out loud.
+export const VOICE_DECISIONS = {
+  approval: 'I need your approval. Please check the card.',
+  question: 'I have a question for you. Please check the card.'
+} as const
+
 // Studio prompts use the same fixed profiles as live speech.
 export const STUDIO_LINES = {
   ...VOICE_INTROS,
+  ...VOICE_DECISIONS,
   listen: 'Sure. I’m listening.',
   done: 'No problem.',
   warming: 'Got it. Give me a moment.',

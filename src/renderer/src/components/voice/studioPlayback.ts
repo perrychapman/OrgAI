@@ -107,6 +107,7 @@ export async function playStudio(
       const queue: VoiceAudio[] = []
       const started = performance.now()
       let minimum = 1
+      let firstPacketAt = 0
       function schedule() {
         if (active.aborted || obsolete || failure) return
         for (const audio of queue.splice(0)) {
@@ -144,13 +145,21 @@ export async function playStudio(
         await window.orgai.voice.stream(input, audio => {
           if (active.aborted || obsolete || failure) return
           try {
-            // If the GPU is contended, build a short reserve before speaking.
+            // A slow first packet can be startup alone. Measure subsequent
+            // packets before deciding to wait for the whole bounded phrase.
             if (first && !queue.length) {
-              const firstMs = performance.now() - started
+              firstPacketAt = performance.now()
+              const firstMs = firstPacketAt - started
               minimum = firstMs > 850 ? 3 : firstMs > 520 || input.speed > 1.2 ? 2 : 1
             }
             const samples = tempo(pauses(audio.samples))
             if (samples.length) queue.push({ samples, sampleRate: audio.sampleRate })
+            if (first && minimum === 3 && queue.length === 3) {
+              const availableMs = queue.slice(1).reduce((ms, part) => ms + 1000 * part.samples.length / part.sampleRate, 0)
+              // If synthesis is well below playback speed, a few packets
+              // cannot prevent repeated mid-word gaps. Stop still cancels.
+              if (performance.now() - firstPacketAt > availableMs * 1.35) minimum = Infinity
+            }
             if (!first || queue.length >= minimum) schedule()
           } catch {
             failure = new Error('Could not play the Studio voice.')

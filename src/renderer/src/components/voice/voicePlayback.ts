@@ -1,5 +1,5 @@
 import type { VoiceAudio, VoiceState } from '@shared/types'
-import { STUDIO_LINES, VOICE_CUES, VOICE_INTROS } from '@shared/voiceCues'
+import { STUDIO_LINES, VOICE_CUES, VOICE_DECISIONS, VOICE_INTROS } from '@shared/voiceCues'
 import { studioVoice } from '@shared/studioVoices'
 import { studioPauses } from './studioPauses'
 import { speechTempo } from './speechTempo'
@@ -28,6 +28,7 @@ export interface VoicePreferences {
   adaptive?: boolean
   noiseFilter?: boolean
   requireAddress?: boolean
+  fixedAddress?: boolean
   delivery?: Delivery
   continuous?: boolean
   speaker: number
@@ -67,6 +68,7 @@ export function voicePreferences(speakers: VoiceState['speakers']): VoicePrefere
     adaptive: saved?.adaptive === true || (saved?.adaptive === undefined && saved?.pauseMs === undefined),
     noiseFilter: saved?.noiseFilter !== false,
     requireAddress: saved?.requireAddress === true,
+    fixedAddress: saved?.fixedAddress === true,
     delivery: saved?.delivery === 'steady' || saved?.delivery === 'conversational' || saved?.delivery === 'expressive'
       ? saved.delivery : speakers.some(s => s.id >= 200) ? 'expressive' : 'conversational',
     continuous: saved?.continuous !== false,
@@ -119,7 +121,7 @@ interface PlaybackFeedback {
 
 // Look up a single fixed prompt only when requested. Ordinary speech and
 // custom previews always go to the user's selected local synthesizer.
-const neuralPrompts = { ...VOICE_CUES, ...VOICE_INTROS }
+const neuralPrompts = { ...VOICE_CUES, ...VOICE_INTROS, ...VOICE_DECISIONS }
 const studioPrompts = { ...VOICE_CUES, ...STUDIO_LINES }
 const clips = import.meta.glob<string>('./cues/*.ogg', { query: '?inline', import: 'default' })
 async function preparedLine(text: string, speaker: number): Promise<VoiceAudio | undefined> {

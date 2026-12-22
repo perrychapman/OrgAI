@@ -29,6 +29,7 @@ writeFileSync(file,JSON.stringify({
     { type:'spawn', id:'research', name:'notes', role:'researcher', parent:'review', description:'Checking release notes' },
     { type:'spawn', id:'design', name:'design', role:'designer', parent:'review', description:'Reviewing the layout' },
     { type:'wait', ms:11500 },
+    { type:'tool', name:'Bash', input:{command:'git status --short'}, ask:true, result:'No changes.' },
     { type:'finish', id:'unit', result:'The tests passed.' },
     { type:'finish', id:'pack', result:'The package is ready.' },
     { type:'finish', id:'research', result:'The notes are current.' },
@@ -139,7 +140,7 @@ try {
   await by('voice-orb').waitFor()
   await sleep(360)
   await shot('before-start')
-  check((await runs()).length===0 && await page.evaluate(()=>!window.opens),'New run opens Jarvis before spending or opening a mic')
+  check((await runs()).length===0 && await page.evaluate(()=>!window.opens),'New run opens Voice Assistant before spending or opening a mic')
   await by('voice-test-speaker').click()
   await phase('speaking').waitFor()
   await page.waitForFunction(()=>window.meters.speech>0.01)
@@ -251,6 +252,16 @@ try {
   check(await geometry(),'All team nodes and labels fit at desktop size')
   await phase('speaking').filter({hasText:'Run update'}).waitFor({timeout:t(19000)})
   await shot('progress')
+  const approval = page.getByTestId('decisions').getByRole('button', { name: 'Allow once', exact: true }).first()
+  await approval.waitFor()
+  await phase('decision').waitFor()
+  check(await page.evaluate(() => window.opens === 1 && window.track.readyState === 'live'),
+    'A real permission request keeps New run Voice Assistant on the same microphone')
+  await shot('approval')
+  await approval.click()
+  await approval.waitFor({ state: 'hidden' })
+  check(await by('voice-turn-stop').isVisible() && await page.evaluate(() => window.opens === 1 && window.track.readyState === 'live'),
+    'Allow once continues the spoken run without another start or microphone grant')
   const spoken=await page.evaluate(()=>window.speech.map(s=>s.text))
   check(spoken.filter(s=>s===greeting).length===1 && !spoken.some(s=>/worker\.ts|npm run|Technical details/.test(s)) &&
     spoken.some(s=>/6 agents|six agents/i.test(s)), 'Spoken detail is concise, once only, and includes a live team update during silence')
@@ -307,7 +318,7 @@ try {
   await by('home-open-jarvis').click()
   await by('voice-orb').waitFor()
   const task=page.locator('.new-run .composer textarea')
-  check(await task.inputValue()===draft && (await runs()).length===1,'Project Home opens Jarvis with the draft intact, without a start')
+  check(await task.inputValue()===draft && (await runs()).length===1,'Project Home opens Voice Assistant with the draft intact, without a start')
   const changeMode=async label=>page.locator('[data-testid=new-run-mode] label',{hasText:label}).click()
   await changeMode('Ask')
   await by('jarvis-orchestrator').filter({hasText:'Assistant'}).waitFor()
@@ -321,7 +332,7 @@ try {
   await shot('typed')
   await by('new-run-start').click()
   await phase('speaking').filter({hasText:/ask the team|of course/i}).waitFor()
-  check((await runs()).length===2&&await page.evaluate(()=>window.opens===1),'A typed Jarvis run speaks the lead reply with the mic off')
+  check((await runs()).length===2&&await page.evaluate(()=>window.opens===1),'A typed Voice Assistant run speaks the lead reply with the mic off')
   await by('voice-stop-sample').click()
   await by('voice-read-typed').waitFor()
   check(await by('voice-read-typed').getAttribute('aria-checked')==='false','Stop playback stops automatic narration for this run')

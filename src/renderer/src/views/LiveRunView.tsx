@@ -72,7 +72,7 @@ import SaveAsProjectDialog from '../components/assistants/SaveAsProjectDialog'
 import RunMeta, { RunMetaAnnouncer, RunSentence } from '../components/RunMeta'
 import ProposalNextNote from '../components/proposals/ProposalNextNote'
 import { useCssVar } from '../lib/useCssVar'
-import { activeRun, newRunDraftKey, pendingDecisionCount, useAppStore, useProjectSummaries, type RunState } from '../store/useAppStore'
+import { activeRun, newRunDraftKey, useAppStore, useProjectSummaries, type RunState } from '../store/useAppStore'
 import { Button, buttonClass } from '../components/ui/Button'
 import { CHAIN_EAGER_MEMBERS, canContinueIn, chainKeyOf, chainOf, continuedByIn, earlierMembersToLoad, endedComposerCopy, sessionOpenRunId } from '../lib/runChains'
 import { AgentNode, type AgentFlowNode } from '../components/AgentNode'
@@ -184,7 +184,7 @@ export default function LiveRunView({ project }: { project: Project }): ReactEle
   const [voiceNotice, setVoiceNotice] = useState('')
   const mayContinue = useAppStore(s => {
     const run = activeRun(s)
-    return !run || (['starting', 'running', 'idle'].includes(run.summary.status) && !run.summary.hold && !pendingDecisionCount(run))
+    return !run || (['starting', 'running', 'idle'].includes(run.summary.status) && !run.summary.hold)
   })
   const entry = intent?.projectId === project.id && intent.runId === runId && mayContinue ? intent : undefined
   const closeJarvis = useCallback(() => {
@@ -1733,7 +1733,7 @@ function RunView({ project, runId, registerJarvis }: {
   const ciStatus = ci && (!sessionOpen && ['watching', 'queued', 'running', 'retrying'].includes(ci.state)
     ? ciLabels.stopped : ciLabels[ci.state])
   const sceneInspector = usesScenePalette(options.presentation) || factoryOn
-  const voiceRunId = !registerJarvis && sendMode === 'reply' && !openCardCount && !session && !run.summary.hold ? runId : undefined
+  const voiceRunId = !registerJarvis && sendMode === 'reply' && !session && !run.summary.hold ? runId : undefined
   const officeMessages = usesScenePalette(options.presentation) && selectedAgent ? (messages ?? []).filter((m) => m.from === selectedAgent.id || m.to === selectedAgent.id) : []
 
   return (

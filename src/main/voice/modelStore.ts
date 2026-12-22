@@ -132,7 +132,7 @@ export function createModelStore(
   assets = MODEL_ASSETS,
   download = downloadAsset,
   unpack = extract,
-  folder: 'voice-models-v1' | 'voice-pocket-v1' = MODEL_FOLDER
+  folder: 'voice-models-v1' | 'voice-pocket-v1' | 'studio-metal-v1' = MODEL_FOLDER
 ) {
   const root = resolve(directory)
   const parent = dirname(root)
@@ -162,12 +162,27 @@ export function createModelStore(
     return true
   }
 
+  async function present(): Promise<boolean> {
+    try {
+      if (!assets.length || !await checkRoot() || !await expectedFilesPresent(modelDirectory, [MARKER])) return false
+      const marker = join(modelDirectory, MARKER)
+      return (await lstat(marker)).size === pinSet.length && await readFile(marker, 'utf8') === pinSet
+    } catch { return false }
+  }
+
+  // A previous process may have exited before its install cleanup ran.
+  // Offer an explicit removal instead of silently deleting a previous pack.
+  async function incomplete(): Promise<boolean> {
+    try {
+      if (!await checkRoot()) return false
+      return (await readdir(root)).some(name => name === folder || /^\.voice-install-[a-z0-9]{6}$/i.test(name))
+    } catch { return false }
+  }
+
   async function ready(signal?: AbortSignal): Promise<boolean> {
     try {
       signal?.throwIfAborted()
-      if (!assets.length || !await checkRoot() || !await expectedFilesPresent(modelDirectory, [MARKER])) return false
-      const marker = join(modelDirectory, MARKER)
-      return (await lstat(marker)).size === pinSet.length && await readFile(marker, 'utf8') === pinSet && await verifyFiles(modelDirectory, signal)
+      return await present() && await verifyFiles(modelDirectory, signal)
     } catch {
       signal?.throwIfAborted()
       return false
@@ -176,7 +191,7 @@ export function createModelStore(
 
   async function install(signal: AbortSignal, onProgress: (fraction: number) => void): Promise<void> {
     if (!assets.length) throw new Error('No voice model downloads are available.')
-    signal = AbortSignal.any([signal, AbortSignal.timeout(INSTALL_TIMEOUT_MS)])
+    signal = AbortSignal.any([signal, AbortSignal.timeout(folder === 'studio-metal-v1' ? 2 * 60 * 60_000 : INSTALL_TIMEOUT_MS)])
     signal.throwIfAborted()
     await mkdir(parent, { recursive: true, mode: 0o700 })
     if (!await checkRoot()) await mkdir(root, { mode: 0o700 })
@@ -243,5 +258,5 @@ export function createModelStore(
     }
   }
 
-  return { modelDirectory, downloadBytes, ready, install, remove }
+  return { modelDirectory, downloadBytes, present, incomplete, ready, install, remove }
 }

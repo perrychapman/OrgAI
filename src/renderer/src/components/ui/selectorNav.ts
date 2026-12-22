@@ -1,3 +1,4 @@
+import type { ReactElement } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import { nextRadioIndex } from './radioNav'
 
@@ -15,6 +16,8 @@ export interface SelectorOption {
   testId?: string
   /** F7: a 14 px glyph before the name (a permission mode that asks less carries a warning shield: never colour alone). */
   icon?: LucideIcon
+  /** Optional decorative preview. The label remains the accessible name. */
+  preview?: ReactElement
   /** F7: `data-tone` on the option (warning, danger), for a mode that asks less; the icon and the words say it too. */
   tone?: 'warning' | 'danger'
 }

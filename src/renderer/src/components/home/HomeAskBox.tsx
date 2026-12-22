@@ -180,7 +180,7 @@ export function HomeAskBox({
             {chips}
             {!virtual && !setupPending(project) && voice?.phase === 'ready' && voice.speakers.length > 0 &&
               <Button icon={AudioLines} testId="home-open-jarvis" inert={busy} title="Open the voice canvas with your draft. The microphone stays off."
-                onClick={() => openNewRunWith(project.id, '', mode, 'jarvis')}>Open Jarvis</Button>}
+                onClick={() => openNewRunWith(project.id, '', mode, 'jarvis')}>Open Voice Assistant</Button>}
             <Button variant="secondary" testId={configureTestId} ariaDescribedBy={noteId} onClick={() => openNewRunWith(project.id, '', mode)}>
               Configure run
             </Button>

@@ -9,7 +9,7 @@ const team = [
   agent('test', 'build', 3), agent('package', 'build', 4), agent('notes', 'review', 5), agent('ux', 'review', 6)
 ]
 
-describe('Jarvis team canvas', () => {
+describe('Voice Assistant team canvas', () => {
   it('keeps a single root centered without invented agents', () => {
     const { branches, hidden, center } = voiceTree(team.slice(0, 1), 'lead', 800, 400)
     expect(branches).toEqual([])

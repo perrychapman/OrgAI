@@ -5010,7 +5010,7 @@ export interface OrgExportResult {
 
 /** runs:start. `scaffold` marks a new project's first build run so the setup banner can step aside. */
 export interface StartRunInput {
-  /** Desktop Jarvis entry. Give the lead a spoken-response style for this run. */
+  /** Desktop Voice Assistant entry. Give the lead a spoken-response style for this run. */
   voiceConversation?: boolean
   recommendedModel?: boolean
   useModelApproval?: boolean
@@ -10800,6 +10800,12 @@ export const UPDATE_MOCK_VERSION = '99.0.0'
 /** Desktop-only local speech. PCM is transferred directly through Electron, outside the host JSON codec. */
 export interface VoiceState {
   bundled?: boolean
+  /** Optional, local BF16 data for the packaged Apple silicon helper. */
+  studioPack?: {
+    phase: 'missing' | 'installing' | 'ready' | 'damaged'
+    bytes: number
+    progress: number
+  }
   activityDetection?: boolean
   pocketBytes?: number
   phase: 'missing' | 'installing' | 'ready' | 'unsupported'
@@ -10812,8 +10818,8 @@ export type StudioSpeech = VoiceSpeech & { delivery: 'steady' | 'conversational'
 export interface VoiceAudio { samples: Float32Array; sampleRate: number }
 export interface VoiceApi {
   status(): Promise<VoiceState>
-  install(pack?: 'pocket'): Promise<void>
-  remove(): Promise<void>
+  install(pack?: 'pocket' | 'studio'): Promise<void>
+  remove(pack?: 'studio'): Promise<void>
   arm(detectSpeech?: boolean): Promise<void>
   activity(samples: Float32Array | null): Promise<boolean>
   endActivity(): Promise<void>

@@ -132,7 +132,7 @@ export function CanvasViewMenu({ plan, nodeStyle, counts, agentFilter, onAgentFi
           rows.push(
             <div className="canvas-view-row" key="voice">
               <Button size="sm" variant="ghost" icon={AudioLines} testId="voice-canvas-open"
-                onClick={() => { close(); openVoice() }}>Jarvis voice canvas</Button>
+                onClick={() => { close(); openVoice() }}>Voice Assistant</Button>
             </div>
           )
         }

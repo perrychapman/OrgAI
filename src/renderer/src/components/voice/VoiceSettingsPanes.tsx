@@ -1,6 +1,8 @@
 import { useId, useRef, useState, type CSSProperties, type ReactElement } from 'react'
 import { ArrowRight, Plus, Trash2, Volume2 } from 'lucide-react'
+import { voiceAddress } from './voiceIdentity'
 import { studioVoice } from '@shared/studioVoices'
+import type { VoiceState } from '@shared/types'
 import { Button } from '../ui/Button'
 import { Card } from '../ui/Card'
 import { IconButton } from '../ui/IconButton'
@@ -12,6 +14,7 @@ import { Switch } from '../ui/Switch'
 import { SettingsRowsCard } from '../settingsFrame/SettingsBlocks'
 import { pronunciations } from './pronunciations'
 import type { VoicePreferences } from './voicePlayback'
+import { cancelVoiceInstall, changeVoiceModels, useVoiceSetup } from './voiceSession'
 
 interface SettingsProps {
   selected: VoicePreferences
@@ -31,7 +34,54 @@ function Range({ name, label, value, min, max, step, display, change }: {
   )
 }
 
-export function PlaybackSettings({ selected, update, outputs, startupId }: SettingsProps & { outputs: MediaDeviceInfo[]; startupId: string }): ReactElement {
+export function AppleStudioSettings({ pack, choose }: {
+  pack: NonNullable<VoiceState['studioPack']>
+  choose: boolean
+}): ReactElement {
+  const id = useId()
+  const { busy, action, cancelling } = useVoiceSetup('studio')
+  const [confirm, setConfirm] = useState(false)
+  const size = (pack.bytes / 1e9).toFixed(2) + ' GB'
+  const installing = pack.phase === 'installing' || action === 'install'
+  const installed = pack.phase === 'ready'
+  const damaged = pack.phase === 'damaged'
+  const percent = Math.round(pack.progress * 100)
+  const remove = () => {
+    setConfirm(false)
+    void changeVoiceModels('remove', 'studio')
+  }
+  let description = 'Includes Daniel and Isabella with British accents. Download once from Hugging Face to speak offline.'
+  if (installed) description = choose ? 'Choose a Studio voice above to get started.' : 'Runs locally on Apple silicon. Uses ' + size + ' of storage.'
+  if (damaged) description = 'The download is incomplete or damaged. Remove it to free up space, or download a fresh copy.'
+  if (confirm) description = 'Remove Studio files from this Mac and return to the built-in voices?'
+  if (action === 'remove') description = 'Removing Studio voices…'
+  if (installing) description = cancelling ? 'Cancelling download…' : percent >= 99 ? 'Verifying the voice files…' : 'Downloading to this Mac…'
+  const download = <Button size="sm" testId="voice-metal-install" inert={busy || !!action}
+    onClick={() => void changeVoiceModels('install', 'studio')}>Download · {size}</Button>
+  const controls = installing
+    ? <Button size="sm" testId="voice-metal-cancel" inert={action !== 'install' || cancelling}
+      onClick={() => void cancelVoiceInstall('studio')}>Cancel download</Button>
+    : confirm ? <div className="voice-options">
+      <Button size="sm" testId="voice-metal-keep" onClick={() => setConfirm(false)}>Keep files</Button>
+      <Button variant="danger" size="sm" testId="voice-metal-confirm" inert={busy || !!action} onClick={remove}>Remove</Button>
+    </div> : <div className="voice-options">
+      {(installed || damaged) && <Button variant="link" size="sm" testId="voice-metal-remove" inert={busy || !!action}
+        onClick={() => setConfirm(true)}>Remove Studio…</Button>}
+      {!installed && download}
+    </div>
+  return <SettingsRowsCard id={id} title="Studio for Apple silicon">
+    <SettingRow id={id + '-model'} title={installed ? 'Studio voices installed' : 'Six Studio voices'}
+      description={description} control={controls} />
+    {installing && <div className="voice-progress" role="status">
+      <progress aria-label="Studio download" value={percent} max={100} data-testid="voice-metal-progress" />
+      <span>{percent}%</span>
+    </div>}
+  </SettingsRowsCard>
+}
+
+export function PlaybackSettings({ selected, update, outputs, startupId, metal }: SettingsProps & {
+  outputs: MediaDeviceInfo[]; startupId: string; metal?: boolean
+}): ReactElement {
   const id = useId()
   const delivery = selected.delivery ?? 'conversational'
   const hint = studioVoice(selected.speaker)
@@ -54,7 +104,7 @@ export function PlaybackSettings({ selected, update, outputs, startupId }: Setti
       <SettingRow title="Volume" width="select" control={<Range name="volume" label="Volume" value={selected.volume}
         min={0} max={100} step={5} display={selected.volume + '%'} change={volume => update({ volume })} />} />
       <SettingRow id={id + '-device'} title="Audio output" width="select"
-        description={missing ? 'Reconnect this device or choose System default.' : 'Where you’ll hear Jarvis.'}
+        description={missing ? 'Reconnect this device or choose System default.' : 'Where you’ll hear spoken replies.'}
         control={<Select label="Audio output" describedBy={settingDescId(id + '-device')} testId="voice-output"
           value={selected.output ?? ''} invalid={!!missing} options={[
             { value: '', label: 'System default' },
@@ -63,8 +113,10 @@ export function PlaybackSettings({ selected, update, outputs, startupId }: Setti
           ]} onChange={output => update({ output })} />} />
       {studioVoice(selected.speaker) && <SettingRow id={id + '-startup'} title="Studio startup" width="select"
         description={selected.prepareStudio
-          ? 'Loads when OrgAI opens and holds about 4 GB of GPU memory. The mic stays off.'
-          : 'Uses about 4 GB of GPU memory and releases it after four idle minutes. The mic stays off.'}
+          ? metal ? 'Loads when OrgAI opens and stays in unified memory. The mic stays off.'
+            : 'Loads when OrgAI opens and holds about 4 GB of GPU memory. The mic stays off.'
+          : metal ? 'Releases unified memory after four idle minutes. The mic stays off.'
+            : 'Uses about 4 GB of GPU memory and releases it after four idle minutes. The mic stays off.'}
         control={<Select id={startupId} label="Studio startup" describedBy={settingDescId(id + '-startup')} testId="voice-studio-startup"
           value={selected.prepareStudio ? 'app' : selected.preloadNewRun === false ? 'voice' : 'run'}
           options={[
@@ -76,7 +128,8 @@ export function PlaybackSettings({ selected, update, outputs, startupId }: Setti
   )
 }
 
-export function ConversationSettings({ selected, update, detection, inputs }: SettingsProps & { detection?: boolean; inputs: MediaDeviceInfo[] }): ReactElement {
+export function ConversationSettings({ selected, update, detection, inputs, speaker }: SettingsProps & { speaker: string; detection?: boolean; inputs: MediaDeviceInfo[] }): ReactElement {
+  const address = voiceAddress(speaker, selected)
   const missing = selected.input && !inputs.some(d => d.deviceId === selected.input)
   const id = useId()
   const toggle = (field: 'greeting' | 'progress' | 'interruptible' | 'continuous' | 'noiseFilter' | 'requireAddress', test: string, title: string, description: string) =>
@@ -100,8 +153,16 @@ export function ConversationSettings({ selected, update, detection, inputs }: Se
             ...(missing ? [{ value: selected.input!, label: 'Saved mic · unavailable', disabled: true }] : [])
           ]} onChange={input => update({ input })} />} />
       {detection && toggle('noiseFilter', 'noise-filter', 'Filter background noise', 'Listen for speech before pausing or sending. Other voices can still be heard.')}
-      {toggle('requireAddress', 'require-address', 'Say “Jarvis” first', 'In shared spaces, start each request with “Jarvis” or “Hey Jarvis”. Nearby speech may still pause a reply.')}
-      {toggle('interruptible', 'interruptible', 'Talk to interrupt', 'Start speaking to pause a reply. If words overlap, Jarvis can ask you to repeat.')}
+      {toggle('requireAddress', 'require-address', 'Require a name first',
+        selected.requireAddress ? 'Start each request with “' + address + '” or “Hey ' + address + '”. Nearby speech can still interrupt.'
+          : 'In shared spaces, wait for a name before sending a request.')}
+      {selected.requireAddress && <SettingRow id={id + '-address'} title="Listen for" width="select"
+        description="Use the speaker’s name, or choose a fixed phrase if names are often misheard."
+        control={<Select label="Listen for" describedBy={settingDescId(id + '-address')} testId="voice-address"
+          value={selected.fixedAddress ? 'fixed' : 'speaker'}
+          options={[{ value: 'speaker', label: speaker + ' · selected voice' }, { value: 'fixed', label: 'Voice Assistant' }]}
+          onChange={value => update({ fixedAddress: value === 'fixed' })} />} />}
+      {toggle('interruptible', 'interruptible', 'Talk to interrupt', 'Start speaking to pause a reply. If words overlap, you may be asked to repeat.')}
       <SettingRow id={id + '-pause'} title="Send after" width="select"
         description={selected.adaptive ? 'Wait longer if your thought sounds unfinished.' : 'How long to wait after you stop speaking.'}
         control={<Select label="Send after" describedBy={settingDescId(id + '-pause')}
@@ -113,7 +174,7 @@ export function ConversationSettings({ selected, update, detection, inputs }: Se
         ? 'The dictation mic adds words to a draft as you pause. You choose when to send.'
         : 'Record up to 30 seconds. Stop to add the words to your draft.')}
     </SettingsRowsCard>
-    <p className="voice-settings-note">Keep OrgAI in front while talking. A decision or a switch to another app stops the microphone.</p>
+    <p className="voice-settings-note">Answer cards in OrgAI. Your session stays open and resumes after a quiet pause. Switching apps stops the microphone.</p>
   </>
 }
 
@@ -123,18 +184,18 @@ const phrases = [
   ['Read full reply', 'Read the longer version from the conversation.'],
   ['Quiet updates', 'Pause check-ins. Say “Resume updates” to bring them back.'],
   ['Skip reply', 'Stop the current reply and keep listening.'],
-  ['Never mind', 'Drop a request when Jarvis asks for clarification.'],
-  ['Mute replies', 'Switch to captions. Say “Unmute replies” to hear Jarvis again.'],
+  ['Never mind', 'Drop a request during clarification.'],
+  ['Mute replies', 'Switch to captions. Say “Unmute replies” to hear replies again.'],
   ['Pause microphone', 'Pause speech and listening until you resume.'],
   ['Stop listening', 'Close voice mode and leave the run active.']
 ] as const
 
-export function VoiceCommands({ requireAddress }: { requireAddress?: boolean }): ReactElement {
+export function VoiceCommands({ requireAddress, speaker }: { requireAddress?: boolean; speaker: string }): ReactElement {
   return <Card title="Voice commands" count={phrases.length}>
     <dl className="voice-command-list">
-      {phrases.map(([phrase, effect]) => <div key={phrase}><dt>“{requireAddress && !phrase.startsWith('Jarvis') ? 'Jarvis, ' + phrase.toLowerCase() : phrase}”</dt><dd>{effect}</dd></div>)}
+      {phrases.map(([phrase, effect]) => <div key={phrase}><dt>“{requireAddress && !['Stop listening', 'Pause microphone'].includes(phrase) ? speaker + ', ' + phrase.toLowerCase() : phrase}”</dt><dd>{effect}</dd></div>)}
     </dl>
-    <p className="voice-settings-note">{requireAddress ? 'Say “Jarvis” first, including when you repeat a request.' : 'Say a phrase on its own.'} Recognized commands stay on this device.</p>
+    <p className="voice-settings-note">{requireAddress ? 'Say “' + speaker + '” first, including when you repeat a request. Pause and stop also work without a name.' : 'Say a phrase on its own.'} Recognized commands stay on this device.</p>
   </Card>
 }
 
@@ -171,7 +232,7 @@ export function PronunciationSettings({ selected, update, play, busy }: Settings
   return <Card title="Pronunciations" count={dictionary.size} testId="voice-dictionary"
     action={<Button icon={Plus} size="sm" testId="voice-add-word" inert={rows.length >= 24} onClick={append}>Add term</Button>}>
     <div className="voice-dict" ref={box}>
-      <p className="voice-settings-note">Teach Jarvis how to say a name or acronym. Match the spelling and capitalization in your text.</p>
+      <p className="voice-settings-note">Choose how to pronounce a name or acronym. Match the spelling and capitalization in your text.</p>
       <div className="voice-pair voice-pair-labels" aria-hidden="true"><span>Written as</span><span /><span>Say it like</span></div>
       {rows.map((row, i) => {
         const bad = dictionary.invalid.includes(i + 1)

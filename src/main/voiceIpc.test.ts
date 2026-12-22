@@ -34,6 +34,61 @@ it('keeps every voice operation off the host and checks the sender', async () =>
   expect(mic.arm).not.toHaveBeenCalled()
 })
 
+it('requests macOS consent only on arm and never arms after denial, cancellation or navigation', async () => {
+  const { service, mic, e } = setup()
+  let resolve!: (granted: boolean) => void
+  const request = vi.fn(() => new Promise<boolean>(done => { resolve = done }))
+  const { invoke } = createVoiceController(service, mic, undefined, undefined, request)
+  await invoke(e, 'status')
+  await expect(invoke({ ...e, senderFrame: null }, 'arm')).rejects.toThrow()
+  expect(request).not.toHaveBeenCalled()
+  for (const action of ['deny', 'cancel', 'navigate', 'grant']) {
+    const started = invoke(e, 'arm')
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
+    if (action === 'cancel') await invoke(e, 'cancel')
+    if (action === 'navigate') e.sender.emit('did-start-loading')
+    resolve(action !== 'deny')
+    if (action === 'grant') {
+      await started
+      expect(mic.arm).toHaveBeenCalledOnce()
+    } else {
+      await expect(started).rejects.toThrow(action === 'deny' ? /Microphone/ : /unavailable/)
+      expect(mic.arm).not.toHaveBeenCalled()
+    }
+    request.mockClear()
+  }
+})
+
+it('keeps the built-in pack intact when downloading, cancelling or removing Apple Studio', async () => {
+  const { service, mic, e } = setup()
+  let installed = false
+  const pack = {
+    status: async () => ({ phase: installed ? 'ready' as const : 'missing' as const, bytes: 400, progress: Number(installed) }),
+    install: vi.fn(async (_signal: AbortSignal) => { installed = true }),
+    remove: vi.fn(async () => { installed = false })
+  }
+  const studio = { pack, available: async () => installed, warm: vi.fn(), stream: vi.fn(), dispose: vi.fn() }
+  const { invoke } = createVoiceController(service, mic, undefined, studio)
+  await expect(invoke(e, 'install', { pack: 'studio', url: 'untrusted' })).rejects.toThrow()
+  await expect(invoke(e, 'remove', 'unexpected')).rejects.toThrow()
+  expect(await invoke(e, 'status')).toMatchObject({ studioPack: { phase: 'missing' }, speakers: [{ id: 0 }] })
+  await invoke(e, 'install', 'studio')
+  expect(await invoke(e, 'status')).toMatchObject({ studioPack: { phase: 'ready' }, speakers: STUDIO_SPEAKERS.map(({ id }) => ({ id })) })
+  await invoke(e, 'remove', 'studio')
+  expect(installed).toBe(false)
+  pack.install.mockImplementationOnce(signal => new Promise<void>((_, reject) => {
+    signal.addEventListener('abort', () => reject(new Error('cancelled')))
+  }))
+  const loading = invoke(e, 'install', 'studio')
+  await invoke(event(), 'cancel')
+  expect(pack.install.mock.lastCall?.[0].aborted).toBe(false)
+  await invoke(e, 'cancel')
+  await expect(loading).rejects.toThrow('cancelled')
+  expect(service.install).not.toHaveBeenCalled()
+  expect(service.remove).not.toHaveBeenCalled()
+  expect(mic.arm).not.toHaveBeenCalled()
+})
+
 it('bounds audio, text and voice parameters before inference', async () => {
   const { service, invoke, e } = setup()
   for (const samples of [[], new Float32Array(), new Float32Array(480001), Float32Array.of(NaN), Float32Array.of(2)]) {

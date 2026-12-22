@@ -8,11 +8,13 @@ import { Switch } from '../ui/Switch'
 import { STUDIO_LINES } from '@shared/voiceCues'
 import { studioVoice } from '@shared/studioVoices'
 import { useStudio } from './useStudio'
+import { speakerStyle, voiceAddress, voiceName } from './voiceIdentity'
 import { VoiceNetwork } from './VoiceNetwork'
 import { VoiceSetup } from './VoiceSetup'
 import { lastReply, phaseLabel, voiceBrief, type VoiceCommand, type VoicePhase } from './voiceRun'
 import { conversationText } from './conversationText'
 import { VoiceNarrator } from './voiceNarrator'
+import { decisionCue } from './voiceAttention'
 import { readVoice, voicePreferences } from './voicePlayback'
 import { discardVoice, useVoiceActivity, useVoiceOwner, useVoiceState } from './voiceSession'
 import type { VoiceMeters } from './voiceSignal'
@@ -74,6 +76,9 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
     return agents?.root ?? (agents && Object.values(agents).find(agent => agent.parentId === null))
   })
   const current = useAppStore(s => s.runs[runId]?.transcript)
+  const decision = useAppStore(s => s.runs[runId] ? decisionCue(s.runs[runId]) : '')
+  const lastDecision = useRef('')
+  const decisionSpoken = useRef(false)
   const latest = useMemo(() => current ? lastReply(current, root?.id ?? 'root') : '', [current, root?.id])
   const [readingUpdate, setReadingUpdate] = useState(false)
   const audition = (text: string, update = false, current?: () => boolean, fixedPrompt = false) => {
@@ -82,7 +87,7 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
     setReadingUpdate(update)
     return readVoice(player, text, prefs, setReadError, { meters, phrase: setPreview, current, fixedPrompt })
   }
-  // Only an explicitly typed "Start in Jarvis" opts in. This path never
+  // Only an explicitly typed "Start with Voice Assistant" opts in. This path never
   // acquires a microphone or forwards content. Ignore existing sessions and
   // text from any agent other than the lead, including hidden harness prompts.
   const typedReplies = useMemo(() => {
@@ -98,6 +103,11 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
     }
   }, [current, root?.id, !!typed])
   useLayoutEffect(() => {
+    if (lastDecision.current !== decision) {
+      lastDecision.current = decision
+      decisionSpoken.current = false
+      if (reading) discardVoice(player)
+    }
     if (!typed || !runId || !typedReplies) return
     // The run can already have a reply while React is moving the panel out
     // of the vanished draft surface. Leave that reply for the mounted panel.
@@ -114,6 +124,13 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
       return
     }
     if (reading || busy || hasDraft || opening) return
+    if (decision) {
+      if (!decisionSpoken.current && prefs.progress !== false) {
+        decisionSpoken.current = true
+        void audition(decision, true, () => visible() && lastDecision.current === decision, true)
+      }
+      return
+    }
     const narrator = typed.progress.narrator
     const tick = () => {
       const run = activeRun(useAppStore.getState())
@@ -151,20 +168,25 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
     return waiting && run ? voiceBrief(run.summary.status, Object.values(run.agents), run.plan) : ''
   })
   const mic = active && stage !== 'starting'
-  const phase: VoicePhase = reading ? preview ? 'speaking' : 'preparing' : active ? stage : stage === 'paused' ? 'paused' : 'ready'
+  const phase: VoicePhase = reading ? preview ? 'speaking' : 'preparing' : active ? stage : stage === 'paused' ? 'paused' : decision ? 'decision' : 'ready'
   const delay = prefs.adaptive ? '0.7–1.8 s' : pauseMs / 1000 + ' s'
-  const canPlay = mic && !onSkip && (phase === 'listening' || phase === 'waiting')
-  const startHint = prefs.requireAddress ? 'Say “Jarvis” before each request. ' : ''
+  const canPlay = mic && !onSkip && (phase === 'listening' || phase === 'waiting' || phase === 'decision')
+  const name = voiceAddress(speaker, prefs)
+  const startHint = prefs.requireAddress ? 'Say “' + name + '” before each request. ' : ''
   const instructions = !runId ? 'After ' + delay + ' of silence, your first request starts a run with the settings below. It can cost money. The mic stays on for replies.'
     : 'After ' + delay + ' of silence, your words go to this run’s provider and may start paid work. The mic stays on for replies.'
   const detail = reading ? preview || 'Preparing audio…'
+    : decision && (active || typed) ? phrase || (active
+      ? 'Answer the card to continue. Your mic stays on for voice controls.'
+      : 'Answer the card in OrgAI. Spoken updates will resume automatically.')
     : !active ? readError || (prefs.unavailable ? 'Your saved voice is unavailable. Choose a voice before starting a conversation.'
       : opening ? 'Your run is starting. Voice will be available shortly.'
       : hasDraft ? runId ? 'Send or clear your draft before talking.' : 'Start with your draft below, or clear it to speak first. Your microphone stays off when you type.'
         : !volume ? 'Your voice volume is zero. Open Voice preferences to turn it up.' : startHint + instructions)
+    : phase === 'settling' ? 'Pause for a moment. I’ll listen for your next request automatically.'
     : heard || phrase || status || (phase === 'preparing' && studio === 'warming' ? 'Warming up the Studio voice…'
-      : phase === 'clarifying' && prefs.requireAddress ? 'Start with “Jarvis”, then repeat your whole request.'
-      : phase === 'listening' && prefs.requireAddress ? 'Try “Jarvis, what’s the status?” or “Jarvis, repeat that”.'
+      : phase === 'clarifying' && prefs.requireAddress ? 'Start with “' + name + '”, then repeat your whole request.'
+      : phase === 'listening' && prefs.requireAddress ? 'Try “' + name + ', what’s the status?” or “' + name + ', repeat that”.'
       : phase === 'clarifying' ? 'Repeat your request, or say “Never mind” to drop it.'
       : phase === 'listening' ? 'Ask a question, or say “Run status”, “Repeat reply” or “Stop listening”.'
       : phase === 'hearing' ? 'Speak naturally. A pause sends your message.' : '')
@@ -175,7 +197,7 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
     return () => cancelAnimationFrame(next)
   }, [heard, detail])
   const toggle = toggleCanvas && <IconButton icon={expanded ? Minimize2 : Maximize2}
-    label={expanded ? 'Return to the run view' : 'Show Jarvis voice canvas'}
+    label={expanded ? 'Return to the run view' : 'Show Voice Assistant'}
     testId="voice-canvas-toggle" onClick={toggleCanvas} />
   const controls = (
     <div className="voice-options">
@@ -204,10 +226,11 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
           : clarifying && (phase === 'speaking' || phase === 'preparing') ? 'Asking for clarification'
             : (updating || reading && readingUpdate) && (phase === 'speaking' || phase === 'preparing') ? 'Run update' : phaseLabel[phase]}
         {!expanded && mic && ' · Mic on'}
-        {phase === 'speaking' && active && <span>{prefs.interruptible === false ? ' · Tap Skip to interrupt' : ' · Talk to interrupt'}</span>}
+        {phase === 'speaking' && active && !decision && <span>{prefs.interruptible === false ? ' · Tap Skip to interrupt' : ' · Talk to interrupt'}</span>}
         {mic && (muted || !volume) && <span> · Replies muted</span>}
         {clarifying && phase === 'clarifying' && <span> · Nothing sent</span>}
-        {(phase === 'listening' || phase === 'hearing') && <span>{prefs.requireAddress ? ' · Say “Jarvis” first' : ' · Sends after ' + delay}</span>}
+        {decision && mic && phase !== 'decision' && <span> · Voice controls only</span>}
+        {!decision && (phase === 'listening' || phase === 'hearing') && <span>{prefs.requireAddress ? ' · Say “' + name + '” first' : ' · Sends after ' + delay}</span>}
         {phase === 'queued' && <span> · Sends when this turn ends</span>}
         {phase === 'waiting' && <span> · Keep talking</span>}
       </strong>
@@ -216,14 +239,14 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
   )
   return (
     <div ref={box} className={expanded ? 'voice-stage' : 'voice-turn'} data-phase={phase} data-clarifying={clarifying || undefined}
-      role="region" aria-label="Voice conversation" data-testid="voice-turn"
+      role="region" aria-label="Voice Assistant" data-testid="voice-turn"
       onKeyDown={event => { if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault() }}>
       {expanded ? (
-        <div className="voice-player" data-testid="voice-canvas">
+        <div className="voice-player" data-testid="voice-canvas" style={speakerStyle(speaker)}>
           <header className="voice-head">
             <AudioLines size={20} aria-hidden="true" />
-            <strong>Jarvis</strong>
-            <span className="voice-speaker">{speaker?.replace(/^Pocket · /, '').split(' · ')[0]}{studio === 'warming' ? ' · Warming up' : studio === 'unavailable' ? ' · Unavailable' : ''}</span>
+            <strong className="voice-title">Voice Assistant</strong>
+            <span className="voice-speaker">{speaker && voiceName(speaker)}{studio === 'warming' ? ' · Warming up' : studio === 'unavailable' ? ' · Unavailable' : ''}</span>
             <span className="voice-mic-state" data-live={mic || undefined}>
               <span aria-hidden="true" />{mic ? 'Mic on' : stage === 'starting' && active ? 'Connecting' : 'Mic off'}
             </span>
@@ -232,7 +255,7 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
               testId="voice-motion" onClick={onMotion} />}
             {toggle}
           </header>
-          <VoiceNetwork runId={runId} lead={lead ?? 'Orchestrator'} meters={meters} phase={phase} still={still} />
+          <VoiceNetwork speaker={speaker} runId={runId} lead={lead ?? 'Orchestrator'} meters={meters} phase={phase} still={still} />
           <div className="voice-console">
             {copy}
             {controls}

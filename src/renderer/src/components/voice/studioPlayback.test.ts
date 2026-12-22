@@ -165,3 +165,27 @@ it('does not switch speakers between paragraphs of one response', async () => {
   })).rejects.toThrow(/Voice changed/)
   expect(stream).toHaveBeenCalledOnce()
 })
+
+it('waits for a slow phrase before scheduling it without gaps', async () => {
+  let clock = 0
+  vi.stubGlobal('performance', { now: () => clock })
+  const starts: number[] = []
+  const context = {
+    currentTime: 0, createBuffer: () => ({ duration: .48, copyToChannel: vi.fn() }),
+    createBufferSource: () => ({ start: (at: number) => { starts.push(at) }, stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn() })
+  }
+  const stream = async (_: unknown, emit: (event: unknown) => void) => {
+    for (let i = 0; i < 5; i++) {
+      clock += 1200
+      context.currentTime = clock / 1000
+      emit({ samples: new Float32Array(11520).fill(.05), sampleRate: 24000 })
+      expect(starts).toHaveLength(0)
+    }
+  }
+  vi.stubGlobal('window', { orgai: { voice: { stream } } })
+  const output = () => { if (starts.length === 1) queueMicrotask(() => { context.currentTime += 5 }) }
+  await playStudio([{ caption: 'Brief update.', input: { speaker: 404, text: 'Brief update.', delivery: 'expressive', speed: 1 } }],
+    { context: context as unknown as AudioContext, gain: {} as GainNode, signal: new AbortController().signal, output })
+  expect(starts).toHaveLength(5)
+  starts.forEach((at, i) => expect(at).toBeCloseTo(6.025 + i * .48))
+})

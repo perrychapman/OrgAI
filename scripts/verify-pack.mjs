@@ -28,6 +28,34 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { packagedPaths } from './lib/packLayout.mjs'
+import { inputs as metalInputs, libraries as metalLibraries } from './voice-studio/metal/build.mjs'
+import { createHash } from 'node:crypto'
+
+/** The loader probe needs neither a live microphone nor model weights. */
+export function metalCheck(resources, run = spawnSync) {
+  const helper = path.join(resources, '../Helpers/orgai-studio-metal')
+  const files = [helper, ...metalLibraries.map(file => path.join(resources, '../Frameworks', file))]
+  for (const file of files) {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+    if (!stat?.isFile() || !stat.size) return { ok: false, detail: 'Missing ' + path.basename(file) }
+  }
+  for (const asset of ['model.onnx', 'voices.bin', 'tokens.txt', 'lexicon-us-en.txt', 'lexicon-gb-en.txt',
+    'english_tn.fst', 'orgai-gb.txt', 'orgai-us.txt', 'LICENSE']) {
+    const file = path.join(resources, 'voice', 'voice-natural-v1', asset)
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+    if (!stat?.isFile() || !stat.size) return { ok: false, detail: 'Missing bundled voice file ' + asset }
+  }
+  for (const pin of metalInputs.filter(i => i.name.endsWith('.txt'))) {
+    const file = path.join(resources, 'voice', pin.name)
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+    if (!stat?.isFile() || stat.size !== pin.bytes || createHash('sha256').update(fs.readFileSync(file)).digest('hex') !== pin.sha256) {
+      return { ok: false, detail: 'Missing or altered ' + pin.name }
+    }
+  }
+  const result = run(helper, ['--probe'], { encoding: 'utf8', timeout: 15000, env: { PATH: '/usr/bin:/bin' } })
+  const ok = result.status === 0 && result.stdout?.trim() === 'OrgAI Studio Metal ABI 5'
+  return { ok, detail: ok ? 'Apple silicon voice helper loaded' : 'Could not load the native Studio runtime' }
+}
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 /** Packages the desktop loads from app.asar.unpacked (electron-builder.yml asarUnpack). */
@@ -243,6 +271,10 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     return info.size !== original.length || !fs.readFileSync(packed).equals(original)
   })
   report('Offline voice', !missingVoice.length, missingVoice.length ? 'Missing or invalid ' + missingVoice.join(', ') : 'Voice packs, detector, profiles and notices verified')
+  if (platform === 'darwin' && arch === 'arm64') {
+    const metal = (deps.metal ?? metalCheck)(paths.resourcesDir)
+    report('Metal voice', metal.ok, metal.detail)
+  }
 
   report('(a) app binary', fs.existsSync(paths.appBinary), fs.existsSync(paths.appBinary) ? 'there' : `missing (${paths.appBinary})`)
   if (platform === 'win32' || platform === 'darwin') {
