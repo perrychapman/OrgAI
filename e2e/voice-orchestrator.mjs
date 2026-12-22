@@ -58,6 +58,13 @@ try {
       return {sampleRate:24000,samples:Float32Array.from({length:24000},(_,i)=>0.08*Math.sin(i*.07))}
     })
   },!!native)
+  const roster = await page.evaluate(() => window.orgai.voice.status())
+  const studio = roster.speakers.some(s => s.id === 400)
+  if (native) check(roster.speakers.length === 6, 'Six curated voices are available')
+  const firstSpeaker = studio ? 404 : 324
+  const firstName = studio ? 'Jasper' : 'Daniel'
+  const secondName = studio ? 'Celia' : 'Heart'
+  if (studio) await page.evaluate(() => window.orgai.voice.warm())
   await page.evaluate(async useNative=>{
     document.hasFocus=()=>true
     Object.defineProperty(document,'hidden',{configurable:true,value:false})
@@ -141,8 +148,8 @@ try {
   check(await page.evaluate(()=>window.opens===0),'Test speaker plays through the output without recording or starting a run')
   await by('voice-output-help').click()
   await by('voice-speaker').waitFor()
-  check(await by('voice-speaker-name').innerText()==='Daniel' && await by('voice-output').inputValue()==='',
-    'Daniel opens at the system output and output preferences are one click from the speaker test')
+  check(await by('voice-speaker-name').innerText()===firstName && await by('voice-output').inputValue()==='',
+    firstName + ' opens at the system output and output preferences are one click from the speaker test')
   check(await by('voice-speaker-name').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'The active speaker name is fully readable')
   await shot('audio')
   await by('voice-nav-conversation').click()
@@ -165,14 +172,14 @@ try {
   await shot('pronunciations')
   await by('voice-next').click()
   await by('voice-preview').filter({hasText:'Stop preview'}).waitFor()
-  check(await by('voice-speaker-name').innerText()==='Heart' && await page.evaluate(()=>!window.opens),
+  check(await by('voice-speaker-name').innerText()===secondName && await page.evaluate(()=>!window.opens),
     'A second natural voice previews the custom sentence with the microphone off')
   check(await by('voice-sample').inputValue()===line &&
     (native || await app.evaluate(()=>globalThis.lastVoiceRequest.text==='Dr. A. J. Smith checked the ack me API.')),
     'A custom pronunciation changes the audible copy without editing the source')
   await by('voice-preview').filter({hasText:'Preview voice'}).waitFor()
   await by('voice-speaker').click()
-  await by('voice-option-324').click()
+  await by('voice-option-' + firstSpeaker).click()
   await page.keyboard.press('Escape')
   await by('voice-setup-dialog').waitFor({state:'hidden'})
   await by('voice-canvas-settings').click()

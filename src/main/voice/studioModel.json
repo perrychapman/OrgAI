@@ -1,8 +1,8 @@
 [
   {
     "path": "config.json",
-    "sha256": "17a07f527a1c25ea30b4e023a184482a23d3e279d697b1dc81b1bde498d29cf9",
-    "bytes": 4908
+    "sha256": "b4f01752d15a488abde3e1ab44723ae4f4b9e68a4037257b098b3737893cc1f9",
+    "bytes": 4494
   },
   {
     "path": "generation_config.json",
@@ -16,8 +16,8 @@
   },
   {
     "path": "model.safetensors",
-    "sha256": "38b1d5971bdbd982b561cccec982669a53b0537c3cf5e9bd4778ed07bb2f5137",
-    "bytes": 3833402552
+    "sha256": "38fc7fc51c5e776e840414b6fd443962e9411b9654888fd7913e4da643cb857c",
+    "bytes": 3857413744
   },
   {
     "path": "preprocessor_config.json",

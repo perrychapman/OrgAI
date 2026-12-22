@@ -43,7 +43,7 @@ def verify_packages(pack, requirements):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-only", action="store_true", help="check an existing pack")
-    parser.add_argument("--model", type=Path, help="verified Qwen CustomVoice directory")
+    parser.add_argument("--model", type=Path, help="verified Qwen3-TTS 12Hz 1.7B Base directory")
     parser.add_argument("--wheel", type=Path, help="faster-qwen3-tts 0.3.2 wheel")
     args = parser.parse_args()
     if sys.platform != "win32" or not sys.flags.isolated or not sys.flags.no_site:
@@ -55,7 +55,7 @@ def main():
     root = Path(__file__).resolve().parents[2]
     requirements = root / "scripts/voice-studio/requirements.txt"
     assets = json.loads((root / "src/main/voice/studioModel.json").read_text("utf8"))
-    pack = Path(os.environ["LOCALAPPDATA"]) / "OrgAI-Voice/Studio-v1"
+    pack = Path(os.environ["LOCALAPPDATA"]) / "OrgAI-Voice/Studio-v2"
     if not pack.is_absolute() or any(p.is_symlink() or p.is_junction() for p in (pack, pack.parent)):
         raise ValueError("Studio needs an ordinary local directory.")
     if not args.verify_only:
@@ -85,8 +85,8 @@ def main():
     verify_packages(pack, requirements)
     marker = pack / "READY"
     if not args.verify_only:
-        marker.write_text("qwen-custom-1.7b-v1", "utf8")
-    if marker.read_text("utf8").strip() != "qwen-custom-1.7b-v1":
+        marker.write_text("qwen-base-1.7b-v2", "utf8")
+    if marker.read_text("utf8").strip() != "qwen-base-1.7b-v2":
         raise RuntimeError("Studio registration is incomplete.")
     print(pack)
 

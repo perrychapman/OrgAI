@@ -21,7 +21,7 @@ out = sys.stdout.buffer
 sys.stdout = sys.stderr
 pack = Path(sys.argv[1])
 sys.path.append(str(pack / "packages"))
-jobs = queue.Queue(maxsize=2)
+jobs = queue.Queue(maxsize=1)
 latest = 0
 
 
@@ -45,6 +45,12 @@ def read_commands():
                     latest = 0
             else:
                 latest = number
+                # A fast sequence of Stop / Preview can arrive while the GPU is
+                # finishing a cancelled block. Only the newest job has a listener.
+                try:
+                    jobs.get_nowait()
+                except queue.Empty:
+                    pass
                 jobs.put_nowait(request)
     finally:
         # Detect parent loss even while a generation is in progress.
@@ -68,6 +74,8 @@ with ThreadPoolExecutor(max_workers=1) as pool:
     import numpy as np
     import torch
     from faster_qwen3_tts import FasterQwen3TTS
+    from qwen_tts.inference.qwen3_tts_model import VoiceClonePromptItem
+    from safetensors import safe_open
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise RuntimeError("Studio needs a compatible CUDA GPU.")
     checked.result()
@@ -77,26 +85,69 @@ model = FasterQwen3TTS.from_pretrained(
     max_seq_len=1024, local_files_only=True
 )
 model.warmup()
-voices = {400: "aiden", 401: "ryan", 402: "sohee", 403: "vivian"}
+# All profiles come from the fixed synthetic performances shipped with
+# this build. No user audio, run data, or renderer-provided files are accepted.
+def read_profiles():
+    path = Path(sys.argv[3])
+    with path.open("rb") as f:
+        if hashlib.file_digest(f, "sha256").hexdigest() != sys.argv[4]:
+            raise RuntimeError("Studio profiles changed.")
+    result = {}
+    with safe_open(str(path), framework="pt", device="cpu") as data:
+        words = data.metadata()
+        for speaker in json.loads(sys.argv[5]):
+            key = str(speaker)
+            embeddings = data.get_tensor(key + ".speaker")
+            codes = data.get_tensor(key + ".codes")
+            if embeddings.shape != (2048,) or codes.ndim != 2 or codes.shape[1] != 16 or not 12 <= len(codes) <= 160:
+                raise RuntimeError("Invalid Studio profile.")
+            result[speaker] = [VoiceClonePromptItem(
+                ref_code=codes.to("cuda", dtype=torch.long),
+                ref_spk_embedding=embeddings.to("cuda", dtype=torch.bfloat16),
+                x_vector_only_mode=False, icl_mode=True, ref_text=words[key],
+            )]
+    return result
 
 
-def render(job):
-    torch.manual_seed(24607)
-    tempo = "steady, fairly brisk"
-    delivery = job["delivery"]
-    if delivery == "expressive":
-        style = ("Conversational American English. Sound friendly and focused. "
-                 f"Keep a {tempo} conversational pace. Take a short beat between "
-                 "thoughts, and let the question rise naturally.")
-    elif delivery == "steady":
-        style = f"Plain American English, a {tempo} pace. Even, calm and clear."
-    else:
-        style = f"Speak conversational American English to one person at a {tempo} pace. Warm and matter of fact."
+voices = read_profiles()
+profiles = torch.nn.functional.normalize(torch.stack([
+    item[0].ref_spk_embedding for item in voices.values()
+]).float(), dim=-1)
+
+
+@torch.inference_mode()
+def mismatch(samples, speaker, *, opening):
+    # This sees only generated speech. These margins are specific to the
+    # pinned encoder and its six synthetic reference performances.
+    if len(samples) < 4800 or np.max(np.abs(samples)) < .01:
+        return False
+    estimate = model.model.model.extract_speaker_embedding(samples, 24000).float().flatten()
+    scores = profiles @ torch.nn.functional.normalize(estimate, dim=0)
+    own = scores[list(voices).index(speaker)].item()
+    other = scores.max().item() - own
+    if opening:
+        return other > .001 or (len(samples) >= 9600 and own < .942)
+    # Use extra speech to resolve a weak short vowel. A very clear margin
+    # for our own profile outweighs a low absolute score on a brief sound.
+    floor = .963 if len(samples) >= 32000 else .956
+    return other > .002 or (len(samples) >= 22000 and own < floor and other > -.008)
+
+
+class UnstableVoice(Exception):
+    pass
+
+
+def synthesize(job, attempt):
+    # Give the talker identical reference audio tokens, timing and speaker
+    # features on every paragraph. Delivery never changes the reference.
+    torch.manual_seed((24607, 7301, 311)[attempt])
+    temperature = {"expressive": .64, "conversational": .60, "steady": .55}[job["delivery"]]
     speech = job["text"]
     limit = min(700, max(62, len(speech) * 2 + 20))
-    chunks = model.generate_custom_voice_streaming(
-        text=speech, language="English", speaker=voices[job["speaker"]],
-        instruct=style, temperature=.73, top_k=40, top_p=.94,
+    chunks = model.generate_voice_clone_streaming(
+        text=speech, language="English", voice_clone_prompt=voices[job["speaker"]],
+        non_streaming_mode=attempt != 2, temperature=temperature if not attempt else .58,
+        top_k=40, top_p=.94,
         chunk_size=6, max_new_tokens=limit
     )
     try:
@@ -116,9 +167,39 @@ def render(job):
         chunks.close()
 
 
+def render(job):
+    # Keep the ordinary path to one 480 ms block. A weak opening gets more
+    # context before we decide. Never release a rejected take or replay a
+    # prefix after sound has started. Retries always use the same profile.
+    for attempt in range(3):
+        if latest != job["id"]:
+            return
+        stream = synthesize(job, attempt)
+        try:
+            held = []
+            for block in stream:
+                if latest != job["id"]:
+                    return
+                held.append(block)
+                prefix = block if len(held) == 1 else np.concatenate(held)
+                if not mismatch(prefix, job["speaker"], opening=len(held) == 1):
+                    for accepted in held:
+                        if latest != job["id"]:
+                            return
+                        yield accepted
+                    yield from stream
+                    return
+                if len(held) >= 3:
+                    break
+        finally:
+            stream.close()
+    raise UnstableVoice()
+
+
 # Prime the codec as well as the talker. No recorded audio or user text.
-warm = render({"id": 0, "speaker": 400, "text": "Hello.", "delivery": "expressive"})
-next(warm)
+warm_voice = next(iter(voices))
+warm = synthesize({"id": 0, "speaker": warm_voice, "text": "Hello.", "delivery": "expressive"}, 0)
+mismatch(next(warm), warm_voice, opening=True)
 warm.close()
 # Import and initialize native libraries before blocking on a Windows CRT pipe.
 threading.Thread(target=read_commands, daemon=True).start()
@@ -133,6 +214,8 @@ while True:
             emit("pcm", current, base64.b64encode(pcm.tobytes()).decode("ascii"))
         if current == latest:
             emit("done", current)
+    except UnstableVoice:
+        emit("unstable", current)
     except Exception:
         # Do not forward model exceptions or text to logs or other windows.
         emit("failed", current)

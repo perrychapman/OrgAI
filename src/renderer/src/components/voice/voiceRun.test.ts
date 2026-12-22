@@ -1,10 +1,22 @@
 import { describe, expect, it, vi } from 'vitest'
 import { compareInterruption, lastReply, voiceBrief, voiceCommand, voiceTurn } from './voiceRun'
 import { makeSampler, SILENT } from './voiceSignal'
-import { deliveryFor, spokenPhrases, spokenText } from './voiceText'
+import { deliveryFor, spokenPhrases, spokenText, studioPhrases } from './voiceText'
 import { liveDictation, naturalPause } from './liveDictation'
 
 describe('voice canvas', () => {
+  it('keeps related speech together across questions and separates long paragraphs without changing words', () => {
+    const paragraph = 'Any news? Dr. J. R. Li finished the review. The update is ready on Windows, and your settings are safe. It still needs approval before we share it with everyone else. Would you like to check it?'
+    expect([...studioPhrases(paragraph, 'expressive')]).toEqual([paragraph])
+    const reply = paragraph + '\n\n' + paragraph + ' ' + paragraph
+    for (const delivery of ['expressive', 'conversational', 'steady'] as const) {
+      const phrases = [...studioPhrases(reply, delivery)]
+      expect(phrases[0]).toBe(paragraph)
+      expect(phrases.join(' ')).toBe(reply.replaceAll('\n\n', ' '))
+      expect(phrases.every(p => p.length <= 330 && !p.endsWith('Dr.'))).toBe(true)
+    }
+  })
+
   it('requires a fresh leading address on every turn in shared spaces, including after clarification', () => {
     const hear = (words: string, clarifying = false) => voiceTurn(words, undefined, clarifying, false, true)
     for (const line of ['Send that.', 'yes', 'I told Jarvis to send that', 'Jarvisian, send that', 'Jarvis’s request', 'skip reply']) {

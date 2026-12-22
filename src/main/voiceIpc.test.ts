@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import type { IpcMainInvokeEvent } from 'electron'
 import { expect, it, vi } from 'vitest'
 import { VOICE_AUDIO, VOICE_IPC } from '@shared/types'
+import { STUDIO_SPEAKERS, voiceChoices } from '@shared/studioVoices'
 import type { StudioClient } from './voice/studioClient'
 import { createVoiceController, registerVoiceIpc } from './voiceIpc'
 import { allChannels } from './host/jsonCodec'
@@ -130,6 +131,15 @@ it('isolates busy windows and cancels on renderer loss', async () => {
   expect(service.remove).toHaveBeenCalledOnce()
 })
 
+it('offers six distinct speakers with or without an installed Studio pack', () => {
+  const installed = [324, 303, 321, 316, 326, 322, 318, 200, 201, 202, 203].map(id => ({ id, name: String(id) }))
+  const studio = voiceChoices(installed, true)
+  expect(studio.map(s => s.name)).toEqual(['Jasper', 'Celia', 'Aiden', 'Sohee', 'Arthur', 'Eva'])
+  expect(new Set(studio.map(s => s.id)).size).toBe(6)
+  expect(voiceChoices(installed, false).map(s => s.id)).toEqual([324, 303, 321, 316, 326, 322])
+  expect(voiceChoices(installed.slice(0, 2), false)).toEqual(installed.slice(0, 2))
+})
+
 it('routes Studio output only to the requesting trusted frame and stops on navigation', async () => {
   const { service, mic, e } = setup()
   const send = vi.fn()
@@ -148,7 +158,7 @@ it('routes Studio output only to the requesting trusted frame and stops on navig
   const { invoke } = controller
   const input = { text: 'Hi.', speaker: 400, delivery: 'expressive', speed: 1 }
   const state = await invoke(e, 'status')
-  expect(state).toMatchObject({ speakers: expect.arrayContaining([expect.objectContaining({ id: 400 })]) })
+  expect(state).toMatchObject({ speakers: STUDIO_SPEAKERS.map(({ id, name }) => ({ id, name })) })
   await expect(invoke({ ...e, senderFrame: null }, 'warm')).rejects.toThrow()
   await invoke(e, 'warm')
   expect(studio.warm).toHaveBeenCalledOnce()

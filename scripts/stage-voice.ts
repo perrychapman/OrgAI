@@ -3,7 +3,7 @@ import { chmod, copyFile, lstat, mkdir, readFile, realpath, rm, writeFile } from
 import { join, resolve } from 'node:path'
 import { createModelStore, createNaturalVoiceStore } from '../src/main/voice/modelStore'
 import { TEAM_VOCABULARY } from '../src/main/voice/naturalText'
-import { MODEL_ASSETS, NATURAL_KOKORO, NATURAL_KOKORO_FILES, POCKET_ASSETS, SPEECH_ACTIVITY, VOICE_PROFILES } from '../src/main/voice/models'
+import { MODEL_ASSETS, NATURAL_KOKORO, NATURAL_KOKORO_FILES, POCKET_ASSETS, SPEECH_ACTIVITY, STUDIO_PROFILES, VOICE_PROFILES } from '../src/main/voice/models'
 import { createHash } from 'node:crypto'
 
 const root = await realpath(process.cwd())
@@ -110,7 +110,7 @@ if (args[0] === '--prepare-natural' && args.length === 3) {
   await copyFile(join(root, 'build', 'silero-license.txt'), join(detector, 'LICENSE'))
   await chmod(vad, 0o644)
   await chmod(join(detector, 'LICENSE'), 0o644)
-  for (const { file, sha256 } of VOICE_PROFILES) {
+  for (const { file, sha256 } of [...VOICE_PROFILES, STUDIO_PROFILES]) {
     const target = join(destination, file)
     await copyFile(join(root, 'build', file), target, constants.COPYFILE_EXCL)
     if (createHash('sha256').update(await readFile(target)).digest('hex') !== sha256) {

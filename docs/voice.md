@@ -2,17 +2,17 @@
 
 Jarvis requests microphone noise suppression and echo cancellation. **Filter background noise** uses a bundled speech detector to ignore many fans, clicks and appliances. A local comparison with the playback signal helps prevent Jarvis from interrupting itself. Nearby conversations and TV speech can still be transcribed. Try **Say “Jarvis” first**, a headset mic or draft dictation in a shared room. See the [noise and interruption evaluation](voice-noise.md).
 
-OrgAI recognizes English with Whisper Tiny.en INT8. The local Windows voice build includes seven full-precision Kokoro v1 neural voices and four classic Pocket TTS voices. Those voices and recognition run on the CPU. The [optional Studio pack](voice-studio.md) adds four voices that stream speech from a compatible local GPU. Audio stays on this device. Requests you send as text, including transcribed speech, use the run’s configured provider.
+OrgAI recognizes English with Whisper Tiny.en INT8. The voice menu has six speakers. A configured local [Studio v2](voice-studio.md) runtime provides Jasper, Celia, Aiden, Sohee, Arthur and Eva. On a CPU-only installation the six are Daniel, Heart, Emma, Michael, George and Isabella. Audio stays on this device. Requests you submit as text, including transcribed speech, use the run’s configured provider.
 
 Choose the microphone in Chat or a run to dictate. Voice is built into packaged OrgAI. Live dictation previews words and adds phrases to the draft on a pause. Send manually. Stop finishes the phrase. Cancel discards pending speech and keeps committed phrases. Turn off Live dictation in Voice preferences to record one clip of up to 30 seconds.
 
-Choose **Read aloud** beside a completed assistant reply. The same button stops playback. A fresh profile starts with Aiden when Studio is installed, or Daniel with the Kokoro neural pack. Both use Expressive delivery at 1×. An earlier Arthur, Ivy, Nora or Miles selection maps to Daniel, Emma, Heart or Michael respectively. Choosing a voice in the new preferences saves that choice, including a classic voice. Volume, speed and delivery are retained.
+Choose **Read aloud** beside a completed assistant reply. The same button stops playback. A fresh profile starts with Jasper when Studio is installed or Daniel with the CPU voices. Both use Expressive delivery at 1×. The app keeps the same voice through a conversation, including warm-up and corrections. If a recent saved voice is no longer offered, choose an available voice before starting. Volume, speed and delivery are retained.
 
 ## Start in Jarvis
 
 1. In a configured project, select **Open Jarvis** from **Home** or **Live → New run**. Opening the canvas leaves the microphone off and starts no work.
 2. Choose **Test speaker**. No sound? Open **Voice preferences**, check the application volume and **Audio output**, then preview again. OrgAI lists the devices available to it. Select **System default** if you disconnected a headset. Check the Windows volume mixer if the app is silent. OrgAI does not change system audio settings.
-3. In **Voice preferences**, select **Voice & audio** and choose the speaker’s name to see the voice list. Edit the preview text, then choose **Preview voice** or try the next named voice. With a Studio pack available, **Try Aiden** switches from a saved CPU voice to the first Studio voice. The neural CPU voices are Daniel, Heart, Emma, Michael, George, Isabella and Puck. Voice generation can take a few seconds on first use.
+3. In **Voice preferences**, select **Voice & audio** and choose a speaker’s name. **Long reply** plays an editable, multi-paragraph sample through the live engine. Choose **Preview voice** or try the next named voice. You can keep the same sample while switching voices. Studio’s first start can take a minute or more. **Keep Studio ready** loads the local model when OrgAI opens.
 4. Choose **Team** to see delegation, or **Ask one assistant** for a single recipient. Check the run settings before speaking. With an empty draft, **Talk to start** activates the mic and normally plays a greeting. Your first request starts the run after the selected pause. The same provider, planning, permission, spending and approval checks apply to spoken and typed tasks.
 5. To keep the mic off, type a task and choose **Start in Jarvis** or **Ask in Jarvis**. Switch **Read replies aloud** off before starting if you prefer silence. **Hear last reply** works without opening the mic.
 
@@ -62,7 +62,7 @@ During longer turns Jarvis can give a brief spoken update based on the actual ro
 
 Voice preferences control the pause length, delivery, speaker, speed and volume. **Expressive** varies pace and spacing around questions, emphasis and numbers. **Conversational** groups short sentences. **Steady** uses longer passages. Pocket playback speed changes preserve pitch.
 
-The classic voices use fixed Arthur, Ivy, Nora and Miles references generated with [Qwen3 VoiceDesign](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign). Pocket generates those replies locally. The neural voices synthesize English directly with Kokoro v1 at the requested pace and use separate British and American pronunciation lists. Microphone input is never a voice reference.
+The CPU backend retains legacy Pocket references for compatibility. A release exposes a single six-voice collection at a time. Studio uses fixed, synthetic reference features for each speaker. It never records a personal voice to construct the profiles.
 
 The small mic beside an AI request, schedule, question or decision adds words to the draft. Review the text and submit explicitly.
 
@@ -87,7 +87,7 @@ Four fixed clarification questions are prepared in each neural voice for Express
 | sherpa-onnx Node native runtime | [Apache 2.0](https://github.com/k2-fsa/sherpa-onnx/blob/master/LICENSE) |
 | ONNX Runtime | [MIT](https://github.com/microsoft/onnxruntime/blob/main/LICENSE) |
 | Silero VAD | [MIT](https://github.com/snakers4/silero-vad/blob/master/LICENSE) |
-| Qwen3-TTS CustomVoice | [Apache 2.0 model](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice) |
+| Qwen3-TTS Base | [Apache 2.0 model](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base) |
 | Whisper Tiny.en | [MIT](https://github.com/openai/whisper/blob/main/LICENSE) |
 | Kokoro v1.0 | [Apache 2.0 model](https://huggingface.co/hexgrad/Kokoro-82M) |
 | Kokoro English v0.19 | [Apache 2.0 model](https://huggingface.co/hexgrad/kLegacy) |

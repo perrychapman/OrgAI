@@ -1,5 +1,12 @@
 import type { ModelAsset, ModelMember } from './download'
 
+// Six immutable, synthetic reference performances. No recording from a user.
+export const STUDIO_PROFILES = {
+  file: 'studio-voices.safetensors',
+  bytes: 65312,
+  sha256: '98d6708b531a5442e6b469112ee93aad28c14b5c9a2089eb03f3cd547918f546'
+} as const
+
 // https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
 export const SPEECH_ACTIVITY = {
   file: 'silero_vad.onnx',

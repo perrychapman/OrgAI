@@ -744,7 +744,7 @@ app.whenReady().then(async () => {
     liveWindowScopes().some(([win]) => win.webContents === contents) && isRenderer(url) && isRenderer(contents.getURL()))
   const voiceDirectory = join(app.isPackaged ? process.resourcesPath : dataDir, 'voice')
   const voice = createVoiceController(createVoiceService(voiceDirectory, app.isPackaged), microphone,
-    createActivityClient(voiceDirectory), createStudioClient())
+    createActivityClient(voiceDirectory), createStudioClient(app.isPackaged ? voiceDirectory : join(app.getAppPath(), 'build')))
   voiceController = voice
   app.once('will-quit', () => voice.dispose())
   registerIpc({ ...h.services, openRunWindow, events: h.events, dispatcher: h.dispatcher, cliInstall, repoClone: clones, updates, voice })

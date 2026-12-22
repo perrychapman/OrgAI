@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import { studioPauses } from './studioPauses'
 import { speechTempo } from './speechTempo'
 import { studioLevel, playStudio } from './studioPlayback'
 import { captureVoice } from './voiceAudio'
@@ -87,7 +88,10 @@ it('uses Studio only when installed and preserves saved choices and explicit opt
   vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ speaker: 324, noiseFilter: false, requireAddress: true, input: 'close' }) })
   expect(voicePreferences(speakers)).toMatchObject({ speaker: 324, noiseFilter: false, requireAddress: true, input: 'close' })
   vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ speaker: 400 }) })
-  expect(voicePreferences(speakers.slice(1)).speaker).toBe(324)
+  expect(voicePreferences(speakers.slice(1))).toMatchObject({ speaker: 400, unavailable: true })
+  expect(voicePreferences(speakers).unavailable).toBeUndefined()
+  vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ version: 2, speaker: 401 }) })
+  expect(voicePreferences(speakers)).toMatchObject({ speaker: 401, unavailable: true })
 })
 
 it('uses only the chosen microphone and reports a missing device without opening another', async () => {
@@ -111,4 +115,40 @@ it('only preloads a saved Studio speaker when explicitly enabled', () => {
   }
   vi.stubGlobal('localStorage', { getItem: () => '{"prepareStudio":true,"speaker":402}' })
   expect(startupSpeaker()).toBe(402)
+})
+
+it('shortens only uninterrupted near-silence and preserves breaths across block boundaries', () => {
+  const trim = studioPauses()
+  const sound = new Float32Array(240).fill(.2)
+  const bed = new Float32Array(240).fill(.0001)
+  const breath = new Float32Array(240).fill(.009)
+  const combine = (n: number) => Float32Array.from({ length: n * 240 }, (_, i) => bed[i % bed.length])
+  expect(trim(combine(80))).toHaveLength(0)
+  expect(trim(sound)).toHaveLength(7 * 240)
+  expect(trim(combine(29))).toHaveLength(29 * 240)
+  expect(trim(breath)).toEqual(breath)
+  expect(trim(combine(45))).toHaveLength(45 * 240)
+  expect(trim(combine(75))).toHaveLength(240)
+  const soft = new Float32Array(240).fill(.0008)
+  expect(trim(soft)).toHaveLength(0)
+  const next = trim(sound)
+  expect(next).toHaveLength(7 * 240)
+  expect(next.slice(-480, -240)).toEqual(soft)
+  expect(next.slice(-240)).toEqual(sound)
+})
+
+it('does not switch speakers between paragraphs of one response', async () => {
+  const context = {
+    currentTime: 1, createBuffer: () => ({ duration: .48, copyToChannel: vi.fn() }),
+    createBufferSource: () => ({ start: vi.fn(), stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn() })
+  }
+  const stream = vi.fn(async (_input: unknown, emit: (x: unknown) => void) => {
+    emit({ samples: new Float32Array(11520).fill(.1), sampleRate: 24000 })
+  })
+  vi.stubGlobal('window', { orgai: { voice: { stream } } })
+  const parts = [404, 405].map(speaker => ({ caption: 'Part', input: { speaker, delivery: 'expressive' as const, text: 'Part', speed: 1 } }))
+  await expect(playStudio(parts, {
+    context: context as unknown as AudioContext, gain: {} as GainNode, signal: new AbortController().signal
+  })).rejects.toThrow(/Voice changed/)
+  expect(stream).toHaveBeenCalledOnce()
 })

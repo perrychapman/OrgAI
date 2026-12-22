@@ -34,7 +34,9 @@ function Range({ name, label, value, min, max, step, display, change }: {
 export function PlaybackSettings({ selected, update, outputs }: SettingsProps & { outputs: MediaDeviceInfo[] }): ReactElement {
   const id = useId()
   const delivery = selected.delivery ?? 'conversational'
-  const hint = { expressive: 'Varies pace and emphasis.', conversational: 'Groups short thoughts together.', steady: 'Keeps an even pace through long passages.' }
+  const hint = studioVoice(selected.speaker)
+    ? { expressive: 'More variation in phrasing.', conversational: 'Shorter groups of related thoughts.', steady: 'More even delivery for long passages.' }
+    : { expressive: 'Varies pace and emphasis.', conversational: 'Groups short thoughts together.', steady: 'Keeps an even pace through long passages.' }
   const missing = selected.output && !outputs.some(d => d.deviceId === selected.output)
   const adjusted = selected.speed !== 1
   return (

@@ -286,8 +286,6 @@
 }
 .voice-audition:has(.voice-engine) .voice-audition-art { width: 82px; height: 72px; }
 .voice-audition:has(.voice-engine) .voice-audition-head { margin-bottom: var(--space-2); }
-.voice-studio-offer { flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
-.voice-studio-offer svg { color: var(--accent-text); }
 .voice-engine > span[aria-hidden] { width: 6px; height: 6px; border-radius: 50%; background: var(--text-tertiary); }
 .voice-engine[data-state="ready"] > span { background: var(--success); }
 .voice-engine[data-state="unavailable"] > span { background: var(--danger); }
@@ -304,6 +302,16 @@
 .voice-play-icon svg:first-child { margin-inline-start: 2px; }
 .voice-play-icon[data-playing] svg:first-child,
 .voice-play-icon:not([data-playing]) svg:last-child { opacity: 0; scale: .25; filter: blur(4px); }
+.voice-sample-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  margin-block: var(--space-1) var(--space-2);
+}
+.voice-long-sample .textarea { width: 100%; resize: vertical; line-height: 1.55; }
 .voice-test-line { position: relative; }
 .voice-test-line > svg {
   position: absolute;

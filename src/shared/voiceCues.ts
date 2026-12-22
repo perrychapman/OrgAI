@@ -7,11 +7,11 @@ export const VOICE_CUES = {
   entire: 'Could you repeat the whole request for me?'
 } as const
 
-// Prepared with the stock Studio speakers. Never match dynamic run answers.
+// Prepared with the same fixed profiles used for live speech. Never match dynamic run answers.
 export const STUDIO_LINES = {
   listen: 'Sure. I’m listening.',
   done: 'No problem.',
-  warming: 'I’m with you. My first reply might take a few seconds while I get set up.',
+  warming: 'I’ve got that. Give me a moment to get set up. You can keep talking.',
   welcome: 'I’m here. What should we work on?',
   returning: 'I’m here. What would you like to know?',
   address: 'I’m here. Start each request with my name, then tell me what you need.',

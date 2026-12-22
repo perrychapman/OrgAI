@@ -1,6 +1,6 @@
 import type { IpcMainInvokeEvent, WebContents } from 'electron'
 import { VOICE_AUDIO, VOICE_IPC, type StudioSpeech, type VoiceApi, type VoiceSpeech } from '@shared/types'
-import { STUDIO_SPEAKERS, studioVoice } from '@shared/studioVoices'
+import { studioVoice, voiceChoices } from '@shared/studioVoices'
 import type { StudioClient } from './voice/studioClient'
 import type { microphonePermissions } from './voicePermissions'
 import type { VoiceService } from './voice'
@@ -48,7 +48,7 @@ export function createVoiceController(service: VoiceService, mic: ReturnType<typ
     return {
       ...state,
       ...(detection ? { activityDetection: true } : {}),
-      ...(express ? { speakers: [...STUDIO_SPEAKERS, ...state.speakers] } : {})
+      speakers: voiceChoices(state.speakers, !!express)
     }
   }
   async function cancel(wc: WebContents) {

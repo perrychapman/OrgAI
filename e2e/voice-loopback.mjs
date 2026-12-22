@@ -12,7 +12,7 @@ if (!fixture || !existsSync(join(fixture, '.verified-models')) || process.env.E2
 process.env.ORGAI_MOCK = '1'
 const pocket = resolve(fixture, '..', 'voice-pocket-v1')
 const natural = process.env.ORGAI_VOICE_NATURAL_FIXTURE
-const studio = process.env.ORGAI_VOICE_STUDIO === '1'
+const requireStudio = process.env.ORGAI_VOICE_STUDIO === '1'
 // Optional short public non-speech recording. Only disposable test inputs are used.
 const background = process.env.ORGAI_VOICE_BACKGROUND ? readFileSync(process.env.ORGAI_VOICE_BACKGROUND).toString('base64') : ''
 for (const [source, name] of [[fixture, 'voice-models-v1'], [natural, 'voice-natural-v1'],
@@ -32,11 +32,13 @@ try {
   await field.waitFor()
   const state = await page.evaluate(() => window.orgai.voice.status())
   if (state.phase !== 'ready') throw Error('The existing voice fixture did not pass the desktop integrity checks')
-  if (natural && !state.speakers.some(s => s.id === 324)) throw Error('The neural voice fixture did not pass verification')
+  const studio = state.speakers.some(s => s.id === 400)
+  if (natural && !studio && !state.speakers.some(s => s.id === 324)) throw Error('The neural voice fixture did not pass verification')
+  if (studio || natural) check(state.speakers.length === 6, 'A single six-voice menu is available')
   if (existsSync(join(fixture, 'silero-vad', 'silero_vad.onnx'))) {
     check(state.activityDetection === true, 'The verified local speech detector is available')
   }
-  if (studio && !state.speakers.some(s => s.id === 400)) throw new Error('The local Studio pack is not installed')
+  if (requireStudio && !studio) throw new Error('The local Studio pack is not installed')
   const speaker = studio ? 400 : natural ? 324 : state.speakers.find(s => s.id === 110)?.id ?? 9
   const seconds = await page.evaluate(async ({ speaker, background }) => {
     // Hidden CI windows never have OS focus. Only this disposable mock window is simulated.
@@ -119,6 +121,16 @@ try {
     await voice('studio-state').waitFor()
     check(await voice('speaker-name').innerText() === 'Aiden', 'A saved Studio voice is selected')
     await shot('studio')
+    await voice('speaker').click()
+    await voice('option-400').waitFor()
+    check(await voice('speaker-list').getByRole('option').count() === 6, 'The picker presents only the six active voices')
+    await shot('six-voices')
+    await page.keyboard.press('Escape')
+    await voice('speaker-list').waitFor({ state: 'hidden' })
+    await page.getByText('Long reply', { exact: true }).click()
+    const example = await voice('long-sample').inputValue()
+    check(example.length > 400 && example.split('\n\n').length === 3, 'The longer sample spans multiple paragraphs')
+    await page.getByText('Short sample', { exact: true }).click()
     await voice('studio-startup').click()
     check(await page.evaluate(() => JSON.parse(localStorage.getItem('orgai.voice')).prepareStudio === true && !window.loopbackTrack),
       'Keeping Studio warm is an explicit output-only preference')
@@ -137,6 +149,15 @@ try {
     await voice('nav-sound').click()
     await page.locator('[data-testid="voice-studio-state"][data-state="ready"]').waitFor({ timeout: t(125000) })
     console.log('Studio ready after opening the canvas, ms', Math.round(performance.now() - before))
+    await page.getByText('Long reply', { exact: true }).click()
+    await page.evaluate(() => { window.scheduled = [] })
+    await voice('preview').click()
+    await page.waitForFunction(() => window.scheduled.length >= 3)
+    await shot('long-voice')
+    await voice('preview').filter({ hasText: 'Preview voice' }).waitFor({ timeout: t(65000) })
+    const seconds = await page.evaluate(() => window.scheduled.reduce((sum, frame) => sum + frame.duration, 0))
+    check(seconds > 15 && seconds < 55 && !await page.evaluate(() => !!window.loopbackTrack),
+      'A long reply plays from start to finish without opening the microphone', seconds)
     await voice('settings-done').click()
     await page.evaluate(() => { window.scheduled = []; window.loopbackMeasure.reply = 0 })
   }

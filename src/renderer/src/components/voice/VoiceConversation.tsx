@@ -88,7 +88,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
   // The bridge can acknowledge cancellation before the OS settles getUserMedia.
   // Do not reuse this owner until that capture (and any playback) has drained.
   const [capturing, setCapturing] = useState(false)
-  const [backup, setBackup] = useState<number>()
+  const [sessionSpeaker, setSessionSpeaker] = useState<string>()
   const [, refreshPreferences] = useState(0)
   const shortcut = useRef<(command: VoiceCommand) => void>(undefined)
   // The portal moves between the canvas and the composer. Its source remains the
@@ -137,6 +137,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     if (runId ? !run || !['idle', 'running'].includes(run.summary.status) : !launch || !draftReady(launch, draftKey)) {
       return error(hasDraft ? 'Send or clear your draft before talking.' : 'Wait for the run to open, then start voice.')
     }
+    if (prefs.unavailable) return error('Choose an available voice in Voice preferences.')
     const job = claimVoice(owner, 'dictation', true)
     if (!job) return
     if (launch?.typed) setReadTyped(false)
@@ -147,25 +148,16 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     setHeard('')
     setPhrase('')
     const { signal } = job.controller
-    const localBackup = state?.speakers.find(s => s.id === (prefs.speaker >= 402 ? 303 : 324))
+    // Pin this selection across greeting, progress, replies and clarification.
+    // UI refreshes and a slow GPU start must never swap the speaker.
+    setSessionSpeaker(state?.speakers.find(s => s.id === prefs.speaker)?.name)
     let warming = studioVoice(prefs.speaker)
-    let studioReady = false
     let warmNotice = false
-    let waitFrom = 0
-    let speaker = prefs.speaker
-    setBackup(undefined)
-    const useBackup = () => {
-      if (signal.aborted || !localBackup || !studioVoice(speaker)) return
-      speaker = localBackup.id
-      setBackup(speaker)
-    }
+    let warmFailed = false
     if (warming) {
-      void window.orgai.voice.warm().then(() => {
-        studioReady = true
+      void window.orgai.voice.warm().then(() => { warming = false }, () => {
+        warmFailed = true
         warming = false
-      }, () => {
-        warming = false
-        useBackup()
       })
     }
     const root = run ? Object.values(run.agents).find(agent => agent.parentId === null)?.id ?? 'root' : 'root'
@@ -273,12 +265,6 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
       return true
     })
     const play = async (reply: string, current?: () => boolean) => {
-      // Finish any backup speech in its original voice, then return to the
-      // selected speaker on the next complete reply once startup has finished.
-      if (studioReady && speaker !== prefs.speaker) {
-        speaker = prefs.speaker
-        setBackup(undefined)
-      }
       const interrupt = new AbortController()
       speaking = interrupt
       echo = question === reply ? reply : dictionary.apply(reply)
@@ -291,7 +277,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         release = window.orgai.voice.cancel().catch(() => {})
       }, { once: true })
       try {
-        await speakTurn(reply, { ...prefs, speaker }, AbortSignal.any([signal, interrupt.signal]), gate.output, {
+        await speakTurn(reply, prefs, AbortSignal.any([signal, interrupt.signal]), gate.output, {
           meters, current, clarification: question === reply, welcome: reply === STUDIO_LINES.warming || (!pending && !question && !queued),
           checkEcho: state?.activityDetection === true && prefs.noiseFilter !== false && prefs.interruptible !== false,
           phrase(text) {
@@ -378,6 +364,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     const advance = () => {
       const latest = guard()
       if (!armed || sending || speaking) return
+      if (warmFailed && !quiet.current && prefs.volume) throw new Error('The selected voice could not start. Reopen Voice preferences to try again.')
       // Keep checking the actual run and its transcript above, but neither
       // speak over the answer nor dispatch anything until the user is clear.
       if (question) return
@@ -402,17 +389,15 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         const replies = pending.replies
         if (Date.now() > deadline) throw new Error('Reply timed out. Voice stopped.')
         if (!replies || hearing) return
-        if (warming && !queued && !quiet.current && prefs.volume && studioVoice(speaker)) {
-          waitFrom ||= Date.now()
+        if (warming && !queued && !quiet.current && prefs.volume) {
           if (giveUpdates && !warmNotice && pending.asked) {
             warmNotice = true
             setUpdating(true)
             narrate(STUDIO_LINES.warming)
             return
           }
-          // Do not read a stale progress event after a long cold start.
-          if (Date.now() - waitFrom < 12_000) return
-          useBackup()
+          // Only select an update after warming, when we can check it is still current.
+          return
         }
         const next = !queued && !quiet.current && prefs.volume &&
           pending.narrator.next(Date.now(), latest, root, replies, spoken, giveUpdates)
@@ -595,8 +580,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     lead={lead} hasDraft={hasDraft} opening={!!opening || openingRun} clarifying={clarifying} updating={updating}
     still={still} onMotion={() => setStill(value => !value)}
     active={active} busy={activity === 'busy' || (capturing && !active)} heard={heard} phrase={phrase} muted={muted}
-    backup={active && backup !== undefined}
-    speaker={state?.speakers.find(s => s.id === (active && backup !== undefined ? backup : prefs.speaker))?.name} pauseMs={prefs.pauseMs ?? 1200}
+    speaker={active ? sessionSpeaker : state?.speakers.find(s => s.id === prefs.speaker)?.name} pauseMs={prefs.pauseMs ?? 1200}
     volume={prefs.volume} toggleCanvas={canvas && (!launch || compactCanvas) ? () => setCompact(value => !value) : undefined}
     command={action => shortcut.current?.(action)}
     onPreferences={() => refreshPreferences(n => n + 1)}

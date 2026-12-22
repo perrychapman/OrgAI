@@ -4,7 +4,8 @@ import { lstat, readFile } from 'node:fs/promises'
 import { join, parse } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { spokenEnglish } from '@shared/voiceEnglish'
-import { studioVoice } from '@shared/studioVoices'
+import { studioVoice, STUDIO_SPEAKERS } from '@shared/studioVoices'
+import { STUDIO_PROFILES } from './models'
 import type { StudioSpeech, VoiceAudio } from '@shared/types'
 import worker from './studioWorker.py?raw'
 import assets from './studioModel.json'
@@ -24,26 +25,39 @@ export interface StudioClient {
   dispose(): void
 }
 
-const UNAVAILABLE = 'Studio voice is unavailable. Choose a neural voice in Voice preferences.'
+const UNAVAILABLE = 'Studio voice is unavailable. Check GPU memory and reopen Voice preferences.'
 const MAX_LINE = 65_536
 const MAX_PACKET = 6 * 1_920
 const MAX_AUDIO = 24_000 * 60
 const IDLE = 240_000
 
-export function createStudioClient(): StudioClient {
+/** Connect short acknowledgements to the thought that follows. Keep
+ * abbreviations, numeric labels and the stored transcript untouched. */
+export function studioText(text: string) {
+  return spokenEnglish(text).replace(
+    /^(Right|Okay|Got it|All right|Yes|No|Sure)\.\s+(I|It|Let|That|They|You|Your|We|The|There|This)(?=\b)/i,
+    (_, opening: string, next: string) => opening + ', ' + (next === 'I' ? next : next.toLowerCase())
+  )
+}
+
+export function createStudioClient(resourceDir: string): StudioClient {
   // The optional pack uses a pinned, system-installed interpreter and isolated
   // imports. No PATH resolution, shell, renderer path, server or account.
   const base = process.env.LOCALAPPDATA ?? ''
   const system = process.env.SystemRoot ?? ''
   const bin = join(parse(system).root, 'Python312')
   const python = join(bin, 'python.exe')
-  const pack = join(base, 'OrgAI-Voice', 'Studio-v1')
+  const pack = join(base, 'OrgAI-Voice', 'Studio-v2')
+  const profiles = join(resourceDir, STUDIO_PROFILES.file)
   async function verify() {
     if (process.platform !== 'win32' || process.arch !== 'x64' || !/^[A-Za-z]:[\\/]/.test(base) ||
         !/^[A-Za-z]:[\\/]/.test(system)) return false
     try {
       const marker = join(pack, 'READY')
-      if (!(await lstat(marker)).isFile() || (await readFile(marker, 'utf8')).trim() !== 'qwen-custom-1.7b-v1') return false
+      if (!(await lstat(marker)).isFile() || (await readFile(marker, 'utf8')).trim() !== 'qwen-base-1.7b-v2') return false
+      const info = await lstat(profiles)
+      if (!info.isFile() || info.size !== STUDIO_PROFILES.bytes ||
+          createHash('sha256').update(await readFile(profiles)).digest('hex') !== STUDIO_PROFILES.sha256) return false
       for (const dir of [pack, join(pack, 'packages'), join(pack, 'model'), join(pack, 'model', 'speech_tokenizer')]) {
         if (!(await lstat(dir)).isDirectory()) return false
       }
@@ -66,7 +80,8 @@ export function createStudioClient(): StudioClient {
     return checked
   }
   return studioSession(available, () => spawn(python, [
-    '-I', '-B', '-S', '-u', '-X', 'utf8', '-c', worker, pack, JSON.stringify(assets)
+    '-I', '-B', '-S', '-u', '-X', 'utf8', '-c', worker, pack, JSON.stringify(assets),
+    profiles, STUDIO_PROFILES.sha256, JSON.stringify(STUDIO_SPEAKERS.map(s => s.id))
   ], {
     windowsHide: true, cwd: bin, stdio: ['pipe', 'pipe', 'ignore'],
     env: {
@@ -115,6 +130,9 @@ export function studioSession(available: () => Promise<boolean>, launch: () => S
     }
     if (!job || id !== job.id) return // A cancelled turn may still have a codec block in flight.
     if (kind === 'done' && job.samples) return job.finish()
+    if (kind === 'unstable' && !job.samples) {
+      return job.finish(new Error('Could not keep the selected voice consistent. Please try the reply again.'))
+    }
     if (kind !== 'pcm' || typeof payload !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) return reset()
     const bytes = Buffer.from(payload, 'base64')
     if (!bytes.length || bytes.length % 4 || bytes.length > MAX_PACKET * 4) return reset()
@@ -165,7 +183,7 @@ export function studioSession(available: () => Promise<boolean>, launch: () => S
   async function stream(input: StudioSpeech, signal: AbortSignal, emit: StudioJob['emit']) {
     const { speaker, delivery } = input
     // Never pass tokenizer control tags or user-supplied style instructions.
-    const text = spokenEnglish(input.text).replace(/[<>|\u0000-\u001f]/g, ' ').trim()
+    const text = studioText(input.text).replace(/[<>|\u0000-\u001f]/g, ' ').trim()
     if (!studioVoice(speaker) || !/[\p{L}\p{N}]/u.test(text) || text.length > 800) throw new Error('Invalid Studio speech.')
     signal.throwIfAborted()
     let onAbort: (() => void) | undefined

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { AudioLines, Command, Headphones, Languages, MessageCircle, Play, ShieldCheck, SkipForward, Square } from 'lucide-react'
-import { studioVoice } from '@shared/studioVoices'
+import { studioVoice, STUDIO_SPEAKERS } from '@shared/studioVoices'
 import { STUDIO_LINES } from '@shared/voiceCues'
 import { microphoneOptions } from './voiceDevices'
 import { useStudio } from './useStudio'
@@ -9,6 +9,8 @@ import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
 import { Dialog } from '../ui/Dialog'
 import { Input } from '../ui/Input'
+import { Textarea } from '../ui/Textarea'
+import { SegmentedControl } from '../ui/SegmentedControl'
 import { Selector } from '../ui/Selector'
 import { VoiceOrb } from './VoiceOrb'
 import { ConversationSettings, PlaybackSettings, PronunciationSettings, VoiceCommands } from './VoiceSettingsPanes'
@@ -18,6 +20,7 @@ import { cancelVoiceInstall, changeVoiceModels, discardVoice, refreshVoice, useV
 import '../../styles/voice.css'
 
 const PREVIEW = STUDIO_LINES.preview
+const LONG_SAMPLE = 'I found the problem. Your changes were saved, but the app was still showing you an older copy. I’ve refreshed it, and the new version is there now.\n\nThere’s one thing I’d like to double-check before we move on. If you open the same file on your phone, you should see the same changes there, too. I’ll check that while we talk.\n\nOkay, that’s done. Both copies match. Would you like to go through the changes together, or should we leave it there?'
 const sections = [
   ['sound', 'Voice & audio', AudioLines],
   ['conversation', 'Conversation', MessageCircle],
@@ -39,7 +42,10 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
   const inputs = microphoneOptions(devices)
   const outputs = devices.filter(d => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'default')
-  const [sample, setSample] = useState<string>(PREVIEW)
+  const [short, setShort] = useState<string>(PREVIEW)
+  const [passage, setPassage] = useState(LONG_SAMPLE)
+  const [length, setLength] = useState<'short' | 'long'>('short')
+  const sample = length === 'short' ? short.trim() || PREVIEW : passage.trim() || LONG_SAMPLE
   const [section, setSection] = useState<VoiceSection>('sound')
   const [playing, setPlaying] = useState(false)
   const meters = useMemo<VoiceMeters>(() => ({ pause: 0 }), [])
@@ -47,17 +53,17 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
   const george = speakers.find(s => s.name === 'George')
   const preferences = voicePreferences(speakers)
   const selected = saved && speakers.some(s => s.id === saved.speaker) ? saved : preferences
-  const studio = studioVoice(selected.speaker)
-  const engine = useStudio(selected.speaker, open)
+  const studio = speakers.some(s => studioVoice(s.id))
+  const engine = useStudio(selected.speaker, open && !selected.unavailable)
   const modern = speakers.filter(s => s.id >= 300)
-  const featured = modern.filter(s => studioVoice(s.id))
-  const natural = modern.filter(s => !studioVoice(s.id))
+  const profile = STUDIO_SPEAKERS.find(s => s.id === selected.speaker)
   const nextVoice = modern.length > 1 ? modern[(modern.findIndex(s => s.id === selected.speaker) + 1) % modern.length] : undefined
   const english = (region?: string) => region && region !== 'English' ? region + ' English' : 'English'
   const update = (change: Partial<VoicePreferences>): void => {
     if (previewing) discardVoice(owner)
     setPreviewError('')
     const next = { ...selected, ...change }
+    if (change.speaker !== undefined) delete next.unavailable
     saveVoicePreferences(next)
     setSaved(next)
   }
@@ -91,6 +97,7 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
     discardVoice(owner)
     setSaved(null)
     setSection('sound')
+    setLength('short')
     setPreviewError('')
     onClose()
   }
@@ -98,18 +105,15 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
   const hasVoices = ready && speakers.length > 0
   const speaker = speakers.find(s => s.id === selected.speaker)
   const [speakerName, accent] = (speaker?.name ?? 'Voice').replace(/^Pocket · /, '').split(' · ')
-  const groups = [
-    { label: 'Studio voices · local GPU', voices: featured },
-    { label: 'Neural voices', voices: natural },
-    { label: natural.length ? 'Classic voices' : 'Voices', voices: speakers.filter(s => s.id < 300) }
-  ].filter(group => group.voices.length).map(group => ({
-    label: group.label,
-    options: group.voices.map(voice => {
+  const groups = [{
+    label: studio ? 'Studio voices' : 'Voices',
+    options: speakers.map(voice => {
       const [label, region] = voice.name.replace(/^Pocket · /, '').split(' · ')
       return { value: String(voice.id), label, testId: 'voice-option-' + voice.id,
-        description: region ? english(region) : voice.name.startsWith('Pocket · ') ? 'Pocket TTS' : undefined }
+        description: STUDIO_SPEAKERS.find(s => s.id === voice.id)?.character ??
+          (region ? english(region) : voice.name.startsWith('Pocket · ') ? 'Pocket TTS' : undefined) }
     })
-  }))
+  }]
   const preview = (line: string, prefs = selected) => {
     setPreviewError('')
     setPlaying(false)
@@ -117,7 +121,7 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
   }
   const trySpeaker = (speaker: number) => {
     update({ speaker })
-    preview(sample.trim() || PREVIEW, { ...selected, speaker })
+    preview(sample, { ...selected, speaker, unavailable: false })
   }
   const settings = { selected, update }
   useLayoutEffect(() => {
@@ -161,17 +165,18 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
               <div className="voice-identity">
                 <div className="voice-identity-picker">
                   <Selector compact label="Speaker" title="Choose a voice" groups={groups} value={String(selected.speaker)}
+                    valueLabel={selected.unavailable ? 'Choose a voice' : undefined}
                     testId="voice-speaker" menuTestId="voice-speaker-list" valueTestId="voice-speaker-name"
                     onChange={value => update({ speaker: Number(value) })} />
                 </div>
                 <div className="voice-identity-detail">
-                  <span>{english(accent)}</span>
+                  <span>{selected.unavailable ? 'Saved voice unavailable' : profile?.character ?? english(accent)}</span>
                   <span className="voice-technology">{studio ? 'Studio' : selected.speaker >= 300 ? 'Neural' : selected.speaker >= 200 ? 'Classic' : 'Local'}</span>
                 </div>
               </div>
               <div className="voice-audition-actions">
-                <Button variant="primary" testId="voice-preview" inert={activity === 'busy'}
-                  onClick={() => previewing ? discardVoice(owner) : preview(sample.trim() || PREVIEW)}>
+                <Button variant="primary" testId="voice-preview" inert={activity === 'busy' || !!selected.unavailable}
+                  onClick={() => previewing ? discardVoice(owner) : preview(sample)}>
                   <span className="voice-play-icon" data-playing={previewing || undefined} aria-hidden="true">
                     <Play size={15} /><Square size={14} />
                   </span>
@@ -183,21 +188,28 @@ export function VoiceSetup({ open, onClose }: { open: boolean; onClose: () => vo
                 </Button>}
               </div>
             </div>
-            <div className="voice-test-line">
-              <Headphones size={16} aria-hidden="true" />
-              <Input aria-label="Preview text" maxLength={220} data-testid="voice-sample"
-                value={sample} onChange={setSample} placeholder={PREVIEW} />
+            <div className="voice-sample-tools">
+              <SegmentedControl label="Preview length" value={length}
+                options={[{ value: 'short', label: 'Short sample' }, { value: 'long', label: 'Long reply' }]}
+                onChange={next => {
+                  if (previewing) discardVoice(owner)
+                  setPreviewError('')
+                  setLength(next)
+                }} />
+              {length === 'long' && <span>{sample.split(/\s+/).length} words</span>}
             </div>
-            {!studio && featured.length > 0 && <div className="voice-engine voice-studio-offer">
-              <AudioLines size={14} aria-hidden="true" />
-              <span>Studio voices are available on this GPU.</span>
-              <Button variant="link" size="sm" testId="voice-try-studio" inert={activity !== 'idle'}
-                onClick={() => trySpeaker(featured[0].id)}>Try {featured[0].name.split(' · ')[0]}</Button>
+            {length === 'short' ? <div className="voice-test-line">
+              <Headphones size={16} aria-hidden="true" />
+              <Input aria-label="Preview text" maxLength={400} data-testid="voice-sample"
+                value={short} onChange={setShort} placeholder={PREVIEW} />
+            </div> : <div className="voice-long-sample">
+              <Textarea aria-label="Long reply text" maxLength={2000} data-testid="voice-long-sample" rows={4}
+                value={passage} onChange={setPassage} placeholder={LONG_SAMPLE} />
             </div>}
-            {studio && <div role="status" className="voice-engine" data-testid="voice-studio-state" data-state={engine}>
+            {studio && !selected.unavailable && <div role="status" className="voice-engine" data-testid="voice-studio-state" data-state={engine}>
               <span aria-hidden="true" />
               {engine === 'ready' ? 'Studio ready on this GPU' : engine === 'unavailable'
-                ? 'Studio unavailable. Select a neural voice.' : 'Warming up the GPU for live speech…'}
+                ? 'Studio couldn’t start. Free some GPU memory and reopen Voice preferences.' : 'Warming up the GPU for live speech…'}
             </div>}
             <span className="sr-only" role="status">{previewing ? playing ? 'Playing ' + speakerName : 'Preparing voice preview' : ''}</span>
           </section>

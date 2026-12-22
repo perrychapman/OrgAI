@@ -1,4 +1,5 @@
 import type { StudioSpeech, VoiceAudio } from '@shared/types'
+import { studioPauses } from './studioPauses'
 import { speechTempo } from './speechTempo'
 import type { OutputControl } from './playbackGate'
 
@@ -10,7 +11,7 @@ export interface StudioPhrase {
 // Priors are median active RMS from stock calibration lines. Accumulate voiced
 // energy over a whole phrase, with a short prior to avoid boosting a breath.
 // The gain can move at most about 1 dB per 480 ms and never jumps at a seam.
-const typicalRms: Record<number, number> = { 400: .125, 401: .076, 402: .093, 403: .095 }
+const typicalRms: Record<number, number> = { 400: .125, 402: .134, 404: .121, 405: .094, 406: .095, 407: .102 }
 export function studioLevel(speaker: number): (samples: Float32Array) => Float32Array<ArrayBuffer> {
   let count = 8500
   let energy = (typicalRms[speaker] ?? .1) ** 2 * count
@@ -70,6 +71,7 @@ export async function playStudio(
   const sources = new Set<AudioBufferSourceNode>()
   const lifetime = new AbortController()
   const active = AbortSignal.any([signal, lifetime.signal])
+  let narrator: { id: number; adjust: ReturnType<typeof studioLevel> } | undefined
   let until = 0
   let previous = ''
   let audible = false
@@ -95,8 +97,13 @@ export async function playStudio(
       active.throwIfAborted()
       if (current && !current()) return
       let first = true
-      const adjust = studioLevel(input.speaker)
+      // Keep one acoustic level across all paragraphs. A late preference
+      // refresh must not change the narrator in the middle of an answer.
+      narrator ??= { id: input.speaker, adjust: studioLevel(input.speaker) }
+      if (narrator.id !== input.speaker) throw new Error('Voice changed during playback.')
+      const { adjust } = narrator
       const tempo = speechTempo(input.speed)
+      const pauses = studioPauses()
       const queue: VoiceAudio[] = []
       const started = performance.now()
       let minimum = 1
@@ -142,7 +149,7 @@ export async function playStudio(
               const firstMs = performance.now() - started
               minimum = firstMs > 850 ? 3 : firstMs > 520 || input.speed > 1.2 ? 2 : 1
             }
-            const samples = tempo(audio.samples)
+            const samples = tempo(pauses(audio.samples))
             if (samples.length) queue.push({ samples, sampleRate: audio.sampleRate })
             if (!first || queue.length >= minimum) schedule()
           } catch {

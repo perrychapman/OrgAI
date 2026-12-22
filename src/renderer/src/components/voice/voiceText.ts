@@ -79,6 +79,25 @@ function* expressivePhrases(text: string): Generator<string> {
   }
 }
 
+/** Studio streams from the first codec block. Keep a whole thought in context,
+ * even when it contains a question. Bound long turns at a sentence or clause. */
+export function* studioPhrases(text: string, delivery?: Delivery): Generator<string> {
+  const limit = delivery === 'steady' ? 330 : delivery === 'conversational' ? 246 : 280
+  for (const paragraph of text.split(/\n\s*\n/)) {
+    let group = ''
+    for (const sentence of speechSentences(paragraph.replace(/\s+/g, ' '))) {
+      for (const part of splitSpeech(sentence, limit)) {
+        if (group && group.length + 1 + part.length > limit) {
+          yield group
+          group = ''
+        }
+        group = group ? group + ' ' + part : part
+      }
+    }
+    if (group) yield group
+  }
+}
+
 /** Small, pitch-preserving tempo changes and a breath between thoughts. */
 export function deliveryFor(text: string, speed: number, delivery?: Delivery): { rate: number; restMs: number } {
   if (delivery !== 'expressive') return { rate: speed, restMs: 0 }

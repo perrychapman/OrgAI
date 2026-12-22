@@ -1,18 +1,20 @@
 import type { VoiceAudio, VoiceState } from '@shared/types'
 import { STUDIO_LINES, VOICE_CUES } from '@shared/voiceCues'
 import { studioVoice } from '@shared/studioVoices'
+import { studioPauses } from './studioPauses'
 import { speechTempo } from './speechTempo'
 import { playStudio, type StudioPhrase } from './studioPlayback'
 import { cleanIpcError } from '../../lib/ipcError'
 import { VOICE_PREFERENCES_KEY, VOICE_SETTINGS_CHANGED } from './useStudio'
 import { playChunk } from './voiceAudio'
 import { claimVoice, finishVoice } from './voiceSession'
-import { deliveryFor, SPEECH_CHUNK_LIMIT, spokenPhrases, type Delivery } from './voiceText'
+import { deliveryFor, SPEECH_CHUNK_LIMIT, spokenPhrases, studioPhrases, type Delivery } from './voiceText'
 import { pronunciations } from './pronunciations'
 import { monitor, playbackReference, type VoiceMeters } from './voiceSignal'
 import type { OutputControl } from './playbackGate'
 
 export interface VoicePreferences {
+  unavailable?: boolean
   prepareStudio?: boolean
   pronunciations?: string
   version?: number
@@ -43,9 +45,12 @@ export function voicePreferences(speakers: VoiceState['speakers']): VoicePrefere
   // Offer a direct neural counterpart on first upgrade. Once a speaker is
   // selected here, including a classic voice, that exact choice wins.
   const upgrades: Record<number, number> = { 200: 324, 201: 321, 202: 303, 203: 316 }
-  const selected = !saved && speakers.some(s => s.id === 400) ? 400 :
-    natural && !saved?.version ? upgrades[saved?.speaker ?? 200] ?? saved?.speaker : saved?.speaker
-  const speed = speakers.some(s => s.id === selected) ? saved?.speed ?? 1 : 1
+  const selected = !saved ? speakers.find(s => studioVoice(s.id))?.id
+    : natural && !saved.version ? upgrades[saved.speaker ?? 200] ?? saved.speaker : saved.speaker
+  // Do not substitute a new speaker on a temporary pack outage or upgrade.
+  const unavailable = !!speakers.length && typeof selected === 'number' && Number.isInteger(selected) &&
+    (studioVoice(selected) || (!!saved?.version && selected >= 200 && selected < 500)) && !speakers.some(s => s.id === selected)
+  const speed = unavailable || speakers.some(s => s.id === selected) ? saved?.speed ?? 1 : 1
   const volume = saved?.volume ?? 100
   return {
     version: 2,
@@ -63,7 +68,9 @@ export function voicePreferences(speakers: VoiceState['speakers']): VoicePrefere
     delivery: saved?.delivery === 'steady' || saved?.delivery === 'conversational' || saved?.delivery === 'expressive'
       ? saved.delivery : speakers.some(s => s.id >= 200) ? 'expressive' : 'conversational',
     continuous: saved?.continuous !== false,
-    speaker: speakers.find(speaker => speaker.id === selected)?.id ?? speakers.find(s => s.id === 324)?.id ??
+    ...(unavailable ? { unavailable } : {}),
+    speaker: unavailable ? selected : speakers.find(speaker => speaker.id === selected)?.id ?? speakers.find(s => studioVoice(s.id))?.id ??
+      speakers.find(s => s.id === 324)?.id ??
       speakers.find(speaker => speaker.id === 110)?.id ?? speakers[0]?.id ?? 0,
     speed: Number.isFinite(speed) ? Math.max(0.7, Math.min(1.4, speed)) : 1,
     volume: Number.isFinite(volume) ? Math.max(0, Math.min(100, volume)) : 100
@@ -72,7 +79,7 @@ export function voicePreferences(speakers: VoiceState['speakers']): VoicePrefere
 
 export function saveVoicePreferences(preferences: VoicePreferences): void {
   try {
-    localStorage.setItem(VOICE_PREFERENCES_KEY, JSON.stringify(preferences))
+    localStorage.setItem(VOICE_PREFERENCES_KEY, JSON.stringify({ ...preferences, unavailable: undefined }))
     window.dispatchEvent(new Event(VOICE_SETTINGS_CHANGED))
   } catch {
     // The settings still work for the open dialog if storage is unavailable.
@@ -166,8 +173,9 @@ async function resumeOutput(context: AudioContext, device?: string): Promise<voi
   } finally { clearTimeout(timer) }
 }
 
-export async function speakTurn(text: string, { speaker, speed, volume, delivery, output: device, pronunciations: hints }: VoicePreferences, parent: AbortSignal,
+export async function speakTurn(text: string, { speaker, speed, volume, delivery, output: device, pronunciations: hints, unavailable }: VoicePreferences, parent: AbortSignal,
   gate?: (control?: OutputControl) => void, feedback?: PlaybackFeedback): Promise<void> {
+  if (unavailable) throw new Error('Your saved voice is unavailable. Choose another in Voice preferences.')
   const lifetime = new AbortController()
   const signal = AbortSignal.any([parent, lifetime.signal])
   signal.throwIfAborted()
@@ -200,6 +208,7 @@ export async function speakTurn(text: string, { speaker, speed, volume, delivery
       signal.throwIfAborted()
       if (prepared) {
         if (feedback?.current && !feedback.current()) return
+        prepared.samples = studioPauses()(prepared.samples)
         gain.gain.value = volume / 100 * speechGain(prepared.samples)
         if (speed !== 1) {
           const tempo = speechTempo(speed)
@@ -218,7 +227,7 @@ export async function speakTurn(text: string, { speaker, speed, volume, delivery
         return
       }
       function* phrases(): Generator<StudioPhrase> {
-        for (const caption of spokenPhrases(text, delivery)) {
+        for (const caption of studioPhrases(text, delivery)) {
           yield { caption, input: {
             text: dictionary.apply(caption, SPEECH_CHUNK_LIMIT), speaker, speed, delivery: delivery ?? 'expressive'
           } }

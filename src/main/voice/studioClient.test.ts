@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
-import { studioSession } from './studioClient'
+import { studioSession, studioText } from './studioClient'
 
 const input = { text: 'Dr. A. J. Smith says the API needs latency < 200 ms.', speaker: 400, delivery: 'expressive' as const, speed: 1 }
 const samples = Buffer.from(Float32Array.from([.125, -.25, .5]).buffer).toString('base64')
@@ -114,4 +114,31 @@ it('reclaims the idle worker and rejects a hung startup', async () => {
   await vi.advanceTimersByTimeAsync(120001)
   await stalled
   expect(kill).toHaveBeenCalledTimes(2)
+})
+
+it('connects a short acknowledgement to the next thought without changing names or numbered labels', () => {
+  expect(studioText("Got it. Let’s check the other file.")).toBe("Got it, let's check the other file.")
+  expect(studioText("No. I haven’t sent it.")).toBe("No, I haven't sent it.")
+  expect(studioText('Right. That would be good.')).toBe('Right, that would be good.')
+  expect(studioText('No. 5 is due first.')).toBe('number 5 is due first.')
+  expect(studioText('Okay. Dr. A. J. Smith called.')).toBe('Okay. doctor A J Smith called.')
+})
+
+it('handles a rejected voice match without playing any of it or discarding the loaded engine', async () => {
+  const { client, commands, send, warm, kill } = setup()
+  await warm()
+  const emit = vi.fn()
+  const first = client.stream(input, signal, emit)
+  await vi.waitFor(() => expect(commands.length).toBe(1))
+  send('unstable', 1)
+  await expect(first).rejects.toThrow(/consistent/)
+  expect(emit).not.toHaveBeenCalled()
+  expect(kill).not.toHaveBeenCalled()
+  const second = client.stream(input, signal, emit)
+  await vi.waitFor(() => expect(commands.length).toBe(2))
+  send('pcm', 2, samples)
+  send('done', 2)
+  await second
+  expect(emit).toHaveBeenCalledOnce()
+  client.dispose()
 })

@@ -39,7 +39,6 @@ interface Props {
   heard: string
   phrase: string
   speaker?: string
-  backup?: boolean
   pauseMs: number
   volume: number
   muted: boolean
@@ -55,7 +54,7 @@ interface Props {
   onPreferences: () => void
 }
 
-export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarifying, updating, active, busy, expanded, meters, stage, heard, phrase, speaker, backup, pauseMs,
+export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarifying, updating, active, busy, expanded, meters, stage, heard, phrase, speaker, pauseMs,
   volume, muted, still, onMotion, command, toggleCanvas, onPause, onStart, onSkip, onMute, onClose, onPreferences }: Props): ReactElement {
   const description = useId()
   const [preferences, setPreferences] = useState(false)
@@ -65,7 +64,7 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
   useVoiceOwner(player, reading, box)
   const voice = useVoiceState()
   const prefs = voicePreferences(voice?.speakers ?? [])
-  const studio = useStudio(prefs.speaker, !preferences)
+  const studio = useStudio(prefs.speaker, !preferences && !prefs.unavailable)
   const [readError, setReadError] = useState('')
   const [tested, setTested] = useState(false)
   const [preview, setPreview] = useState('')
@@ -151,7 +150,8 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
   const instructions = !runId ? 'After ' + delay + ' of silence, your first request starts a run with the settings below. It can cost money. The mic stays on for replies.'
     : 'After ' + delay + ' of silence, your words go to this run’s provider and may start paid work. The mic stays on for replies.'
   const detail = reading ? preview || 'Preparing audio…'
-    : !active ? readError || (opening ? 'Your run is starting. Voice will be available shortly.'
+    : !active ? readError || (prefs.unavailable ? 'Your saved voice is unavailable. Choose a voice before starting a conversation.'
+      : opening ? 'Your run is starting. Voice will be available shortly.'
       : hasDraft ? runId ? 'Send or clear your draft before talking.' : 'Start with your draft below, or clear it to speak first. Your microphone stays off when you type.'
         : !volume ? 'Your voice volume is zero. Open Voice preferences to turn it up.' : startHint + instructions)
     : heard || phrase || status || (phase === 'preparing' && studio === 'warming' ? 'Warming up the Studio voice…'
@@ -177,8 +177,8 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
           testId={reading ? 'voice-stop-sample' : active ? 'voice-turn-stop' : 'voice-turn-start'}
           inert={!reading && (busy || (!active && (hasDraft || opening || !volume)))}
           ariaDescribedBy={active ? undefined : description}
-          onClick={reading ? () => { if (runId) typed?.setEnabled(false); discardVoice(player) } : active ? onClose : () => { setReadError(''); onStart() }}>
-          {reading ? 'Stop playback' : active ? 'Stop voice' : phase === 'paused' ? 'Resume listening' : runId ? 'Start conversation' : 'Talk to start'}
+          onClick={reading ? () => { if (runId) typed?.setEnabled(false); discardVoice(player) } : active ? onClose : prefs.unavailable ? () => setPreferences(true) : () => { setReadError(''); onStart() }}>
+          {reading ? 'Stop playback' : active ? 'Stop voice' : prefs.unavailable ? 'Choose a voice' : phase === 'paused' ? 'Resume listening' : runId ? 'Start conversation' : 'Talk to start'}
         </Button>
       </span>
       {onSkip && <Button icon={SkipForward} size="sm" testId="voice-skip" onClick={onSkip}>Skip reply</Button>}
@@ -215,7 +215,7 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
           <header className="voice-head">
             <AudioLines size={20} aria-hidden="true" />
             <strong>Jarvis</strong>
-            <span className="voice-speaker">{speaker?.replace(/^Pocket · /, '').split(' · ')[0]}{backup ? ' · Backup' : studio === 'warming' ? ' · Warming up' : studio === 'unavailable' ? ' · Unavailable' : ''}</span>
+            <span className="voice-speaker">{speaker?.replace(/^Pocket · /, '').split(' · ')[0]}{studio === 'warming' ? ' · Warming up' : studio === 'unavailable' ? ' · Unavailable' : ''}</span>
             <span className="voice-mic-state" data-live={mic || undefined}>
               <span aria-hidden="true" />{mic ? 'Mic on' : stage === 'starting' && active ? 'Connecting' : 'Mic off'}
             </span>
@@ -239,7 +239,7 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
                 <Switch label="Read replies aloud" testId="voice-read-typed" checked={typed.enabled} onChange={typed.setEnabled} />
                 Read replies aloud
               </label>}
-              <Button variant="ghost" size="sm" icon={Volume2} testId="voice-test-speaker" inert={busy || !volume}
+              <Button variant="ghost" size="sm" icon={Volume2} testId="voice-test-speaker" inert={busy || !volume || !!prefs.unavailable}
                 onClick={() => { setTested(true); audition(runId ? STUDIO_LINES.returning : STUDIO_LINES.welcome, false, undefined, true) }}>Test speaker</Button>
               {!!latest && <Button variant="ghost" size="sm" icon={RotateCcw} testId="voice-hear-last" inert={busy || !volume}
                 onClick={() => audition(latest)}>Hear last reply</Button>}
@@ -248,9 +248,9 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
               onClick={() => setPreferences(true)}>No sound? Check audio output</Button>}
             {mic && !runId && <div className="voice-hint">Your first request goes to {lead ?? 'the orchestrator'}. Esc stops voice.</div>}
           </div>
-          {preferences && <VoiceSetup open onClose={() => { setPreferences(false); setReadError(''); setTested(false); onPreferences() }} />}
         </div>
       ) : <>{copy}{controls}</>}
+      {preferences && <VoiceSetup open onClose={() => { setPreferences(false); setReadError(''); setTested(false); onPreferences() }} />}
     </div>
   )
 }
