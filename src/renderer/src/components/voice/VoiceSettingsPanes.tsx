@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type CSSProperties, type ReactElement } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement } from 'react'
 import { ArrowRight, Plus, Trash2, Volume2 } from 'lucide-react'
 import { voiceAddress } from './voiceIdentity'
 import { studioVoice } from '@shared/studioVoices'
@@ -213,16 +213,22 @@ export function PronunciationSettings({ selected, update, play, busy }: Settings
   })
   const next = useRef(rows.length)
   const box = useRef<HTMLDivElement>(null)
+  const focusTerm = useRef<number | undefined>(undefined)
+  useLayoutEffect(() => {
+    const index = focusTerm.current
+    focusTerm.current = undefined
+    // Focus when the new row is committed. A delayed frame can steal focus
+    // after the user has already moved to the preview or another field.
+    if (index !== undefined) box.current?.querySelectorAll<HTMLInputElement>('[data-voice-term]')[index]?.focus()
+  }, [rows])
   const lines = rows.map(row => !row.term.trim() && !row.reading.trim() ? '' : row.term.trim() + ' = ' + row.reading.trim())
   const dictionary = pronunciations(lines.join('\n'))
   const change = (items: WordPair[], focus?: number) => {
     const pronunciations = items.filter(row => row.term.trim() || row.reading.trim())
       .map(row => row.term.trim() + ' = ' + row.reading.trim()).join('\n')
+    focusTerm.current = focus
     setRows(items)
     update({ pronunciations })
-    if (focus !== undefined) requestAnimationFrame(() => {
-      box.current?.querySelectorAll<HTMLInputElement>('[data-voice-term]')[focus]?.focus()
-    })
   }
   const append = () => change([...rows, { id: next.current++, term: '', reading: '' }], rows.length)
   const remove = (index: number) => {

@@ -3,3 +3,5 @@
 # misreads labels and lines of a batch file with bare LF.
 build/bin/orgai text eol=lf
 build/bin/*.cmd text eol=crlf
+# The package verifier compares the bundled detector license byte for byte.
+build/silero-license.txt text eol=lf

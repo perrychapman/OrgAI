@@ -170,6 +170,8 @@ try {
   await by('voice-term-0').fill('ACME')
   await by('voice-reading-0').fill('ack me')
   await by('voice-add-word').click()
+  check(await by('voice-term-1').evaluate(el => document.activeElement === el),
+    'Adding a pronunciation focuses the new term immediately')
   await by('voice-term-1').fill('SRE')
   await by('voice-reading-1').fill('S R E')
   await by('voice-play-word-1').click()
@@ -179,6 +181,10 @@ try {
   await by('voice-remove-word-1').click()
   const line='Dr. A. J. Smith checked the ACME API.'
   await by('voice-sample').fill(line)
+  check(await by('voice-sample').evaluate(async el => {
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    return document.activeElement === el && document.querySelector('[data-testid=voice-term-0]').value === 'ACME'
+  }), 'Removing a pronunciation cannot pull typing out of the sample field')
   await shot('pronunciations')
   await by('voice-next').click()
   await by('voice-preview').filter({hasText:'Stop preview'}).waitFor()
