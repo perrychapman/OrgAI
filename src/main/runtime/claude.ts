@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { gatewayFailureLogger, startClaudeToolGateway, type ClaudeToolGateway } from './claudeToolGateway'
 import { scopeClaudeGatewayEnv } from './claudeGatewayProfile'
+import { claudeRouteForMlflow } from '@shared/databricksRoutes'
 import { gatewayBudgetOptions } from './proxyBudget'
 import { obligationsFor } from './delegation'
 import { normalizeTranscriptContent, normalizeTranscriptMedia } from './transcriptMedia'
@@ -6378,6 +6379,9 @@ export class ClaudeSession implements RuntimeSession {
     // The automatic subagent depth stays as the run started: an org change never moves the subagent limits.
     const env = buildEnv(this.ctx, process.env, { limitRoles: this.limitRoles })
     if (usesProxy(this.ctx) && env.ANTHROPIC_BASE_URL) {
+      if (!this.toolGateway && claudeRouteForMlflow(env.ANTHROPIC_BASE_URL)) {
+        this.log('warn', 'Claude is using the Databricks MLflow route. In Settings > AI providers, open this proxy, choose Set Claude route, save and reconnect. Testing the model list does not test Claude messages.')
+      }
       this.toolGateway ??= startClaudeToolGateway(env.ANTHROPIC_BASE_URL, {
         token: env.ANTHROPIC_AUTH_TOKEN, apiKey: env.ANTHROPIC_API_KEY
       }, {

@@ -1,6 +1,8 @@
 import type { ReactElement } from 'react'
 import { Input } from '../ui/Input'
-import { defaultModelsUrl, defaultOpenAIUrl, otherModelsHost, urlProblem } from '../../lib/proxyForm'
+import { Banner } from '../ui/Banner'
+import { Button } from '../ui/Button'
+import { databricksRouteSuggestion, defaultModelsUrl, defaultOpenAIUrl, otherModelsHost, urlProblem } from '../../lib/proxyForm'
 import type { ProxyFormErrors, ProxyFormValues } from '../../lib/proxyForm'
 
 type Fields = Pick<ProxyFormValues, 'name' | 'anthropicBaseUrl' | 'openaiBaseUrl' | 'modelsUrl'>
@@ -25,6 +27,7 @@ export function ProxyFields({
 }): ReactElement {
   const openaiDefault = defaultOpenAIUrl(values.anthropicBaseUrl)
   const modelsDefault = defaultModelsUrl(values.anthropicBaseUrl, values.openaiBaseUrl)
+  const suggested = databricksRouteSuggestion(values)
   const otherHost = otherModelsHost(values.anthropicBaseUrl, values.openaiBaseUrl, values.modelsUrl)
   const openaiOnly = !values.anthropicBaseUrl.trim() && values.openaiBaseUrl.trim() &&
     !urlProblem(values.openaiBaseUrl, 'OpenAI URL', false)
@@ -56,7 +59,7 @@ export function ProxyFields({
       {field('anthropicBaseUrl', 'Proxy base URL', {
         mono: true,
         placeholder: 'https://proxy.example.com',
-        hint: openaiOnly
+        hint: suggested ? 'Claude would send messages to the MLflow route.' : openaiOnly
           ? `Claude requests and optional reporting use the OpenAI base as entered: ${values.openaiBaseUrl.trim()}`
           : 'Base for Claude requests and optional reporting. If blank, OrgAI uses the OpenAI base as entered.',
         testId: 'proxy-anthropic-url'
@@ -69,6 +72,17 @@ export function ProxyFields({
           : openaiDefault ? ` Default: ${openaiDefault}` : ' Default: the proxy base with /v1.'),
         testId: 'proxy-openai-url'
       })}
+      {suggested && (
+        <div className="pp-field-wide">
+          <Banner tone="warning" live="polite" title="Claude needs a separate Databricks route" testId={tid('proxy-route-warning')}
+            actions={<Button type="button" size="sm" testId={tid('proxy-set-claude-route')} onClick={() => {
+              onChange(suggested)
+              document.getElementById(`${prefix}-anthropicBaseUrl`)?.focus()
+            }}>Set Claude route</Button>}>
+            Use <code>/ai-gateway/anthropic</code> on this workspace for Claude. Codex and model discovery keep their current addresses.
+          </Banner>
+        </div>
+      )}
       <div className="pp-field-wide">
         {field('modelsUrl', 'Models endpoint (optional)', {
           mono: true,

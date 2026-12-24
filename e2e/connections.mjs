@@ -609,6 +609,17 @@ try {
   check((await dlg.locator('[data-testid=proxy-key]').getAttribute('aria-label')) === 'API key for Mock gateway', 'the key field is named "API key for <name>"')
   check(!(await dlg.locator('[data-testid=proxy-litellm-features]').isChecked()), 'LiteLLM reporting is off by default')
   check((await dlg.locator('#proxy-kind').count()) === 0, 'no kind selector is shown')
+  const mlflow = `${MOCK}/ai-gateway/mlflow/v1`
+  const anthropicGateway = `${MOCK}/ai-gateway/anthropic`
+  await dlg.getByTestId('proxy-anthropic-url').fill('')
+  await dlg.getByTestId('proxy-openai-url').fill(mlflow)
+  await dlg.getByTestId('proxy-set-claude-route').click()
+  check((await dlg.getByTestId('proxy-anthropic-url').inputValue()) === anthropicGateway &&
+    (await dlg.getByTestId('proxy-openai-url').inputValue()) === mlflow && await dlg.isVisible(),
+    'the Add proxy suggestion fills only the missing Claude route without submitting')
+  // Save the original MLflow-only shape to reproduce an existing connection with a passing model list.
+  await dlg.getByTestId('proxy-openai-url').fill('')
+  await dlg.getByTestId('proxy-anthropic-url').fill(mlflow)
   await dlg.locator('[data-testid=proxy-key]').fill('good-key')
   await dlg.locator('[data-testid=proxy-submit]').click()
   await dlg.waitFor({ state: 'hidden', timeout: 20_000 })
@@ -651,6 +662,24 @@ try {
   check(!/Proxy key/.test((await mg.textContent()) ?? ''), 'no "Proxy key" wording')
   check((await page.locator('[data-testid=provider-tile][data-kind=proxy]').count()) === 1 && /1 of 20 proxies/.test((await paneFoot.textContent()) ?? ''), 'the pane shows one proxy')
   await shot('proxy-added')
+  check(await mg.getByTestId('proxy-route-warning').isVisible(), 'a passing MLflow catalog test still warns about the Claude route')
+  await mg.getByTestId('proxy-set-claude-route').click()
+  check((await mg.getByTestId('proxy-anthropic-url').inputValue()) === anthropicGateway &&
+    (await mg.getByTestId('proxy-openai-url').inputValue()) === mlflow &&
+    (await mg.getByTestId('proxy-models-url').getAttribute('placeholder')) === `${mlflow}/models` &&
+    !(await mg.getByTestId('proxy-route-warning').count()), 'the split pins Codex and preserves the implicit model list')
+  check(/turns off gateway fallback/.test(await mg.getByTestId('proxy-key-address-status').textContent()),
+    'the pending edit warns that saved fallback switches reset')
+  const beforeSplit = await page.evaluate(async id => (await window.orgai.connections.list()).find(c => c.connection.id === id).connection, genericRecord.id)
+  check(beforeSplit.anthropicBaseUrl === mlflow && !beforeSplit.openaiBaseUrl, 'the suggested split stays in the draft until approved')
+  await mg.getByTestId('proxy-test').click()
+  await page.waitForFunction(async id => {
+    const row = (await window.orgai.connections.list()).find(c => c.connection.id === id)
+    return row?.connection.openaiBaseUrl && row.status.state === 'connected'
+  }, genericRecord.id, { timeout: 15000 })
+  const split = await page.evaluate(async id => (await window.orgai.connections.list()).find(c => c.connection.id === id).connection, genericRecord.id)
+  check(split.anthropicBaseUrl === anthropicGateway && split.openaiBaseUrl === mlflow && split.hasApiKey &&
+    !split.budgetFallback && !split.reportServerFallback, 'same-origin Databricks split reconnects with the saved key and clears fallback opt-ins')
 
   // LiteLLM proxy, bad key first, then replace it.
   await closeProviderDialog(page)

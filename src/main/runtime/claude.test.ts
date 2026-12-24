@@ -1526,6 +1526,16 @@ describe('ClaudeSession MCP mid-run attach (fake query)', () => {
     expect(implicit?.updatedInput && 'model' in implicit.updatedInput).toBe(false)
   })
 
+  it('warns on the MLflow-only Claude configuration without printing the endpoint or key', async () => {
+    const connection = { connection: 'proxy-0a1b2c3d', adapter: 'claude' as const,
+      env: { ANTHROPIC_BASE_URL: 'https://private-workspace.test/ai-gateway/mlflow/v1', ANTHROPIC_AUTH_TOKEN: 'test-private-key' } }
+    const { ctx } = start([], { connection }, { provider: { id: 'claude', label: 'Databricks', auth: { kind: 'subscription' }, connection: connection.connection } })
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+    const lines = ctx.events.flatMap(e => e.type === 'log' && e.level === 'warn' && e.message.includes('Set Claude route') ? [e.message] : [])
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).not.toMatch(/private-workspace|test-private-key|https?:/)
+  })
+
   it('preserves Databricks service model ids and root context suffix while switching the SDK to the local gateway', async () => {
     const roles = orgChart().map(role => ({ ...role, model: role.slug === 'lead' ? 'databricks-claude-sonnet-4-6[1m]' : 'databricks-claude-haiku-4-5' }))
     const connection = {

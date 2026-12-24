@@ -6,6 +6,14 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
 
 ### Enterprise gateway diagnostics and recovery (#76, #111, #112)
 
+If your Databricks setup uses only an MLflow URL, open **Settings → AI providers** and select
+the proxy. Choose **Set Claude route** to fill **Proxy base URL** with the same workspace's
+`/ai-gateway/anthropic` route. OrgAI keeps your **OpenAI base URL**, including an implicit
+`/ai-gateway/mlflow/v1`, and the existing **Models endpoint**. Review the addresses and choose
+**Test again** or **Test and connect** to save and check the catalog. A same-origin edit keeps
+the saved key. Re-enable any fallback switches you were using after the address change.
+Verify Claude with a new **Ask one assistant** run because the catalog check only tests discovery.
+
 Open **Settings → AI providers**, choose the proxy and refresh **Models**. For example,
 `company.services.gpt_terra_latest` appears as **GPT Terra (Latest)**. Unfamiliar families under the
 same services prefix also get readable names. Requests and prices use the exact service ID.

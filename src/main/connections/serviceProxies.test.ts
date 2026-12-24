@@ -13,6 +13,7 @@ import { createSharedStoreSync, enableStoreSync } from '../store/shared/storeSyn
 import { ConnectionService, type ConnectionServiceDeps } from './service'
 import { keyHash } from './litellm'
 import { MOCK_BAD_KEY, MOCK_PROXY_HOST } from './proxy'
+import { claudeRouteForMlflow } from '@shared/databricksRoutes'
 
 const KEY_A = 'sk-alpha-secret-1'
 const KEY_B = 'sk-bravo-secret-2'
@@ -68,6 +69,27 @@ const projectOn = (id: string, connection: string, name = id) =>
   project({ id, name, provider: { id: 'claude', label: 'x', auth: { kind: 'subscription' }, connection }, roles: [role({ id: 'r0', slug: 'r0', model: 'm', reportsTo: null })] })
 
 describe('createProxy', () => {
+  it('splits a saved MLflow-only route without changing credentials or discovery, and sends each runtime to its own base', async () => {
+    const calls: string[] = []
+    const mlflow = 'https://workspace.example/ai-gateway/mlflow/v1'
+    const claude = 'https://workspace.example/ai-gateway/anthropic'
+    const ctx = setup({ fetch: hostFetch({ 'workspace.example': ['company.services.claude_sonnet_latest', 'company.services.gpt_terra_latest'] }, calls) })
+    const { connection } = await ctx.service.createProxy({ name: 'Workspace', anthropicBaseUrl: mlflow, apiKey: KEY_A })
+    await ctx.service.connect(connection.id)
+    const saved = ctx.settings.get().proxies[0]!
+    const before = ctx.service.runConnection(undefined, { connection: saved.id, adapter: 'codex', mismatched: [] })
+    expect(before.openaiBaseUrl).toBe(mlflow)
+    await ctx.service.update({ ...saved, expectedRoute: saved, anthropicBaseUrl: claudeRouteForMlflow(saved.anthropicBaseUrl)!, openaiBaseUrl: before.openaiBaseUrl })
+    const restarted = setup({ fetch: hostFetch({ 'workspace.example': ['company.services.claude_sonnet_latest', 'company.services.gpt_terra_latest'] }, calls) }, ctx.dataDir)
+    const info = await restarted.service.connect(saved.id)
+    expect(info.status.state).toBe('connected')
+    const run = (adapter: 'codex' | 'claude') => restarted.service.runConnection(undefined, { connection: saved.id, adapter, mismatched: [] })
+    expect(run('codex')).toMatchObject({ apiKey: KEY_A, openaiBaseUrl: mlflow })
+    expect(run('claude').env).toMatchObject({ ANTHROPIC_BASE_URL: claude, ANTHROPIC_AUTH_TOKEN: KEY_A })
+    expect(calls.length).toBeGreaterThan(1)
+    expect(new Set(calls)).toEqual(new Set([mlflow + '/models']))
+  })
+
   it('persists reporting opt-in and disabling legacy reporting retains identity and credentials', async () => {
     const calls: string[] = []
     const ctx = setup({ fetch: hostFetch({ 'gw.example.com': ['us.openai.gpt-6.1-terra'] }, calls) })

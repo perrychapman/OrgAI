@@ -1,6 +1,31 @@
 import { describe, expect, it } from 'vitest'
 import { PROXY_NAME_MAX } from '@shared/types'
-import { defaultModelsUrl, defaultOpenAIUrl, nameProblem, otherModelsHost, proxyFormBaseUrls, takenNames, urlProblem, validateProxyForm } from './proxyForm'
+import { databricksRouteSuggestion, defaultModelsUrl, defaultOpenAIUrl, nameProblem, otherModelsHost, proxyFormBaseUrls, takenNames, urlProblem, validateProxyForm } from './proxyForm'
+
+describe('Databricks proxy routes', () => {
+  const workspace = 'https://private.example:8443'
+  const mlflow = workspace + '/ai-gateway/mlflow/v1'
+  const claude = workspace + '/ai-gateway/anthropic'
+  it.each([[mlflow, ''], ['', mlflow], [mlflow + '/', mlflow], [mlflow, workspace + '/ai-gateway/codex/v1']])(
+    'preserves effective discovery and Codex for %s and %s', (anthropicBaseUrl, openaiBaseUrl) => {
+      const input = { anthropicBaseUrl, openaiBaseUrl, modelsUrl: workspace + '/custom/models' }
+      const result = databricksRouteSuggestion(input)!
+      expect(result).toEqual({ anthropicBaseUrl: claude, openaiBaseUrl: openaiBaseUrl || mlflow })
+      expect({ ...input, ...result }).toHaveProperty('modelsUrl', input.modelsUrl)
+      expect(defaultModelsUrl(result.anthropicBaseUrl, result.openaiBaseUrl)).toBe(defaultModelsUrl(anthropicBaseUrl, openaiBaseUrl))
+      expect(databricksRouteSuggestion(result)).toBeUndefined()
+    })
+  it.each([claude, '', mlflow + '?', mlflow + '#key', mlflow + '/messages', workspace + '/v1',
+    'https://user:secret@workspace.test/ai-gateway/mlflow/v1', 'http://localhost/ai-gateway/mlflow/v1',
+    'https://workspace.test/other/ai-gateway/mlflow/v1', 'https://workspace.test/../ai-gateway/mlflow/v1',
+    'https://workspace.test/ai-gateway/mlflow/v10', 'https://workspace.test/ai-gateway/mlflow/v1?key=secret'])(
+    'does not change other or malformed routes (%s)', anthropicBaseUrl => {
+      expect(databricksRouteSuggestion({ anthropicBaseUrl, openaiBaseUrl: '' })).toBeUndefined()
+    })
+  it('never offers to overwrite another configured Claude base', () => {
+    expect(databricksRouteSuggestion({ anthropicBaseUrl: 'https://other.example', openaiBaseUrl: mlflow })).toBeUndefined()
+  })
+})
 
 describe('nameProblem', () => {
   const taken = takenNames(['Work gateway'])

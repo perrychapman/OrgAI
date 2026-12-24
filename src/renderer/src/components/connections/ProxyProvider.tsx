@@ -104,7 +104,9 @@ export default function ProxyProvider({
   }
   const routeDirty = values.anthropicBaseUrl !== saved.anthropicBaseUrl ||
     values.openaiBaseUrl !== saved.openaiBaseUrl || values.modelsUrl !== saved.modelsUrl
-  const addressHint = 'Save address changes before entering a key.'
+  const addressHint = saved.budgetFallback || saved.reportServerFallback
+    ? 'Saving new addresses turns off gateway fallback. You can re-enable it after saving.'
+    : 'Save address changes before entering a key.'
   const keyEntryBlocked = routeDirty || busy === 'save'
   const savedRouteKey = routeKey(conn)
   const keyFieldKey = JSON.stringify([id, savedRouteKey, routeDirty])

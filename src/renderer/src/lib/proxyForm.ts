@@ -1,5 +1,6 @@
 import type { ProxyKind } from '@shared/types'
 import { PROXY_NAME_MAX } from '@shared/types'
+import { claudeRouteForMlflow } from '@shared/databricksRoutes'
 
 /** Pure logic behind the Add proxy dialog and the proxy card's fields. Main re-validates everything. */
 
@@ -102,6 +103,14 @@ export function proxyFormBaseUrls(v: Pick<ProxyFormValues, 'anthropicBaseUrl' | 
     anthropicBaseUrl: v.anthropicBaseUrl.trim() || openaiBaseUrl,
     openaiBaseUrl: openaiBaseUrl || undefined
   }
+}
+
+/** Pin the old implicit OpenAI base before changing the shared base. Model discovery follows it. */
+export function databricksRouteSuggestion(v: Pick<ProxyFormValues, 'anthropicBaseUrl' | 'openaiBaseUrl'>) {
+  const current = proxyFormBaseUrls(v)
+  const anthropicBaseUrl = claudeRouteForMlflow(current.anthropicBaseUrl)
+  if (!anthropicBaseUrl) return undefined
+  return { anthropicBaseUrl, openaiBaseUrl: current.openaiBaseUrl || defaultOpenAIUrl(current.anthropicBaseUrl) }
 }
 
 export function validateProxyForm(v: ProxyFormValues, taken: readonly string[]): ProxyFormErrors {
