@@ -47,6 +47,13 @@ describe('role model choice', () => {
 })
 
 describe('exact model groups', () => {
+  it('shows readable gateway names first and submits the original service identifier', () => {
+    const id = 'company.services.gpt_terra_latest'
+    const catalog = [{ ...m(id, 'openai'), label: 'GPT Terra (Latest)' }]
+    expect(tierOptionLabel('everyday', { everyday: id }, catalog)).toBe('Standard (GPT Terra (Latest))')
+    expect(exactModelGroups(catalog, true, id).flatMap(g => g.options).find(o => o.value === id))
+      .toEqual({ value: id, label: `GPT Terra (Latest) — ${id} · GPT` })
+  })
   it('groups a proxy catalog by family and names the family in each option', () => {
     const g = exactModelGroups([m('claude-a', 'claude'), m('gpt-a', 'openai'), m('llama', 'other')], true, 'inherit')
     expect(g.filter((x) => x.label).map((x) => x.label)).toEqual(['Claude', 'GPT', 'Other'])

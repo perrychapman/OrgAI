@@ -19,9 +19,16 @@ export type RoleModelChoice = 'inherit' | ModelTier | 'custom'
 export const EXACT_NOT_SET = 'Not set (use the tier above)'
 
 /** "Everyday (sonnet)": the tier word plus the model it resolves to on the project's connection. */
-export function tierOptionLabel(tier: ModelTier, tierModels: TierModels): string {
+export function tierOptionLabel(tier: ModelTier, tierModels: TierModels, proxyCatalog?: readonly ProviderModel[]): string {
   const model = tierModels[tier]
-  return model ? `${TIER_LABEL[tier]} (${model})` : TIER_LABEL[tier]
+  const label = proxyCatalog?.find(m => m.id === model)?.label || model
+  return label ? `${TIER_LABEL[tier]} (${label})` : TIER_LABEL[tier]
+}
+
+/** Show the human name first, retaining the exact route in the menu for verification. */
+export function proxyOptionLabel(m: ProviderModel): string {
+  const label = m.label || m.id
+  return `${label}${m.recommended ? ' (recommended)' : ''}${label !== m.id ? ` — ${m.id}` : ''}`
 }
 
 /** Which Model select option a role sits on. */
@@ -95,7 +102,7 @@ export interface ExactGroup {
 export function exactModelGroups(catalog: readonly ProviderModel[], proxy: boolean, current: ModelRef): ExactGroup[] {
   const option = (m: ProviderModel): { value: string; label: string } => ({
     value: m.id,
-    label: proxy ? `${m.id}${m.recommended ? ' (recommended)' : ''} · ${FAMILY_WORD[m.family]}` : m.recommended ? `${m.id} (recommended)` : m.id
+    label: proxy ? `${proxyOptionLabel(m)} · ${FAMILY_WORD[m.family]}` : m.recommended ? `${m.id} (recommended)` : m.id
   })
   const groups: ExactGroup[] = proxy
     ? groupByFamily(catalog).map((g) => ({ label: FAMILY_WORD[g.family as ModelFamily], options: g.models.map(option) }))

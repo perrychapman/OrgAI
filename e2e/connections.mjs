@@ -628,6 +628,9 @@ try {
   const genericRecord = await page.evaluate(async (id) => (await window.orgai.connections.list()).find((c) => c.connection.id === id).connection, await mg.getAttribute('data-provider'))
   check(genericRecord.kind === 'openai-compatible' && genericRecord.litellmFeatures === false, 'new default proxy saves reporting disabled')
   const fallback = mg.getByTestId('proxy-budget-fallback')
+  const terra = mg.getByTestId('tier-select').first().locator('option[value="gpt-5.6-terra"]')
+  check((await terra.textContent())?.startsWith('GPT-5.6 Terra') && (await terra.textContent()).includes('gpt-5.6-terra'),
+    'the tier option leads with the readable model while retaining its wire ID')
   check(!(await fallback.isChecked()) && !genericRecord.budgetFallback, 'a new proxy does not switch tiers by default')
   for (const enabled of [true, false]) {
     await fallback.click()

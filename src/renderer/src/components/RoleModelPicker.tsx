@@ -165,11 +165,11 @@ export default function RoleModelPicker({ project, role, appProvider, onModelCha
 
   const choice = roleModelChoice(role, tierModels)
   const groups: ModelGroup[] = useMemo(() => {
-    const tierOptions = MODEL_TIER_OPTIONS.filter((o) => tierModels[o.value]).map((o) => ({ value: o.value as string, label: tierOptionLabel(o.value, tierModels) }))
+    const tierOptions = MODEL_TIER_OPTIONS.filter((o) => tierModels[o.value]).map((o) => ({ value: o.value as string, label: tierOptionLabel(o.value, tierModels, proxy ? catalog : undefined) }))
     const rows = [{ value: 'inherit', label: isRoot ? 'Use the connection default' : 'Inherit from parent' }, ...tierOptions]
     if (choice === 'custom') rows.push({ value: 'custom', label: proxy ? 'Exact model (set below)' : 'Custom (set below)' })
     return [{ options: rows }]
-  }, [tierModels, isRoot, choice, proxy])
+  }, [tierModels, isRoot, choice, proxy, catalog])
 
   const description =
     role.model === 'inherit'
@@ -318,7 +318,11 @@ export function RoleTierChoice({ project, role, onModelChange }: { project: Proj
       label="Model tier"
       testId="role-model-tiers"
       value={tiers.includes(choice as ModelTier) ? (choice as ModelTier) : null}
-      options={tiers.map((t) => ({ value: t, label: TIER_LABEL[t], detail: tierModels[t], note: TIER_USE[t], costMarks: TIER_COST_RANK[t], testId: `role-model-tier-${t}` }))}
+      options={tiers.map((t) => ({
+        value: t, label: TIER_LABEL[t],
+        detail: (isProxyId(connection) && catalog.find(m => m.id === tierModels[t])?.label) || tierModels[t],
+        note: TIER_USE[t], costMarks: TIER_COST_RANK[t], testId: `role-model-tier-${t}`
+      }))}
       onChange={(t) => {
         const w = applyModelChoice(t, tierModels)
         if (w) onModelChange(w)

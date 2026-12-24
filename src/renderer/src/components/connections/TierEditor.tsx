@@ -11,6 +11,8 @@ import { ModelSelect, type ModelGroup } from '../ui/ModelSelect'
 import RemapPreviewDialog from '../RemapPreviewDialog'
 import { groupByFamily, previewRemap } from '../../lib/remap'
 import { effectiveTiers } from '../../lib/tierMapping'
+import { isProxyId } from '../../lib/connectionLabel'
+import { proxyOptionLabel } from '../../lib/roleModels'
 import { cleanIpcError } from '../../lib/ipcError'
 import { useConnectionsAnnounce } from './announce'
 import { FAMILY_WORD, mixedFamilies, withFamily } from '../../lib/modelFamily'
@@ -59,9 +61,12 @@ export default function TierEditor({
     const mixed = mixedFamilies(models)
     return groupByFamily(models).map((g) => ({
       label: FAMILY_WORD[g.family],
-      options: g.models.map((m) => ({ value: m.id, label: withFamily(m.recommended ? `${m.id} (recommended)` : m.id, m.family, mixed) }))
+      options: g.models.map((m) => ({
+        value: m.id,
+        label: withFamily(isProxyId(id) ? proxyOptionLabel(m) : m.recommended ? `${m.id} (recommended)` : m.id, m.family, mixed)
+      }))
     }))
-  }, [models])
+  }, [id, models])
   const known = new Set(models.map((m) => m.id))
 
   const affectedFor = (d: Draft): ReturnType<typeof previewRemap>[] =>
@@ -214,7 +219,7 @@ export default function TierEditor({
                   mono
                   value={value}
                   groups={invalid ? [{ options: [{ value, label: `${value} (unavailable)`, disabled: true }] }, ...groups] : groups}
-                  placeholder={eff.automatic ? eff.model : 'No model'}
+                  placeholder={eff.automatic ? (isProxyId(id) && models.find(m => m.id === eff.model)?.label) || eff.model : 'No model'}
                   invalid={invalid}
                   message={invalid ? `${value} is no longer available. Pick another.` : dup ? `Same model as ${tierWord(dup.value)}` : undefined}
                   onChange={(v) => pick(o.value, v)}

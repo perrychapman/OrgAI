@@ -2,6 +2,7 @@ import type { ReactElement } from 'react'
 import { useMemo, useState } from 'react'
 import type { ConnectionId, ModelFamily, ModelRef, ModelTier, ProviderModel } from '@shared/types'
 import { effectiveTiers } from '../../lib/tierMapping'
+import { isProxyId } from '../../lib/connectionLabel'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
 import { Chip } from '../ui/Chip'
@@ -137,12 +138,13 @@ export default function ModelList({
                 {g.models.map((m) => {
                   const ctx = formatContext(m.contextWindow)
                   const tier = tierOf(m.id)
+                  const primary = isProxyId(id) && m.label ? m.label : m.id
                   return (
                     <li key={m.id}>
                       <Row
                         className="pp-model"
-                        title={m.id}
-                        meta={m.label !== m.id ? m.label : undefined}
+                        title={primary}
+                        meta={primary !== m.id ? m.id : m.label !== m.id ? m.label : undefined}
                         end={
                           <>
                             {m.recommended && (
