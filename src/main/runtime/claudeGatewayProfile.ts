@@ -34,7 +34,8 @@ const record = (value: unknown): value is Json => !!value && typeof value === 'o
 export function claudeCompatibilityRequest(
   request: Json, beta: string | undefined, failure: unknown, field?: string
 ): { body: Json; beta: string } | undefined {
-  if (!record(failure) || !beta || !record(request.thinking) || request.thinking.type !== 'adaptive') return
+  if (!record(failure) || !beta || !record(request.thinking) ||
+      (request.thinking.type !== 'adaptive' && request.thinking.type !== 'enabled')) return
   const error = record(failure.error) ? failure.error : failure
   const allowed = new Set(['error', 'bad_request', 'invalid_request_error', 'invalid_request',
     'invalid_parameter_value', 'invalid_argument', 'unsupported_parameter', 'unsupported_value'])
@@ -48,6 +49,12 @@ export function claudeCompatibilityRequest(
   const has = (name: string) => headers.some(item => item.startsWith(name + '-'))
   if (error.message != null && typeof error.message !== 'string') return
   const message = typeof error.message === 'string' ? error.message.slice(0, 1024).trim() : ''
+  if (request.thinking.type === 'enabled') {
+    // Claude Code sends a budgeted `enabled` profile for service names it does not recognise, and newer models reject it.
+    // Only that exact rejection qualifies; the budget is not mapped, so the model's default effort applies.
+    if (!/thinking\.type\.enabled\W{0,3}\s+is not supported/i.test(message)) return
+    return { body: { ...request, thinking: { type: 'adaptive' } }, beta }
+  }
   if (/safeguard|dangerous-tool-use|permission|denied|unauthori[sz]ed|quota|budget|rate.limit|not found|policy|authentication/i.test(message)) return
   const effort = record(request.output_config) && typeof request.output_config.effort === 'string'
   const profile = effort && has('effort') && has('interleaved-thinking') && has('afk-mode')

@@ -36,6 +36,60 @@ describe('Databricks Claude gateway profile', () => {
     }
   })
 
+  const enabledRejection = { error_code: 'BAD_REQUEST', message: 'Model Service returned error with status code 400: "thinking.type.enabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior.' }
+  const budgeted = { ...input, thinking: { type: 'enabled', budget_tokens: 31999, display: 'updates' }, context_management: undefined, output_config: undefined }
+
+  it('turns a rejected budgeted thinking profile into adaptive thinking and nothing else', () => {
+    const betas = 'claude-code-20250219,interleaved-thinking-2025-05-14,dangerous-tool-use-2026-09-03,afk-mode-2026-01-31'
+    const result = claudeCompatibilityRequest(budgeted, betas, enabledRejection)
+    expect(result).toEqual({ body: { ...budgeted, thinking: { type: 'adaptive' } }, beta: betas })
+    expect(budgeted.thinking.budget_tokens).toBe(31999)
+    for (const invalid of [{ ...enabledRejection, message: 'Invalid request' }, { error_code: 'BAD_REQUEST', message: 'tool input_schema is invalid' },
+      { ...enabledRejection, error_code: 'PERMISSION_DENIED' }, { ...enabledRejection, param: 'model' }, {}]) {
+      expect(claudeCompatibilityRequest(budgeted, betas, invalid)).toBeUndefined()
+    }
+    expect(claudeCompatibilityRequest({ ...budgeted, thinking: { type: 'disabled' } }, betas, enabledRejection)).toBeUndefined()
+  })
+
+  it('retries a rejected budgeted thinking profile as adaptive once per request and remembers the model', async () => {
+    const seen: Array<{ model: string; thinking?: { type: string } }> = []
+    const server = createServer(async (request, response) => {
+      const chunks = []
+      for await (const chunk of request) chunks.push(chunk)
+      const body = JSON.parse(Buffer.concat(chunks).toString())
+      seen.push(body)
+      if (body.thinking?.type === 'enabled' && body.model.endsWith('opus_latest')) response.writeHead(400).end(JSON.stringify(enabledRejection))
+      else response.end(JSON.stringify({ type: 'message', model: body.model, content: [] }))
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const local = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+    fakeHttps.mockImplementation((target: URL, options: RequestOptions) =>
+      httpRequest(new URL(target.pathname + target.search, local), { ...options, agent: false }))
+    const gateway = await startClaudeToolGateway('https://private.example/ai-gateway/anthropic', { token: 'saved-pat' })
+    const send = async (model: string): Promise<number> => {
+      const response = await fetch(gateway.baseUrl + '/v1/messages', { method: 'POST', headers: { 'anthropic-beta': 'claude-code-20250219' },
+        body: JSON.stringify({ ...budgeted, model }) })
+      await response.text()
+      return response.status
+    }
+    try {
+      const opus = 'company.services.claude_opus_latest'
+      expect(await send(opus)).toBe(200)
+      expect(seen.map(s => s.thinking?.type)).toEqual(['enabled', 'adaptive'])
+      expect(await send(opus)).toBe(200)
+      expect(seen.map(s => s.thinking?.type)).toEqual(['enabled', 'adaptive', 'adaptive'])
+      // Another model is not assumed to behave the same way.
+      expect(await send('company.services.claude_haiku_latest')).toBe(200)
+      expect(seen.map(s => s.thinking?.type)).toEqual(['enabled', 'adaptive', 'adaptive', 'enabled'])
+    } finally {
+      gateway.close()
+      server.closeAllConnections()
+      server.close()
+      fakeHttps.mockReset()
+    }
+  })
+
   it.each(['success', 'still rejected', 'usage', 'other gateway', 'stopped', 'count tokens'])('limits HTTP 400 compatibility retries to a safe single try (%s)', async mode => {
     const seen: Array<{ model: string; thinking?: unknown; output_config?: unknown; beta?: string }> = []
     const server = createServer(async (request, response) => {

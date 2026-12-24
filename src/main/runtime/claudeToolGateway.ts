@@ -12,7 +12,9 @@ const PREFIX = 'orgai_fn_'
 const BODY_LIMIT = 32 * 1024 * 1024
 const RESPONSE_LIMIT = 16 * 1024 * 1024
 const FRAME_LIMIT = 1024 * 1024
-const BUDGET_PRELUDE_BYTES = 32 * 1024
+// Databricks echoes the whole request (instructions and every tool schema) in its first response.created / response.in_progress
+// frames, so a delegated report's opening frames are well over 32 KiB. The hold is still bounded: 8 frames, each at most FRAME_LIMIT.
+const BUDGET_PRELUDE_BYTES = 2 * 1024 * 1024
 const BUDGET_PRELUDE_FRAMES = 8
 const MODEL_ATTEMPTS = 5
 type Json = Record<string, unknown>
@@ -28,6 +30,27 @@ export type GatewayFailureReason =
   /** A 2xx stream carried an in-stream error event (Claude `error`, Responses `error` / `response.failed`); still relayed. */
   | 'upstream-error-event'
   | 'internal'
+/** Why a delegated Codex report's `server_error` was not retried on another model. Fixed values only. */
+export type GatewayRecoveryNote = 'no-thread-id' | 'not-structured' | 'output-started'
+const RECOVERY_NOTES: ReadonlySet<string> = new Set<GatewayRecoveryNote>(['no-thread-id', 'not-structured', 'output-started'])
+/** Counts only: never names, schemas or text from the request. */
+export interface GatewayRequestShape { kib: number; tools: number; largestToolKib: number; longestToolName: number; inputItems: number; instructionsKib: number }
+const shapeNumber = (n: unknown): number | undefined => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n < 1e9 ? n : undefined
+function requestShape(body: Json, bytes: number): GatewayRequestShape {
+  const tools = Array.isArray(body.tools) ? body.tools : []
+  let largest = 0
+  let longest = 0
+  for (const tool of tools) {
+    largest = Math.max(largest, Buffer.byteLength(JSON.stringify(tool)))
+    if (record(tool) && typeof tool.name === 'string') longest = Math.max(longest, tool.name.length)
+  }
+  const input = body.input
+  return {
+    kib: Math.round(bytes / 1024), tools: tools.length, largestToolKib: Math.round(largest / 1024), longestToolName: longest,
+    inputItems: Array.isArray(input) ? input.length : input === undefined ? 0 : 1,
+    instructionsKib: typeof body.instructions === 'string' ? Math.round(Buffer.byteLength(body.instructions) / 1024) : 0
+  }
+}
 /** Which route a request used (from the gateway's own route allowlist, never the raw path). */
 export type GatewayRouteKind = 'messages' | 'count_tokens' | 'responses' | 'compact'
 /** A Node network error code from a fixed allowlist; every TLS / certificate code is `tls`, any other code `other`. */
@@ -52,6 +75,14 @@ export interface GatewayFailure {
   upstreamParam?: string
   /** A coarse message hint only, never a signal to switch models, bill or change retry behaviour. */
   upstreamHint?: string
+  /** Set only on a Responses `server_error` event when the report-recovery setting is on and no retry was possible. */
+  recovery?: GatewayRecoveryNote
+  /** With `output-started`: the first event types seen, protocol names only; a trailing `*` marks the frame that released the held prelude. */
+  recoveryFrames?: string[]
+  /** The failing request's size and tool counts, numbers only; set on a Responses `server_error` with report recovery on. */
+  requestShape?: GatewayRequestShape
+  /** With `output-started`: which check found output in the error frame itself (a fixed label), absent when an earlier frame ended the hold. */
+  recoveryReason?: string
 }
 
 export type GatewayErrorInfo = Pick<GatewayFailure, 'upstreamCode' | 'upstreamParam' | 'upstreamHint'>
@@ -206,10 +237,17 @@ export function gatewayFailureLogger(log: (line: string) => void, opts: { perMin
     const upstream = typeof info.upstreamCode === 'string' && /^[a-zA-Z_]{1,64}$/.test(info.upstreamCode) ? info.upstreamCode : undefined
     const param = allowlisted(info.route === 'messages' || info.route === 'count_tokens' ? MESSAGES_PARAMS : RESPONSE_PARAMS, info.upstreamParam)
     const hint = allowlisted(RESPONSE_HINTS, info.upstreamHint)
+    const recovery = allowlisted(RECOVERY_NOTES, info.recovery)
+    const frames = recovery === 'output-started' && Array.isArray(info.recoveryFrames)
+      ? info.recoveryFrames.filter(f => typeof f === 'string' && /^(?:response\.[a-z_]{1,40}(?:\.[a-z_]{1,40}){0,3}|ping|error)\*?$/.test(f)).slice(0, 6) : []
+    const shape = info.requestShape
+    const shapeText = shape && [shape.kib, shape.tools, shape.largestToolKib, shape.longestToolName, shape.inputItems, shape.instructionsKib].every(n => shapeNumber(n) !== undefined)
+      ? ` Request: ${shape.kib} KiB, ${shape.tools} tools (largest ${shape.largestToolKib} KiB, longest name ${shape.longestToolName}), ${shape.inputItems} input items, ${shape.instructionsKib} KiB instructions.` : ''
+    const reason = recovery === 'output-started' ? allowlisted(PARTIAL_OUTPUT_LABELS, info.recoveryReason) : undefined
     const detail = [info.reason, info.status !== undefined ? `HTTP ${info.status}` : undefined, info.code, upstream,
-      param && `field ${param}`, hint && `hint: ${hint}`].filter(Boolean).join(', ')
+      param && `field ${param}`, hint && `hint: ${hint}`, recovery && `not retried: ${recovery}${reason ? ` (${reason} in the error)` : ''}${frames.length ? ' after ' + frames.join(' ') : ''}`].filter(Boolean).join(', ')
     const elapsed = Number.isFinite(info.elapsedMs) ? Math.max(0, Math.round(info.elapsedMs)) : 0
-    log(`Proxy gateway failure in ${PHASE_WORDS[info.phase]} (${detail}) on ${info.route} after ${elapsed} ms. The agent sees this request fail with a provider error.`)
+    log(`Proxy gateway failure in ${PHASE_WORDS[info.phase]} (${detail}) on ${info.route} after ${elapsed} ms. The agent sees this request fail with a provider error.${shapeText}`)
   }
 }
 
@@ -345,6 +383,8 @@ async function relayToolEvents(source: AsyncIterable<Uint8Array>, response: Serv
   buffer: boolean
   inspect(value: unknown, canReplay: boolean): boolean
   release(): void
+  /** A frame's event type and whether it was held as prelude (false: it released the hold). */
+  seen?(type: string, held: boolean): void
 }): Promise<StreamBudgetRejection | undefined> {
   const decoder = new TextDecoder()
   let pending = ''
@@ -387,8 +427,10 @@ async function relayToolEvents(source: AsyncIterable<Uint8Array>, response: Serv
       if (prelude.length < BUDGET_PRELUDE_FRAMES && preludeBytes <= BUDGET_PRELUDE_BYTES &&
           events.length <= 1 && isPrelude(lines, data, event, parsed)) {
         prelude.push(encoded)
+        if (record(parsed) && typeof parsed.type === 'string') recovery?.seen?.(parsed.type, true)
         return undefined
       }
+      if (record(parsed) && typeof parsed.type === 'string') recovery?.seen?.(parsed.type, false)
       await flushPrelude()
     }
     await write(response, encoded)
@@ -459,17 +501,38 @@ function isResponseTextConfig(value: unknown): boolean {
     (value.verbosity === undefined || value.verbosity === null || value.verbosity === 'low' || value.verbosity === 'medium' || value.verbosity === 'high')
 }
 
-function hasPartialOutput(value: unknown, prelude = false): boolean {
-  if (!record(value)) return false
+/** Fixed labels for which check found output: log-safe, never upstream text. */
+const PARTIAL_OUTPUT_LABELS: ReadonlySet<string> = new Set([
+  'output', 'content', 'delta', 'item', 'content_block', 'tool_calls', 'stop_reason', 'refusal', 'arguments', 'completed_at',
+  'text', 'completed', 'status', 'usage'])
+
+function partialOutputReason(value: unknown, prelude = false): string | undefined {
+  if (!record(value)) return undefined
   const response = record(value.response) ? value.response : undefined
   const parts = [value, response, value.message, value.error, response?.error].filter(record)
-  return parts.some(part =>
-    [part.output, part.content].some(items => items !== undefined && (!Array.isArray(items) || items.length > 0)) ||
-    [part.delta, part.item, part.content_block, part.tool_calls, part.stop_reason, part.refusal, part.arguments, part.completed_at].some(item => item != null) ||
-    (part.text != null && !(part === response && isResponseTextConfig(part.text))) ||
-    part.completed === true || (part.status !== undefined && part.status !== 'queued' && part.status !== 'in_progress' &&
-      (prelude || (part.status !== 'failed' && !(part === value && part.status === 429)))) ||
-    hasMeteredUsage(part, response))
+  for (const part of parts) {
+    for (const key of ['output', 'content'] as const) {
+      const items = part[key]
+      if (items !== undefined && (!Array.isArray(items) || items.length > 0)) return key
+    }
+    // A failed envelope is stamped with a completion time (Databricks does this on its server_error frame). The stamp alone is not
+    // output: the output, item, status and usage checks still decide, so a failure that produced anything stays unreplayable.
+    const failedEnvelope = value.type === 'response.failed' || value.type === 'error' || part.status === 'failed' ||
+      (part === response && part.error != null)
+    for (const key of ['delta', 'item', 'content_block', 'tool_calls', 'stop_reason', 'refusal', 'arguments', 'completed_at'] as const) {
+      if (part[key] != null && !(key === 'completed_at' && failedEnvelope)) return key
+    }
+    if (part.text != null && !(part === response && isResponseTextConfig(part.text))) return 'text'
+    if (part.completed === true) return 'completed'
+    if (part.status !== undefined && part.status !== 'queued' && part.status !== 'in_progress' &&
+        (prelude || (part.status !== 'failed' && !(part === value && part.status === 429)))) return 'status'
+    if (hasMeteredUsage(part, response)) return 'usage'
+  }
+  return undefined
+}
+
+function hasPartialOutput(value: unknown, prelude = false): boolean {
+  return partialOutputReason(value, prelude) !== undefined
 }
 
 function withErrorType(value: unknown, type: 'error' | 'response.failed'): Json {
@@ -688,6 +751,8 @@ export async function startClaudeToolGateway(upstreamBase: string, credentials: 
 export async function startProviderToolGateway(upstreamBase: string, credentials: { token?: string; apiKey?: string }, protocol: ProviderGatewayProtocol, options: ProviderGatewayOptions = {}): Promise<ClaudeToolGateway> {
   const upstream = new URL(upstreamBase)
   if (!['https:', 'http:'].includes(upstream.protocol) || upstream.username || upstream.password || upstream.search || upstream.hash) throw new Error('Invalid provider gateway upstream URL.')
+  // Models whose budgeted `enabled` thinking the gateway rejected, then accepted as `adaptive`: later requests skip the failed round trip.
+  const adaptiveOnly = new Set<string>()
   const limits = { ...DEFAULT_LIMITS, ...options.limits }
   const notify = (info: GatewayFailure): void => { try { options.onFailure?.(info) } catch { /* diagnostics never break the relay */ } }
   // Idle pooled sockets close before a typical proxy's 5 s keep-alive; an active request is never cut by this timeout.
@@ -709,7 +774,7 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
     const route = routeKind(suffix)
     // At most one report per request: an error event followed by a dropped stream is reported once, as the event.
     let reported = false
-    const report = (info: Pick<GatewayFailure, 'phase' | 'reason' | 'status' | 'code'> & GatewayErrorInfo): void => {
+    const report = (info: Pick<GatewayFailure, 'phase' | 'reason' | 'status' | 'code' | 'recovery' | 'recoveryFrames' | 'recoveryReason' | 'requestShape'> & GatewayErrorInfo): void => {
       if (reported) return
       reported = true
       const failure: GatewayFailure = {
@@ -717,7 +782,11 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
         elapsedMs: Date.now() - startedAt, ...(info.code !== undefined ? { code: info.code } : {}), route,
         ...(info.upstreamCode !== undefined ? { upstreamCode: info.upstreamCode } : {}),
         ...(info.upstreamParam !== undefined ? { upstreamParam: info.upstreamParam } : {}),
-        ...(info.upstreamHint !== undefined ? { upstreamHint: info.upstreamHint } : {})
+        ...(info.upstreamHint !== undefined ? { upstreamHint: info.upstreamHint } : {}),
+        ...(info.recovery !== undefined ? { recovery: info.recovery } : {}),
+        ...(info.recoveryFrames !== undefined ? { recoveryFrames: info.recoveryFrames } : {}),
+        ...(info.recoveryReason !== undefined ? { recoveryReason: info.recoveryReason } : {}),
+        ...(info.requestShape !== undefined ? { requestShape: info.requestShape } : {})
       }
       notify(failure)
     }
@@ -746,7 +815,12 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
       let model = prepared.retry?.model
       let changedModel = false
       const usedModels = new Set<string>()
+      // A model failed over to is not assumed to share the first one's thinking rule: each starts from what the agent sent.
+      const sentThinking = prepared.retry?.body.thinking
       const setModel = (replacement: string): void => {
+        if (prepared.retry && sentThinking !== undefined) {
+          prepared.retry.body.thinking = adaptiveOnly.has(replacement) && record(sentThinking) && sentThinking.type === 'enabled' ? { type: 'adaptive' } : sentThinking
+        }
         prepared.outgoing.bytes = prepared.retry!.encode(replacement)
         usedModels.add(replacement)
         model = replacement
@@ -771,7 +845,13 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
         }
       }
       const reportErrorEvent = (failure?: GatewayErrorInfo): void => {
-        if (failure) report({ phase: 'stream', reason: 'upstream-error-event', ...failure })
+        if (!failure) return
+        // Without a thread id the recovery path is never set up, so inspect() never runs: name that case here.
+        const note = recoveryNote ?? (route === 'responses' && options.onReportServerError && !threadId && failure.upstreamCode === 'server_error' ? 'no-thread-id' : undefined)
+        report({ phase: 'stream', reason: 'upstream-error-event', ...failure, ...(note && { recovery: note }),
+          ...(note === 'output-started' && frames.length ? { recoveryFrames: [...frames] } : {}),
+          ...(note === 'output-started' && recoveryReason ? { recoveryReason } : {}),
+          ...(shape && failure.upstreamCode === 'server_error' ? { requestShape: shape } : {}) })
       }
       const headers: Record<string, string> = { 'content-type': 'application/json', 'accept-encoding': 'identity' }
       for (const name of ['anthropic-version', 'anthropic-beta', 'accept']) {
@@ -784,12 +864,33 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
       const target = new URL(upstreamBase.replace(/\/$/, '') + '/' + suffix)
       const originalBetas = headers['anthropic-beta']
       let compatibilityTried = false
+      let recoveryNote: GatewayRecoveryNote | undefined
+      let recoveryReason: string | undefined
+      // Measured once, only when report recovery is on: it costs a pass over the tool list.
+      const shape = reportError && route === 'responses' && prepared.retry && prepared.outgoing.bytes
+        ? requestShape(prepared.retry.body, prepared.outgoing.bytes.length) : undefined
+      const frames: string[] = []
+      let adaptiveModel: string | undefined
+      if (unity && model && prepared.retry && adaptiveOnly.has(model) && record(prepared.retry.body.thinking) && prepared.retry.body.thinking.type === 'enabled') {
+        prepared.retry.body.thinking = { type: 'adaptive' }
+        prepared.outgoing.bytes = prepared.retry.encode(model)
+      }
       for (let attempt = 1; ; attempt++) {
+        // Each attempt reports its own failure: a note from an earlier attempt must not label a later one.
+        recoveryNote = undefined
+        recoveryReason = undefined
+        frames.length = 0
         if (attempt >= MODEL_ATTEMPTS) prepared.retry = undefined
         let observed = false
         let reportFailure = false
         const inspect = (value: unknown, canReplay: boolean): boolean => {
           if (!model || observed || abort.signal.aborted) return false
+          // Say why a delegated report's server_error will not be retried elsewhere (fixed values, no upstream text).
+          if (phase === 'stream' && threadId && route === 'responses' && options.onReportServerError && !changedModel &&
+              protocol.errorEvent?.(value)?.upstreamCode === 'server_error') {
+            recoveryNote = !protocol.reportServerError?.(value) ? 'not-structured' : !canReplay ? 'output-started' : undefined
+            recoveryReason = recoveryNote === 'output-started' ? partialOutputReason(value) : undefined
+          }
           if (phase === 'stream' && reportError && threadId && !changedModel && protocol.reportServerError?.(value)) {
             observed = true
             if (canReplay && prepared.retry) {
@@ -845,6 +946,10 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
             const compatible = claudeCompatibilityRequest(prepared.retry.body, originalBetas, body, errorInfo?.upstreamParam)
             if (compatible && options.allowClaudeCompatibilityRetry?.() !== false) {
               compatibilityTried = true
+              if (record(prepared.retry.body.thinking) && prepared.retry.body.thinking.type === 'enabled') {
+                adaptiveModel = model
+                prepared.retry.body.thinking = compatible.body.thinking
+              }
               if (compatible.beta) headers['anthropic-beta'] = compatible.beta
               else delete headers['anthropic-beta']
               prepared.outgoing.bytes = Buffer.from(JSON.stringify({ ...compatible.body, model }), 'utf8')
@@ -870,12 +975,16 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
           return
         }
         phase = 'stream'
+        if (adaptiveModel && model === adaptiveModel) {
+          if (adaptiveOnly.size >= 64) adaptiveOnly.clear()
+          adaptiveOnly.add(model)
+        }
         const source = guardedSource(decodedBody(result), () => idle.refresh(), () => timedOut ? 'upstream-timeout' : 'upstream-dropped')
         let replacement: string | undefined
         if (streaming) {
           if (!budgetFallback && !reportError) prepared.retry = undefined
           const rejection = await relayToolEvents(source, response, decode, reportErrorEvent, model !== undefined && (budgetFallback || reportError) ? {
-            buffer: !!prepared.retry, inspect, release: () => {
+            buffer: !!prepared.retry, inspect, seen: (type, held) => { if (frames.length < 6) frames.push(held ? type : type + '*') }, release: () => {
               prepared.retry = undefined
               if (threadId && reportError) options.onResponseProgress?.(threadId)
             }

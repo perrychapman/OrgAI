@@ -403,6 +403,73 @@ describe('Codex proxy model budget recovery', () => {
   const stream = (response: ServerResponse, ...events: { type: string }[]) => response.writeHead(200, { 'content-type': 'text/event-stream' }).end(
     events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''))
 
+  it.each([
+    ['a report without a thread id', undefined, 'created', 'server_error', 'no-thread-id'],
+    ['a server_error after the stream produced output', 'thread', 'output', 'server_error', 'output-started'],
+    ['a server_error that names a field', 'thread', 'created', 'field', 'not-structured'],
+    ['a clean early server_error', 'thread', 'created', 'server_error', undefined],
+    ['an early frame that echoes a large request', 'thread', 'large', 'server_error', undefined],
+    ['an error stamped with a completion time', 'thread', 'completed', 'server_error', undefined],
+    ['an error stamped with a completion time and usage', 'thread', 'completed-usage', 'server_error', 'output-started']
+  ] as const)('says why a delegated report server_error was not retried elsewhere: %s', async (_name, thread, shape, code, expected) => {
+    const echoed = shape === 'large' ? { instructions: 'i'.repeat(60_000), tools: [{ type: 'function', name: 'lookup', parameters: { description: 'p'.repeat(60_000) } }] } : {}
+    const created = { type: 'response.created', response: { id: 'r', status: 'in_progress', output: [], usage: null, ...echoed } }
+    const output = { type: 'response.output_item.added', item: { type: 'reasoning', id: 'rs' } }
+    const failed = { type: 'response.failed', response: { status: 'failed', output: [], usage: null, ...(shape === 'completed' || shape === 'completed-usage' ? { completed_at: 1798127999 } : {}),
+      ...(shape === 'completed-usage' ? { usage: { input_tokens: 10, output_tokens: 3 } } : {}),
+      error: { code: 'server_error', message: secret, ...(code === 'field' ? { param: 'input' } : {}) } } }
+    const { base, failures } = await loopback({ onReportServerError: () => undefined }, response =>
+      stream(response, created, ...(shape === 'output' ? [output] : []), failed))
+    const result = await send(base, 'terra', { input: 'work' }, thread ? { 'thread-id': '01926cac-ee3a-7747-8d75-62c5b4f05dd6' } : {})
+    await result.text()
+    expect(failures).toHaveLength(1)
+    expect(failures[0]).toMatchObject({ reason: 'upstream-error-event', upstreamCode: 'server_error' })
+    expect(failures[0]!.recovery).toBe(expected)
+    if (shape === 'output') expect(failures[0]!.recoveryFrames).toEqual(['response.created', 'response.output_item.added*'])
+    else if (shape === 'completed-usage') expect(failures[0]).toMatchObject({ recoveryFrames: ['response.created'], recoveryReason: 'usage' })
+    else expect(failures[0]!.recoveryFrames).toBeUndefined()
+    expect(JSON.stringify(failures)).not.toContain(secret)
+  })
+
+  it('adds the failing report request\'s size and tool counts to a server_error, as numbers only', async () => {
+    const created = { type: 'response.created', response: { id: 'r', status: 'in_progress', output: [], usage: null } }
+    const failed = { type: 'response.failed', response: { status: 'failed', output: [], usage: null, error: { code: 'server_error', message: secret } } }
+    const { base, failures } = await loopback({ onReportServerError: () => undefined }, response => stream(response, created, failed))
+    const tools = [fn('Read'), { ...fn('x'.repeat(40)), description: 'd'.repeat(3000) }]
+    const result = await send(base, 'terra', { input: [{ role: 'user', content: 'hello-secret-prompt' }, { role: 'user', content: 'again' }], instructions: 'i'.repeat(2048), tools },
+      { 'thread-id': '01926cac-ee3a-7747-8d75-62c5b4f05dd6' })
+    await result.text()
+    const shape = failures[0]!.requestShape!
+    expect(shape).toMatchObject({ tools: 2, inputItems: 2, instructionsKib: 2 })
+    expect(shape.largestToolKib).toBeGreaterThanOrEqual(3)
+    expect(shape.longestToolName).toBeGreaterThanOrEqual(40)
+    expect(shape.kib).toBeGreaterThanOrEqual(5)
+    const lines: string[] = []
+    gatewayFailureLogger(line => lines.push(line))(failures[0]!)
+    expect(lines[0]).toMatch(/Request: \d+ KiB, 2 tools \(largest \d+ KiB, longest name \d+\), 2 input items, 2 KiB instructions\./)
+    expect(lines[0]).not.toContain('hello-secret-prompt')
+    expect(lines[0]).not.toContain('Read')
+    expect(JSON.stringify(failures)).not.toContain(secret)
+  })
+
+  it('logs the recovery note as a fixed phrase', () => {
+    const lines: string[] = []
+    const log = gatewayFailureLogger(line => lines.push(line), { perMinute: 100 })
+    log({ phase: 'stream', reason: 'upstream-error-event', elapsedMs: 5, route: 'responses', upstreamCode: 'server_error', recovery: 'output-started' })
+    log({ phase: 'stream', reason: 'upstream-error-event', elapsedMs: 5, route: 'responses', upstreamCode: 'server_error', recovery: 'free text' as never })
+    expect(lines[0]).toContain('server_error, not retried: output-started)')
+    expect(lines[1]).not.toContain('not retried')
+    log({ phase: 'stream', reason: 'upstream-error-event', elapsedMs: 5, route: 'responses', upstreamCode: 'server_error', recovery: 'output-started',
+      recoveryFrames: ['response.created', 'response.output_item.added*', 'secret text', 'x'.repeat(80)] })
+    expect(lines[2]).toContain('not retried: output-started after response.created response.output_item.added*)')
+    expect(lines[2]).not.toContain('secret')
+    log({ phase: 'stream', reason: 'upstream-error-event', elapsedMs: 5, route: 'responses', upstreamCode: 'server_error', recovery: 'output-started',
+      recoveryFrames: ['response.created'], recoveryReason: 'completed_at' })
+    log({ phase: 'stream', reason: 'upstream-error-event', elapsedMs: 5, route: 'responses', upstreamCode: 'server_error', recovery: 'output-started', recoveryReason: 'free text' })
+    expect(lines[3]).toContain('not retried: output-started (completed_at in the error) after response.created)')
+    expect(lines[4]).not.toContain('free text')
+  })
+
   it('routes a previously exhausted model and recovers across HTTP, JSON, and an early Responses stream', async () => {
     const calls: unknown[][] = []
     const next: Record<string, string> = { original: 'one', one: 'two', two: 'three', three: 'four' }
