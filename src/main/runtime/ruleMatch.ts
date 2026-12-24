@@ -512,6 +512,16 @@ export function mcpServerOfRule(rule: string): string | null {
   return name
 }
 
+/**
+ * Whether an allow rule covers one MCP tool call: the exact tool rule `mcp__<server>__<tool>`, or the server-level rules
+ * `mcp__<server>` / `mcp__<server>__*` (mcpServerOfRule never reads the harness server's forms). Exact names only: a rule
+ * for one server or tool never covers another.
+ */
+export function matchesMcpToolRule(server: string, tool: string, rules: readonly string[]): boolean {
+  const exact = `mcp__${server}__${tool}`
+  return rules.some((r) => r.trim() === exact || mcpServerOfRule(r) === server)
+}
+
 /** True for `Tool`, `Tool(content)` or a server-level MCP rule; one line, no stray parentheses around the content. Refuses `mcp__*` and the harness server's wildcard forms. */
 export function isValidRule(rule: string): boolean {
   const r = rule.trim()

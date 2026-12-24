@@ -49,6 +49,42 @@ Both switches default to off. Changing the saved route clears them.
 - Verified with local HTTP and event-stream fixtures, including Codex 0.179.0 and a blocked two-origin
   redirect. The historical enterprise response and affected connector cannot be established from the reports.
 
+- Codex MCP scope and approvals (#76). Facts below were checked offline against the installed Codex 0.179.0
+  (`codexScope.installed.test.ts`, `codexApproval.installed.test.ts`, run with `ORGAI_TEST_INSTALLED_CODEX=1`); live
+  gateway behaviour of the whole flow was seen on the Databricks Unity Gateway in a desktop run, not in CI.
+  - One app-server advertises every launched MCP server's tools to every thread. On a project with nine servers a
+    normal report sent about 365 tool definitions (about 440 KiB, about 90k input tokens) in each request, which the
+    gateway's terra and luna models answered with `server_error` while astra and sol accepted it. `codex.ts`
+    `mcpScopeFor` now passes each thread (`thread/start` and `thread/resume` through `threadParams`; a resume must pass
+    it again, Codex does not remember it) a `config` that turns off the launched servers the role is not granted
+    (`mcpServersForRole`, the rule `mcpCallDenial` uses). `codexProtocol.ts mcpScopeConfig` writes dotted keys
+    (`mcp_servers.<name>.url` or `.command`, plus `.enabled=false`): a thread override is validated on its own, so a
+    disabled server restates its transport, and a nested `mcp_servers` object would replace the whole table. A report
+    now sends a handful of tools and about 14-18k input tokens. `ORGAI_CODEX_MCP_SCOPE=0` turns it off. A scope Codex
+    rejects is dropped for that thread and the run (warn, fail open). The run log says once per role which servers it
+    keeps. A running thread keeps the tools it started with until its next restart (an MCP change restarts at idle);
+    a new report uses the live grants at once.
+  - This is the first time Codex limits a role to its grants: before, a role on Codex could reach every server
+    (review M6). Roles with no `roles` list on a server still reach it.
+  - MCP tool approvals. Codex asks (`mcpServer/elicitation/request`, `_meta.codex_approval_kind: "mcp_tool_call"`) for
+    every tool that does not declare `readOnlyHint`, only under the `untrusted` and `on-request` policies. The adapter
+    used to decline all of them ("user rejected MCP tool call"). `onMcpElicitation` now declines a server the role is not
+    granted or a mode that denies approvals, accepts what a saved or session allow rule covers (`matchesMcpToolRule`:
+    `mcp__<server>`, `mcp__<server>__*`, `mcp__<server>__<tool>`), and otherwise asks on a card, whose "always" offers the
+    server-level rule for a server the user configured (as the Claude adapter does; a server an agent installed keeps exact
+    tool rules). The answer never carries `_meta.persist`.
+  - Under the `never` policy (bypassPermissions, dontAsk, plan) Codex blocks such a tool without asking. At launch
+    `mcpApprovalLines` writes `default_tools_approval_mode="approve"` (bypass: every server) or per-server and per-tool
+    `approval_mode="approve"` for what the saved allow rules cover (dontAsk only; plan stays blocked). A mode or rule change
+    reaches it at the next restart.
+  - Gateway diagnostics added with it: a failed Responses `server_error` on a report logs `Request: <KiB>, <n> tools ...`
+    (numbers only) and, when recovery was skipped, `not retried: <reason>` with the first event types seen. The report
+    recovery hold was raised from 32 KiB to 2 MiB (Databricks echoes the whole request in `response.created`), and a
+    completion stamp on a failed envelope no longer counts as output. For Claude on the `/ai-gateway/anthropic` route, a
+    400 that rejects `thinking.type.enabled` is retried once as `adaptive`, and the gateway remembers that model.
+  - Open: the retry still tries the Most capable tier first, which can spend a budget-limited class (decision pending).
+    The gateway's own reason for rejecting a large tool list is not known; a role granted many servers can still hit it.
+
 - Proxy adapter boundaries: `claudeToolGateway.ts` maps overlong Anthropic tool names to collision-checked aliases
   of at most 64 characters, restoring canonical SDK names on JSON/SSE responses. `codexToolGateway.ts` flattens
   Responses namespace/function pairs into unique bounded aliases, maps historical calls and tool choice, and
@@ -818,8 +854,8 @@ Both switches default to off. Changing the saved route clears them.
     typings, unverified live): a named `server` goes through the same per-role check (`orgai` allowed), a read without
     a server is denied, and a list without a server is allowed only when the role is granted every enabled server.
     This is the only grant boundary on Claude: `AgentDefinition.mcpServers` does not restrict a subagent (smoke,
-    below). Codex does NOT enforce per-role MCP grants (every thread shares the app-server's servers; review M6,
-    open). Unit-tested (claude.test.ts, mcpGrants.test.ts); the mock has the resource-tool gate too (mock.test.ts).
+    below). Codex limits what each thread is sent (see "Codex MCP scope and approvals"); native MCP calls there are not
+    re-checked at call time (review M6 stays open for that). Unit-tested (claude.test.ts, mcpGrants.test.ts); the mock has the resource-tool gate too (mock.test.ts).
   - Agent-installed servers and server-level rules (M3): "installed this run" is every server an agent asked for
     through `addMcpServer` plus every live server with source 'agent' absent at run start (`agentInstalledServers`).
     For those, server-level rules are skipped in the hook's rule-allow path and dropped from `options.allowedTools` on
@@ -966,8 +1002,8 @@ Both switches default to off. Changing the saved route clears them.
       is due, and the restart's own notice does not claim removed tools are gone. A notice already steered into a turn
       cannot be taken back. A failed bridged report's text is redacted before any log, row or delivery.
       The answer stays 'after-idle' (the status line's "once the agents are idle" is true; the log carries the detail;
-      no ConfigChangeResult field, main's decision). Codex enforces no per-role MCP grants (M6), so an ungrant changes
-      nothing on Codex before or after the restart. Tests: codexConfigHost.test.ts "item 4" (mid-turn steer, idle
+      no ConfigChangeResult field, main's decision). Codex scopes a thread's MCP servers to its role when the thread starts
+      or resumes (below), so an ungrant reaches new reports at once and a running thread at the next restart. Tests: codexConfigHost.test.ts "item 4" (mid-turn steer, idle
       take-back, the run's own removal logs only). Unverified live.
     - Open (not started, main's decision): the 0.167.0 typings also list Codex hooks (`HookEventName` includes
       `preToolUse` and `permissionRequest`; `ConfiguredHookHandler` has a `mcp_tool` handler type that calls a tool of

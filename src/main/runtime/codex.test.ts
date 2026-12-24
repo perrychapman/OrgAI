@@ -906,6 +906,114 @@ describe('CodexAdapter session', () => {
     expect(s.of('thread/start')[0]!.params.model).toBe('us.openai.gpt-6.1-terra')
     expect(ctx.events.some(e => e.type === 'run.status' && e.status === 'error')).toBe(false)
   })
+  describe('per-role MCP scope', () => {
+    const server = (name: string, over: Record<string, unknown> = {}) => ({ spec: { id: name, name, transport: 'http', url: `https://${name}.private.test/mcp`, enabled: true, source: 'user', addedAt: '', ...over }, env: {}, headers: {} })
+    const servers = () => [
+      server('granted', { roles: ['lead'] }),
+      server('everyone'),
+      server('other-http', { roles: ['someone-else'] }),
+      server('other-stdio', { transport: 'stdio', url: undefined, command: 'node', roles: ['someone-else'] })
+    ]
+    const start = async (resolved = servers) => {
+      const { adapter, servers: fakes } = setup()
+      const ctx = ctxFor({ roles: [role({ id: 'lead', slug: 'lead' })], autoContinue: false, resolvedMcpServers: async () => resolved() as never })
+      session = await adapter.start(ctx)
+      const s = fakes[0]!
+      await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+      return { s, ctx }
+    }
+    afterEach(() => { delete process.env.ORGAI_CODEX_MCP_SCOPE })
+
+    it('starts a thread with the servers its role is not granted turned off, and logs the names only', async () => {
+      const { s, ctx } = await start()
+      expect(s.of('thread/start')[0]!.params.config).toEqual({
+        'mcp_servers.other-http.url': 'https://other-http.private.test/mcp', 'mcp_servers.other-http.enabled': false,
+        'mcp_servers.other-stdio.command': 'node', 'mcp_servers.other-stdio.enabled': false
+      })
+      const lines = ctx.events.flatMap(e => e.type === 'log' && /MCP servers its role is granted/.test(e.message) ? [e.message] : [])
+      expect(lines).toHaveLength(1)
+      expect(lines[0]).toContain('granted, everyone')
+      expect(lines[0]).not.toMatch(/private\.test/)
+    })
+
+    it('starts the thread unscoped, warns once and leaves the scope off when Codex rejects it', async () => {
+      const made: FakeServer[] = []
+      const { adapter } = setup({}, {
+        createServer: (options) => {
+          const s = new FakeServer(options)
+          made.push(s)
+          s.overrides['thread/start'] = (params: any) => {
+            if (params.config) throw new CodexRpcError('thread/start', { code: -32600, message: 'failed to load configuration: invalid transport in `mcp_servers.other-http`' })
+            return { thread: { id: 'th-1' }, model: 'gpt-test', cwd: params.cwd }
+          }
+          return s
+        }
+      })
+      const ctx = ctxFor({ roles: [role({ id: 'lead', slug: 'lead' })], autoContinue: false, resolvedMcpServers: async () => servers() as never })
+      session = await adapter.start(ctx)
+      const s = made[0]!
+      await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+      const starts = s.of('thread/start').map(({ params }) => params)
+      expect(starts).toHaveLength(2)
+      expect(starts[0]!.config).toBeDefined()
+      expect(starts[1]!.config).toBeUndefined()
+      expect(starts[1]).toEqual({ ...starts[0], config: undefined })
+      const warnings = ctx.events.flatMap(e => e.type === 'log' && e.level === 'warn' && /per-role MCP scope/.test(e.message) ? [e.message] : [])
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0]).not.toMatch(/private\.test/)
+      expect(ctx.events.some(e => e.type === 'run.status' && e.status === 'error')).toBe(false)
+    })
+
+    it('re-scopes a resumed thread from the grants as they are after an MCP change', async () => {
+      const a = server('files-a', { roles: ['lead'] })
+      const b = server('files-b', { roles: ['someone-else'] })
+      const mcp: any[] = [a, b]
+      const { adapter, servers: made } = setup()
+      const ctx = ctxFor({ roles: [role({ id: 'lead', slug: 'lead' })], autoContinue: false, resolvedMcpServers: async () => mcp })
+      session = await adapter.start(ctx)
+      const s1 = made[0]!
+      await vi.waitFor(() => expect(s1.turnStarts('th-1')).toHaveLength(1))
+      expect(s1.of('thread/start')[0]!.params.config).toEqual({ 'mcp_servers.files-b.url': 'https://files-b.private.test/mcp', 'mcp_servers.files-b.enabled': false })
+      // The access flips: the lead loses files-a and gains files-b. Adding a third server forces the restart at idle.
+      ;(a.spec as any).roles = ['someone-else']
+      ;(b.spec as any).roles = ['lead']
+      const added = server('files-c')
+      mcp.push(added)
+      await (session as any).addMcpServer(added.spec)
+      s1.push('turn/completed', turnDone('th-1', 'tu-1'))
+      await vi.waitFor(() => expect(made).toHaveLength(2))
+      const s2 = made[1]!
+      await vi.waitFor(() => expect(s2.of('thread/resume')).toHaveLength(1))
+      expect(s2.of('thread/resume')[0]!.params.config).toEqual({ 'mcp_servers.files-a.url': 'https://files-a.private.test/mcp', 'mcp_servers.files-a.enabled': false })
+      expect(ctx.events.some(e => e.type === 'run.status' && e.status === 'error')).toBe(false)
+    })
+
+    it('does not treat an unrelated start error as a rejected scope', async () => {
+      const made: FakeServer[] = []
+      const { adapter } = setup({}, {
+        createServer: (options) => {
+          const s = new FakeServer(options)
+          made.push(s)
+          s.overrides['thread/start'] = () => { throw new CodexRpcError('thread/start', { code: -32600, message: 'invalid configuration: model not available' }) }
+          return s
+        }
+      })
+      const ctx = ctxFor({ roles: [role({ id: 'lead', slug: 'lead' })], autoContinue: false, resolvedMcpServers: async () => servers() as never })
+      await adapter.start(ctx).then(s => { session = s }, () => undefined)
+      await vi.waitFor(() => expect(made[0]!.of('thread/start').length).toBeGreaterThan(0))
+      expect(made[0]!.of('thread/start')).toHaveLength(1)
+      expect(ctx.events.some(e => e.type === 'log' && /per-role MCP scope/.test(e.message))).toBe(false)
+    })
+
+    it('adds no config when the role is granted every server, and honours the off switch', async () => {
+      const granted = await start(() => servers().slice(0, 2))
+      expect(granted.s.of('thread/start')[0]!.params.config).toBeUndefined()
+      await session?.stop()
+      process.env.ORGAI_CODEX_MCP_SCOPE = '0'
+      const { s } = await start()
+      expect(s.of('thread/start')[0]!.params.config).toBeUndefined()
+    })
+  })
   it('identifies an MCP redirect only from its named startup status and keeps sensitive details out of run events', async () => {
     const { adapter, servers } = setup()
     const endpoint = 'https://private.test/tenant-path?data=opaque-query-value'
@@ -2053,6 +2161,123 @@ describe('CodexAdapter session', () => {
       expect(vi.mocked(ctx.requestPermission).mock.calls[0][0]).not.toHaveProperty('sandboxRetry')
       ;(ctx.requestPermission as any).mockResolvedValueOnce({ behavior: 'deny', message: 'no' })
       expect(await s.ask('item/commandExecution/requestApproval', cmd('rm -rf x'))).toEqual({ decision: 'decline' })
+    })
+
+    describe('MCP tool approvals (mcpServer/elicitation/request)', () => {
+      const spec = (name: string, over: Record<string, unknown> = {}) => ({ id: name, name, transport: 'http', url: `https://${name}.private.test/mcp`, enabled: true, source: 'user', addedAt: '', ...over })
+      const specs = () => [spec('files'), spec('locked', { roles: ['someone-else'] }), spec('installed', { source: 'agent' })] as never
+      const ask = (tool: string, over: Record<string, unknown> = {}) => ({
+        threadId: 'th-1', turnId: 'tu-1', serverName: 'files', environmentId: null, mode: 'form', message: `Allow the files MCP server to run tool "${tool}"?`,
+        requestedSchema: { type: 'object', properties: {} },
+        _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_name: tool, tool_params: { q: 'x' } }, ...over
+      })
+      const accept = { action: 'accept', content: {}, _meta: null }
+      const decline = { action: 'decline', content: null, _meta: null }
+      const begin = (mode: 'default' | 'dontAsk' | 'auto', over: Partial<RuntimeContext> = {}) =>
+        started(mode, { roles: [role({ id: 'lead', slug: 'lead' })], mcpServers: () => specs(), ...over })
+
+      it('asks on a card for a tool of a granted server and offers the server-level rule, as the Claude adapter does', async () => {
+        const { ctx, s } = await begin('default')
+        expect(await s.ask('mcpServer/elicitation/request', ask('read'))).toEqual(accept)
+        const card = vi.mocked(ctx.requestPermission).mock.calls[0]![0]
+        expect(card).toMatchObject({ agentId: 'root', toolName: 'mcp__files__read', input: { q: 'x' } })
+        expect(JSON.stringify(card.suggestions)).toContain('"toolName":"mcp__files"')
+        ;(ctx.requestPermission as any).mockResolvedValueOnce({ behavior: 'deny', message: 'no' })
+        expect(await s.ask('mcpServer/elicitation/request', ask('write'))).toEqual(decline)
+      })
+
+      it('remembers "allow for this run" as the server-level rule, so the next tool of that server needs no card', async () => {
+        const { ctx, s } = await begin('default')
+        ;(ctx.requestPermission as any).mockResolvedValueOnce({ behavior: 'allow', scope: 'session' })
+        expect(await s.ask('mcpServer/elicitation/request', ask('read'))).toEqual(accept)
+        expect(await s.ask('mcpServer/elicitation/request', ask('another'))).toEqual(accept)
+        expect(ctx.requestPermission).toHaveBeenCalledTimes(1)
+      })
+
+      it.each([
+        ['an exact tool rule', ['mcp__files__read'], 'read', true],
+        ['an exact rule for another tool', ['mcp__files__read'], 'write', false],
+        ['the server-level rule', ['mcp__files'], 'write', true],
+        ['the server wildcard rule', ['mcp__files__*'], 'write', true],
+        ['a rule of another server', ['mcp__locked'], 'read', false],
+        ['an unrelated rule', ['Bash(npm test:*)'], 'read', false]
+      ])('uses a saved rule without a card: %s', async (_name, rules, tool, covered) => {
+        const { ctx, s } = await begin('default', { allowedRules: () => rules })
+        expect(await s.ask('mcpServer/elicitation/request', ask(tool))).toEqual(accept)
+        expect(vi.mocked(ctx.requestPermission).mock.calls.length).toBe(covered ? 0 : 1)
+      })
+
+      it('declines without a card when the role is not granted the server, the server is off, or it is unknown', async () => {
+        const { ctx, s } = await begin('default', { mcpServers: () => [spec('files'), spec('locked', { roles: ['someone-else'] }), spec('off', { enabled: false })] as never })
+        for (const server of ['locked', 'off', 'missing']) expect(await s.ask('mcpServer/elicitation/request', ask('read', { serverName: server }))).toEqual(decline)
+        expect(ctx.requestPermission).not.toHaveBeenCalled()
+      })
+
+      it('keeps exact tool rules only for a server an agent installed, and offers no server-level rule for it', async () => {
+        const { ctx, s } = await begin('default', { allowedRules: () => ['mcp__installed'] })
+        await s.ask('mcpServer/elicitation/request', ask('read', { serverName: 'installed' }))
+        expect(ctx.requestPermission).toHaveBeenCalledTimes(1)
+        expect(JSON.stringify(vi.mocked(ctx.requestPermission).mock.calls[0]![0].suggestions)).not.toContain('"toolName":"mcp__installed"')
+        const exact = await begin('default', { allowedRules: () => ['mcp__installed__read'] })
+        expect(await exact.s.ask('mcpServer/elicitation/request', ask('read', { serverName: 'installed' }))).toEqual(accept)
+        expect(exact.ctx.requestPermission).not.toHaveBeenCalled()
+      })
+
+      it('does not let a server-level rule pre-approve a server an agent installed in dontAsk mode', async () => {
+        const { adapter, servers } = setup()
+        const ctx = ctxFor({ project: project({ path: dir, isolateWriters: false, permissionMode: 'dontAsk' }), autoContinue: false, allowedRules: () => ['mcp__files', 'mcp__installed', 'mcp__installed__read'],
+          resolvedMcpServers: async () => [{ spec: spec('files'), env: {}, headers: {} }, { spec: spec('installed', { source: 'agent' }), env: {}, headers: {} }] as never })
+        session = await adapter.start(ctx)
+        expect(servers[0]!.options.config!.filter(l => /approval_mode/.test(l)).sort()).toEqual([
+          'mcp_servers.files.default_tools_approval_mode="approve"', 'mcp_servers.installed.tools.read.approval_mode="approve"'])
+      })
+
+      it('uses the servers the app-server launched with when the run has no live server list', async () => {
+        const { adapter, servers } = setup()
+        const ctx = ctxFor({ roles: [role({ id: 'lead', slug: 'lead' })], autoContinue: false, mcpServers: undefined,
+          resolvedMcpServers: async () => [{ spec: spec('files'), env: {}, headers: {} }] as never })
+        session = await adapter.start(ctx)
+        const s = servers[0]!
+        await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+        expect(await s.ask('mcpServer/elicitation/request', ask('read'))).toEqual(accept)
+        expect(ctx.requestPermission).toHaveBeenCalledTimes(1)
+        expect(await s.ask('mcpServer/elicitation/request', ask('read', { serverName: 'unknown' }))).toEqual(decline)
+        expect(ctx.requestPermission).toHaveBeenCalledTimes(1)
+      })
+
+      it('declines in a mode that denies approvals, and for anything that is not a tool approval', async () => {
+        const { ctx, s } = await begin('dontAsk', { allowedRules: () => ['mcp__files'] })
+        expect(await s.ask('mcpServer/elicitation/request', ask('read'))).toEqual(decline)
+        const { s: s2, ctx: ctx2 } = await begin('default')
+        const bad = [
+          ask('read', { mode: 'url', url: 'https://x.test', elicitationId: 'e' }),
+          ask('read', { _meta: null }),
+          ask('read', { _meta: { codex_approval_kind: 'something_else', tool_name: 'read' } }),
+          ask('read', { _meta: { codex_approval_kind: 'mcp_tool_call' } }),
+          ask('../read'), ask('read', { serverName: 'bad name' }), ask('read', { threadId: 'th-unknown' }), 'garbage'
+        ]
+        for (const params of bad) expect(await s2.ask('mcpServer/elicitation/request', params)).toEqual(decline)
+        expect(ctx.requestPermission).not.toHaveBeenCalled()
+        expect(ctx2.requestPermission).not.toHaveBeenCalled()
+      })
+
+      it.each([
+        ['default', [], false, []],
+        ['bypassPermissions', [], true, []],
+        ['dontAsk', ['mcp__files'], false, ['mcp_servers.files.default_tools_approval_mode="approve"']],
+        ['dontAsk', ['mcp__files__read', 'mcp__locked__x', 'mcp__unlaunched__y'], false, ['mcp_servers.files.tools.read.approval_mode="approve"', 'mcp_servers.locked.tools.x.approval_mode="approve"']],
+        ['dontAsk', [], false, []],
+        ['plan', ['mcp__files'], false, []]
+      ] as const)('launch config pre-approves MCP tools only where Codex never asks: %s with rules %j', async (mode, rules, all, expected) => {
+        const { adapter, servers } = setup()
+        const ctx = ctxFor({ project: project({ path: dir, isolateWriters: false, permissionMode: mode }), autoContinue: false, allowedRules: () => [...rules],
+          resolvedMcpServers: async () => [{ spec: spec('files'), env: {}, headers: {} }, { spec: spec('locked'), env: {}, headers: {} }] as never })
+        session = await adapter.start(ctx)
+        const config = servers[0]!.options.config!
+        const lines = config.filter(l => /approval_mode/.test(l))
+        if (all) expect(lines.sort()).toEqual(['mcp_servers.files.default_tools_approval_mode="approve"', 'mcp_servers.locked.default_tools_approval_mode="approve"'])
+        else expect(lines).toEqual(expected)
+      })
     })
 
     it('remembers "allow for this run" as a rule that auto-accepts matching commands', async () => {

@@ -299,7 +299,7 @@ Skills (#11), Team assistant, Chat / MCP / Skill assistants, Chat asks, self-kno
     included), never a Codex change with a move destination, never a raw path with a `.` or `..` segment (refused before any resolution, since a POSIX writer follows `link/..` through the link first; NH1), never under .git/.claude/.codex/.agents/.orgai/.vscode/.idea/.github
     or config files incl. agents.override.md). MCP: `McpInstallRequest.runOnly: true`, approvals narrowed to 'run' and
     never persisted on any `summary.quick` run, `spec.roles` = the caller's role, `[]` (nobody) for an unknown caller;
-    per-role MCP grants are not enforced on Codex (open review M6). Rule labels in the "You allowed ..." row are stripped
+    Codex scopes the MCP servers a thread is sent to its role's grants (connections-mcp.md, "Codex MCP scope and approvals"); a native MCP call there is still not re-checked at call time (open review M6). Rule labels in the "You allowed ..." row are stripped
     of hidden characters. Check-then-write gap and in-folder package.json/Makefile edits: ARCHITECTURE.md Risks.
     Mock markers (quick runs, default script): `[mock:chat-edit]` (list_projects, Edit `<folder>/notes.md` asks;
     allow writes it and says "I wrote notes.md.", deny says "I did not change anything." and stops; then Bash

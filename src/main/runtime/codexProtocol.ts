@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
-import type { ImageAttachment, PermissionMode } from '@shared/types'
+import type { ImageAttachment, McpServerSpec, PermissionMode } from '@shared/types'
 import type { HarnessTool } from './harnessTools'
 import type { ResolvedMcpServer, RunConnection } from './types'
 import { safeMcpRedirectError } from './codexMcp'
+import { mcpServerOfRule } from './ruleMatch'
 
 /**
  * Every Codex app-server method name, notification and request shape the adapter uses, in one place,
@@ -509,7 +510,7 @@ export function fullPolicyOverride(to: PolicyChoice, writableRoots: string[], te
 // ---------- saved allow rules ----------
 
 // The matcher is vendor-neutral and shared with the Claude adapter's PreToolUse hook.
-export { matchesBashRule, unwrapShellCommand } from './ruleMatch'
+export { matchesBashRule, matchesMcpToolRule, unwrapShellCommand } from './ruleMatch'
 
 // ---------- dynamic tools ----------
 
@@ -624,10 +625,42 @@ export interface LaunchConfig {
  * server that forwarded it first); a secret value never goes into argv. The adapter logs each skipped entry as a run
  * warning. HTTP secret headers need no such check: their env names (ORGAI_MCP_<hex>_<n>_H<k>) are unique per server.
  */
+/**
+ * Which MCP tools Codex may run without asking, for the permission modes where it never asks (`approvalPolicy: never`).
+ * - `all`: bypassPermissions, which allows everything (the Claude adapter runs MCP tools unasked in that mode too).
+ * - `rules`: dontAsk, which runs only what a saved or session allow rule covers (`mcp__<server>`, `mcp__<server>__*`,
+ *   `mcp__<server>__<tool>`), as the Claude adapter does.
+ * Absent in every mode where Codex asks: those calls come back as approval requests and go through OrgAI's own decision
+ * (onMcpElicitation). Verified on the installed Codex 0.179.0: `default_tools_approval_mode="approve"` on a server and
+ * `tools.<tool>.approval_mode="approve"` each run an unannotated tool with no prompt.
+ */
+export interface McpApprovalMode { all?: boolean; rules?: readonly string[] }
+
+export function mcpApprovalLines(base: string, server: string, mode: McpApprovalMode | undefined, agentInstalled = false): string[] {
+  if (!mode) return []
+  const whole = `${base}.default_tools_approval_mode="approve"`
+  if (mode.all) return [whole]
+  const lines: string[] = []
+  const prefix = `mcp__${server}__`
+  for (const raw of mode.rules ?? []) {
+    const rule = raw.trim()
+    // A server an agent installed keeps exact tool rules only, as onMcpElicitation and the Claude adapter do (review M3).
+    if (!agentInstalled && mcpServerOfRule(rule) === server) return [whole]
+    if (!rule.startsWith(prefix)) continue
+    const tool = rule.slice(prefix.length)
+    if (/^[A-Za-z0-9._-]{1,128}$/.test(tool)) lines.push(`${base}.tools.${tomlKey(tool)}.approval_mode="approve"`)
+  }
+  return [...new Set(lines)]
+}
+
 export function buildLaunchConfig(
   connection: RunConnection | undefined,
   servers: ResolvedMcpServer[],
-  opts: { noProjectDocs?: boolean; writableRoots?: string[]; folderTrust?: FolderTrustConfig; random?: (size: number) => Uint8Array } = {}
+  opts: {
+    noProjectDocs?: boolean; writableRoots?: string[]; folderTrust?: FolderTrustConfig; random?: (size: number) => Uint8Array
+    /** MCP tool approvals Codex never asks about (the `never` policy blocks an unannotated tool outright): see mcpApprovalLines. */
+    mcpApproval?: McpApprovalMode
+  } = {}
 ): LaunchConfig {
   const mcpEnvPrefix = `ORGAI_MCP_${Buffer.from((opts.random ?? randomBytes)(8)).toString('hex')}`
   const config: string[] = [...NATIVE_SKILL_CONFIG, ...NATIVE_AGENT_CONFIG, ...(opts.noProjectDocs ? NO_PROJECT_DOCS_CONFIG : [])]
@@ -732,8 +765,71 @@ export function buildLaunchConfig(
       if (Object.keys(fromEnv).length) config.push(`${base}.env_http_headers=${tomlTable(fromEnv)}`)
       summary.push(`mcp ${spec.name}: ${spec.transport}`)
     }
+    config.push(...mcpApprovalLines(base, spec.name, opts.mcpApproval, spec.source === 'agent'))
   })
   return { config, env, summary, skipped }
+}
+
+/** A Codex request to approve one MCP tool call (a `mcpServer/elicitation/request` carrying `codex_approval_kind: "mcp_tool_call"`). */
+export interface McpToolApproval {
+  threadId: string
+  server: string
+  tool: string
+  /** The call's arguments as Codex shows them; shown on the card, never executed by OrgAI. */
+  params: Record<string, unknown>
+}
+
+/**
+ * Parses that request, or null for anything else (another kind of elicitation, a malformed one, an unexpected name):
+ * the caller declines those, as it always did. Verified against the installed Codex 0.179.0 (codexApproval.installed.test.ts):
+ * Codex asks for every MCP tool that does not declare readOnlyHint; accept runs the tool, decline stops it ("user rejected
+ * MCP tool call"). A `_meta.persist` in the answer would make Codex remember the grant, so the answer never carries one.
+ */
+export function parseMcpToolApproval(params: unknown): McpToolApproval | null {
+  if (!params || typeof params !== 'object') return null
+  const p = params as Record<string, unknown>
+  const meta = p._meta
+  if (p.mode !== 'form' || typeof p.threadId !== 'string' || !p.threadId || typeof p.serverName !== 'string') return null
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null
+  const m = meta as Record<string, unknown>
+  if (m.codex_approval_kind !== 'mcp_tool_call' || typeof m.tool_name !== 'string') return null
+  if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]|_(?!_))*$/.test(p.serverName) || p.serverName.length > 64 || !/^[A-Za-z0-9._-]{1,128}$/.test(m.tool_name)) return null
+  const args = m.tool_params
+  return {
+    threadId: p.threadId,
+    server: p.serverName,
+    tool: m.tool_name,
+    params: args && typeof args === 'object' && !Array.isArray(args) ? { ...(args as Record<string, unknown>) } : {}
+  }
+}
+
+/**
+ * Per-thread config that turns off the launched MCP servers a role is not granted, so the thread's requests do not carry
+ * their tool definitions (every thread of one app-server otherwise advertises every server's tools; the grant is only
+ * enforced when a tool is called). Verified against the installed Codex 0.179.0, offline:
+ * - a thread override is validated on its own, so each entry restates the server's transport (`command` or `url`) next to
+ *   `enabled=false`; a disabled server never starts, so nothing secret is written;
+ * - keys are dotted paths (names quoted by tomlKey): a nested `mcp_servers` object would replace the whole table.
+ * Undefined when every launched server is granted.
+ */
+export function mcpScopeConfig(
+  servers: readonly ResolvedMcpServer[],
+  granted: (spec: McpServerSpec) => boolean
+): Record<string, string | boolean> | undefined {
+  const out: Record<string, string | boolean> = {}
+  for (const { spec } of servers) {
+    if (granted(spec)) continue
+    const base = `mcp_servers.${tomlKey(spec.name)}`
+    if (spec.transport === 'stdio') {
+      if (!spec.command) continue
+      out[`${base}.command`] = spec.command
+    } else {
+      if (!spec.url) continue
+      out[`${base}.url`] = spec.url
+    }
+    out[`${base}.enabled`] = false
+  }
+  return Object.keys(out).length ? out : undefined
 }
 
 // ---------- native skill discovery ----------

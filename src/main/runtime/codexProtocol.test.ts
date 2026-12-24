@@ -13,6 +13,10 @@ import {
   isSandboxRetryApproval,
   jsonSchemaOf,
   matchesBashRule,
+  mcpScopeConfig,
+  mcpApprovalLines,
+  matchesMcpToolRule,
+  parseMcpToolApproval,
   mcpToolPrefix,
   parseCommandApproval,
   parseFileApproval,
@@ -498,5 +502,64 @@ describe('untilFromRateLimits', () => {
   it('is undefined when nothing is exhausted or the shape is unexpected', () => {
     expect(untilFromRateLimits({ rateLimits: { primary: { usedPercent: 10, resetsAt: 1 } } })).toBeUndefined()
     expect(untilFromRateLimits('x')).toBeUndefined()
+  })
+})
+
+describe('mcpScopeConfig (per-thread MCP scope)', () => {
+  const srv = (name: string, over: Record<string, unknown> = {}) => ({ spec: { id: name, name, transport: 'http', url: `https://${name}.test/mcp`, enabled: true, source: 'user', addedAt: '', ...over }, env: { SECRET: 'x' }, headers: { Authorization: 'Bearer y' } }) as never
+  it('names each ungranted server with its transport and enabled=false, and nothing secret', () => {
+    const config = mcpScopeConfig([srv('a'), srv('b-two'), srv('c', { transport: 'stdio', url: undefined, command: 'npx', args: ['-y', 'x'] })], spec => spec.name === 'a')
+    expect(config).toEqual({
+      'mcp_servers.b-two.url': 'https://b-two.test/mcp', 'mcp_servers.b-two.enabled': false,
+      'mcp_servers.c.command': 'npx', 'mcp_servers.c.enabled': false
+    })
+    expect(JSON.stringify(config)).not.toMatch(/SECRET|Bearer|-y/)
+  })
+  it('returns nothing when every server is granted, and skips a server it cannot name a transport for', () => {
+    expect(mcpScopeConfig([srv('a'), srv('b')], () => true)).toBeUndefined()
+    expect(mcpScopeConfig([srv('a', { url: '' }), srv('b', { transport: 'stdio', url: undefined, command: '' })], () => false)).toBeUndefined()
+    expect(mcpScopeConfig([], () => false)).toBeUndefined()
+  })
+  it('quotes a name that is not a bare key', () => {
+    expect(mcpScopeConfig([srv('has.dot')], () => false)).toEqual({ 'mcp_servers."has.dot".url': 'https://has.dot.test/mcp', 'mcp_servers."has.dot".enabled': false })
+  })
+})
+
+describe('MCP tool approval helpers', () => {
+  const request = (over: Record<string, unknown> = {}, meta: Record<string, unknown> = {}) => ({
+    threadId: 'th-1', turnId: null, serverName: 'quick-harness', environmentId: null, mode: 'form', message: 'Allow?', requestedSchema: {},
+    _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_name: 'quick_read_last', tool_params: { a: 1 }, ...meta }, ...over
+  })
+  it('reads a tool approval and nothing else', () => {
+    expect(parseMcpToolApproval(request())).toEqual({ threadId: 'th-1', server: 'quick-harness', tool: 'quick_read_last', params: { a: 1 } })
+    expect(parseMcpToolApproval(request({}, { tool_params: [1] }))?.params).toEqual({})
+    expect(parseMcpToolApproval(request({}, { tool_params: 'x' }))?.params).toEqual({})
+    for (const bad of [null, 'x', request({ mode: 'url' }), request({ _meta: null }), request({ _meta: [] }), request({}, { codex_approval_kind: 'other' }),
+      request({}, { tool_name: 7 }), request({}, { tool_name: '../x' }), request({}, { tool_name: 'a'.repeat(200) }), request({ serverName: 'a b' }),
+      request({ serverName: 'a__b' }), request({ serverName: 'x'.repeat(65) }), request({ threadId: '' }), request({ threadId: 5 })]) {
+      expect(parseMcpToolApproval(bad)).toBeNull()
+    }
+  })
+  it('matches an allow rule only to its own server or tool', () => {
+    expect(matchesMcpToolRule('files', 'read', ['mcp__files__read'])).toBe(true)
+    expect(matchesMcpToolRule('files', 'read', ['mcp__files', 'x'])).toBe(true)
+    expect(matchesMcpToolRule('files', 'read', [' mcp__files__* '])).toBe(true)
+    for (const rules of [[], ['mcp__files__write'], ['mcp__files2'], ['mcp__file'], ['mcp__orgai'], ['Bash(mcp__files)'], ['mcp__other__read']]) {
+      expect(matchesMcpToolRule('files', 'read', rules)).toBe(false)
+    }
+    expect(matchesMcpToolRule('orgai', 'x', ['mcp__orgai'])).toBe(false)
+  })
+  it('writes approval lines only for the modes Codex never asks in', () => {
+    const base = 'mcp_servers.files'
+    expect(mcpApprovalLines(base, 'files', undefined)).toEqual([])
+    expect(mcpApprovalLines(base, 'files', { all: true })).toEqual([`${base}.default_tools_approval_mode="approve"`])
+    expect(mcpApprovalLines(base, 'files', { rules: ['mcp__files'] })).toEqual([`${base}.default_tools_approval_mode="approve"`])
+    expect(mcpApprovalLines(base, 'files', { rules: ['mcp__files__read', 'mcp__files__read', 'mcp__other__x', 'Bash(x)', 'mcp__files__'] })).toEqual([`${base}.tools.read.approval_mode="approve"`])
+    expect(mcpApprovalLines(base, 'files', { rules: ['mcp__files__a b'] })).toEqual([])
+    expect(mcpApprovalLines(base, 'files', { rules: [] })).toEqual([])
+    // A server an agent installed keeps exact tool rules only; bypass (all) still covers it.
+    expect(mcpApprovalLines(base, 'files', { rules: ['mcp__files', 'mcp__files__*', 'mcp__files__read'] }, true)).toEqual([`${base}.tools.read.approval_mode="approve"`])
+    expect(mcpApprovalLines(base, 'files', { rules: ['mcp__files'] }, true)).toEqual([])
+    expect(mcpApprovalLines(base, 'files', { all: true }, true)).toEqual([`${base}.default_tools_approval_mode="approve"`])
   })
 })

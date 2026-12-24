@@ -4,7 +4,7 @@ import type { AgentInstance, AgentMessage, Effort, ImageAttachment, McpServerSpe
 import { canNarrowPermissionMode } from './runOverrides'
 import { EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, OUTPUT_TOOLS, READ_DOCUMENT_TOOL, SKILL_HARNESS_TOOLS, isBuiltinConnectionId, isModelTier } from '@shared/types'
 import { connectorById } from '@shared/connectors'
-import { effectiveSubagentLimits, effortOptionsFor, isolateWritersOn, isValidMcpServerName, newId, projectKindOf, settingTier, staffingGoalOf } from '@shared/defaults'
+import { effectiveSubagentLimits, effortOptionsFor, isolateWritersOn, isValidMcpServerName, mcpServersForRole, newId, projectKindOf, settingTier, staffingGoalOf } from '@shared/defaults'
 import { validModelId } from '../connections/codexAccount'
 import { PermissionModeRefusal } from './permissionModeRefusal'
 import { StopUnconfirmed } from './recoveryPolicy'
@@ -23,7 +23,11 @@ import {
   harnessToolName,
   lockNativeSkills,
   matchesBashRule,
+  mcpScopeConfig,
   mcpToolPrefix,
+  type McpApprovalMode,
+  matchesMcpToolRule,
+  parseMcpToolApproval,
   parseCommandApproval,
   isSandboxRetryApproval,
   commandApprovalNeedsPerson,
@@ -83,7 +87,7 @@ import { waitingNote, waitingNoteExcluded } from './waitingNote'
 import { allowRuleStrings, applyAllowScope, chooseSuggestions, listRules, suggestionLabels } from './permissionRules'
 import { isGrantableDirectory } from './allowedDirectories'
 import { unrevokedDirs } from './claudeLiveFolders'
-import { isFreeCdTarget, matchOptionsFor, type MatchOptions } from './ruleMatch'
+import { isFreeCdTarget, matchOptionsFor, mcpServerOfRule, type MatchOptions } from './ruleMatch'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { isGitRepo } from './worktrees'
@@ -585,6 +589,12 @@ class CodexSession implements RuntimeSession {
   private mcpRestartPending = false
   /** Launched MCP server names and their preset display names, if any. These are callable until the next restart. */
   private launchedMcp = new Map<string, string | undefined>()
+  /** The servers the running app-server launched (enabled, not skipped): the base of each thread's MCP scope. */
+  private launchedServers: ResolvedMcpServer[] = []
+  /** Codex refused a thread's MCP scope once: every later thread of this run starts without it. */
+  private mcpScopeRejected = false
+  /** Roles whose MCP scope was already logged this run (one line each, not one per thread or resume). */
+  private mcpScopeLogged = new Set<string>()
   /**
    * The waiting notice that told the orchestrator removed servers stay reachable until the restart (stillReachable); the
    * restart's own notice replaces it, so it is taken back if still unsent then.
@@ -1807,6 +1817,7 @@ class CodexSession implements RuntimeSession {
       }
     }
     const policy = this.policyFor(role)
+    const mcpScope = this.mcpScopeFor(role)
     return {
       cwd,
       ...(model ? { model } : {}),
@@ -1815,8 +1826,28 @@ class CodexSession implements RuntimeSession {
       approvalsReviewer: policy.approvalsReviewer ?? 'user',
       developerInstructions: this.instructionsFor(role, isRoot),
       dynamicTools: this.toolsFor(role, isRoot).specs,
+      ...(mcpScope ? { config: mcpScope } : {}),
       serviceName: ORGAI_SERVICE
     }
+  }
+
+  /**
+   * The per-thread config that keeps a role's requests to the MCP servers it is granted. One app-server advertises every
+   * launched server's tools to every thread; the grant (mcpServersForRole, the same rule mcpCallDenial applies to the root
+   * and to reports alike) is otherwise only checked when a tool is called. A report on a project with nine servers sent about
+   * 365 tool definitions (440 KiB) in every request, which the gateway's smaller models answered with server_error.
+   * ORGAI_CODEX_MCP_SCOPE=0 turns this off.
+   */
+  private mcpScopeFor(role: Role): Record<string, string | boolean> | undefined {
+    if (process.env.ORGAI_CODEX_MCP_SCOPE === '0' || this.mcpScopeRejected || !this.launchedServers.length) return undefined
+    const scope = mcpScopeConfig(this.launchedServers, (spec) => mcpServersForRole({ mcpServers: [spec] }, role).length > 0)
+    if (!this.mcpScopeLogged.has(role.slug)) {
+      this.mcpScopeLogged.add(role.slug)
+      const kept = this.launchedServers.filter(({ spec }) => mcpServersForRole({ mcpServers: [spec] }, role).length > 0).map(({ spec }) => spec.name)
+      const off = this.launchedServers.length - kept.length
+      if (off > 0) this.log('info', `${role.name}: its tools include only the MCP servers its role is granted (${kept.join(', ') || 'none'}); ${off} other${off === 1 ? '' : 's'} left out of its requests.`)
+    }
+    return scope
   }
 
   /** Start or resume with an explicit reviewer, including when falling back from the auto reviewer. */
@@ -1852,12 +1883,25 @@ class CodexSession implements RuntimeSession {
         this.log('warn', `Codex native skills could not all be disabled (${lock.error ?? `${lock.failed} failed, ${lock.skipped} over the limit`}); the agent may see skills the role was not granted.`)
       }
     }
+    const send = async (sent: Record<string, unknown>): Promise<unknown> => {
+      try {
+        return await this.server.request(method, sent)
+      } catch (e) {
+        if (isolated || !(e instanceof CodexRpcError) || params.approvalsReviewer !== 'auto_review') throw e
+        this.log('warn', `Codex rejected the auto reviewer (${e.message}); routing approvals through OrgAI.`)
+        return await this.server.request(method, { ...sent, approvalsReviewer: 'user' })
+      }
+    }
     try {
-      res = await this.server.request(method, requestParams)
+      res = await send(requestParams)
     } catch (e) {
-      if (isolated || !(e instanceof CodexRpcError) || params.approvalsReviewer !== 'auto_review') throw e
-      this.log('warn', `Codex rejected the auto reviewer (${e.message}); routing approvals through OrgAI.`)
-      res = await this.server.request(method, { ...requestParams, approvalsReviewer: 'user' })
+      // Fail open: a rejected per-role MCP scope must never cost a thread. Start it with every server, as before the scope,
+      // and leave the scope off for the rest of this run so the same rejection is not repeated.
+      if (isolated || !(e instanceof CodexRpcError) || requestParams.config === undefined || !/mcp_servers/i.test(e.message)) throw e
+      this.mcpScopeRejected = true
+      this.log('warn', `Codex rejected the per-role MCP scope (${this.redact(e.message)}); this thread starts with every MCP server and the scope stays off for this run.`)
+      const { config: _scope, ...unscoped } = requestParams
+      res = await send(unscoped)
     }
     const parsed = parseThreadResult(res)
     if (!parsed) throw new Error(`${method} returned no thread id`)
@@ -2167,7 +2211,7 @@ class CodexSession implements RuntimeSession {
       const servers = withoutControlEnv(ctx.resolvedMcpServers ? await ctx.resolvedMcpServers() : [])
       this.noteMcpSecrets(servers)
       const writableRoots = codexWritableRoots(ctx)
-      const launch = this.buildLaunch(servers, { ...trustLaunchOpts(ctx), writableRoots })
+      const launch = this.buildLaunch(servers, { ...trustLaunchOpts(ctx), writableRoots, mcpApproval: this.mcpApprovalMode() })
       this.launch = launch instanceof Promise ? await launch : launch
       this.noteLaunchedMcp(servers, this.launch)
       this.launchWritableRoots = writableRoots
@@ -2772,7 +2816,7 @@ class CodexSession implements RuntimeSession {
       case SERVER_REQUEST.userInput:
         return this.onUserInput(params)
       case SERVER_REQUEST.mcpElicitation:
-        return { action: 'decline', content: null, _meta: null }
+        return this.onMcpElicitation(params)
       case SERVER_REQUEST.legacyApplyPatch:
       case SERVER_REQUEST.legacyExec:
         return { decision: 'denied' }
@@ -2907,16 +2951,30 @@ class CodexSession implements RuntimeSession {
   }
 
   /**
+   * The MCP tools Codex runs unasked in this run's permission mode (see McpApprovalMode). Only the `never` policy needs it:
+   * every other mode makes Codex ask, and the answer comes from onMcpElicitation. Read when the app-server launches, so a mode
+   * or rule change reaches it at the next restart.
+   */
+  private mcpApprovalMode(): McpApprovalMode | undefined {
+    const mode = this.liveMode ?? this.ctx.project.permissionMode
+    const policy = this.policyFor(this.root, mode)
+    if (policy.approvalPolicy !== 'never') return undefined
+    if (!policy.denyApprovals) return { all: true }
+    // dontAsk runs what an allow rule covers; plan (also approval-denying, read-only) keeps every unannotated tool blocked.
+    return mode === 'dontAsk' ? { rules: [...(this.ctx.allowedRules?.() ?? this.savedRules()), ...this.sessionRules] } : undefined
+  }
+
+  /**
    * Reference-folder calls (including unreadable lists) and sandbox retries get no suggestions or grants.
    */
   private async ask(
     agentId: string,
-    toolName: 'Bash' | 'Edit',
+    toolName: string,
     input: Record<string, unknown>,
     cwd?: string,
-    opts?: { referenceFolder?: string | null; sandboxRetry?: boolean }
+    opts?: { referenceFolder?: string | null; sandboxRetry?: boolean; userMcpServers?: readonly string[] }
   ) {
-    const { referenceFolder, sandboxRetry } = opts ?? {}
+    const { referenceFolder, sandboxRetry, userMcpServers } = opts ?? {}
     const summary = sandboxRetry
       ? 'This command hit a sandbox restriction. Retrying uses broader permissions and may run the command outside the sandbox.'
       : describePermission(toolName, input)
@@ -2924,7 +2982,9 @@ class CodexSession implements RuntimeSession {
     const restricted = isTrustRestrictedRun(this.ctx.run)
     const onceOnly = referenceFolder !== undefined || sandboxRetry
     // Unreadable folder lists (null) also ask with no suggestions or grants.
-    const callOpts = onceOnly ? undefined : (this.matchOpts(cwd) ?? undefined)
+    const matched = onceOnly ? undefined : (this.matchOpts(cwd) ?? undefined)
+    // An MCP tool's card may offer the server-level rule, as the Claude adapter's does (userMcpServerNames).
+    const callOpts = matched && userMcpServers ? { ...matched, userMcpServers } : matched
     const chosen = callOpts ? chooseSuggestions(toolName, input, undefined, false, callOpts) : []
     // A restricted run never turns on accept-edits: its folder is not the user's project.
     const suggestions = restricted ? chosen.filter((s) => s.type !== 'setMode') : chosen
@@ -2994,6 +3054,51 @@ class CodexSession implements RuntimeSession {
       const a = this.agents.get(agentId)
       if (a && a.state === 'waiting') this.setState(agentId, 'tool', summary)
     }
+  }
+
+  /**
+   * Codex asks to approve an MCP tool call when the tool does not declare readOnlyHint (installed 0.179.0, pinned by
+   * codexApproval.installed.test.ts); an answer of decline is the "user rejected MCP tool call" an agent then sees. The adapter
+   * used to decline every one, which made such tools (a Quick read, any unannotated tool) unusable from Codex. Now the call
+   * goes through the same decision as the Claude adapter's: the role must hold the server (the grant), a saved or session
+   * allow rule covers it, or the user is asked on a card whose "always allow" offers the server-level rule for a server the
+   * user configured. Any other elicitation, and any call in a mode that denies approvals, is still declined. The answer
+   * never carries `_meta.persist`, so Codex remembers nothing and every call comes back through here.
+   */
+  private async onMcpElicitation(params: unknown): Promise<unknown> {
+    const accept = { action: 'accept', content: {}, _meta: null }
+    const decline = { action: 'decline', content: null, _meta: null }
+    const req = parseMcpToolApproval(params)
+    if (!req) return decline
+    const info = await this.threadForRequest(req.threadId)
+    if (!info || info.isolatedTools || !this.requestThreadCurrent(req.threadId, info)) return decline
+    const { agentId } = info
+    if (this.toolRefused(agentId, req.threadId)) return decline
+    // The live list when the run has one; otherwise the servers this app-server launched with.
+    const live = this.ctx.mcpServers ? this.ctx.mcpServers() : this.launchedServers.map(({ spec }) => spec)
+    const spec = live.find((s) => s.name === req.server)
+    const role = this.resumeRoleOf(agentId)
+    const who = this.agents.get(agentId)?.name ?? agentId
+    if (!spec || !spec.enabled) {
+      this.log('info', `Declined an MCP tool call by ${who}: the server ${req.server} is not configured or is turned off.`)
+      return decline
+    }
+    if (!mcpServersForRole({ mcpServers: [spec] }, role).length) {
+      this.log('info', `Declined an MCP tool call by ${who}: its role is not granted the server ${req.server}.`)
+      return decline
+    }
+    const policy = this.threads.get(req.threadId)?.policy
+    if (policy?.denyApprovals) {
+      this.log('info', `Declined an MCP tool call in ${this.ctx.project.permissionMode} mode: ${req.server} ${req.tool}`)
+      return decline
+    }
+    // A server an agent installed this run keeps exact tool rules only (Claude: withoutServerRules, review M3).
+    const rules = [...(this.ctx.allowedRules?.() ?? this.savedRules()), ...this.sessionRules]
+    const usable = spec.source === 'agent' ? rules.filter((r) => mcpServerOfRule(r) === null) : rules
+    if (matchesMcpToolRule(req.server, req.tool, usable)) return accept
+    const userMcpServers = live.filter((s) => s.enabled && s.source !== 'agent' && s.name !== 'orgai').map((s) => s.name)
+    const { decision } = await this.ask(agentId, `mcp__${req.server}__${req.tool}`, req.params, undefined, { userMcpServers })
+    return decision.behavior === 'allow' ? accept : decline
   }
 
   private async onCommandApproval(params: unknown): Promise<unknown> {
@@ -3951,6 +4056,7 @@ class CodexSession implements RuntimeSession {
   /** Record which MCP servers the app-server being started runs (enabled and not skipped by buildLaunchConfig). */
   private noteLaunchedMcp(servers: readonly ResolvedMcpServer[], launch: LaunchConfig): void {
     const skipped = new Set(launch.skipped.map((s) => s.name))
+    this.launchedServers = servers.filter(({ spec }) => spec.enabled && !skipped.has(spec.name))
     this.launchedMcp = new Map(servers
       .filter(({ spec }) => spec.enabled && !skipped.has(spec.name))
       .map(({ spec }) => [spec.name, spec.connectorId ? connectorById(spec.connectorId)?.name : undefined]))
@@ -4153,7 +4259,8 @@ class CodexSession implements RuntimeSession {
       const writableRoots = codexWritableRoots(this.ctx)
       const launch = await this.buildLaunch(servers, {
         ...trustLaunchOpts(this.ctx),
-        writableRoots
+        writableRoots,
+        mcpApproval: this.mcpApprovalMode()
       })
       if (this.ending) return abandon()
       const old = this.server
