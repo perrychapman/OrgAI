@@ -124,8 +124,10 @@ function idRoute(id: string): { route: string; date: string } {
   const slash = s.lastIndexOf('/')
   const tail = s.slice(slash + 1)
   const region = /^(us-gov|us|eu|apac|global|jp|au|ca|ap)\./i.exec(tail)?.[1]
+  const catalogRoute = /^([^.]+\.[^.]+)\.[a-z][a-z0-9_-]*$/i.exec(tail)?.[1]
+  const catalog = catalogRoute?.split('.').map((part) => part.split('_').map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')).join(' / ')
   const date = /(?:^|[-@])(\d{8})(?:$|[-:@])/.exec(tail)?.[1] ?? ''
-  return { route: slash > 0 ? s.slice(0, slash) : (region ?? ''), date }
+  return { route: slash > 0 ? s.slice(0, slash) : (region ?? catalog ?? ''), date }
 }
 
 /**

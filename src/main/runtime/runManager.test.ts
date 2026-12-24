@@ -1719,7 +1719,7 @@ describe('RunManager adapter selection, connections and MCP', () => {
       await m.stopAll()
     })
 
-    it('restricts tier budget recovery to idle same-proxy Codex models and rechecks local caps at dispatch', async () => {
+    it('restricts tier budget recovery to compatible routes and rechecks local caps at each dispatch', async () => {
       const codex = recorder('codex')
       const p = litellm('gpt-5')
       const appSettings = () => ({ ...defaultSettingsLite(), proxies: [proxyRecord('litellm', 'LiteLLM')] })
@@ -1737,24 +1737,31 @@ describe('RunManager adapter selection, connections and MCP', () => {
       const run = await m.start({ project: p, prompt: 'go' })
       const active = Reflect.get(m, 'runs').get(run.id)
       const ctx = codex.ctxs[0]!
-      const change = vi.fn(async () => {})
-      active.session.switchModel = change
-      await expect(ctx.switchAfterTierBudget!('gpt-6')).resolves.toBeUndefined()
-      ctx.emit({ type: 'run.status', runId: run.id, status: 'idle' })
-      for (const id of ['claude-sonnet', 'other', 'missing']) await expect(ctx.switchAfterTierBudget!(id)).resolves.toBeUndefined()
+      const policy = ctx.gatewayBudget!
+      const route = ctx.connection!
+      expect(policy.select(route, 'gpt-5', false)).toBeUndefined()
       active.execBudget = 2
-      active.modelPriced = () => false
-      await expect(ctx.switchAfterTierBudget!('gpt-6')).rejects.toThrow(/pric/)
-      expect(change).not.toHaveBeenCalled()
+      expect(policy.select(route, 'gpt-5', true)).toBeUndefined()
       delete active.execBudget
-      const dispatch = await ctx.switchAfterTierBudget!('gpt-6')
-      expect(change).toHaveBeenCalledOnce()
+      // The session is running, not idle. An active report can recover without switching its parent.
+      expect(policy.select(route, 'gpt-5', false)).toBe('gpt-6')
+      expect(m.summary(run.id)?.modelSelection?.model).toBe('gpt-5')
+      const upsert = (id: string) => ctx.emit({ type: 'agent.upsert', runId: run.id, agent: {
+        id, model: 'gpt-6', roleId: p.roles[0]!.id, state: 'thinking', costUsd: 0, name: 'Test', startedAt: Date.now()
+      } as AgentInstance })
+      upsert('report')
+      expect(m.summary(run.id)?.modelSelection?.model).toBe('gpt-5')
+      upsert('root')
       expect(m.summary(run.id)?.modelSelection).toEqual({ model: 'gpt-6', connection: 'litellm' })
-      expect(dispatch).toBeTypeOf('function')
-      expect(dispatch!).not.toThrow()
+      expect(p.roles[0]!.model).toBe('gpt-5')
       active.execBudget = 1
       active.chainPriorCostUsd = 1
-      expect(dispatch!).toThrow(/limit/)
+      expect(() => policy.select(route, 'gpt-5', false)).toThrow(/spending limits/)
+      delete active.execBudget
+      active.held = true
+      expect(() => policy.select(route, 'gpt-5', false)).toThrow(/spending limits/)
+      active.held = false
+      expect(policy.select(route, 'gpt-6', true)).toBeUndefined()
       await m.stopAll()
     })
 

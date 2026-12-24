@@ -770,65 +770,124 @@ describe('CodexAdapter session', () => {
       proxy.close()
     }
   })
-  it.each(['enabled', 'disabled', 'unscoped', 'other-model', 'global', 'missing-proof', 'held'])('gateway tier budget fallback: %s', async mode => {
-    let status = 200
-    const proxy = createHttpServer((_request, response) => {
-      if (status === 429) {
-        response.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error_code: 'BUDGET_EXCEEDED', budget_scope: 'tier' }))
-      } else {
-        const error = { error_code: mode === 'unscoped' ? 'BUDGET_EXCEEDED' : 'MODEL_BUDGET_EXCEEDED',
-          ...(mode === 'global' && { budget_scope: 'organization' }), message: 'NEVER_ECHO' }
-        response.writeHead(200, { 'content-type': 'text/event-stream' }).end(`data: ${JSON.stringify({ type: 'response.failed', response: { error } })}\n\n`)
-      }
+  it.each([true, false])('gateway tier budget fallback targets the correct concurrent Codex thread (%s)', async enabled => {
+    const received: string[] = []
+    const proxy = createHttpServer(async (req, res) => {
+      const parts = []
+      for await (const chunk of req) parts.push(chunk)
+      const { model } = JSON.parse(Buffer.concat(parts).toString())
+      received.push(model)
+      if (model === 'gpt-test') res.writeHead(429).end(JSON.stringify({ error_code: 'MODEL_BUDGET_EXCEEDED' }))
+      else res.end(JSON.stringify({ model, output: [] }))
     })
     proxy.listen(0, '127.0.0.1')
     await once(proxy, 'listening')
     try {
       const { adapter, servers } = setup()
-      const switchAfterTierBudget = vi.fn(async (model: string) => {
-        await session!.switchModel!({ model })
-        return () => {}
-      })
-      const top = 'company.services.gpt_astra_latest'
-      const ctx = ctxFor({ autoContinue: false, switchAfterTierBudget, connection: {
+      const select = vi.fn((_route, _model, rejected) => rejected ? 'gpt-new' : undefined)
+      const ctx = ctxFor({ autoContinue: false, gatewayBudget: { select, exhaust: vi.fn() }, connection: {
         connection: 'proxy-0a1b2c3d', adapter: 'codex', codexAuth: 'apiKey', apiKey: 'fake-key',
-        openaiBaseUrl: `http://127.0.0.1:${(proxy.address() as { port: number }).port}/v1`,
-        budgetFallback: mode !== 'disabled', models: [top, 'gpt-test', 'fast'],
-        tierModels: { top, deep: 'missing', everyday: 'gpt-test', fast: 'fast' }
+        openaiBaseUrl: `http://127.0.0.1:${(proxy.address() as { port: number }).port}/v1`, budgetFallback: enabled,
+        models: ['gpt-new', 'gpt-test'], tierModels: { top: 'gpt-new', everyday: 'gpt-test' }
       } })
       session = await adapter.start(ctx)
       await vi.waitFor(() => expect(servers[0]?.turnStarts('th-1')).toHaveLength(1))
-      const server = servers[0]!
-      const base = JSON.parse(server.options.config!.find(line => line.startsWith('model_providers.orgai.base_url='))!.split('=').slice(1).join('=')) as string
-      const fail = async (model: string, turn: number) => {
-        const result = await fetch(base + '/responses', { method: 'POST', body: JSON.stringify({ model, input: [] }) })
-        const body = await result.text()
-        expect(body).not.toContain('NEVER_ECHO')
-        const error = status === 429 ? { message: 'Budget', codexErrorInfo: 'gatewaySpendLimitExceeded' }
-          : { message: JSON.parse(body.split('data: ')[1]!).response.error.message, codexErrorInfo: mode === 'missing-proof' ? 'badRequest' : 'other' }
-        if (mode === 'held') ctx.pendingInteractions = () => 1
-        server.push('turn/completed', { threadId: 'th-1', turn: { id: `tu-${turn}`, status: 'failed', items: [], error } })
+      const s = servers[0]!
+      await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-1', callId: 'c-spawn', namespace: null, tool: 'spawn_report', arguments: { role: 'engineer', brief: 'Build it' } })
+      await vi.waitFor(() => expect(s.turnStarts('th-2')).toHaveLength(1))
+      const base = JSON.parse(s.options.config!.find(line => line.startsWith('model_providers.orgai.base_url='))!.split('=').slice(1).join('=')) as string
+      const post = (thread: string) => fetch(base + '/responses', { method: 'POST', headers: { 'thread-id': thread }, body: JSON.stringify({ model: 'gpt-test', input: [] }) })
+      if (enabled) {
+        for (const unknown of ['', 'unbound', 'not/an/id']) {
+          const refused = await post(unknown)
+          expect(refused.status).toBe(429)
+          await refused.text()
+        }
+        expect(select).not.toHaveBeenCalled()
       }
-      await fail(mode === 'other-model' ? 'different-model' : 'gpt-test', 1)
-      if (mode !== 'enabled') {
-        expect(switchAfterTierBudget).not.toHaveBeenCalled()
-        expect(server.turnStarts('th-1')).toHaveLength(1)
+      const agents = () => ctx.events.flatMap(e => e.type === 'agent.upsert' ? [e.agent] : [])
+      const tokens = (inputTokens: number) => s.push('thread/tokenUsage/updated', { threadId: 'th-2', turnId: 'tu-2', tokenUsage: { total: { inputTokens, outputTokens: 1, cachedInputTokens: 0 }, last: {}, modelContextWindow: null } })
+      tokens(20)
+      const child = await post('th-2')
+      if (!enabled) {
+        expect(child.status).toBe(429)
+        expect(select).not.toHaveBeenCalled()
+        expect(received).toEqual(['gpt-test'])
         return
       }
-      await vi.waitFor(() => expect(server.turnStarts('th-1')).toHaveLength(2))
-      expect(server.turnStarts('th-1')[1].params.model).toBe(top)
-      status = 429
-      await fail(top, 2)
-      await vi.waitFor(() => expect(server.turnStarts('th-1')).toHaveLength(3))
-      expect(server.turnStarts('th-1')[2].params.model).toBe('fast')
-      await fail('fast', 3)
-      expect(switchAfterTierBudget.mock.calls).toEqual([[top], ['fast']])
-      expect(server.of('thread/start')).toHaveLength(1)
-      expect(JSON.stringify(ctx.events)).not.toContain('NEVER_ECHO')
-    } finally {
-      proxy.closeAllConnections()
-      proxy.close()
-    }
+      expect(await child.json()).toMatchObject({ model: 'gpt-new' })
+      tokens(35)
+      const report = agents().findLast(a => a.id !== 'root')!
+      expect(report.model).toBe('gpt-new')
+      expect(report.usage?.models.map(m => [m.model, m.tokens.input])).toEqual([['gpt-test', 20], ['gpt-new', 15]])
+      expect(agents().findLast(a => a.id === 'root')?.model).toBe('gpt-test')
+      expect(await (await post('th-1')).json()).toMatchObject({ model: 'gpt-new' })
+      expect(agents().findLast(a => a.id === 'root')?.model).toBe('gpt-new')
+      expect(s.of('turn/start')).toHaveLength(2)
+      expect(s.of('thread/start')).toHaveLength(2)
+    } finally { proxy.closeAllConnections(); proxy.close() }
+  })
+
+  it.each(['report', 'bridge', 'lead', 'off', 'output', 'usage', 'conflict', 'unconfirmed', 'stale', 'usage-limit', 'rate-limit'])('delegated server_error recovery: %s', async mode => {
+    const received: string[] = []
+    const proxy = createHttpServer(async (req, res) => {
+      const parts = []
+      for await (const chunk of req) parts.push(chunk)
+      const { model } = JSON.parse(Buffer.concat(parts).toString())
+      received.push(model)
+      const error = { code: 'server_error', message: 'private upstream detail', ...(mode === 'conflict' && { error_code: 'PERMISSION_DENIED' }) }
+      const event = model === 'gpt-new' ? { type: 'response.completed', response: { output: [] } }
+        : { type: 'response.failed', response: { status: 'failed', error, usage: mode === 'usage' ? { input_tokens: 10 } : null } }
+      res.writeHead(200, { 'content-type': 'text/event-stream' }).end(`data: ${JSON.stringify(event)}\n\n`)
+    })
+    proxy.listen(0, '127.0.0.1')
+    await once(proxy, 'listening')
+    try {
+      const { adapter, servers } = setup()
+      const gatewayBudget = { select: vi.fn(), exhaust: vi.fn(), reportAlternative: vi.fn(() => 'gpt-new') }
+      const bridgedChild = mode === 'bridge' ? { agentId: 'b1', parentAgentId: 'root', roleId: 'r-lead' } : undefined
+      const ctx = ctxFor({ autoContinue: false, gatewayBudget, bridgedChild, connection: {
+        connection: 'proxy-0a1b2c3d', adapter: 'codex', codexAuth: 'apiKey', apiKey: 'fake-key',
+        models: ['gpt-test', 'gpt-new'],
+        openaiBaseUrl: `http://127.0.0.1:${(proxy.address() as { port: number }).port}/v1`, reportServerFallback: mode !== 'off'
+      } })
+      session = await adapter.start(ctx)
+      await vi.waitFor(() => expect(servers[0]?.turnStarts('th-1')).toHaveLength(1))
+      const s = servers[0]!
+      await s.ask('item/tool/call', { threadId: 'th-1', turnId: 'tu-1', callId: 'c-spawn', namespace: null, tool: 'spawn_report', arguments: { role: 'engineer', brief: 'Build it' } })
+      await vi.waitFor(() => expect(s.turnStarts('th-2')).toHaveLength(1))
+      const base = JSON.parse(s.options.config!.find(line => line.startsWith('model_providers.orgai.base_url='))!.split('=').slice(1).join('=')) as string
+      const threadId = mode === 'lead' || bridgedChild ? 'th-1' : 'th-2'
+      const post = async () => (await fetch(base + '/responses', { method: 'POST', headers: { 'thread-id': threadId },
+        body: JSON.stringify({ model: 'gpt-test', input: [] }) })).text()
+      const first = await post()
+      expect(first).toContain('server_error')
+      expect(first).not.toContain('private upstream')
+      expect(gatewayBudget.reportAlternative).not.toHaveBeenCalled()
+      if (mode === 'output') s.push('item/agentMessage/delta', { threadId, itemId: 'i1', delta: 'Started' })
+      if (mode !== 'unconfirmed') s.push('error', { threadId, turnId: mode === 'stale' ? 'old' : threadId === 'th-1' ? 'tu-1' : 'tu-2', willRetry: true,
+        error: { message: 'Retrying', codexErrorInfo: mode === 'usage-limit' ? 'usageLimitExceeded' : mode === 'rate-limit' ? 'rateLimitExceeded' : 'other' } })
+      const next = await post()
+      if (mode === 'report' || bridgedChild) {
+        expect(next).toContain('response.completed')
+        expect(received).toEqual(['gpt-test', 'gpt-test', 'gpt-new'])
+        expect(gatewayBudget.reportAlternative).toHaveBeenCalledOnce()
+        expect(s.of('turn/start')).toHaveLength(2)
+        if (bridgedChild) {
+          s.push('turn/completed', turnDone('th-1', 'tu-1'))
+          await session.send('Review the next finding')
+          expect(s.turnStarts('th-1').at(-1)!.params.model).toBeUndefined()
+          await post()
+          expect(received.at(-1)).toBe('gpt-test')
+          expect(ctx.events.flatMap(e => e.type === 'agent.upsert' && e.agent.id === 'root' ? [e.agent.model] : []).at(-1)).toBe('gpt-test')
+        }
+      } else {
+        expect(received).toEqual(['gpt-test', 'gpt-test'])
+        expect(gatewayBudget.reportAlternative).not.toHaveBeenCalled()
+      }
+      expect(gatewayBudget.select).not.toHaveBeenCalled()
+      expect(gatewayBudget.exhaust).not.toHaveBeenCalled()
+    } finally { proxy.closeAllConnections(); proxy.close() }
   })
 
   it('surfaces the installed metadata fallback warning once without changing the exact model id', async () => {

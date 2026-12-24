@@ -267,6 +267,7 @@ it.skipIf(!runInstalled).each([
 
 type OfflineThread = { id: string; path: string | null; turns: unknown[] }
 type OfflineResponsesRequest = {
+  model?: string
   tools: unknown[]
   input: Array<{ type: string; role?: string; call_id?: string; content?: unknown; output?: unknown }>
   instructions?: string
@@ -347,6 +348,7 @@ async function withInstalledResponses(
   outputs: ReadonlyArray<Record<string, unknown>>,
   run: (fixture: {
     home: string
+    base: string
     requests: OfflineResponsesRequest[]
     mcpRequests: string[]
     launch: (extraConfig?: (base: string) => string[]) => Promise<CodexAppServer>
@@ -385,6 +387,11 @@ async function withInstalledResponses(
 
       const item = outputs[requests.length]
       requests.push(body)
+      if (item?.type === 'response.failed') {
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        response.end(`event: response.failed\ndata: ${JSON.stringify(item)}\n\n`)
+        return
+      }
       if (!item) {
         response.writeHead(400).end('Unexpected extra offline Responses request')
         return
@@ -427,7 +434,7 @@ async function withInstalledResponses(
       await codex.start()
       return codex
     }
-    await run({ home, requests, mcpRequests, launch })
+    await run({ home, base, requests, mcpRequests, launch })
   } finally {
     http.close()
     http.closeAllConnections()
@@ -438,6 +445,74 @@ async function withInstalledResponses(
     }
   }
 }
+
+it.skipIf(!runInstalled)('installed Codex sends the exact lead and report aliases and correlates an early budget denial to the report', async () => {
+  const lead = 'company.services.gpt_astra_latest'
+  const report = 'company.services.gpt_terra_latest'
+  await withInstalledResponses([
+    assistantOutput('lead', 'Lead ready.'),
+    { type: 'response.failed', response: { status: 'failed', output: [], usage: null, error: { code: 'TIER_BUDGET_EXCEEDED' } } },
+    assistantOutput('report', 'Report complete.')
+  ], async ({ base, home, requests, launch }) => {
+    const seen: unknown[] = []
+    const gateway = await startCodexToolGateway(base + '/v1', 'offline', {
+      budgetFallback(model, rejected, threadId) {
+        seen.push({ model, rejected, threadId })
+        return rejected && model === report ? lead : undefined
+      }
+    })
+    try {
+      const codex = await launch(() => [`model_providers.offline.base_url=${JSON.stringify(gateway.baseUrl)}`])
+      const start = async (model: string, instructions: string) => (await codex.request<{ thread: OfflineThread }>('thread/start', {
+        model, cwd: home, ...offlinePolicy, developerInstructions: instructions, dynamicTools: [offlineDynamicTool]
+      })).thread.id
+      const parent = await start(lead, 'Coordinate the work.')
+      await completedOfflineTurn(codex, parent, 'Prepare the review.')
+      const child = await start(report, 'Review the assignment.')
+      await completedOfflineTurn(codex, child, 'Review the patch.')
+      expect(seen).toEqual([
+        { model: lead, rejected: false, threadId: parent },
+        { model: report, rejected: false, threadId: child },
+        { model: report, rejected: true, threadId: child }
+      ])
+      expect(requests.map(r => r.model)).toEqual([lead, report, lead])
+      expect(requests[2]).toEqual({ ...requests[1], model: lead })
+    } finally { gateway.close() }
+  })
+}, 30_000)
+
+it.skipIf(!runInstalled)('installed Codex retries server_error before a report can use another model', async () => {
+  const report = 'company.services.gpt_terra_latest'
+  const alternate = 'company.services.gpt_sol_latest'
+  const failure = { type: 'response.failed', response: { status: 'failed', output: [], usage: null, error: { code: 'server_error' } } }
+  await withInstalledResponses([failure, failure, assistantOutput('report', 'Report complete.')],
+    async ({ home, requests, base, launch }) => {
+      const signals: string[] = []
+      let child = ''
+      const gateway = await startCodexToolGateway(base + '/v1', 'offline', {
+        onReportServerError(model, thread, early) {
+          if (!early || thread !== child || model !== report) return
+          signals.push('server_error')
+          return signals.includes('retry') ? alternate : undefined
+        }
+      })
+      try {
+        const client = await launch(() => [`model_providers.offline.base_url=${JSON.stringify(gateway.baseUrl)}`,
+          'model_providers.offline.stream_max_retries=1'])
+        client.onNotification((method, value) => {
+          const event = parseNotification(method, value)
+          if (event?.kind === 'error' && event.willRetry && event.threadId === child && event.turnId) signals.push('retry')
+        })
+        child = (await client.request<{ thread: OfflineThread }>('thread/start', {
+          model: report, cwd: home, ...offlinePolicy, developerInstructions: 'Review the assignment.', dynamicTools: [offlineDynamicTool]
+        })).thread.id
+        await completedOfflineTurn(client, child, 'Review this patch.')
+        expect(signals).toEqual(['server_error', 'retry', 'server_error'])
+        expect(requests.map(r => r.model)).toEqual([report, report, alternate])
+        expect(requests[2]).toEqual({ ...requests[1], model: alternate })
+      } finally { gateway.close() }
+    })
+}, 30_000)
 
 it.skipIf(!runInstalled)('installed Codex isolated thread sends only its standalone tool and replays JSON text', async () => {
   const call = {

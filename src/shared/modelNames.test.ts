@@ -33,6 +33,13 @@ describe('friendlyModelName', () => {
     ['company_gateway_prod.services.claude_sonnet_latest', 'Claude Sonnet (Latest)'],
     ['company_gateway_prod.services.grok_4_fast', 'Grok 4 Fast'],
     ['company_gateway_prod.services.grok_latest', 'Grok (Latest)'],
+    ['company_gateway_prod.services.gemini_2_5_flash_latest', 'Gemini 2.5 Flash (Latest)'],
+    ['company_gateway_prod.services.deepseek_r1_latest', 'DeepSeek R1 (Latest)'],
+    ['company_gateway_prod.services.anything_else_latest', 'Anything Else (Latest)'],
+    ['company_gateway_prod.services.nova', 'Nova'],
+    ['company_gateway_prod.services.FooAI-3.5-fast-latest', 'FooAI 3.5 Fast (Latest)'],
+    ['company_gateway_prod.services.test_30b_chat', 'Test 30B Chat'],
+    ['company_gateway_prod.services.acme_42_turbo', 'Acme 42 Turbo'],
     ['company_gateway_prod.services.anthropic_claude_sonnet_latest', 'Claude Sonnet (Latest)'],
     ['company_gateway_prod.services.claude_opus_5_6_latest', 'Claude Opus 5.6 (Latest)'],
     ['system.ai.gpt-6-1-terra', 'GPT-6.1 Terra'],
@@ -60,7 +67,7 @@ describe('friendlyModelName', () => {
     expect(friendlyModelName(id)).toBe(label)
   })
 
-  it.each(['team-fast', 'system.ai.team-fast', 'databricks-team-fast', 'qwen38', 'muse-spark-1.3', 'opus', 'claude', 'claude-unknown-5', 'gpt-oss-120b', 'mistral-large-2411', 'gemini-2.0-flash-001', 'my_model:v2', 'a b'])(
+  it.each(['team-fast', 'system.ai.team-fast', 'databricks-team-fast', 'qwen38', 'muse-spark-1.3', 'us.vendor.model-1.2', 'vendor/model_name', 'opus', 'claude', 'claude-unknown-5', 'gpt-oss-120b', 'mistral-large-2411', 'gemini-2.0-flash-001', 'my_model:v2', 'a b'])(
     'passes %s through unchanged',
     (id) => {
       expect(friendlyModelName(id)).toBe(id)

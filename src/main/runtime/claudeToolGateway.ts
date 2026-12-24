@@ -4,19 +4,24 @@ import { Agent as HttpAgent, createServer, request as httpRequest, type Incoming
 import { Agent as HttpsAgent, request as httpsRequest } from 'node:https'
 import { pipeline } from 'node:stream'
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
+import { claudeCompatibilityRequest, DATABRICKS_CODING_AGENT_HEADER, isDatabricksClaudeGateway } from './claudeGatewayProfile'
+import { isProxyError, structuredBudgetCode, tierBudgetCode } from './proxyBudgetCodes'
 
 const PREFIX = 'orgai_fn_'
 /** The Messages API's own request size limit; a long session with images in its history gets near it. */
 const BODY_LIMIT = 32 * 1024 * 1024
 const RESPONSE_LIMIT = 16 * 1024 * 1024
 const FRAME_LIMIT = 1024 * 1024
+const BUDGET_PRELUDE_BYTES = 32 * 1024
+const BUDGET_PRELUDE_FRAMES = 8
+const MODEL_ATTEMPTS = 5
 type Json = Record<string, unknown>
 const record = (v: unknown): v is Json => !!v && typeof v === 'object' && !Array.isArray(v)
 
 /** Where a gateway request failed. Fixed values only: never upstream text, URLs, headers or bodies. */
 export type GatewayFailurePhase = 'request' | 'upstream-connect' | 'upstream-status' | 'stream'
 export type GatewayFailureReason =
-  | 'request-invalid' | 'request-too-large'
+  | 'request-invalid' | 'request-too-large' | 'budget-selection-refused'
   | 'upstream-unreachable' | 'upstream-timeout' | 'upstream-redirect' | 'upstream-http-error'
   | 'response-invalid' | 'response-too-large' | 'unknown-tool-alias'
   | 'upstream-dropped' | 'event-invalid' | 'event-too-large' | 'event-incomplete'
@@ -39,11 +44,11 @@ export interface GatewayFailure {
   route: GatewayRouteKind
   /**
    * The error code or type, and only when it is on the route's fixed allowlist
-   * (`RELAYED_ERROR_TYPES` for Claude, `REPORTED_RESPONSES_ERROR_CODES` for Codex); absent otherwise. Always the
+   * (Claude error types, Responses error codes and recognized budget codes); absent otherwise. Always the
    * allowlist constant's own string, never upstream text.
    */
   upstreamCode?: string
-  /** A known Responses field, never a user-supplied name, value or arbitrary path. */
+  /** A known provider field, never a user-supplied name, value or arbitrary path. */
   upstreamParam?: string
   /** A coarse message hint only, never a signal to switch models, bill or change retry behaviour. */
   upstreamHint?: string
@@ -56,6 +61,11 @@ export const RESPONSE_PARAMS: ReadonlySet<string> = new Set([
   'reasoning', 'reasoning.effort', 'reasoning.summary', 'include', 'reasoning.encrypted_content',
   'stream', 'stream_options', 'store', 'prompt_cache_key', 'prompt_cache_retention', 'client_metadata',
   'metadata', 'service_tier', 'temperature', 'max_output_tokens', 'previous_response_id', 'text', 'text.verbosity'
+])
+const MESSAGES_PARAMS: ReadonlySet<string> = new Set([
+  'model', 'messages', 'system', 'tools', 'tool_choice', 'thinking', 'thinking.type', 'thinking.display', 'output_config', 'output_config.effort',
+  'output_config.format', 'cache_control', 'betas', 'anthropic-beta', 'anthropic-version', 'max_tokens', 'stream',
+  'temperature', 'top_p', 'top_k', 'stop_sequences', 'metadata', 'service_tier', 'context_management', 'mcp_servers'
 ])
 
 /** The allowlist's own string equal to `value`, else undefined: upstream text never passes through. */
@@ -115,6 +125,7 @@ export function preHeaderAnswer(reason: GatewayFailureReason): { status: number;
     case 'upstream-unreachable': return { status: 502, type: 'api_error', message: 'OrgAI provider gateway: the proxy could not be reached or closed the connection.' }
     case 'request-too-large': return { status: 413, type: 'request_too_large', message: 'OrgAI provider gateway: the request is larger than the 32 MB limit.' }
     case 'request-invalid': return { status: 400, type: 'invalid_request_error', message: 'OrgAI provider gateway: the request is not valid JSON or has invalid tools.' }
+    case 'budget-selection-refused': return { status: 400, type: 'invalid_request_error', message: 'OrgAI provider gateway: no model is available for this request under the current budget policy.' }
     default: return { status: 502, type: 'api_error', message: `OrgAI provider gateway: the proxy's response could not be relayed (${reason}).` }
   }
 }
@@ -152,6 +163,17 @@ const DEFAULT_LIMITS: GatewayLimits = {
 export interface ProviderGatewayOptions {
   /** Called once per failed request with fixed values only. */
   onFailure?: (info: GatewayFailure) => void
+  /** Connection-local selection. The first call checks the submitted model; later calls follow an explicit rejection. */
+  budgetFallback?: (model: string, rejected: boolean, threadId?: string) => string | undefined
+  /** Observe an explicit rejection that cannot be replayed, without selecting a replacement for this request. */
+  onTierExhausted?: (model: string, threadId?: string) => void
+  /** Codex report only. The adapter checks the owning turn and prior retry before allowing a change. */
+  onReportServerError?: (model: string, threadId: string, canReplay: boolean) => string | undefined
+  onResponseProgress?: (threadId: string) => void
+  /** Re-check the session before retrying a Unity Gateway validation rejection. */
+  allowClaudeCompatibilityRetry?: () => boolean
+  /** Recheck a report-local replacement for later requests in the same turn. */
+  reportModel?: (model: string, threadId: string) => string | undefined
   limits?: Partial<GatewayLimits>
 }
 
@@ -182,7 +204,7 @@ export function gatewayFailureLogger(log: (line: string) => void, opts: { perMin
     // Fixed values only: never the upstream address, headers, bodies or error text.
     // upstreamCode comes from an allowlist; the shape check is a second guard so no other text can reach the line.
     const upstream = typeof info.upstreamCode === 'string' && /^[a-zA-Z_]{1,64}$/.test(info.upstreamCode) ? info.upstreamCode : undefined
-    const param = allowlisted(RESPONSE_PARAMS, info.upstreamParam)
+    const param = allowlisted(info.route === 'messages' || info.route === 'count_tokens' ? MESSAGES_PARAMS : RESPONSE_PARAMS, info.upstreamParam)
     const hint = allowlisted(RESPONSE_HINTS, info.upstreamHint)
     const detail = [info.reason, info.status !== undefined ? `HTTP ${info.status}` : undefined, info.code, upstream,
       param && `field ${param}`, hint && `hint: ${hint}`].filter(Boolean).join(', ')
@@ -225,8 +247,9 @@ export class ProviderToolNames {
       return { ...value, name: alias }
     })
     const content = (value: unknown): unknown => Array.isArray(value) ? value.map(part => {
-      if (!record(part) || part.type !== 'tool_use' || typeof part.name !== 'string') return part
-      return { ...part, name: this.encode(part.name) }
+      if (!record(part)) return part
+      if (part.type === 'tool_use' && typeof part.name === 'string') return { ...part, name: this.encode(part.name) }
+      return mapToolReferences(part, name => this.encode(name))
     }) : value
     const messages = Array.isArray(body.messages) ? body.messages.map(message => record(message)
       ? { ...message, content: content(message.content) } : message) : body.messages
@@ -234,6 +257,28 @@ export class ProviderToolNames {
       ? { ...body.tool_choice, name: this.encode(body.tool_choice.name) } : body.tool_choice
     return { body: { ...body, ...(body.tools !== undefined ? { tools } : {}), ...(messages !== undefined ? { messages } : {}), ...(choice !== undefined ? { tool_choice: choice } : {}) }, names }
   }
+}
+
+/** Tool Search references use a separate structured tool_name field. Leave text and invocation input opaque. */
+function mapToolReferences(value: Json, rename: (name: string) => string): Json {
+  const reference = (part: unknown): unknown => record(part) && part.type === 'tool_reference' && typeof part.tool_name === 'string'
+    ? { ...part, tool_name: rename(part.tool_name) } : part
+  if (value.type === 'tool_reference') return reference(value) as Json
+  if (value.type === 'tool_result' && Array.isArray(value.content)) {
+    return { ...value, content: value.content.map(reference) }
+  }
+  if (value.type === 'tool_search_tool_result' && record(value.content) && value.content.type === 'tool_search_tool_search_result' &&
+      Array.isArray(value.content.tool_references)) {
+    return { ...value, content: { ...value.content, tool_references: value.content.tool_references.map(reference) } }
+  }
+  return value
+}
+
+function canonicalToolName(name: string, names: ReadonlyMap<string, string>): string {
+  const canonical = names.get(name)
+  if (canonical !== undefined) return canonical
+  if (name.startsWith(PREFIX)) throw new GatewayFault('unknown-tool-alias', 'Unknown provider tool name.')
+  return name
 }
 
 /**
@@ -244,14 +289,12 @@ export class ProviderToolNames {
  */
 export function canonicalToolResponse(value: unknown, names: ReadonlyMap<string, string>): unknown {
   if (!record(value)) return value
-  if (isClaudeFailure(value)) return { type: 'error', error: { type: relayedErrorType(value), message: 'Provider request failed.' } }
+  if (isProxyError(value)) return { type: 'error', error: { type: relayedErrorType(value), message: 'Provider request failed.' } }
   if (value.type === 'tool_use') {
     if (typeof value.name !== 'string') throw new GatewayFault('response-invalid', 'Unknown provider tool name.')
-    const name = names.get(value.name)
-    if (name !== undefined) return { ...value, name }
-    if (value.name.startsWith(PREFIX)) throw new GatewayFault('unknown-tool-alias', 'Unknown provider tool name.')
-    return value
+    return { ...value, name: canonicalToolName(value.name, names) }
   }
+  if (value.type === 'tool_reference' || value.type === 'tool_search_tool_result') return mapToolReferences(value, name => canonicalToolName(name, names))
   const out = { ...value }
   if (Array.isArray(value.content)) out.content = value.content.map(part => canonicalToolResponse(part, names))
   if (record(value.content_block)) out.content_block = canonicalToolResponse(value.content_block, names)
@@ -282,53 +325,177 @@ async function write(response: ServerResponse, text: string): Promise<void> {
   }
 }
 
+interface GatewayDecoded {
+  value: unknown
+  failure?: GatewayErrorInfo
+}
+
+interface StreamBudgetRejection {
+  frames: string[]
+  failure?: GatewayErrorInfo
+}
+
 /**
  * Streaming is frame-bounded and awaits downstream backpressure before reading another upstream chunk. Comment
  * and ping frames pass through. A final event that lacks only its closing blank line is relayed; one cut inside
  * its data is `event-incomplete`.
  */
-export async function relayToolEvents(source: AsyncIterable<Uint8Array>, response: ServerResponse, names: ReadonlyMap<string, string> | ((value: unknown) => unknown)): Promise<void> {
+async function relayToolEvents(source: AsyncIterable<Uint8Array>, response: ServerResponse,
+  decode: (value: unknown) => GatewayDecoded, report: (failure?: GatewayErrorInfo) => void, recovery?: {
+  buffer: boolean
+  inspect(value: unknown, canReplay: boolean): boolean
+  release(): void
+}): Promise<StreamBudgetRejection | undefined> {
   const decoder = new TextDecoder()
   let pending = ''
-  const frame = (text: string): string => {
+  let beforeOutput = !!recovery?.buffer
+  let preludeBytes = 0
+  const prelude: string[] = []
+  const flushPrelude = async (): Promise<void> => {
+    beforeOutput = false
+    recovery?.release()
+    for (const text of prelude.splice(0)) await write(response, text)
+  }
+  const frame = async (text: string): Promise<StreamBudgetRejection | undefined> => {
     const lines = text.split('\n')
     const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')
-    const event = lines.findLast(line => line.startsWith('event:'))?.slice(6).trim()
+    const events = lines.filter(line => line.startsWith('event:')).map(line => line.slice(6).trim())
+    const event = events.at(-1)
     const errorFrame = event === 'error' || event === 'response.failed'
     const empty = !data || data === '[DONE]'
-    if (empty && !errorFrame) return text + '\n\n'
     let parsed: unknown
-    try { parsed = empty ? {} : JSON.parse(data) } catch { throw new GatewayFault('event-invalid', 'Invalid provider event.') }
-    // A gateway can put the error discriminator in the SSE event line alone. Never pass through
-    // an error frame's upstream id, comments, retry hint or arbitrary event names.
-    if (errorFrame && (!record(parsed) || parsed.type !== event)) {
-      parsed = { ...(record(parsed) ? parsed : {}), type: event }
+    let encoded = text + '\n\n'
+    if (!empty || errorFrame) {
+      try { parsed = empty ? {} : JSON.parse(data) } catch { throw new GatewayFault('event-invalid', 'Invalid provider event.') }
+      const raw = parsed
+      // Some gateways place the failure discriminator in the event line alone. Inspect the original payload
+      // before normalizing it so a conflicting data discriminator cannot authorize replay.
+      if (errorFrame && (!record(parsed) || parsed.type !== event)) {
+        parsed = withErrorType(parsed, event)
+      }
+      const candidate = recovery && events.length <= 1 && (event === undefined || errorFrame) && isProxyError(parsed) &&
+        recovery.inspect(raw, beforeOutput && !hasPartialOutput(raw))
+      const { value: decoded, failure } = decode(parsed)
+      encoded = record(decoded) && (decoded.type === 'error' || decoded.type === 'response.failed')
+        ? `event: ${decoded.type}\ndata: ${JSON.stringify(decoded)}\n\n`
+        : lines.filter(line => !line.startsWith('data:')).concat(`data: ${JSON.stringify(decoded)}`).join('\n') + '\n\n'
+      if (candidate) return { frames: [...prelude, encoded], failure }
+      report(failure)
     }
-    const decoded = typeof names === 'function' ? names(parsed) : canonicalToolResponse(parsed, names)
-    if (record(decoded) && (decoded.type === 'error' || decoded.type === 'response.failed')) {
-      return `event: ${decoded.type}\ndata: ${JSON.stringify(decoded)}\n\n`
+    if (beforeOutput) {
+      preludeBytes += Buffer.byteLength(encoded)
+      if (prelude.length < BUDGET_PRELUDE_FRAMES && preludeBytes <= BUDGET_PRELUDE_BYTES &&
+          events.length <= 1 && isPrelude(lines, data, event, parsed)) {
+        prelude.push(encoded)
+        return undefined
+      }
+      await flushPrelude()
     }
-    return lines.filter(line => !line.startsWith('data:')).concat(`data: ${JSON.stringify(decoded)}`).join('\n') + '\n\n'
+    await write(response, encoded)
+    return undefined
   }
-  for await (const chunk of source) {
-    pending += decoder.decode(chunk, { stream: true })
-    // CRLF is normalized only when the complete frame is available, so split CR/LF chunks remain valid.
-    let match: RegExpExecArray | null
-    while ((match = /\r?\n\r?\n/.exec(pending))) {
-      if (Buffer.byteLength(pending.slice(0, match.index)) > FRAME_LIMIT) throw new GatewayFault('event-too-large', 'Provider gateway event limit exceeded.')
-      await write(response, frame(pending.slice(0, match.index).replaceAll('\r\n', '\n')))
-      pending = pending.slice(match.index + match[0].length)
+  let rejection: StreamBudgetRejection | undefined
+  try {
+    for await (const chunk of source) {
+      pending += decoder.decode(chunk, { stream: true })
+      // CRLF is normalized only when the complete frame is available, so split CR/LF chunks remain valid.
+      let match: RegExpExecArray | null
+      while ((match = /\r?\n\r?\n/.exec(pending))) {
+        if (Buffer.byteLength(pending.slice(0, match.index)) > FRAME_LIMIT) throw new GatewayFault('event-too-large', 'Provider gateway event limit exceeded.')
+        rejection = await frame(pending.slice(0, match.index).replaceAll('\r\n', '\n'))
+        if (rejection) return rejection
+        pending = pending.slice(match.index + match[0].length)
+      }
+      if (Buffer.byteLength(pending) > FRAME_LIMIT) throw new GatewayFault('event-too-large', 'Provider gateway event limit exceeded.')
     }
-    if (Buffer.byteLength(pending) > FRAME_LIMIT) throw new GatewayFault('event-too-large', 'Provider gateway event limit exceeded.')
+    pending += decoder.decode()
+    const last = pending.replace(/(?:\r?\n)+$/, '')
+    if (last.trim()) {
+      try {
+        rejection = await frame(last.replaceAll('\r\n', '\n'))
+        if (rejection) return rejection
+      } catch (error) {
+        throw error instanceof GatewayFault && error.reason === 'event-invalid' ? new GatewayFault('event-incomplete', 'Incomplete provider event.') : error
+      }
+    }
+  } catch (error) {
+    // The complete terminal frame was retained before the source was closed.
+    if (rejection) return rejection
+    if (beforeOutput) await flushPrelude()
+    throw error
   }
-  pending += decoder.decode()
-  const last = pending.replace(/(?:\r?\n)+$/, '')
-  if (!last.trim()) return
-  let text: string
-  try { text = frame(last.replaceAll('\r\n', '\n')) } catch (error) {
-    throw error instanceof GatewayFault && error.reason === 'event-invalid' ? new GatewayFault('event-incomplete', 'Incomplete provider event.') : error
+  if (beforeOutput) await flushPrelude()
+  return undefined
+}
+
+const USAGE_FIELD = /^usage(?:_?details|_?metadata)?$/i
+const TOKEN_FIELD = /^(?:input|output|prompt|completion|total|reasoning|cached|billed|cache.*)_?tokens(?:_?details)?$/i
+const COST_FIELD = /^(?:(?:total|billed|provider|gateway|response|actual|input|output)_?)?(?:cost|charge(?:d|s)?|bill(?:ed|ing))(?:_?(?:cost|amount|usd|total|units))*$/i
+const OTHER_METER_FIELD = /^(?:cache_?(?:creation|read)|server_?tool_?use)$/i
+
+function zeroMeter(value: unknown, depth = 0): boolean {
+  if (value === 0) return true
+  if (!record(value) || depth >= 8) return false
+  return Object.entries(value).every(([key, measure]) => {
+    // Known Claude usage metadata carries no counts or prices.
+    if (key === 'service_tier' || key === 'inference_geo' || key === 'currency') return typeof measure === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(measure)
+    return zeroMeter(measure, depth + 1)
+  })
+}
+
+function hasMeteredUsage(part: Json, response: Json | undefined): boolean {
+  return Object.entries(part).some(([key, measure]) => {
+    // A Responses lifecycle envelope has null usage until it has counters.
+    if (key === 'usage' && measure === null && part === response) return false
+    if (USAGE_FIELD.test(key)) return !record(measure) || !zeroMeter(measure)
+    return (TOKEN_FIELD.test(key) || COST_FIELD.test(key) || OTHER_METER_FIELD.test(key)) && !zeroMeter(measure)
+  })
+}
+
+function isResponseTextConfig(value: unknown): boolean {
+  if (!record(value) || !record(value.format)) return false
+  return value.format.type === 'text' && Object.keys(value.format).length === 1 &&
+    Object.keys(value).every(key => key === 'format' || key === 'verbosity') &&
+    (value.verbosity === undefined || value.verbosity === null || value.verbosity === 'low' || value.verbosity === 'medium' || value.verbosity === 'high')
+}
+
+function hasPartialOutput(value: unknown, prelude = false): boolean {
+  if (!record(value)) return false
+  const response = record(value.response) ? value.response : undefined
+  const parts = [value, response, value.message, value.error, response?.error].filter(record)
+  return parts.some(part =>
+    [part.output, part.content].some(items => items !== undefined && (!Array.isArray(items) || items.length > 0)) ||
+    [part.delta, part.item, part.content_block, part.tool_calls, part.stop_reason, part.refusal, part.arguments, part.completed_at].some(item => item != null) ||
+    (part.text != null && !(part === response && isResponseTextConfig(part.text))) ||
+    part.completed === true || (part.status !== undefined && part.status !== 'queued' && part.status !== 'in_progress' &&
+      (prelude || (part.status !== 'failed' && !(part === value && part.status === 429)))) ||
+    hasMeteredUsage(part, response))
+}
+
+function withErrorType(value: unknown, type: 'error' | 'response.failed'): Json {
+  const normalized = { ...(record(value) ? value : {}), type }
+  if (tierBudgetCode(structuredBudgetCode(normalized)) && !tierBudgetCode(structuredBudgetCode(value))) {
+    return { type, error: { code: 'BUDGET_EXCEEDED' } }
   }
-  await write(response, text)
+  return normalized
+}
+
+/** Only lifecycle frames with no model output may be withheld to allow a retry. Unknown frames commit the stream. */
+function isPrelude(lines: string[], data: string, event: string | undefined, value: unknown): boolean {
+  if (!data) return lines.every(line => !line.trim() || line.startsWith(':') || event === 'ping' && line.startsWith('event:'))
+  if (!record(value) || typeof value.type !== 'string' || (event !== undefined && event !== value.type) || hasPartialOutput(value, true)) return false
+  if (value.type === 'ping') return Object.keys(value).length === 1
+  if (value.type === 'message_start') return record(value.message)
+  if (value.type === 'response.created' || value.type === 'response.in_progress') {
+    return record(value.response) && (value.response.status === undefined || value.response.status === 'queued' || value.response.status === 'in_progress')
+  }
+  return false
+}
+
+function restoreClaudeModel(value: unknown, model: string): unknown {
+  if (!record(value)) return value
+  if (value.type === 'message_start' && record(value.message)) return { ...value, message: { ...value.message, model } }
+  return value.type === 'message' ? { ...value, model } : value
 }
 
 /** Body of an upstream response with any content coding removed (we ask for identity; a proxy may still compress). */
@@ -396,10 +563,12 @@ async function upstreamCall(target: URL, headers: OutgoingHttpHeaders, outgoing:
 }
 
 /**
- * Reads, parses, maps and serializes one agent request. The raw text, parsed body and mapped body are locals here,
- * so only the serialized bytes and the protocol's decoder outlive the call.
+ * The mapped body is retained only while recovery is possible. It is serialized once per selected model
+ * using the same alias map for the whole client request.
  */
-async function readAgentRequest(request: IncomingMessage, protocol: ProviderGatewayProtocol): Promise<{ outgoing: OutgoingBody; decode(value: unknown): unknown; onRejected?: (info: GatewayFailure) => void }> {
+async function readAgentRequest(request: IncomingMessage, protocol: ProviderGatewayProtocol, recoverBudget: boolean): Promise<{
+  outgoing: OutgoingBody; decode(value: unknown): unknown; retry?: { model: string; body: Json; encode(model: string): Buffer }
+}> {
   let text: string
   try { text = await boundedBody(request, BODY_LIMIT, 'request-too-large') } catch (error) {
     if (error instanceof GatewayFault) throw error
@@ -410,7 +579,10 @@ async function readAgentRequest(request: IncomingMessage, protocol: ProviderGate
   if (!record(body)) throw new GatewayFault('request-invalid')
   let mapped: ReturnType<ProviderGatewayProtocol['request']>
   try { mapped = protocol.request(body) } catch { throw new GatewayFault('request-invalid') }
-  return { outgoing: { bytes: Buffer.from(JSON.stringify(mapped.body), 'utf8') }, decode: mapped.decode, onRejected: mapped.onRejected }
+  const retry = recoverBudget && typeof mapped.body.model === 'string' && mapped.body.model
+    ? { model: mapped.body.model, body: mapped.body, encode: (model: string) => Buffer.from(JSON.stringify({ ...mapped.body, model }), 'utf8') }
+    : undefined
+  return { outgoing: { bytes: Buffer.from(JSON.stringify(mapped.body), 'utf8') }, decode: mapped.decode, retry }
 }
 
 export interface ClaudeToolGateway {
@@ -422,7 +594,9 @@ type GatewayHttpError = { type: string; message: string; code?: string }
 
 export interface ProviderGatewayProtocol {
   route: RegExp
-  request(body: Json): { body: Json; decode(value: unknown): unknown; onRejected?: (info: GatewayFailure) => void }
+  /** Set by the Messages mapper only for a saved Unity AI Gateway endpoint. */
+  databricksCodingAgent?: boolean
+  request(body: Json): { body: Json; decode(value: unknown): unknown }
   /** A provider-specific HTTP error with fixed fields. The gateway omits upstream headers for this reply. */
   httpError?(status: number, value: unknown): GatewayHttpError | undefined
   /**
@@ -441,24 +615,55 @@ export interface ProviderGatewayProtocol {
    * relays the decoded event.
    */
   errorEvent?(value: unknown): GatewayErrorInfo | undefined
+  reportServerError?(value: unknown): boolean
   /** Optional diagnostic for a bounded non-2xx body. Does not affect status or retry headers. */
-  httpErrorInfo?(value: unknown): GatewayErrorInfo | undefined
+  httpErrorInfo?(value: unknown, status: number): GatewayErrorInfo | undefined
 }
 
 /** Anthropic's in-stream error event shape (as sent by the Messages API for a mid-stream failure). */
 export const claudeStreamError = (reason: GatewayFailureReason): string =>
   `event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: 'api_error', message: `OrgAI provider gateway: the provider stream failed (${reason}).` } })}\n\n`
 
-function isClaudeFailure(value: Json): boolean {
-  return value.type === 'error' || value.type === 'response.failed' ||
-    (value.type === undefined && (value.error != null || value.error_code != null))
+/** An Anthropic in-stream error with an allowlisted error type or structured budget code. */
+export function claudeErrorEvent(value: unknown): { upstreamCode?: string } | undefined {
+  if (!record(value) || !isProxyError(value)) return undefined
+  const upstreamCode = structuredBudgetCode(value) ?? allowlisted(RELAYED_ERROR_TYPES, record(value.error) ? value.error.type : undefined)
+  return upstreamCode !== undefined ? { upstreamCode } : {}
 }
 
-/** An Anthropic in-stream `error` event, with its `error.type` when that is in `RELAYED_ERROR_TYPES`. */
-export function claudeErrorEvent(value: unknown): { upstreamCode?: string } | undefined {
-  if (!record(value) || !isClaudeFailure(value)) return undefined
-  const upstreamCode = allowlisted(RELAYED_ERROR_TYPES, record(value.error) ? value.error.type : undefined)
-  return upstreamCode !== undefined ? { upstreamCode } : {}
+const VALIDATION_CODES = new Set([
+  'INVALID_PARAMETER_VALUE', 'INVALID_ARGUMENT', 'BAD_REQUEST', 'INVALID_REQUEST', 'UNPROCESSABLE_ENTITY',
+  'invalid_request_error', 'invalid_request', 'unsupported_parameter', 'unsupported_value', 'request_too_large'
+])
+
+function claudeHttpErrorInfo(value: unknown, status: number): GatewayErrorInfo | undefined {
+  const budget = structuredBudgetCode(value)
+  if (budget) return { upstreamCode: budget }
+  if ((status !== 400 && status !== 422) || !record(value)) return undefined
+  const error = record(value.error) ? value.error : {}
+  const upstreamCode = [error.code, error.error_code, value.error_code, value.code, error.type, value.type]
+    .map(code => allowlisted(VALIDATION_CODES, code)).find(Boolean)
+  let upstreamParam = [error.param, error.field, error.parameter, value.param, value.field, value.parameter]
+    .map(param => allowlisted(MESSAGES_PARAMS, param)).find(Boolean)
+  if (!upstreamParam && Array.isArray(value.detail)) {
+    // A 422 validation list can name a field as a structured body path. Report exact known paths only.
+    for (const entry of value.detail) {
+      if (!record(entry) || !Array.isArray(entry.loc) || entry.loc[0] !== 'body' || entry.loc.length > 3 ||
+          !entry.loc.every(part => typeof part === 'string')) continue
+      upstreamParam = allowlisted(MESSAGES_PARAMS, entry.loc.slice(1).join('.'))
+      if (upstreamParam) break
+    }
+  }
+  // Some Anthropic-compatible gateways provide only a standard validation sentence. Extract a fixed field
+  // name for diagnostics; the body and all values stay outside the log and SDK reply.
+  const rawMessage = error.message ?? value.message ?? value.detail
+  if (!upstreamParam && typeof rawMessage === 'string') {
+    const message = rawMessage.slice(0, 1024)
+    const named = /\b(?:unsupported|unknown|unrecognized|unexpected|invalid) (?:request )?(?:parameter|field|argument)(?: name)?[:\s]+[`'"]?([a-z_.\d-]+)(?=[`'":,\s]|$)/i.exec(message)
+    const leading = /^([a-z_.\d-]+):\s/i.exec(message)
+    upstreamParam = allowlisted(MESSAGES_PARAMS, named?.[1]) ?? allowlisted(MESSAGES_PARAMS, leading?.[1])
+  }
+  return { upstreamCode, upstreamParam }
 }
 
 /** Proxy connections only: the SDK and all hook/permission/native-MCP paths continue to see canonical identities. */
@@ -466,6 +671,7 @@ export async function startClaudeToolGateway(upstreamBase: string, credentials: 
   const registry = new ProviderToolNames()
   return startProviderToolGateway(upstreamBase, credentials, {
     route: /^v1\/messages(?:\/count_tokens)?(?:\?[^#]*)?$/,
+    databricksCodingAgent: isDatabricksClaudeGateway(upstreamBase),
     request(input) {
       // The decoder closes over the names map only, never the request body.
       const { body, names } = registry.request(input)
@@ -473,7 +679,8 @@ export async function startClaudeToolGateway(upstreamBase: string, credentials: 
     },
     streamError: claudeStreamError,
     completes: value => record(value) && value.type === 'message_stop',
-    errorEvent: claudeErrorEvent
+    errorEvent: claudeErrorEvent,
+    httpErrorInfo: claudeHttpErrorInfo
   }, options)
 }
 
@@ -502,7 +709,6 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
     const route = routeKind(suffix)
     // At most one report per request: an error event followed by a dropped stream is reported once, as the event.
     let reported = false
-    let onRejected: ((info: GatewayFailure) => void) | undefined
     const report = (info: Pick<GatewayFailure, 'phase' | 'reason' | 'status' | 'code'> & GatewayErrorInfo): void => {
       if (reported) return
       reported = true
@@ -514,7 +720,6 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
         ...(info.upstreamHint !== undefined ? { upstreamHint: info.upstreamHint } : {})
       }
       notify(failure)
-      try { onRejected?.(failure) } catch { /* a local policy observer cannot break the response */ }
     }
     const abort = new AbortController()
     let timedOut = false
@@ -532,81 +737,187 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
     const cancel = (): void => { if (!response.writableFinished) clientGone = true; abort.abort() }
     response.once('close', cancel)
     try {
-      const prepared = await readAgentRequest(request, protocol)
-      onRejected = prepared.onRejected
-      const outgoing = prepared.outgoing
-      const decode = (value: unknown): unknown => {
+      const budgetFallback = (route === 'messages' || route === 'responses') ? options.budgetFallback : undefined
+      const wireThread = route === 'responses' ? request.headers['thread-id'] : undefined
+      const threadId = typeof wireThread === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(wireThread) ? wireThread : undefined
+      const reportError = threadId && route === 'responses' ? options.onReportServerError : undefined
+      const unity = protocol.databricksCodingAgent && route === 'messages' && !!request.headers['anthropic-beta']
+      const prepared = await readAgentRequest(request, protocol, !!budgetFallback || !!reportError || !!unity)
+      let model = prepared.retry?.model
+      let changedModel = false
+      const usedModels = new Set<string>()
+      const setModel = (replacement: string): void => {
+        prepared.outgoing.bytes = prepared.retry!.encode(replacement)
+        usedModels.add(replacement)
+        model = replacement
+        changedModel = true
+      }
+      if (model !== undefined) {
+        usedModels.add(model)
+        if (abort.signal.aborted) throw new GatewayFault(timedOut ? 'upstream-timeout' : 'budget-selection-refused')
+        let initial: string | undefined
+        try {
+          initial = budgetFallback?.(model, false, threadId)
+          if (!initial && threadId && reportError) initial = options.reportModel?.(model, threadId)
+        } catch { throw new GatewayFault('budget-selection-refused') }
+        if (typeof initial === 'string' && initial && !usedModels.has(initial)) setModel(initial)
+      }
+      const decode = (value: unknown): GatewayDecoded => {
         const out = prepared.decode(value)
         if (protocol.completes?.(value)) completed = true
-        // Reported, not cut: the decoded event (allowlisted code, fixed text) still reaches the agent.
-        const failed = protocol.errorEvent?.(value)
-        if (failed) report({ phase: 'stream', reason: 'upstream-error-event', ...failed })
-        return out
+        return {
+          value: route === 'messages' && changedModel && model ? restoreClaudeModel(out, model) : out,
+          failure: protocol.errorEvent?.(value)
+        }
+      }
+      const reportErrorEvent = (failure?: GatewayErrorInfo): void => {
+        if (failure) report({ phase: 'stream', reason: 'upstream-error-event', ...failure })
       }
       const headers: Record<string, string> = { 'content-type': 'application/json', 'accept-encoding': 'identity' }
       for (const name of ['anthropic-version', 'anthropic-beta', 'accept']) {
         const value = request.headers[name]
         if (typeof value === 'string') headers[name] = value
       }
+      if (protocol.databricksCodingAgent) headers[DATABRICKS_CODING_AGENT_HEADER] = 'true'
       if (credentials.token) headers.authorization = `Bearer ${credentials.token}`
       if (credentials.apiKey) headers['x-api-key'] = credentials.apiKey
-      phase = 'upstream-connect'
-      idle.refresh()
-      let result: IncomingMessage
-      try {
-        // upstreamCall drops `outgoing.bytes` once the request is written (or has failed).
-        result = await upstreamCall(new URL(upstreamBase.replace(/\/$/, '') + '/' + suffix), headers, outgoing, abort.signal, agents, limits.staleSocketRetryWindowMs)
-      } catch (error) { throw new GatewayFault(timedOut ? 'upstream-timeout' : 'upstream-unreachable', undefined, gatewayErrorCode(error)) }
-      idle.refresh()
-      phase = 'upstream-status'
-      const status = result.statusCode ?? 502
-      if (status >= 300 && status < 400) { result.destroy(); throw new GatewayFault('upstream-redirect') }
-      const ok = status >= 200 && status < 300
-      const contentType = result.headers['content-type']
-      const type = typeof contentType === 'string' ? contentType.split(';', 1)[0]!.trim().toLowerCase() : 'application/json'
-      const streaming = type === 'text/event-stream'
-      let providerError: GatewayHttpError | undefined
-      let errorInfo: GatewayErrorInfo | undefined
-      let errorType = 'api_error'
-      if (!ok) {
+      const target = new URL(upstreamBase.replace(/\/$/, '') + '/' + suffix)
+      const originalBetas = headers['anthropic-beta']
+      let compatibilityTried = false
+      for (let attempt = 1; ; attempt++) {
+        if (attempt >= MODEL_ATTEMPTS) prepared.retry = undefined
+        let observed = false
+        let reportFailure = false
+        const inspect = (value: unknown, canReplay: boolean): boolean => {
+          if (!model || observed || abort.signal.aborted) return false
+          if (phase === 'stream' && reportError && threadId && !changedModel && protocol.reportServerError?.(value)) {
+            observed = true
+            if (canReplay && prepared.retry) {
+              reportFailure = true
+              return true
+            }
+            reportError(model, threadId, false)
+            return false
+          }
+          if (!budgetFallback || !tierBudgetCode(structuredBudgetCode(value))) return false
+          observed = true
+          if (canReplay && prepared.retry) return true
+          try { options.onTierExhausted?.(model, threadId) } catch { /* local diagnostics cannot break the relay */ }
+          return false
+        }
+        const select = (): string | undefined => {
+          if (!model || abort.signal.aborted) return undefined
+          try {
+            const replacement = reportFailure && threadId ? reportError?.(model, threadId, true) : budgetFallback?.(model, true, threadId)
+            if (typeof replacement === 'string' && replacement && !usedModels.has(replacement) && !abort.signal.aborted) return replacement
+          } catch { /* fail closed and relay the current sanitized rejection */ }
+          return undefined
+        }
+        phase = 'upstream-connect'
+        idle.refresh()
+        let result: IncomingMessage
         try {
-          const body: unknown = JSON.parse(await boundedBody(decodedBody(result), ERROR_BODY_LIMIT, 'response-too-large'))
-          providerError = protocol.httpError?.(status, body)
-          errorInfo = protocol.httpErrorInfo?.(body)
-          if (!providerError) errorType = relayedErrorType(body)
-        } catch { /* keep the fixed fallback for unreadable or oversized bodies */ }
-        result.destroy()
-        if (clientGone) { response.destroy(); return }
-      }
-      response.statusCode = status
-      response.setHeader('content-type', ok && streaming ? 'text/event-stream' : 'application/json')
-      if (!providerError) {
-        const retry = result.headers['retry-after']
-        if (typeof retry === 'string' && (/^\d{1,10}$/.test(retry) || new Date(retry).toUTCString() === retry && retry !== 'Invalid Date')) {
-          response.setHeader('retry-after', retry)
+          result = await upstreamCall(target, headers, prepared.outgoing, abort.signal, agents, limits.staleSocketRetryWindowMs)
+        } catch (error) { throw new GatewayFault(timedOut ? 'upstream-timeout' : 'upstream-unreachable', undefined, gatewayErrorCode(error)) }
+        idle.refresh()
+        phase = 'upstream-status'
+        const status = result.statusCode ?? 502
+        if (status >= 300 && status < 400) { result.destroy(); throw new GatewayFault('upstream-redirect') }
+        const ok = status >= 200 && status < 300
+        const contentType = result.headers['content-type']
+        const type = typeof contentType === 'string' ? contentType.split(';', 1)[0]!.trim().toLowerCase() : 'application/json'
+        const streaming = type === 'text/event-stream'
+        let providerError: GatewayHttpError | undefined
+        let errorInfo: GatewayErrorInfo | undefined
+        let errorType = 'api_error'
+        if (!ok) {
+          let body: unknown
+          try {
+            body = JSON.parse(await boundedBody(decodedBody(result), ERROR_BODY_LIMIT, 'response-too-large')) as unknown
+            providerError = protocol.httpError?.(status, body)
+            errorInfo = protocol.httpErrorInfo?.(body, status)
+            if (!providerError) errorType = relayedErrorType(body)
+          } catch { /* keep the fixed fallback for unreadable or oversized bodies */ }
+          result.destroy()
+          if (clientGone) { response.destroy(); return }
+          if (unity && status === 400 && !compatibilityTried && model && prepared.retry && !abort.signal.aborted &&
+              record(body) && !hasPartialOutput(body) && !structuredBudgetCode(body)) {
+            const compatible = claudeCompatibilityRequest(prepared.retry.body, originalBetas, body, errorInfo?.upstreamParam)
+            if (compatible && options.allowClaudeCompatibilityRetry?.() !== false) {
+              compatibilityTried = true
+              if (compatible.beta) headers['anthropic-beta'] = compatible.beta
+              else delete headers['anthropic-beta']
+              prepared.outgoing.bytes = Buffer.from(JSON.stringify({ ...compatible.body, model }), 'utf8')
+              continue
+            }
+          }
+          if (unity && originalBetas) headers['anthropic-beta'] = originalBetas
+          const replacement = status === 429 && inspect(body, !hasPartialOutput(body)) ? select() : undefined
+          if (replacement !== undefined) { setModel(replacement); continue }
         }
-      }
-      if (!ok) {
-        report({ phase, reason: 'upstream-http-error', status, ...errorInfo })
-        const error = providerError ?? { type: errorType, message: `Provider request failed (HTTP ${status}).` }
-        response.end(JSON.stringify({ type: 'error', error }))
-        return
-      }
-      phase = 'stream'
-      const source = guardedSource(decodedBody(result), () => idle.refresh(), () => timedOut ? 'upstream-timeout' : 'upstream-dropped')
-      if (streaming) await relayToolEvents(source, response, decode)
-      else {
-        const text = await boundedBody(source, RESPONSE_LIMIT, 'response-too-large')
-        let out = text
-        // Non-stream responses must decode as JSON, including application/problem+json and mislabeled errors.
-        if (text) {
-          let parsed: unknown
-          try { parsed = JSON.parse(text) } catch { throw new GatewayFault('response-invalid') }
-          out = JSON.stringify(decode(type === 'application/problem+json' ? { ...(record(parsed) && parsed), type: 'error' } : parsed))
+        response.statusCode = status
+        response.setHeader('content-type', ok && streaming ? 'text/event-stream' : 'application/json')
+        if (!providerError) {
+          const retry = result.headers['retry-after']
+          if (typeof retry === 'string' && (/^\d{1,10}$/.test(retry) || new Date(retry).toUTCString() === retry && retry !== 'Invalid Date')) {
+            response.setHeader('retry-after', retry)
+          }
         }
-        await write(response, out)
+        if (!ok) {
+          report({ phase, reason: 'upstream-http-error', status, ...errorInfo })
+          const error = providerError ?? { type: errorType, message: `Provider request failed (HTTP ${status}).` }
+          response.end(JSON.stringify({ type: 'error', error }))
+          return
+        }
+        phase = 'stream'
+        const source = guardedSource(decodedBody(result), () => idle.refresh(), () => timedOut ? 'upstream-timeout' : 'upstream-dropped')
+        let replacement: string | undefined
+        if (streaming) {
+          if (!budgetFallback && !reportError) prepared.retry = undefined
+          const rejection = await relayToolEvents(source, response, decode, reportErrorEvent, model !== undefined && (budgetFallback || reportError) ? {
+            buffer: !!prepared.retry, inspect, release: () => {
+              prepared.retry = undefined
+              if (threadId && reportError) options.onResponseProgress?.(threadId)
+            }
+          } : undefined)
+          if (rejection) {
+            // The source has closed. Read current policy immediately before dispatching a replacement.
+            replacement = select()
+            if (replacement === undefined) {
+              prepared.retry = undefined
+              reportErrorEvent(rejection.failure)
+              for (const frame of rejection.frames) await write(response, frame)
+            }
+          }
+        } else {
+          const text = await boundedBody(source, RESPONSE_LIMIT, 'response-too-large')
+          let out = text
+          // Non-stream responses must decode as JSON, including application/problem+json and mislabeled errors.
+          if (text) {
+            let parsed: unknown
+            try { parsed = JSON.parse(text) } catch { throw new GatewayFault('response-invalid') }
+            const value = type === 'application/problem+json' ? withErrorType(parsed, 'error') : parsed
+            if (isProxyError(value) && inspect(parsed, !hasPartialOutput(parsed))) replacement = select()
+            else if (reportError && threadId) options.onResponseProgress?.(threadId)
+            if (replacement === undefined) {
+              const decoded = decode(value)
+              reportErrorEvent(decoded.failure)
+              out = JSON.stringify(decoded.value)
+            }
+          }
+          if (replacement === undefined) {
+            prepared.retry = undefined
+            await write(response, out)
+          }
+        }
+        if (replacement === undefined) {
+          response.end()
+          return
+        }
+        if (unity && originalBetas) headers['anthropic-beta'] = originalBetas
+        response.removeHeader('retry-after')
+        setModel(replacement)
       }
-      response.end()
     } catch (error) {
       if (clientGone || error instanceof ClientGone) { response.destroy(); return }
       const reason: GatewayFailureReason = error instanceof GatewayFault ? error.reason

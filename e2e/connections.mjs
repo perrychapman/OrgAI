@@ -632,6 +632,8 @@ try {
   check((await terra.textContent())?.startsWith('GPT-5.6 Terra') && (await terra.textContent()).includes('gpt-5.6-terra'),
     'the tier option leads with the readable model while retaining its wire ID')
   check(!(await fallback.isChecked()) && !genericRecord.budgetFallback, 'a new proxy does not switch tiers by default')
+  const reportFallback = mg.getByTestId('proxy-report-server-fallback')
+  check(!(await reportFallback.isChecked()) && !genericRecord.reportServerFallback, 'delegated server recovery is opt-in')
   for (const enabled of [true, false]) {
     await fallback.click()
     await mg.getByTestId('proxy-save').click()
@@ -640,6 +642,12 @@ try {
     check(!!saved.connection.budgetFallback === enabled && saved.status.state === 'connected' && await fallback.isChecked() === enabled,
       `budget fallback saved as ${enabled} without disconnecting the proxy`)
   }
+  await reportFallback.click()
+  await mg.getByTestId('proxy-save').click()
+  await mg.getByTestId('proxy-save').waitFor({ state: 'hidden' })
+  const reportSaved = await page.evaluate(async id => (await window.orgai.connections.list()).find(c => c.connection.id === id), genericRecord.id)
+  check(reportSaved.connection.reportServerFallback && !reportSaved.connection.budgetFallback && await reportFallback.isChecked(),
+    'a proxy can retry delegated server failures with budget fallback off')
   check(!/Proxy key/.test((await mg.textContent()) ?? ''), 'no "Proxy key" wording')
   check((await page.locator('[data-testid=provider-tile][data-kind=proxy]').count()) === 1 && /1 of 20 proxies/.test((await paneFoot.textContent()) ?? ''), 'the pane shows one proxy')
   await shot('proxy-added')

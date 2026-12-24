@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { gatewayFailureLogger, startClaudeToolGateway, type ClaudeToolGateway } from './claudeToolGateway'
+import { scopeClaudeGatewayEnv } from './claudeGatewayProfile'
+import { gatewayBudgetOptions } from './proxyBudget'
 import { obligationsFor } from './delegation'
 import { normalizeTranscriptContent, normalizeTranscriptMedia } from './transcriptMedia'
 import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
@@ -829,9 +831,10 @@ export function linkAbortSignal(signal: AbortSignal): { controller: AbortControl
 
 export function completionEnv(connection: RunConnection | undefined, base: NodeJS.ProcessEnv = process.env): Record<string, string | undefined> {
   // No connection (drafts): isolated from routing vars, but the legacy inherited key still works.
-  if (!connection) return isolateClaudeEnv(base, { keepApiKey: true })
-  // The anthropic API key arrives through connection.env; nothing inherited authenticates.
-  return { ...isolateClaudeEnv(base, { proxy: !isBuiltinConnectionId(connection.connection), keepApiKey: false }), ...scrubControlEnv(connection.env ?? {}) }
+  const proxy = usesProxy({ connection })
+  const env = { ...isolateClaudeEnv(base, { proxy, keepApiKey: !connection }), ...scrubControlEnv(connection?.env ?? {}) }
+  if (proxy) scopeClaudeGatewayEnv(env, connection?.env?.ANTHROPIC_BASE_URL, true)
+  return env
 }
 
 /**
@@ -868,6 +871,7 @@ export function buildEnv(
   }
   // OrgAI's control variables stay out even when the connection names one (cli-spec 3.4(3)).
   if (ctx.connection?.env) Object.assign(env, scrubControlEnv(ctx.connection.env))
+  if (proxy) scopeClaudeGatewayEnv(env, ctx.connection?.env?.ANTHROPIC_BASE_URL)
   return env
 }
 
@@ -6376,7 +6380,15 @@ export class ClaudeSession implements RuntimeSession {
     if (usesProxy(this.ctx) && env.ANTHROPIC_BASE_URL) {
       this.toolGateway ??= startClaudeToolGateway(env.ANTHROPIC_BASE_URL, {
         token: env.ANTHROPIC_AUTH_TOKEN, apiKey: env.ANTHROPIC_API_KEY
-      }, { onFailure: gatewayFailureLogger((line) => this.log('warn', line)) })
+      }, {
+        onFailure: gatewayFailureLogger((line) => this.log('warn', line)),
+        allowClaudeCompatibilityRetry: () => {
+          if (this.ending || this.abort.signal.aborted || this.held || this.limited || this.capTripped || this.ctx.assignmentCurrent?.() === false) return false
+          this.log('warn', 'Databricks returned HTTP 400. Retrying the same Claude model once with fewer optional reasoning settings and beta headers.')
+          return true
+        },
+        ...gatewayBudgetOptions(this.ctx, () => this.ending || this.abort.signal.aborted || this.held || this.limited || this.capTripped)
+      })
       const gateway = await this.toolGateway
       this.secrets.add(gateway.baseUrl)
       this.secrets.add(new URL(gateway.baseUrl).pathname.slice(1))

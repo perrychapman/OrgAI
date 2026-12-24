@@ -57,7 +57,7 @@ export type CodexUpdate =
   | { type: 'compacted'; threadId: string }
   | { type: 'turnStarted'; threadId: string; turnId: string }
   | { type: 'turnCompleted'; threadId: string; turnId: string; status: TurnStatus; result?: string; error?: CodexTurnError }
-  | { type: 'error'; threadId: string; message: string; willRetry: boolean; usageLimit: boolean }
+  | { type: 'error'; threadId: string; message: string; willRetry: boolean; usageLimit: boolean; retryTurnId?: string }
   | { type: 'log'; level: 'info' | 'warn'; message: string }
   | { type: 'mcpStartupFailure'; serverName?: string; crossOriginRedirect: boolean; reauthenticationRequired: boolean }
   /** Codex's built-in multi-agent item started (once per item id). The adapter interrupts the turn. */
@@ -173,7 +173,9 @@ export class CodexEventMapper {
         return []
       case 'error': {
         const usageLimit = n.error.info === 'usageLimitExceeded' || (n.error.info === 'rateLimitExceeded' && !n.willRetry)
-        return [{ type: 'error', threadId: n.threadId, message: n.error.message, willRetry: n.willRetry, usageLimit }]
+        const retryTurnId = n.willRetry && !usageLimit && n.error.info !== 'rateLimitExceeded' ? n.turnId : undefined
+        return [{ type: 'error', threadId: n.threadId, message: n.error.message, willRetry: n.willRetry, usageLimit,
+          ...(retryTurnId && { retryTurnId }) }]
       }
       case 'warning':
         return [{ type: 'log', level: 'warn', message: n.message }]

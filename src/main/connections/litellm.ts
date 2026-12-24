@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import { SPEND_PERIOD_DAYS, SPEND_PERIOD_NOTES, type ModelPrice, type ProviderModel, type SpendPeriod, type SpendPeriodsNote, type UsageSpend } from '@shared/types'
 import { proxyModelFamily } from '@shared/defaults'
-import { friendlyModelName } from '@shared/modelNames'
 import type { ProxyKind } from '@shared/types'
 import { classifyFamily, cleanOwnedBy, makeDiscoveredModel, uniqueModelLabels } from './catalog'
 import { validModelId } from './codexAccount'
@@ -249,7 +248,7 @@ export function buildLiteLLMModels(ids: string[], info: Map<string, ModelInfoEnt
     const e = info.get(id)
     if (e?.mode && !CHAT_MODES.has(e.mode)) continue
     models.push(
-      makeDiscoveredModel('litellm', { id, label: friendlyModelName(id) === id ? labels.get(id) ?? e?.displayName : undefined, litellmProvider: e?.litellmProvider, contextWindow: e?.contextWindow, price: e?.price, upstream: e?.upstream })
+      makeDiscoveredModel('litellm', { id, label: proxyLabel(id, labels.get(id) ?? e?.displayName), litellmProvider: e?.litellmProvider, contextWindow: e?.contextWindow, price: e?.price, upstream: e?.upstream })
     )
   }
   return uniqueModelLabels(models)
@@ -267,6 +266,12 @@ export async function fetchLiteLLMModels(baseUrl: string, key: string, fetchImpl
     // best effort: /model/info is often admin-only
   }
   return safeCatalogText(buildLiteLLMModels(ids, info, new Map(entries.filter((e) => e.displayName).map((e) => [e.id, e.displayName!]))), key)
+}
+
+/** Some gateways echo the full ID or the unformatted service name as display_name. */
+function proxyLabel(id: string, display?: string): string | undefined {
+  if (!display || display === id || id.endsWith('.' + display)) return undefined
+  return display
 }
 
 /** Untrusted display names must be short, printable single-line text. */
@@ -351,7 +356,7 @@ export async function fetchProxyModels(modelsUrl: string, key: string, fetchImpl
     models.push(
       makeDiscoveredModel(opts.connection, {
         id,
-        label: friendlyModelName(id) === id ? displayName ?? e?.displayName : undefined,
+        label: proxyLabel(id, displayName ?? e?.displayName),
         family,
         ownedBy,
         litellmProvider: e?.litellmProvider,

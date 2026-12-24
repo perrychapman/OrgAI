@@ -95,7 +95,7 @@ interface Rig {
   logs: string[]
 }
 
-function rig(over: { project?: Partial<Project>; roles?: Role[]; parent?: Partial<RuntimeContext> } = {}): Rig {
+function rig(over: { project?: Partial<Project>; roles?: Role[]; parent?: Partial<RuntimeContext>; fallback?: boolean } = {}): Rig {
   const roles = over.roles ?? chart()
   const p = makeProject({ roles, maxSubagentDepth: 3, maxConcurrentSubagents: 3, isolateWriters: true, ...over.project })
   const parent = fakeCtx({ project: p, roles, ...over.parent })
@@ -110,7 +110,7 @@ function rig(over: { project?: Partial<Project>; roles?: Role[]; parent?: Partia
     bridged: BRIDGED,
     connections: new Map([
       [bridgeKey('openai', 'codex'), OPENAI_CONN],
-      [bridgeKey('proxy-1', 'claude'), { connection: 'proxy-1', adapter: 'claude', env: { ANTHROPIC_AUTH_TOKEN: 'proxy-token-secret-1' } }]
+      [bridgeKey('proxy-1', 'claude'), { connection: 'proxy-1', adapter: 'claude', budgetFallback: over.fallback, env: { ANTHROPIC_AUTH_TOKEN: 'proxy-token-secret-1' } }]
     ]),
     extraConnections: [ROOT_CONN],
     emit: (e) => {
@@ -200,6 +200,16 @@ describe('BridgedSessions.spawn', () => {
     r.codex.sessions[0]!.status('idle')
     r.codex.sessions[0]!.text(ROOT_AGENT_ID, 'done')
     void done
+  })
+
+  it.each([true, false])('shares run budget routing only with an opted-in bridged proxy (%s)', async fallback => {
+    const gatewayBudget = { select: vi.fn(), exhaust: vi.fn() }
+    const r = rig({ parent: { gatewayBudget }, fallback })
+    void r.b.spawn({ role: 'solo', brief: 'Check the result', description: 'Checking', toolUseId: 'tu-1' })
+    await tick()
+    expect(r.claude.ctx.connection?.connection).toBe('proxy-1')
+    expect(r.claude.ctx.gatewayBudget).toBe(fallback ? gatewayBudget : undefined)
+    r.claude.sessions[0]!.status('idle')
   })
 
   it('applies tier and effort from the call to the bridged root inside its ceilings, and ignores them on a fixed project', async () => {

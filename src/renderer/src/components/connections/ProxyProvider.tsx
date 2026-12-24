@@ -28,6 +28,21 @@ function routeKey(route: ProxyConnection): string {
   return JSON.stringify([route.anthropicBaseUrl, route.openaiBaseUrl, route.modelsUrl])
 }
 
+const FALLBACK_OPTIONS = [
+  {
+    key: 'budgetFallback',
+    label: 'Switch tiers when budget runs out',
+    testId: 'proxy-budget-fallback',
+    description: 'For new team and Ask runs, Claude and Codex agents can switch to the most capable compatible tier on this gateway. This includes subagents. Higher tiers may cost more.'
+  },
+  {
+    key: 'reportServerFallback',
+    label: 'Retry delegated Codex work after server errors',
+    testId: 'proxy-report-server-fallback',
+    description: 'After repeated upstream server errors with no output or reported usage, a Codex subagent can try another compatible model on this gateway. The retry may cost more.'
+  }
+] as const
+
 /**
  * The proxy pop-up (Providers.md 3.4): Address, Key and Last test on the left; the tiers, models and Used by on the
  * right; Remove proxy, Save changes, Close and Test and connect in the footer. Same calls, validation, confirmations
@@ -73,7 +88,8 @@ export default function ProxyProvider({
     openaiBaseUrl: conn.openaiBaseUrl ?? '',
     modelsUrl: conn.modelsUrl ?? '',
     litellmFeatures: conn.litellmFeatures ?? conn.kind === 'litellm',
-    budgetFallback: conn.budgetFallback === true
+    budgetFallback: conn.budgetFallback === true,
+    reportServerFallback: conn.reportServerFallback === true
   }
   const [values, setValues] = useState(saved)
   const savedKey = JSON.stringify(saved)
@@ -184,7 +200,8 @@ export default function ProxyProvider({
       const input = {
         ...next,
         expectedRoute,
-        ...(!routeDirty && values.budgetFallback !== saved.budgetFallback ? { budgetFallbackChange: values.budgetFallback } : {})
+        budgetFallbackChange: !routeDirty && values.budgetFallback !== saved.budgetFallback ? values.budgetFallback : undefined,
+        reportServerFallbackChange: !routeDirty && values.reportServerFallback !== saved.reportServerFallback ? values.reportServerFallback : undefined
       }
       const res = await window.orgai.connections.update(input)
       setInfo(res)
@@ -419,25 +436,25 @@ export default function ProxyProvider({
         }
         right={
           <>
-            <Group title="Gateway budget">
-              <div className="pp-switch-row">
-                <span className="pp-switch-text">
-                  <span className="pp-switch-label" aria-hidden="true">Switch tiers when budget runs out</span>
-                  <span className="ui-hint" id={`pc-${id}-budget-fallback-desc`}>
-                    {routeDirty
-                      ? 'Save the addresses before changing budget fallback.'
-                      : 'For new Codex runs, if this gateway reports an exhausted tier budget, try the most capable remaining tier on this proxy using Model for each tier. Higher tiers may cost more.'}
+            <Group title="Gateway fallback">
+              {FALLBACK_OPTIONS.map(({ key, label, description, testId }) => (
+                <div className="pp-switch-row" key={key}>
+                  <span className="pp-switch-text">
+                    <span className="pp-switch-label" aria-hidden="true">{label}</span>
+                    <span className="ui-hint" id={`pc-${id}-${key}-desc`}>
+                      {routeDirty ? 'Save the addresses before changing this setting.' : description}
+                    </span>
                   </span>
-                </span>
-                <Switch
-                  checked={!routeDirty && values.budgetFallback}
-                  onChange={(budgetFallback) => setValues((v) => ({ ...v, budgetFallback }))}
-                  disabled={routeDirty || busy === 'save' || (!conn.anthropicBaseUrl && !saved.budgetFallback)}
-                  label="Switch tiers when budget runs out"
-                  describedBy={`pc-${id}-budget-fallback-desc`}
-                  testId="proxy-budget-fallback"
-                />
-              </div>
+                  <Switch
+                    checked={!routeDirty && values[key]}
+                    onChange={(enabled) => setValues((v) => ({ ...v, [key]: enabled }))}
+                    disabled={routeDirty || busy === 'save' || (!conn.anthropicBaseUrl && !saved[key])}
+                    label={label}
+                    describedBy={`pc-${id}-${key}-desc`}
+                    testId={testId}
+                  />
+                </div>
+              ))}
             </Group>
             {connected ? (
               <div className="pp-stack motion-enter">

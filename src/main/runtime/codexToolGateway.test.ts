@@ -1,7 +1,7 @@
-import { createServer, type Server, type ServerResponse } from 'node:http'
+import { createServer, type IncomingHttpHeaders, type Server, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
 import { afterEach, describe, expect, it } from 'vitest'
-import { gatewayFailureLogger, type ClaudeToolGateway, type GatewayFailure } from './claudeToolGateway'
+import { gatewayFailureLogger, type ClaudeToolGateway, type GatewayFailure, type ProviderGatewayOptions } from './claudeToolGateway'
 import { CodexProviderTools, LOG_ONLY_RESPONSES_ERROR_CODES, RELAYED_RESPONSES_ERROR_CODES, REPORTED_RESPONSES_ERROR_CODES, startCodexToolGateway, upstreamErrorEventLine, upstreamErrorEventNotifier } from './codexToolGateway'
 
 const fn = (name: string) => ({ type: 'function', name, parameters: { type: 'object' } })
@@ -362,5 +362,175 @@ describe('Codex upstream error line', () => {
     now = 120_000
     notify(event(codes[6]))
     expect(lines.slice(5)).toEqual([upstreamErrorEventLine('P', codes[6])])
+  })
+})
+
+describe('Codex proxy model budget recovery', () => {
+  const gateways: ClaudeToolGateway[] = []
+  const servers: Server[] = []
+  afterEach(() => {
+    for (const gateway of gateways.splice(0)) gateway.close()
+    for (const server of servers.splice(0)) { server.closeAllConnections(); server.close() }
+  })
+  type Wire = { path: string; headers: IncomingHttpHeaders; body: Record<string, unknown> }
+  async function loopback(options: ProviderGatewayOptions, handle: (response: ServerResponse, wire: Wire) => void) {
+    const requests: Wire[] = []
+    const failures: GatewayFailure[] = []
+    const server = createServer((request, response) => {
+      request.setEncoding('utf8')
+      let text = ''
+      request.on('data', chunk => { text += chunk })
+      request.on('end', () => {
+        const wire = { path: request.url!, headers: request.headers, body: JSON.parse(text) as Record<string, unknown> }
+        requests.push(wire)
+        handle(response, wire)
+      })
+    })
+    servers.push(server)
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const gateway = await startCodexToolGateway(`http://127.0.0.1:${(server.address() as { port: number }).port}/v1`, 'test-key', {
+      ...options, onFailure: info => failures.push(info)
+    })
+    gateways.push(gateway)
+    return { base: gateway.baseUrl, requests, failures }
+  }
+  const send = (base: string, model: string, body: Record<string, unknown> = {}, headers: Record<string, string> = {}, path = '/responses') => fetch(base + path, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ model, ...body })
+  })
+  const secret = 'upstream-only detail'
+  const rejected = { type: 'response.failed', response: { status: 'failed', error: { code: 'TIER_BUDGET_EXCEEDED', message: secret } } }
+  const stream = (response: ServerResponse, ...events: { type: string }[]) => response.writeHead(200, { 'content-type': 'text/event-stream' }).end(
+    events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''))
+
+  it('routes a previously exhausted model and recovers across HTTP, JSON, and an early Responses stream', async () => {
+    const calls: unknown[][] = []
+    const next: Record<string, string> = { original: 'one', one: 'two', two: 'three', three: 'four' }
+    const tools = [ns('mcp__fixture', 'tool__' + 't'.repeat(70))]
+    const input = [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'work' }] }]
+    const threadId = '01926cac-ee3a-7747-8d75-62c5b4f05dd6'
+    const { base, requests, failures } = await loopback({ budgetFallback: (...args) => { calls.push(args); return next[args[0]] } }, (response, { body }) => {
+      switch (body.model) {
+        case 'one': response.writeHead(429).end(JSON.stringify(rejected)); break
+        case 'two': response.end(JSON.stringify({ type: 'error', error: { code: 'BUDGET_EXCEEDED', scope: 'tier', message: secret } })); break
+        case 'three': {
+          const text = { format: { type: 'text' }, verbosity: 'medium' }
+          const created = { type: 'response.created', response: { id: 'rejected-response-id', output: [], usage: null, text } }
+          const progress = { type: 'response.in_progress', response: { status: 'in_progress', output: [], usage: { total_tokens: 0, input_tokens_details: { cached_tokens: 0 } } } }
+          const failed = { ...rejected, response: { ...rejected.response, output: [], usage: null, text } }
+          stream(response, created, progress, failed)
+          break
+        }
+        default: {
+          const alias = (body.tools as { name: string }[])[0]!.name
+          const done = { type: 'response.completed', response: { output: [{ type: 'function_call', name: alias, arguments: '{}' }] } }
+          stream(response, done)
+        }
+      }
+    })
+    const result = await send(base, 'original', { tools, input, stream: true }, { 'thread-id': threadId, 'session-id': 'different-id' }, '/responses?exact=true')
+    const text = await result.text()
+    expect(result.status).toBe(200)
+    expect(text).not.toMatch(/rejected-response-id|upstream-only detail|response.failed/)
+    expect(text).toContain(`"name":"${tools[0]!.tools[0]!.name}"`)
+    expect(text).toContain('"namespace":"mcp__fixture"')
+    expect(calls).toEqual([['original', false, threadId], ['one', true, threadId], ['two', true, threadId], ['three', true, threadId]])
+    expect(requests.map(item => item.body.model)).toEqual(['one', 'two', 'three', 'four'])
+    const { model: _model, ...firstBody } = requests[0]!.body
+    for (const { path, headers, body: { model: _attemptModel, ...body } } of requests) {
+      expect(path).toBe('/v1/responses?exact=true')
+      expect(headers.authorization).toBe('Bearer test-key')
+      expect(headers['thread-id']).toBeUndefined()
+      expect(headers['session-id']).toBeUndefined()
+      expect(body).toEqual(firstBody)
+    }
+    expect(failures).toEqual([])
+  })
+
+  it.each(['partial tool', 'failed envelope with output', 'prelude frame limit', 'conflicting discriminator', 'plain quota', 'global limit', 'unscoped budget', 'freeform text'])('does not replay %s', async mode => {
+    const calls: unknown[][] = []
+    const exhausted: string[] = []
+    const { base, requests, failures } = await loopback({
+      budgetFallback: (...args) => { calls.push(args); return args[1] ? 'backup' : undefined },
+      onTierExhausted: model => exhausted.push(model)
+    }, response => {
+      if (mode === 'partial tool') {
+        const tool = { type: 'response.output_item.done', item: { type: 'function_call', name: 'Read', arguments: '{}' } }
+        stream(response, tool, rejected)
+      } else if (mode === 'failed envelope with output') {
+        const failed = { ...rejected, response: { ...rejected.response, output: [{ type: 'message', content: [] }] } }
+        stream(response, failed)
+      } else if (mode === 'prelude frame limit') {
+        stream(response, ...Array.from({ length: 9 }, () => ({ type: 'ping' })), rejected)
+      } else if (mode === 'conflicting discriminator') {
+        response.writeHead(200, { 'content-type': 'text/event-stream' }).end(
+          `event: response.failed\ndata: ${JSON.stringify({ ...rejected, type: 'response.output_item.added' })}\n\n`)
+      } else {
+        const code = mode === 'plain quota' ? 'insufficient_quota' : mode === 'global limit' ? 'TIER_BUDGET_EXCEEDED' : mode === 'unscoped budget' ? 'BUDGET_EXCEEDED' : undefined
+        const scope = mode === 'global limit' ? { scope: 'organization' } : {}
+        response.writeHead(429).end(JSON.stringify({ error: { code, ...scope, message: `TIER_BUDGET_EXCEEDED ${secret}` } }))
+      }
+    })
+    const result = await send(base, 'one', { tools: [fn('Read')] }, { 'thread-id': 'bad id!', 'session-id': 'valid-but-different' })
+    const text = await result.text()
+    expect(text).not.toContain(secret)
+    expect(requests).toHaveLength(1)
+    expect(calls).toEqual([['one', false, undefined]])
+    const replayUnsafe = ['partial tool', 'failed envelope with output', 'prelude frame limit'].includes(mode)
+    expect(exhausted).toEqual(replayUnsafe ? ['one'] : [])
+    expect(failures).toHaveLength(1)
+    if (mode === 'partial tool') expect(text).toContain('"name":"Read"')
+    if (mode === 'conflicting discriminator') expect(text).not.toContain('model tier budget is exhausted')
+  })
+
+  it.each([
+    { name: 'nested output tokens', data: { usage: { output_tokens: 1 } } },
+    { name: 'cached tokens', data: { usage: { input_tokens: 0, input_tokens_details: { cached_tokens: 3 } } } },
+    { name: 'positive billed cost', data: { total_cost_usd: 0.25 } },
+    { name: 'malformed usage', data: { usage: { input_tokens: '0' } } },
+    { name: 'completed response', data: { status: 'completed' } },
+    { name: 'ambiguous status', data: { status: 'unknown-status' } },
+    { name: 'unrecognized text payload', data: { text: { content: 'output' } } }
+  ])('commits a response.created frame reporting $name', async ({ data }) => {
+    const calls: unknown[][] = []
+    const { base, requests } = await loopback({
+      budgetFallback: (...args) => { calls.push(args); return args[1] ? 'backup' : undefined }
+    }, response => {
+      const created = { type: 'response.created', response: { output: [], ...data } }
+      stream(response, created, rejected)
+    })
+    expect(await (await send(base, 'first')).text()).toContain('event: response.created')
+    expect(requests).toHaveLength(1)
+    expect(calls).toEqual([['first', false, undefined]])
+  })
+
+  it.each(['attempt limit', 'loop', 'denied on arrival', 'compact route'])('preserves the terminal or refuses locally at the %s', async mode => {
+    const calls: unknown[][] = []
+    const exhausted: string[] = []
+    const { base, requests, failures } = await loopback({
+      budgetFallback: (...args) => {
+        calls.push(args)
+        if (mode === 'denied on arrival') throw new Error(secret)
+        if (!args[1]) return undefined
+        return mode === 'loop' ? '0' : String(Number(args[0]) + 1)
+      },
+      onTierExhausted: model => exhausted.push(model)
+    }, response => response.writeHead(429).end(JSON.stringify(rejected)))
+    const path = mode === 'compact route' ? '/responses/compact' : undefined
+    const result = await send(base, '0', {}, {}, path)
+    const body = await result.text()
+    expect(body).not.toContain(secret)
+    expect(failures).toHaveLength(1)
+    if (mode === 'denied on arrival') {
+      expect(result.status).toBe(400)
+      expect(requests).toHaveLength(0)
+      expect(failures[0]?.reason).toBe('budget-selection-refused')
+    } else {
+      expect(result.status).toBe(429)
+      expect(JSON.parse(body)).toMatchObject({ error: { type: 'usage_limit_reached', code: 'spend_limit_reached' } })
+      expect(requests.map(item => item.body.model)).toEqual(mode === 'attempt limit' ? ['0', '1', '2', '3', '4'] : ['0'])
+    }
+    expect(exhausted).toEqual(mode === 'attempt limit' ? ['4'] : [])
+    expect(calls).toHaveLength(mode === 'attempt limit' ? 5 : mode === 'loop' ? 2 : mode === 'denied on arrival' ? 1 : 0)
   })
 })

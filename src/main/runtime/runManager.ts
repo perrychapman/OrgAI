@@ -131,6 +131,8 @@ const AUTO_MODE_DENIAL_REASON_MAX = 400
 const coarseWhat = (change: HostProjectChange): LiveChangeWhat[] =>
   change.kind === 'mcp' ? ['mcpServers'] : change.kind === 'skills' ? ['skills'] : change.kind === 'orgChart' ? ['orgChart'] : ['orgChart', 'grants']
 import { BridgedSessions, bridgeKey } from './bridge'
+import { TeamGatewayBudget } from './proxyBudget'
+import { MODEL_TIERS } from '@shared/types'
 import { applyRosterChange, liveRosterApplies, liveRosterTakesSave, rosterChanged, rosterOf, runBaselineOf } from './runRoster'
 import { QUICK_ASSISTANT_SLUG, adapterForProject, cleanRunStaffing, effortOptionsFor, effectiveSubagentLimits, connectionName, connectionRecord, roleConnection, roleConnectionProblems, isKnownConnection, agentProducedNothing, isolateWritersOn, mcpSecretNames, mcpServersForRole, mixedFamilyRefusal, modelFamily, newId, projectConnection, projectKindOf, projectRulesLocation, resolveModelSetting, runMessagingOn, settingTier, singleRunProject, staffingGoalOf, writesToProjectFolder } from '@shared/defaults'
 import { referenceFolderOf } from './referenceDirectories'
@@ -2481,6 +2483,22 @@ export class RunManager {
     // connection's tier model) before its price is looked up. 'inherit' has no model of its own and is not checked.
     active.modelPriced = (setting: string): boolean => this.modelIsPriced(setting, choice.connection, connection)
 
+    // The same proxy may serve several sessions and protocols. Scope this ledger to the run,
+    // and authorize each replacement on the connection which will actually be charged.
+    const routes = [...(connection ? [connection] : []), ...bridging.connections.values()]
+    const gatewayBudget = kind === 'work' && !overrides?.execMode && routes.some(rc => rc.budgetFallback || rc.reportServerFallback)
+      ? new TeamGatewayBudget(routes, () => this.options.catalog?.() ?? [], (route, model, tier, previous) => {
+          if (this.quitting || this.runs.get(summary.id) !== active || this.delegationHold(active) ||
+              active.spendStopped || active.tornDown || summary.hold || active.applyingPreferences ||
+              active.modelChanging || active.permissionModeChanging || active.effortChanging) return false
+          if (active.ctx?.project.askBeforeStrongerModel && (!previous || MODEL_TIERS.indexOf(tier) < MODEL_TIERS.indexOf(previous))) return false
+          try {
+            this.checkPreferenceSpend(active, model, route)
+            return true
+          } catch { return false }
+        }, message => emit({ type: 'log', runId: summary.id, level: 'warn', message }))
+      : undefined
+
     const emit = (raw: RunEvent, from?: { bridged: true }): void => {
       // Settlements and run ownership changes originate only in the host.
       if (raw.type.endsWith('.resolved') || raw.type === 'run.removed' || raw.type === 'run.moved') return
@@ -2556,6 +2574,18 @@ export class RunManager {
         }
         // Priced into a copy (never the adapter's object) before it is recorded or broadcast. The delegation display is the ledger's.
         const priced = priceAgent({ ...agent, connection: on }, pricingFor(on))
+        // Only an observed change on the lead's route updates the run picker. Child requests
+        // never overwrite the lead and no saved role, tier map or project connection is edited.
+        if (agent.id === ROOT_AGENT_ID && !from?.bridged && connection && agent.model && summary.modelSelection &&
+            summary.modelSelection.connection === connection.connection &&
+            gatewayBudget?.redirected(connection, summary.modelSelection.model, agent.model)) {
+          const selection = { connection: connection.connection, model: agent.model }
+          summary.modelSelection = selection
+          active.priceChecked.clear()
+          delete active.preferenceConsent
+          this.store.upsert(summary)
+          this.broadcast({ type: 'run.model', runId: summary.id, selection })
+        }
         delete priced.delegation
         // F5 A9: the kind is RunManager's, read back from activity.ts's own decision for this string (never the adapter's value).
         priced.activityKind = activityKindFor(priced, active.record.agents[agent.id])
@@ -3565,7 +3595,7 @@ export class RunManager {
         },
         maxAutoContinues: runProject.maxAutoContinues ?? DEFAULT_MAX_AUTO_CONTINUES,
         onRootTurnEnded: (e: RootTurnEnd) => this.rootTurnEnded(active, e),
-        switchAfterTierBudget: (model) => this.switchAfterTierBudget(active, model),
+        ...(gatewayBudget ? { gatewayBudget } : {}),
         noteActivity: () => this.bumpActivity(active),
         otherRunsLive: () => this.otherRunsLive(summary.id, summary.projectId),
         ...(this.options.continuationDelayMs !== undefined ? { continuationDelayMs: this.options.continuationDelayMs } : {}),
@@ -6989,30 +7019,6 @@ export class RunManager {
     return this.switchRoot(input)
   }
 
-  /** Reuse the live model switch and its pricing, transcript and persistence checks. Never stage a handoff. */
-  private async switchAfterTierBudget(a: ActiveRun, model: string): Promise<(() => void) | undefined> {
-    const { id, connection, status } = a.summary
-    const proxy = a.ctx?.connection
-    if (!connection || isBuiltinConnectionId(connection) || proxy?.connection !== connection || !proxy.budgetFallback ||
-        a.adapter !== 'codex' || proxy.adapter !== 'codex' || !proxy.models?.includes(model) ||
-        !Object.values(proxy.tierModels ?? {}).includes(model) || a.summary.overrides?.execMode ||
-        this.runs.get(id) !== a || status !== 'idle' || this.delegationHold(a) || a.spendStopped || a.tornDown ||
-        a.summary.hold || pendingCount(a) || a.applyingPreferences || a.effortChanging || a.permissionModeChanging ||
-        !this.options.catalog?.().some(m => m.connection === connection && m.id === model && m.adapter === 'codex')) return
-    const { userTurn, holdRevision } = a
-    this.checkPreferenceSpend(a, model, true)
-    const result = await this.switchRoot({ runId: id, expectedRunId: id, connection, model }, a)
-    if (!result.applied) return
-    return () => {
-      if (this.runs.get(id) !== a || a.tornDown || a.spendStopped || this.delegationHold(a) || a.summary.hold ||
-          userTurn !== a.userTurn || holdRevision !== a.holdRevision || pendingCount(a) || a.modelChanging ||
-          a.summary.modelSelection?.model !== model || a.summary.modelSelection.connection !== connection) {
-        throw new Error('The run changed before the tier switch could continue.')
-      }
-      this.checkPreferenceSpend(a, model, true)
-    }
-  }
-
   private async switchRoot(input: SwitchRunModelInput, owner?: ActiveRun): Promise<SwitchRunModelResult> {
     this.refuseWhileQuitting()
     if (!input || typeof input.runId !== 'string' || typeof input.model !== 'string' || !input.model || input.model.length > 200 || input.model.trim() !== input.model || /[\x00-\x1f\x7f]/.test(input.model)) throw new Error('Invalid model selection')
@@ -7803,7 +7809,7 @@ export class RunManager {
     return id
   }
 
-  private checkPreferenceSpend(a: ActiveRun, model?: string, tierFallback = false): void {
+  private checkPreferenceSpend(a: ActiveRun, model?: string, tierFallback?: RunConnection): void {
     const s = a.summary
     const project = tierFallback && s.projectId === QUICK_PROJECT_ID ? a.ctx?.project
       : this.liveCapProject(s.projectId, false, a.liveProject?.() ?? a.ctx?.project)
@@ -7816,6 +7822,17 @@ export class RunManager {
         (a.execBudget !== undefined && a.chainPriorCostUsd + spent.usd >= a.execBudget)) throw new Error('The run spending limit is reached.')
     if (a.adapter === 'mock' || (!budget && own === undefined && !this.capsOn(project) && a.execBudget === undefined)) return
     const selected = model ?? s.modelSelection?.model
+    if (tierFallback) {
+      // A wire ID such as "sonnet" or "fast" must not be priced as an unrelated tier alias.
+      const aliases = this.pricingContext(tierFallback.connection, tierFallback).aliases
+      const key = selected?.trim().toLowerCase()
+      const redirected = aliases && key && Object.hasOwn(aliases, key) && aliases[key] !== selected
+      if (!selected || redirected || spent.unknown || s.usage?.costPartial || s.usage?.costSource === 'unknown' ||
+          !this.projectedModelIsPriced(selected, tierFallback, tierFallback)) {
+        throw new Error('Cannot confirm gateway model pricing under the current spending limit.')
+      }
+      return
+    }
     const entry = this.options.catalog?.().find((m) => m.id === selected && m.connection === s.connection)
     if (!selected || !s.connection || spent.unknown || s.usage?.costPartial || s.usage?.costSource === 'unknown' ||
         (entry && this.switchUnpricedUnderCap(s, a, entry, s.connection)) || !a.modelPriced?.(selected)) {

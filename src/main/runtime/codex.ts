@@ -2,7 +2,7 @@ import { ordinal } from '@shared/view/compactionText'
 import { showHidden } from '@shared/view/hiddenChars'
 import type { AgentInstance, AgentMessage, Effort, ImageAttachment, McpServerSpec, PermissionMode, Role, RunEvent, TranscriptBlock, WorktreeInfo } from '@shared/types'
 import { canNarrowPermissionMode } from './runOverrides'
-import { EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, MODEL_TIERS, OUTPUT_TOOLS, READ_DOCUMENT_TOOL, SKILL_HARNESS_TOOLS, isBuiltinConnectionId, isModelTier } from '@shared/types'
+import { EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, OUTPUT_TOOLS, READ_DOCUMENT_TOOL, SKILL_HARNESS_TOOLS, isBuiltinConnectionId, isModelTier } from '@shared/types'
 import { connectorById } from '@shared/connectors'
 import { effectiveSubagentLimits, effortOptionsFor, isolateWritersOn, isValidMcpServerName, newId, projectKindOf, settingTier, staffingGoalOf } from '@shared/defaults'
 import { validModelId } from '../connections/codexAccount'
@@ -12,7 +12,8 @@ import { PeerDeliveryHeld, ROOT_AGENT_ID, isSetupLikeRun, type BridgeSpawnResult
 import { CodexAppServer, CodexRpcError, codexExitMessage, codexStartLockKey, maskKeyLike, redactSecrets, withCodexStartLock, type CodexAppServerOptions } from './codexAppServer'
 import { catalogStartFailure, nativeAgentsCatalogConfig, rejectNativeCatalog, type NativeCatalogInput, type NativeCatalogResult } from './codexNativeCatalog'
 import { safeMcpRedirectError } from './codexMcp'
-import { startCodexToolGateway, TIER_BUDGET_MESSAGE, upstreamErrorEventNotifier } from './codexToolGateway'
+import { startCodexToolGateway, upstreamErrorEventNotifier } from './codexToolGateway'
+import { gatewayBudgetOptions } from './proxyBudget'
 import { gatewayFailureLogger, type ClaudeToolGateway } from './claudeToolGateway'
 import {
   METHOD,
@@ -502,15 +503,18 @@ class CodexSession implements RuntimeSession {
   private harnessByCodexName = new Map<string, HarnessTool>()
   private rootThreadId = ''
   private rootModelOverride?: string
-  private tierRejection?: { model: string; turnId: string }
-  private readonly exhaustedModels = new Set<string>()
+  /** A single early server-error recovery per delegated turn, after the client's own retry. */
+  private readonly reportRecovery = new Map<string, {
+    turnId: string; failedModel?: string; retried?: boolean; blocked?: boolean; switched?: string
+  }>()
+  private readonly restoreReportModel = new Set<string>()
   /**
    * A live effort change (setEffort): every later root turn/start carries it (TurnStartParams.effort holds "for this turn
    * and subsequent turns"). Root thread only: report threads keep threadEffort / their role's effort (staffing).
    */
   private rootEffortOverride?: Effort
   /** App-server usage totals are cumulative for the thread, including turns on earlier models. */
-  private rootTokenTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+  private threadTokenTotals = new Map<string, { input: number; output: number; cacheRead: number }>()
   /** Thread id -> the context window Codex measures it against (thread/tokenUsage/updated modelContextWindow). */
   private contextWindows = new Map<string, number>()
   /** Agent id -> compactions of its thread in this session (log wording only; RunManager keeps the run's count). */
@@ -1701,6 +1705,8 @@ class CodexSession implements RuntimeSession {
     if (this.completedTurns.has(turnId)) return
     this.activeTurn.set(threadId, turnId)
     const info = this.threads.get(threadId)
+    if (this.ctx.connection?.reportServerFallback && info && (info.agentId !== ROOT_AGENT_ID || this.ctx.bridgedChild) &&
+        this.reportRecovery.get(threadId)?.turnId !== turnId) this.reportRecovery.set(threadId, { turnId })
     if (!info?.startUnconfirmed) return
     info.startUnconfirmed = false
     const stop = this.userStopped.get(info.agentId)
@@ -2009,14 +2015,71 @@ class CodexSession implements RuntimeSession {
       if (!this.toolGateway) {
         const logFailure = gatewayFailureLogger((line) => this.log('warn', line))
         const notifyUser = upstreamErrorEventNotifier((line) => this.log('warn', line), connection.name)
+        const stopped = () => this.ending || this.limited || this.continuation.isHeld() || this.ctx.assignmentCurrent?.() === false
+        const current = (threadId?: string) => {
+          const thread = threadId && this.threads.get(threadId)
+          if (!thread || !threadId || thread.server !== this.server || this.restarting || !this.activeTurn.has(threadId) ||
+              this.retiredReportThreads.has(threadId) || this.reportStopped(thread.agentId) || this.stopPending(thread.agentId)) return false
+          const agent = this.agents.get(thread.agentId)
+          return !!agent && agent.state !== 'done' && agent.state !== 'error'
+        }
+        const selected = (model: string, threadId?: string) => {
+          const thread = threadId && this.threads.get(threadId)
+          if (!thread || !current(threadId)) throw SEND_INTERRUPTED
+          const agent = this.agents.get(thread.agentId)!
+          const report = threadId && this.reportRecovery.get(threadId)
+          if (threadId && report && report.switched) {
+            report.switched = model
+            this.restoreReportModel.add(threadId)
+          }
+          if (agent.model === model) return
+          agent.model = model
+          // A bridged report also calls its local lead "root". Its temporary server-error
+          // choice belongs to this turn only and must not replace the next turn's requested model.
+          if (thread.agentId === ROOT_AGENT_ID && !(report && report.switched)) this.rootModelOverride = model
+          this.upsert(agent)
+        }
+        const reportPolicy = this.ctx.gatewayBudget
+        const reportOptions = connection.reportServerFallback && reportPolicy?.reportAlternative ? {
+          onReportServerError: (model: string, threadId: string, canReplay: boolean) => {
+            const state = this.reportRecovery.get(threadId)
+            if (!state || !current(threadId) || stopped()) return
+            if (!canReplay) state.blocked = true
+            if (state.blocked || state.switched || state.turnId !== this.activeTurn.get(threadId)) return
+            if (state.failedModel !== model) {
+              state.failedModel = model
+              state.retried = false
+              this.log('warn', 'A delegated Codex request returned server_error before any output. Waiting for the Codex retry.')
+              return
+            }
+            if (!state.retried) return
+            state.blocked = true
+            const next = reportPolicy.reportAlternative!(connection, model)
+            if (!next) return
+            state.switched = next
+            selected(next, threadId)
+            return next
+          },
+          reportModel: (model: string, threadId: string) => {
+            const state = this.reportRecovery.get(threadId)
+            if (state && !state.switched && this.restoreReportModel.has(threadId) && current(threadId) && connection.models?.includes(model)) {
+              // The previous turn's private override no longer applies. Attribute new usage to the wire model.
+              selected(model, threadId)
+              this.restoreReportModel.delete(threadId)
+            }
+            if (!state?.switched || state.failedModel !== model) return
+            if (!current(threadId) || stopped() || !reportPolicy.reportAlternative!(connection, model, state.switched)) throw SEND_INTERRUPTED
+            return state.switched
+          },
+          onResponseProgress: (threadId: string) => {
+            const state = this.reportRecovery.get(threadId)
+            if (state) state.blocked = true
+          }
+        } : {}
         this.toolGateway = startCodexToolGateway(connection.openaiBaseUrl, connection.apiKey, {
           onFailure: (info) => { logFailure(info); notifyUser(info) },
-          onTierBudget: model => {
-            const turnId = this.rootThreadId && this.activeTurn.get(this.rootThreadId)
-            if (!connection.budgetFallback || !turnId || this.ctx.bridgedChild || this.setupLike || this.ctx.run.overrides?.execMode ||
-                this.activeTurn.size !== 1 || model !== this.agents.get(ROOT_AGENT_ID)?.model) return
-            this.tierRejection = { model, turnId }
-          }
+          ...gatewayBudgetOptions(this.ctx, stopped, selected, current),
+          ...reportOptions
         })
       }
       return this.toolGateway.then(gateway => {
@@ -2215,6 +2278,15 @@ class CodexSession implements RuntimeSession {
       return
     }
     if (this.reportStopped(agentId) && u.type !== 'turnCompleted' && u.type !== 'tokens') return
+    const recovery = this.reportRecovery.get(u.threadId)
+    if (recovery) {
+      if (u.type === 'turnCompleted' && (!u.turnId || recovery.turnId === u.turnId)) this.reportRecovery.delete(u.threadId)
+      else if (u.type === 'error' && recovery.failedModel && u.retryTurnId === recovery.turnId &&
+          u.retryTurnId === this.activeTurn.get(u.threadId)) recovery.retried = true
+      else if (u.type === 'text' || u.type === 'thinking' || (u.type === 'partial' && u.text) ||
+               u.type === 'toolUse' || u.type === 'toolResult' || u.type === 'imageView' ||
+               (u.type === 'tokens' && (u.input || u.output || u.cachedInput))) recovery.blocked = true
+    }
     const agent = this.agents.get(agentId)
     // Output after a retried error is the next successful answer: one `ok` ends the streak.
     if (this.providerRetryAttempt > 0 && (u.type === 'text' || u.type === 'partial' || u.type === 'thinking' || u.type === 'toolUse' || (u.type === 'turnCompleted' && u.status === 'completed'))) {
@@ -2269,20 +2341,21 @@ class CodexSession implements RuntimeSession {
             cacheRead: Math.min(u.cachedInput, u.input),
             cacheWrite: 0
           }
-          if (agentId === ROOT_AGENT_ID) {
+          if (agentId === ROOT_AGENT_ID || this.ctx.connection?.budgetFallback || this.ctx.connection?.reportServerFallback) {
             const previous = agent.usage?.models.find((m) => m.model === model)?.tokens
             const total = tokens
+            const prior = this.threadTokenTotals.get(u.threadId)
             tokens = {
-              input: (previous?.input ?? 0) + Math.max(0, total.input - this.rootTokenTotals.input),
-              output: (previous?.output ?? 0) + Math.max(0, total.output - this.rootTokenTotals.output),
-              cacheRead: (previous?.cacheRead ?? 0) + Math.max(0, total.cacheRead - this.rootTokenTotals.cacheRead),
+              input: (previous?.input ?? 0) + Math.max(0, total.input - (prior?.input ?? 0)),
+              output: (previous?.output ?? 0) + Math.max(0, total.output - (prior?.output ?? 0)),
+              cacheRead: (previous?.cacheRead ?? 0) + Math.max(0, total.cacheRead - (prior?.cacheRead ?? 0)),
               cacheWrite: 0
             }
-            this.rootTokenTotals = total
+            this.threadTokenTotals.set(u.threadId, total)
           }
           setModelTokens(agent, model, tokens)
           const conn = this.ctx.connection
-          const cost = agentId === ROOT_AGENT_ID && this.rootModelOverride && conn?.pricing && !isBuiltinConnectionId(conn.connection)
+          const cost = ((agentId === ROOT_AGENT_ID && this.rootModelOverride) || conn?.budgetFallback || conn?.reportServerFallback) && conn?.pricing && !isBuiltinConnectionId(conn.connection)
             ? agent.usage?.models.reduce((sum, m) => {
               const price = priceFor(conn.pricing!, m.model)
               return sum + (price ? costFromPrice({ input: m.tokens.input, output: m.tokens.output, cacheRead: m.tokens.cacheRead, cacheCreation: m.tokens.cacheWrite }, price) : 0)
@@ -2441,53 +2514,9 @@ class CodexSession implements RuntimeSession {
     void this.ctx.noteArchitectureUpdated().catch((e) => this.log('warn', `Could not record the architecture update: ${(e as Error).message}`))
   }
 
-  /** Only resume the same idle thread. Never replay a tool call, re-submit the user's input or forward error text. */
-  private async recoverTierBudget(model: string, turnGen: number): Promise<void> {
-    const { connection, switchAfterTierBudget } = this.ctx
-    if (!connection?.budgetFallback || !switchAfterTierBudget) return
-    const generation = this.interruptGeneration
-    const root = this.agents.get(ROOT_AGENT_ID)
-    const ready = () => !this.ending && !this.restarting && !this.limited && !this.continuation.isHeld() &&
-      generation === this.interruptGeneration && this.rootTurnGen === turnGen && !this.ctx.pendingInteractions() &&
-      root?.state === 'error' && this.settlement().rootIdle && this.settlement().quiescent
-    this.exhaustedModels.add(model)
-    const candidates = new Set(MODEL_TIERS.map(tier => connection.tierModels?.[tier]))
-    for (const candidate of candidates) {
-      if (!candidate || !connection.models?.includes(candidate) || this.exhaustedModels.has(candidate)) continue
-      if (!ready() || !root || root.model !== model) return
-      let beforeDispatch: (() => void) | undefined
-      try {
-        beforeDispatch = await switchAfterTierBudget(candidate)
-        if (!beforeDispatch) continue
-      } catch {
-        // A candidate with unknown pricing may be refused under a cap. Each candidate still goes through the same checks.
-        continue
-      }
-      if (!ready() || this.rootModelOverride !== candidate) return
-      const tier = MODEL_TIERS.find(t => connection.tierModels?.[t] === candidate)
-      const summary = `The gateway budget for the previous model ran out. Continuing on the ${tier} tier of the same proxy.`
-      this.log('warn', summary)
-      root.state = 'idle'
-      this.notifyOrchestrator('Harness: the gateway declined the previous model for its tier budget. Review what has already been done and continue the pending work. Do not repeat completed actions.', 'Continuing on another model tier…', {
-        summary, checkDelivery: () => {
-          if (this.rootTurnGen !== turnGen || this.rootModelOverride !== candidate || generation !== this.interruptGeneration ||
-              this.continuation.isHeld() || !this.rootThreadId || this.activeTurn.has(this.rootThreadId) || this.ctx.pendingInteractions()) throw SEND_INTERRUPTED
-          beforeDispatch()
-        }
-      })
-      return
-    }
-    this.log('warn', 'No other mapped Codex tier on this gateway is available under the current spending limits. Choose a model or wait for the gateway budget to reset.')
-  }
-
   private rootTurnCompleted(u: Extract<CodexUpdate, { type: 'turnCompleted' }>): void {
     const root = this.agents.get(ROOT_AGENT_ID)
     if (!root) return
-    // A gateway rejection must match this model AND the failed lead turn. A rate limit or a message alone is insufficient.
-    const rejection = this.tierRejection
-    if (rejection?.turnId === u.turnId) this.tierRejection = undefined
-    const tierFailure = rejection && rejection.turnId === u.turnId && rejection.model === root.model && u.status === 'failed' &&
-      (u.error?.info === 'gatewaySpendLimitExceeded' || (u.error?.info === 'other' && u.error.message === TIER_BUDGET_MESSAGE))
     // Provider recovery (continuation.ts): a failed turn that is no auth failure and no usage limit is an API error; only
     // a transient one (codexFailureTransient: connection, stream, 5xx, overload) gets a bounded retry.
     const isAuthError = u.status === 'failed' && isAuthFailure({ text: u.error?.message ?? '', isError: true })
@@ -2526,7 +2555,6 @@ class CodexSession implements RuntimeSession {
     if (u.status === 'completed') this.continuation.turnEnded(turnGen)
     else if (apiError) this.continuation.turnFailed(turnGen, { transient })
     else this.continuation.skipTurn(turnGen)
-    if (tierFailure && !this.limited) void this.recoverTierBudget(rejection.model, turnGen)
     this.noteRestartWait()
     if (this.limited && !this.ending) {
       this.log('info', 'Ending the session at the usage limit; it continues when the window resets.')
@@ -3683,6 +3711,9 @@ class CodexSession implements RuntimeSession {
 
   private detachReportThread(threadId: string, agentId: string): void {
     this.threads.delete(threadId)
+    this.threadTokenTotals.delete(threadId)
+    this.reportRecovery.delete(threadId)
+    this.restoreReportModel.delete(threadId)
     this.agentThread.delete(agentId)
     this.agentCwd.delete(agentId)
     this.startRoles.delete(agentId)

@@ -617,7 +617,10 @@ it('uses safe gateway display names for opaque ids and filters credential echoes
     { id: 'opaque2', display_name: 'Team Assistant' },
     { id: 'safe', display_name: `Prefix ${key}` },
     { id: 'bad', display_name: 'Bad\nName' },
-    { id: 'system.ai.gpt-6-1-terra', display_name: 'Ignored Custom Name' }
+    { id: 'system.ai.gpt-6-1-terra', display_name: 'Custom Name' },
+    { id: 'company_gateway_prod.services.anything_else_latest', display_name: 'Research Model' },
+    { id: 'company_gateway_prod.services.new_vendor_latest', display_name: 'company_gateway_prod.services.new_vendor_latest' },
+    { id: 'company_gateway_prod.services.custom_small', display_name: 'custom_small' }
   ] }
   const fake = async (): Promise<Response> => json(list)
   const models = await fetchProxyModels('https://proxy.example.com/v1/models', key, fake, { kind: 'openai-compatible', connection: 'proxy' })
@@ -625,7 +628,10 @@ it('uses safe gateway display names for opaque ids and filters credential echoes
   expect(new Set(models.map((m) => m.label)).size).toBe(models.length)
   expect(models.find((m) => m.id === 'safe')?.label).toBe('safe')
   expect(models.find((m) => m.id === 'bad')?.label).toBe('bad')
-  expect(models.find((m) => m.id === 'system.ai.gpt-6-1-terra')).toMatchObject({ label: 'GPT-6.1 Terra', tier: 'everyday' })
+  expect(models.find((m) => m.id === 'system.ai.gpt-6-1-terra')).toMatchObject({ label: 'Custom Name', tier: 'everyday' })
+  expect(models.find((m) => m.id === 'company_gateway_prod.services.anything_else_latest')?.label).toBe('Research Model')
+  expect(models.find((m) => m.id === 'company_gateway_prod.services.new_vendor_latest')?.label).toBe('New Vendor (Latest)')
+  expect(models.find((m) => m.id === 'company_gateway_prod.services.custom_small')?.label).toBe('Custom Small')
   expect(JSON.stringify(models)).not.toContain(key)
 })
 

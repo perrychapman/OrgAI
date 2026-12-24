@@ -1,4 +1,6 @@
 import { execFileSync } from 'node:child_process'
+import { createServer as createBudgetServer } from 'node:http'
+import { once as waitForBudgetServer } from 'node:events'
 import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -404,6 +406,28 @@ describe('buildEnv', () => {
     const base = { ANTHROPIC_API_KEY: 'k', PATH: 'p', CLAUDE_CODE_OAUTH_TOKEN: 'oauth' }
     const env = completionEnv({ connection: 'proxy-0a1b2c3d', adapter: 'claude', env: { ANTHROPIC_BASE_URL: 'https://gateway.example.com' } }, base)
     expect(env).toEqual({ PATH: 'p', ANTHROPIC_BASE_URL: 'https://gateway.example.com' })
+  })
+
+  it('sets the documented Databricks switches only for the saved HTTPS Unity Gateway path', () => {
+    const inherited = { enable_tool_search: 'false', ENABLE_PROMPT_CACHING_1H: '0', CLAUDE_CODE_USE_GATEWAY: '0', ANTHROPIC_CUSTOM_HEADERS: 'x-other: inherited' }
+    const connection = { connection: 'proxy-0a1b2c3d' as const, adapter: 'claude' as const, env: {
+      ANTHROPIC_BASE_URL: 'https://adb-example.azuredatabricks.net/ai-gateway/anthropic',
+      ANTHROPIC_AUTH_TOKEN: 'saved-pat',
+      ANTHROPIC_DEFAULT_SONNET_MODEL: 'databricks-claude-sonnet-4-6',
+      ANTHROPIC_CUSTOM_HEADERS: 'x-other: supplied'
+    } }
+    const flags = { CLAUDE_CODE_USE_GATEWAY: '1', ENABLE_PROMPT_CACHING_1H: '1', ENABLE_TOOL_SEARCH: 'true' }
+    const env = buildEnv(fakeCtx({ connection }), inherited)
+    expect(env).toMatchObject({ ...flags, ANTHROPIC_AUTH_TOKEN: 'saved-pat', ANTHROPIC_DEFAULT_SONNET_MODEL: 'databricks-claude-sonnet-4-6' })
+    expect(env.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined()
+    expect(env.enable_tool_search).toBeUndefined()
+    expect(completionEnv(connection, inherited)).toMatchObject({ ...flags, ANTHROPIC_CUSTOM_HEADERS: 'x-databricks-use-coding-agent-mode: true' })
+
+    const unrelated = { ...connection, env: { ...connection.env, ANTHROPIC_BASE_URL: 'https://proxy.example.com' } }
+    for (const clean of [buildEnv(fakeCtx({ connection: unrelated }), inherited), completionEnv(unrelated, inherited)]) {
+      for (const key of [...Object.keys(flags), 'enable_tool_search', 'ANTHROPIC_CUSTOM_HEADERS']) expect(clean[key]).toBeUndefined()
+    }
+    expect(completionEnv(undefined, inherited)).toEqual({ enable_tool_search: 'false', ENABLE_PROMPT_CACHING_1H: '0' })
   })
 })
 
@@ -1445,6 +1469,35 @@ describe('ClaudeSession MCP mid-run attach (fake query)', () => {
     for (const [slug, def] of Object.entries(agents)) if (slug !== 'lead') expect(def.effort, slug).toBe('medium')
   })
 
+  it('routes Claude lead and native report requests through the team budget policy without restarting the SDK', async () => {
+    const received: string[] = []
+    const proxy = createBudgetServer(async (req, res) => {
+      const parts = []
+      for await (const chunk of req) parts.push(chunk)
+      const { model } = JSON.parse(Buffer.concat(parts).toString())
+      received.push(model)
+      if (model === 'claude-opus') res.end(JSON.stringify({ type: 'message', model, content: [] }))
+      else res.writeHead(429).end(JSON.stringify({ error: { type: 'TIER_BUDGET_EXCEEDED', message: 'private' } }))
+    })
+    proxy.listen(0, '127.0.0.1')
+    await waitForBudgetServer(proxy, 'listening')
+    try {
+      const connection = { connection: 'litellm', adapter: 'claude' as const, budgetFallback: true,
+        env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${(proxy.address() as { port: number }).port}`, ANTHROPIC_AUTH_TOKEN: 'offline' } }
+      const select = vi.fn((_route, _model, rejected) => rejected ? 'claude-opus' : undefined)
+      start([], { connection, gatewayBudget: { select, exhaust: vi.fn() } }, { provider: { id: 'claude', label: 'Proxy', auth: { kind: 'subscription' }, connection: 'litellm' } })
+      await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+      const url = sdk.queries[0]!.options.env.ANTHROPIC_BASE_URL + '/v1/messages'
+      for (const model of ['claude-sonnet', 'claude-haiku']) {
+        const response = await fetch(url, { method: 'POST', body: JSON.stringify({ model, messages: [] }) })
+        expect(await response.json()).toMatchObject({ model: 'claude-opus' })
+        expect(select).toHaveBeenCalledWith(connection, model, true)
+      }
+      expect(received).toEqual(['claude-sonnet', 'claude-opus', 'claude-haiku', 'claude-opus'])
+      expect(sdk.queries).toHaveLength(1)
+    } finally { proxy.closeAllConnections(); proxy.close() }
+  })
+
   it('on LiteLLM passes each report role its own model id across families, unaliased (owner decision 2026-11-03)', async () => {
     const models: Record<string, string> = { lead: 'claude-sonnet-4-5', engineer: 'gpt-5', reviewer: 'gemini-2.5-pro' }
     const roles = orgChart().map((r) => ({ ...r, model: models[r.slug]! }))
@@ -1471,6 +1524,21 @@ describe('ClaudeSession MCP mid-run attach (fake query)', () => {
     expect(explicit?.updatedInput && 'model' in explicit.updatedInput).toBe(false)
     const implicit = await spawn({ subagent_type: 'reviewer', prompt: 'x' })
     expect(implicit?.updatedInput && 'model' in implicit.updatedInput).toBe(false)
+  })
+
+  it('preserves Databricks service model ids and root context suffix while switching the SDK to the local gateway', async () => {
+    const roles = orgChart().map(role => ({ ...role, model: role.slug === 'lead' ? 'databricks-claude-sonnet-4-6[1m]' : 'databricks-claude-haiku-4-5' }))
+    const connection = {
+      connection: 'proxy-0a1b2c3d' as const, adapter: 'claude' as const,
+      env: { ANTHROPIC_BASE_URL: 'https://workspace.cloud.databricks.com/ai-gateway/anthropic', ANTHROPIC_AUTH_TOKEN: 'saved-pat', ANTHROPIC_DEFAULT_SONNET_MODEL: 'databricks-claude-sonnet-4-6' }
+    }
+    start([], { connection, roles }, { roles, provider: { id: 'claude', label: 'Databricks', auth: { kind: 'subscription' }, connection: connection.connection } })
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+    const { options } = sdk.queries[0]!
+    expect(options.model).toBe('databricks-claude-sonnet-4-6[1m]')
+    expect(options.agents.engineer.model).toBe('databricks-claude-haiku-4-5')
+    expect(options.env).toMatchObject({ CLAUDE_CODE_USE_GATEWAY: '1', ENABLE_PROMPT_CACHING_1H: '1', ENABLE_TOOL_SEARCH: 'true' })
+    expect(options.env.ANTHROPIC_BASE_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{64}$/)
   })
 
   it('attaches with setMcpServers, reports after-idle, and resumes with widened definitions once the turn ends', async () => {

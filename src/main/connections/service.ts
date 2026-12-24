@@ -916,20 +916,22 @@ export class ConnectionService {
   private updateConnection(c: ConnectionUpdateInput, requireExpectedRoute: boolean): ConnectionInfo {
     if (!c || typeof c !== 'object') throw new Error('Unknown connection')
     const old = this.need(c.id)
-    const { expectedRoute, budgetFallbackChange, ...record } = c
+    const { expectedRoute, budgetFallbackChange, reportServerFallbackChange, ...record } = c
     let incoming: ProviderConnection
     if (isProxyConnection(old)) {
       incoming = this.editedProxy(old, record)
       const routeChanged = !sameProxyRoute(old, incoming)
-      const needsExpectedRoute = budgetFallbackChange !== undefined || (requireExpectedRoute && routeChanged)
+      const fallbackChanges = { budgetFallback: budgetFallbackChange, reportServerFallback: reportServerFallbackChange }
+      const needsExpectedRoute = Object.values(fallbackChanges).some((value) => value !== undefined) || (requireExpectedRoute && routeChanged)
       if (expectedRoute ? !sameProxyRoute(old, expectedRoute) : needsExpectedRoute) {
         throw new Error('The proxy addresses could not be confirmed. Reload the connection and confirm the addresses before saving changes.')
       }
-      if (budgetFallbackChange !== undefined && typeof budgetFallbackChange !== 'boolean') {
-        throw new Error('Gateway budget fallback must be enabled or disabled.')
+      for (const key of ['budgetFallback', 'reportServerFallback'] as const) {
+        const value = fallbackChanges[key]
+        if (value !== undefined && typeof value !== 'boolean') throw new Error('Gateway fallback must be enabled or disabled.')
+        if (routeChanged) delete incoming[key]
+        else if (value !== undefined) incoming[key] = value
       }
-      if (routeChanged) delete incoming.budgetFallback
-      else if (budgetFallbackChange !== undefined) incoming.budgetFallback = budgetFallbackChange
     } else {
       if (isProxyConnection(c)) throw new Error('Unknown connection')
       incoming = record
@@ -1524,16 +1526,16 @@ export class ConnectionService {
     const baseUrl = normalizeBaseUrl(conn.anthropicBaseUrl)
     // Prices from the catalog (LiteLLM /model/info only); runs on models without one get no estimate.
     const pricing = pricingFromCatalog(this.catalogFor(conn.id))
-    const priced = pricing ? { pricing } : {}
+    const proxyOptions = { ...(pricing ? { pricing } : {}), ...(conn.budgetFallback ? { budgetFallback: true } : {}) }
     if (choice.adapter === 'codex') {
       return {
         ...base,
         codexAuth: 'apiKey',
         apiKey: key,
         openaiBaseUrl: proxyOpenAIBase(conn),
+        ...(conn.reportServerFallback ? { reportServerFallback: true } : {}),
         env: codexHome(),
-        ...priced,
-        ...(conn.budgetFallback ? { budgetFallback: true } : {})
+        ...proxyOptions
       }
     }
     const env: Record<string, string> = { ANTHROPIC_BASE_URL: baseUrl, ANTHROPIC_AUTH_TOKEN: key }
@@ -1542,7 +1544,7 @@ export class ConnectionService {
     if (t.deep) env.ANTHROPIC_DEFAULT_OPUS_MODEL = t.deep
     if (t.everyday) env.ANTHROPIC_DEFAULT_SONNET_MODEL = t.everyday
     if (t.fast) env.ANTHROPIC_DEFAULT_HAIKU_MODEL = t.fast
-    return { ...base, env, ...priced }
+    return { ...base, env, ...proxyOptions }
   }
 
   /**

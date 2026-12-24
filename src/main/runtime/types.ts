@@ -201,8 +201,10 @@ export interface RunConnection {
   apiKey?: string
   /** Codex adapter on a proxy: the OpenAI-compatible base URL ("<proxy baseUrl>/v1"). */
   openaiBaseUrl?: string
-  /** Codex proxy only: try the most capable remaining tier after gateway budget exhaustion. */
+  /** Proxy only. The lead and reports can use compatible tiers after explicit gateway budget exhaustion. */
   budgetFallback?: boolean
+  /** Codex proxy only. Delegated requests may try another compatible model after repeated upstream server errors before output or reported usage. */
+  reportServerFallback?: boolean
   /**
    * Proxy only (a litellm-kind proxy that reported prices): token prices by model id from the catalog (ProviderModel.price, read from /model/info). Keys are
    * the proxy's model names, plus the bare upstream model (litellm_params.model without its "provider/" prefix) when
@@ -674,8 +676,9 @@ export interface RuntimeContext {
    * BEFORE emitting run.status 'idle'. Optional: missing = nobody listens.
    */
   onRootTurnEnded?(e: RootTurnEnd): void
-  /** Approve and persist a new lead model at an idle turn boundary, subject to the live run's spending limits. */
-  switchAfterTierBudget?(model: string): Promise<(() => void) | undefined>
+  /** Run-local proxy budget routing shared with bridged sessions. Never serialized. */
+  gatewayBudget?: Pick<import('./proxyBudget').TeamGatewayBudget, 'select' | 'exhaust'> &
+    Partial<Pick<import('./proxyBudget').TeamGatewayBudget, 'reportAlternative'>>
   /** Adapter-internal activity that should keep an exec run from settling or stalling (bumps activityGen). */
   noteActivity?(reason: ExecActivityReason): void
   /**

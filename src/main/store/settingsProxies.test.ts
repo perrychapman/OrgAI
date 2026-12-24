@@ -119,15 +119,15 @@ describe('SettingsStore and proxies', () => {
     }, legacy())
   })
 
-  it('persists budget fallback only for proxies with an explicit true value', () => {
+  it.each(['budgetFallback', 'reportServerFallback'] as const)('persists %s only for proxies with an explicit true value', (key) => {
     withStore((dir, store) => {
       const [proxy] = store.get().proxies
-      expect(proxy).not.toHaveProperty('budgetFallback')
-      store.setProxies([{ ...proxy, budgetFallback: true }])
-      expect(new SettingsStore(dir).get().proxies[0].budgetFallback).toBe(true)
-      store.setProxies([{ ...proxy, budgetFallback: false }])
-      expect(new SettingsStore(dir).get().proxies[0]).not.toHaveProperty('budgetFallback')
-      expect(normalizeProxies([{ ...proxy, budgetFallback: 'true' }])[0]).not.toHaveProperty('budgetFallback')
+      expect(proxy).not.toHaveProperty(key)
+      store.setProxies([{ ...proxy, [key]: true }])
+      expect(new SettingsStore(dir).get().proxies[0][key]).toBe(true)
+      store.setProxies([{ ...proxy, [key]: false }])
+      expect(new SettingsStore(dir).get().proxies[0]).not.toHaveProperty(key)
+      expect(normalizeProxies([{ ...proxy, [key]: 'true' }])[0]).not.toHaveProperty(key)
     }, legacy())
   })
 

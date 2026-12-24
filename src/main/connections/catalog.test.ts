@@ -118,6 +118,12 @@ describe('uniqueModelLabels', () => {
     expect(new Set(result.map((m) => m.label)).size).toBe(2)
     expect(result.map((m) => m.id)).toEqual(ids)
   })
+  it('uses catalog and schema routes to distinguish gateway aliases', () => {
+    const ids = ['first_catalog.services.anything_else_latest', 'second_catalog.services.anything_else_latest']
+    const result = uniqueModelLabels(mk(ids))
+    expect(result.map((m) => m.label)).toEqual(['Anything Else (Latest) (First Catalog / Services)', 'Anything Else (Latest) (Second Catalog / Services)'])
+    expect(result.map((m) => m.id)).toEqual(ids)
+  })
   it('tells a dated id from an undated one and regions apart', () => {
     expect(uniqueModelLabels(mk(['claude-sonnet-4-5', 'claude-sonnet-4-5-20250929'])).map((m) => m.label)).toEqual(['Claude Sonnet 4.5', 'Claude Sonnet 4.5 (20250929)'])
     expect(uniqueModelLabels(mk(['us.anthropic.claude-opus-5-v1:0', 'eu.anthropic.claude-opus-5-v1:0'])).map((m) => m.label)).toEqual(['Claude Opus 5 (us)', 'Claude Opus 5 (eu)'])

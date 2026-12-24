@@ -601,6 +601,7 @@ export class BridgedSessions {
       prompt: input.brief,
       emit: (e) => this.childEvent(child, e),
       connection: conn,
+      ...((conn.budgetFallback || conn.reportServerFallback) && p0.gatewayBudget ? { gatewayBudget: p0.gatewayBudget } : {}),
       autoContinue: false,
       maxAutoContinues: 0,
       bridgedChild: { agentId: child.agentId, parentAgentId: child.parentAgentId, roleId: child.role.id },

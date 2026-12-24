@@ -98,6 +98,18 @@ function named(tokens: string[]): string | undefined {
 
 function derive(raw: string): string | undefined {
   let s = raw.toLowerCase()
+  // The services namespace can hold any family, including a single name, hyphens or a dotted
+  // version. Elsewhere require an underscore alias so Bedrock routes and ordinary IDs stay intact.
+  const gateway = /^[\w-]+\.services\.([a-z][\w-]*(?:\.\d+[\w-]*)*)$/i.exec(raw) ??
+    /^[\w-]+\.[\w-]+\.([a-z][a-z0-9]*(?:_[a-z0-9]+)+)$/i.exec(raw)
+  if (gateway) {
+    const alias = gateway[1]!.replaceAll('_', '-')
+    const latest = /-latest$/i.test(alias) ? ' (Latest)' : ''
+    const base = latest ? alias.slice(0, -7) : alias
+    const known = derive(base)
+    const generic = base.split('-').filter(Boolean).map(part => /[A-Z]/.test(part) ? part : word(part) ?? title(part)).join(' ')
+    return (known ?? generic) + latest
+  }
   // Normalize only a recognized model suffix. A catalog or schema can itself contain a vendor or tier name.
   const alias = /(?:^|[/.])(?:databricks[-_])?((?:claude|gpt|grok|anthropic)[-_][a-z0-9_-]+)$/.exec(s)?.[1]
   const latest = alias && /[-_]latest$/.test(alias) ? ' (Latest)' : ''

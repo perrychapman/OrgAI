@@ -97,6 +97,25 @@ describe('provider tool names', () => {
     expect(() => canonicalToolResponse({ type: 'tool_use', name: (first.body.tools as { name: string }[])[0]!.name }, removed.names)).toThrow()
     expect(() => new ProviderToolNames(() => 'a'.repeat(64)).request({ tools: [tool(long), tool(long + 'other')] })).toThrow('collision')
   })
+
+  it('maps structured Tool Search references in both directions while leaving text untouched', () => {
+    const registry = new ProviderToolNames()
+    const alias = registry.encode(long)
+    const reference = { type: 'tool_reference', tool_name: long }
+    const text = { type: 'text', text: alias }
+    const clientResult = { type: 'tool_result', tool_use_id: 'use-1', content: [reference, text] }
+    const searchResult = { type: 'tool_search_tool_result', content: { type: 'tool_search_tool_search_result', tool_references: [reference] } }
+    const { body, names } = registry.request({ tools: [{ ...tool(long), defer_loading: true }], messages: [{ content: [clientResult, searchResult] }] })
+    const aliased = { ...reference, tool_name: alias }
+    expect(body).toEqual({ tools: [{ ...tool(alias), defer_loading: true }], messages: [{ content: [
+      { ...clientResult, content: [aliased, text] }, { ...searchResult, content: { ...searchResult.content, tool_references: [aliased] } }
+    ] }] })
+    expect(canonicalToolResponse({ content: [{ ...clientResult, content: [aliased, text] }] }, names)).toEqual({ content: [clientResult] })
+    expect(canonicalToolResponse({ type: 'content_block_start', content_block: {
+      ...searchResult, content: { ...searchResult.content, tool_references: [aliased] }
+    } }, names)).toEqual({ type: 'content_block_start', content_block: searchResult })
+    expect(() => canonicalToolResponse({ ...reference, tool_name: 'orgai_fn_unadvertised' }, names)).toThrow('Unknown provider tool name.')
+  })
 })
 
 describe('Claude proxy HTTP tool gateway', () => {
@@ -112,7 +131,8 @@ describe('Claude proxy HTTP tool gateway', () => {
     })
     const g = await gateway(base)
     const result = await post(g.baseUrl, { model: 'us.openai.gpt-6.1-terra', tools: [tool(long)] }, {
-      authorization: 'Bearer caller', 'x-api-key': 'caller', cookie: 'private', 'x-forwarded-host': 'evil', 'anthropic-version': '2023-06-01'
+      authorization: 'Bearer caller', 'x-api-key': 'caller', cookie: 'private', 'x-forwarded-host': 'evil', 'anthropic-version': '2023-06-01',
+      'x-databricks-use-coding-agent-mode': 'true'
     })
     expect(result.status).toBe(200)
     expect(await result.json()).toMatchObject({ content: [{ name: long }] })
@@ -122,6 +142,7 @@ describe('Claude proxy HTTP tool gateway', () => {
     expect(observed!.headers).toMatchObject({ authorization: 'Bearer configured-token', 'x-api-key': 'configured-key', 'anthropic-version': '2023-06-01' })
     expect(observed!.headers.cookie).toBeUndefined()
     expect(observed!.headers['x-forwarded-host']).toBeUndefined()
+    expect(observed!.headers['x-databricks-use-coding-agent-mode']).toBeUndefined()
   })
 
   it('authenticates before body read, rejects unknown routes and does not follow redirects or reflect error secrets', async () => {
@@ -817,6 +838,32 @@ describe('upstream error types and pre-header statuses', () => {
     expect(fixed(failures).map(f => f.status)).toEqual(cases.map(c => c.status))
   })
 
+  it('reports fixed validation codes and fields on HTTP 400 and 422 without exposing upstream details', async () => {
+    const failures: GatewayFailure[] = []
+    const { g, set } = await failing(failures)
+    const secret = 'configured-token at https://proxy.internal/v1'
+    const fixtures = [
+      { status: 400, body: { error_code: 'INVALID_PARAMETER_VALUE', message: `Unrecognized field \"output_config.effort\": ${secret}` }, code: 'INVALID_PARAMETER_VALUE', param: 'output_config.effort' },
+      { status: 422, body: { error: { type: 'invalid_request_error', param: 'betas', message: secret } }, code: 'invalid_request_error', param: 'betas' },
+      { status: 422, body: { detail: [{ loc: ['body', 'cache_control'], msg: secret, input: secret }] }, param: 'cache_control' },
+      { status: 400, body: { error: { code: 'unknown_code', field: 'messages.secret', message: secret } } },
+      { status: 503, body: { error_code: 'BAD_REQUEST', param: 'cache_control', message: secret } }
+    ]
+    for (const fixture of fixtures) {
+      set(response => response.writeHead(fixture.status).end(JSON.stringify(fixture.body)))
+      const result = await post(g.baseUrl, {})
+      expect(result.status).toBe(fixture.status)
+      expect(await result.text()).not.toContain(secret)
+    }
+    expect(failures.map(({ upstreamCode, upstreamParam }) => [upstreamCode, upstreamParam])).toEqual(fixtures.map(fixture => [fixture.code, fixture.param]))
+    const lines: string[] = []
+    const log = gatewayFailureLogger(line => lines.push(line))
+    failures.forEach(log)
+    expect(lines[0]).toContain('INVALID_PARAMETER_VALUE, field output_config.effort')
+    expect(lines[1]).toContain('invalid_request_error, field betas')
+    expect(lines.join('\n')).not.toMatch(/configured-token|proxy\.internal|messages\.secret|unknown_code/)
+  })
+
   it('maps each pre-header failure to its own status, type and fixed message', async () => {
     const failures: GatewayFailure[] = []
     // Timeout before headers: an upstream that never answers.
@@ -849,5 +896,116 @@ describe('upstream error types and pre-header statuses', () => {
     expect(preHeaderAnswer('upstream-redirect')).toEqual({ status: 502, type: 'api_error', message: 'OrgAI provider gateway: the proxy\'s response could not be relayed (upstream-redirect).' })
     const reasons = ['upstream-timeout', 'upstream-unreachable', 'request-too-large', 'request-invalid', 'upstream-redirect', 'response-invalid'] as const
     expect(new Set(reasons.map(r => preHeaderAnswer(r).message)).size).toBe(reasons.length)
+  })
+})
+
+describe('Claude proxy model budget recovery', () => {
+  const budgetError = { type: 'error', error: { code: 'MODEL_BUDGET_EXCEEDED', message: 'upstream-only detail' } }
+  const event = (value: { type: string }) => `event: ${value.type}\ndata: ${JSON.stringify(value)}\n\n`
+
+  it('retries across a scoped 429 and an early stream rejection with exactly the same alias map', async () => {
+    const seen: Record<string, unknown>[] = []
+    const calls: unknown[][] = []
+    const failures: GatewayFailure[] = []
+    let done: (() => void) | undefined
+    const rejectedClosed = new Promise<void>(resolve => { done = resolve })
+    const base = await upstream((request, response) => {
+      request.setEncoding('utf8')
+      let text = ''
+      request.on('data', chunk => { text += chunk })
+      request.on('end', () => {
+        const body = JSON.parse(text) as { model: string; tools: { name: string }[] }
+        seen.push(body)
+        if (body.model === 'first') {
+          response.writeHead(429, { 'retry-after': '123' }).end(JSON.stringify({
+            error: { code: 'budget_exceeded', budget_scope: 'model', message: 'first upstream detail' }
+          }))
+        } else if (body.model === 'second') {
+          response.once('close', () => done?.())
+          response.writeHead(200, { 'content-type': 'text/event-stream', 'retry-after': '456' })
+          response.write(': keepalive\r\n\r\n' + event({ type: 'ping' }))
+          const start = { type: 'message_start', message: { id: 'rejected-message-id', content: [], usage: { input_tokens: 0, output_tokens: 0 } } }
+          response.write(event(start) + event(budgetError))
+        } else {
+          response.end(JSON.stringify({ type: 'message', model: 'provider-alias', content: [{ type: 'tool_use', name: body.tools[0]!.name, input: { a: 1 } }] }))
+        }
+      })
+    })
+    const g = await startClaudeToolGateway(base, { apiKey: 'configured-key' }, {
+      onFailure: info => failures.push(info),
+      budgetFallback: (...args) => {
+        calls.push(args)
+        return args[1] ? (args[0] === 'first' ? 'second' : 'third') : undefined
+      }
+    })
+    gateways.push(g)
+    const result = await post(g.baseUrl, { model: 'first', tools: [tool(long)], max_tokens: 10 }, { 'thread-id': 'claude-id' })
+    expect(result.status).toBe(200)
+    expect(result.headers.get('retry-after')).toBeNull()
+    expect(await result.json()).toEqual({ type: 'message', model: 'third', content: [{ type: 'tool_use', name: long, input: { a: 1 } }] })
+    expect(calls).toEqual([['first', false, undefined], ['first', true, undefined], ['second', true, undefined]])
+    expect(seen.map(body => body.model)).toEqual(['first', 'second', 'third'])
+    expect(seen.map(({ model: _model, ...body }) => body)).toEqual(Array.from({ length: 3 }, () => ({
+      tools: [tool(new ProviderToolNames().encode(long))], max_tokens: 10
+    })))
+    expect(failures).toEqual([])
+    await rejectedClosed
+  })
+
+  it('relays a completed tool and observes the later tier failure without replaying the request', async () => {
+    const alias = new ProviderToolNames().encode(long)
+    const calls: unknown[][] = []
+    const exhausted: string[] = []
+    const failures: GatewayFailure[] = []
+    let requests = 0
+    const base = await upstream((_request, response) => {
+      requests++
+      const start = { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', name: alias, input: {} } }
+      const stop = { type: 'content_block_stop', index: 0 }
+      sse(response, event(start) + event(stop) + event(budgetError))
+    })
+    const g = await startClaudeToolGateway(base, { apiKey: 'configured-key' }, {
+      budgetFallback: (...args) => { calls.push(args); return args[1] ? 'backup' : undefined },
+      onTierExhausted: model => exhausted.push(model),
+      onFailure: info => failures.push(info)
+    })
+    gateways.push(g)
+    const result = await (await post(g.baseUrl, { model: 'first', tools: [tool(long)] })).text()
+    expect(result).toContain(`"name":"${long}"`)
+    expect(result).toContain('event: content_block_stop')
+    expect(result).toContain('Provider request failed.')
+    expect(result).not.toContain('upstream-only detail')
+    expect(requests).toBe(1)
+    expect(calls).toEqual([['first', false, undefined]])
+    expect(exhausted).toEqual(['first'])
+    expect(failures).toEqual([expect.objectContaining({ reason: 'upstream-error-event', upstreamCode: 'MODEL_BUDGET_EXCEEDED' })])
+  })
+
+  it('keeps a metered message_start and disallows replay after billed input', async () => {
+    const calls: unknown[][] = []
+    const base = await upstream((_request, response) => {
+      const start = { type: 'message_start', message: { model: 'provider-alias', content: [], usage: { input_tokens: 1, output_tokens: 0 } } }
+      sse(response, event(start) + event(budgetError))
+    })
+    const g = await startClaudeToolGateway(base, { apiKey: 'configured-key' }, {
+      budgetFallback: (...args) => { calls.push(args); return args[1] ? 'backup' : undefined }
+    })
+    gateways.push(g)
+    const text = await (await post(g.baseUrl, { model: 'first' })).text()
+    expect(text).toContain('"model":"provider-alias"')
+    expect(text).toContain('"input_tokens":1')
+    expect(calls).toEqual([['first', false, undefined]])
+  })
+
+  it('reports the chosen service model at message_start after a preselected reroute', async () => {
+    const base = await upstream((_request, response) => {
+      const start = { type: 'message_start', message: { model: 'provider-alias', content: [], usage: { input_tokens: 1 } } }
+      sse(response, event(start) + event({ type: 'message_stop' }))
+    })
+    const g = await startClaudeToolGateway(base, { apiKey: 'configured-key' }, { budgetFallback: () => 'chosen-service-model' })
+    gateways.push(g)
+    const text = await (await post(g.baseUrl, { model: 'first' })).text()
+    expect(text).toContain('"model":"chosen-service-model"')
+    expect(text).toContain('"input_tokens":1')
   })
 })

@@ -4,22 +4,36 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
 
 ## Main
 
-### Enterprise gateway diagnostics and budgets (#76, #111)
+### Enterprise gateway diagnostics and recovery (#76, #111, #112)
 
-- For a connected proxy, open **Settings → AI providers**, choose the proxy, and refresh **Models**.
-  A service such as `company.services.gpt_terra_latest` appears as **GPT Terra (Latest)**. The request,
-  permission checks and pricing still use the exact service ID. Check **Model for each tier** before
-  enabling **Switch tiers when budget runs out**, then choose **Save changes** and start a new run.
-- Fallback is off by default. A change to a saved gateway address clears the opt-in. For a Codex lead,
-  OrgAI can continue in the same thread after an explicit model or tier budget rejection. It checks Top,
-  Deep, Everyday and Fast in that order, skipping unavailable mappings, incompatible runtimes and models
-  already exhausted in this session. A higher tier may cost more. OrgAI rechecks local spending limits
-  when switching and at dispatch. Active reports, pending decisions and holds can prevent the switch.
-- The gateway enforces the budget. OrgAI cannot see remaining balances from the model list. Only structured
-  model or tier budget codes, or a budget rejection with explicit model or tier scope, can trigger fallback.
-  A plain 429, conflicting scopes, account limits, message hints and unknown errors never authorize it.
-  The automatic continuation applies to interactive lead turns, excluding setup helpers, headless runs and
-  delegated reports. It sends a continuation instruction without replaying the original request or tool calls.
+Open **Settings → AI providers**, choose the proxy and refresh **Models**. For example,
+`company.services.gpt_terra_latest` appears as **GPT Terra (Latest)**. Unfamiliar families under the
+same services prefix also get readable names. Requests and prices use the exact service ID.
+Review **Model for each tier**, set either or both options below, choose **Save changes** and start a new run.
+Both switches default to off. Changing the saved route clears them.
+
+- **Switch tiers when budget runs out** covers the Claude and Codex lead, native subagents and reports
+  on their own proxy sessions. An explicit gateway rejection for a model or tier marks that model
+  exhausted for this run on this proxy. Other agents on that proxy can avoid it on their next request.
+  The model list does not expose balances. An ordinary rate limit, an account limit, a message hint
+  or contradictory scopes cannot trigger this switch.
+- **Retry delegated Codex work after server errors** is separate. After a confirmed Codex retry and
+  another structured `server_error` for the same delegated turn, OrgAI can try one alternate model.
+  This leaves the lead and other agents alone and does not mark the original model out of budget.
+- Candidates stay on the same proxy and protocol. The order is Most capable, Advanced, Standard, Fast.
+  Each compatible mapping takes priority. When a mapping belongs to the other runtime, a compatible
+  catalog entry can fill its tier. The fallback can cost more. Local holds, caps, pricing checks
+  and a project's request for approval before escalation still apply. No cross-provider handoff occurs.
+- The proxy resends only an early rejected request. It preserves the conversation, instructions and
+  tool aliases, and changes the selected model. Output, tool activity or reported usage prevents replay.
+  Setup helpers and headless runs stay outside this interactive recovery path.
+- For the documented HTTPS `/ai-gateway/anthropic` route, OrgAI uses the [Databricks Claude Code
+  gateway settings](https://docs.databricks.com/aws/en/ai-gateway/coding-agent-claude) and supplies the
+  fixed coding-agent header. If the gateway rejects an optional reasoning setting or the observed
+  adaptive-thinking and effort beta combination with HTTP 400, OrgAI can try the same model once with
+  fewer optional fields. This applies to Messages requests before any output or reported usage.
+  Tool schemas, safeguards, history and the model ID stay intact. For HTTP 400 or 422, check the route
+  and recognized parameter in the run log. A validation failure does not trigger either model switch.
 - A blocked MCP redirect is a separate event. A matching startup failure identifies a known, launched server.
   Check its direct MCP endpoint in **Tools and services**, and reconnect if Codex indicates that sign-in is
   required. A transport warning alone has no reliable server identity. OrgAI leaves cross-origin redirects

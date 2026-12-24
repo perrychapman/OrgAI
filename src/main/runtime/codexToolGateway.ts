@@ -1,4 +1,5 @@
 import { allowlisted, ProviderToolNames, RESPONSE_HINTS, RESPONSE_PARAMS, startProviderToolGateway, type ClaudeToolGateway, type GatewayErrorInfo, type GatewayFailure, type ProviderGatewayOptions } from './claudeToolGateway'
+import { BUDGET_CODES, isProxyError, structuredBudgetCode, TIER_BUDGET_CODES, tierBudgetCode } from './proxyBudgetCodes'
 
 type Json = Record<string, unknown>
 const record = (v: unknown): v is Json => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -54,10 +55,6 @@ const auth = 'Check that the token is current and belongs to the workspace confi
 const missing = 'Check the gateway address and full model name. For Databricks, use the catalog.schema.model name.'
 const tierBudget = 'This model reached its gateway budget. Select a different funded tier or wait for the budget to reset.'
 export const TIER_BUDGET_MESSAGE = 'The gateway reported that the model tier budget is exhausted.'
-const TIER_BUDGET_CODES = new Set(['MODEL_BUDGET_EXCEEDED', 'TIER_BUDGET_EXCEEDED', 'MODEL_TIER_BUDGET_EXCEEDED',
-  'model_budget_exceeded', 'tier_budget_exceeded', 'model_tier_budget_exceeded'])
-const tierBudgetCode = (code?: string): boolean => !!code && TIER_BUDGET_CODES.has(code)
-const BUDGET_CODES = new Set(['BUDGET_EXCEEDED', 'budget_exceeded', 'BUDGET_LIMIT_EXCEEDED', 'budget_limit_exceeded'])
 const budget = 'Check the scope of the gateway budget before retrying. Only model or tier budgets can switch automatically.'
 const PROXY_REJECTIONS: Record<string, string> = {
   ...Object.fromEntries([...TIER_BUDGET_CODES].map(code => [code, tierBudget])),
@@ -105,16 +102,8 @@ function responseErrorInfo(value: unknown): GatewayErrorInfo {
     upstreamCode = code
     if (code !== 'api_error') break
   }
-  // An ordinary 429, account quota or unscoped spend limit must never authorize a costlier tier.
-  if (upstreamCode && (tierBudgetCode(upstreamCode) || BUDGET_CODES.has(upstreamCode))) {
-    const parts = [value, response, value.error, response?.error].filter(record)
-    const scopes = parts.flatMap(p => [p.budget_scope, p.scope]).filter(s => s !== undefined)
-    const conflicts = parts.some(p => [p.code, p.error_code, p.type].some(c =>
-      c != null && c !== 'error' && c !== 'response.failed' && c !== 'api_error' &&
-      !(typeof c === 'string' && (TIER_BUDGET_CODES.has(c) || BUDGET_CODES.has(c)))))
-    if (conflicts || scopes.some(s => s !== 'model' && s !== 'tier' && s !== 'model_tier')) {
-      upstreamCode = 'BUDGET_EXCEEDED'
-    } else if (scopes.length && BUDGET_CODES.has(upstreamCode)) upstreamCode = 'TIER_BUDGET_EXCEEDED'
+  if (!upstreamCode || tierBudgetCode(upstreamCode) || BUDGET_CODES.has(upstreamCode)) {
+    upstreamCode = structuredBudgetCode(value) ?? upstreamCode
   }
   let upstreamParam = allowlisted(RESPONSE_PARAMS, error.param) ?? allowlisted(RESPONSE_PARAMS, value.param)
   // Some gateways name the field only in their description. This hint cannot affect retry behaviour.
@@ -129,13 +118,22 @@ function responseErrorInfo(value: unknown): GatewayErrorInfo {
 }
 
 export function responsesErrorEvent(value: unknown): GatewayErrorInfo | undefined {
-  if (!record(value)) return undefined
-  if (value.type === 'error' || value.type === 'response.failed' ||
-      (value.type === undefined && (value.error != null || value.error_code != null))) return responseErrorInfo(value)
-  return undefined
+  return isProxyError(value) ? responseErrorInfo(value) : undefined
 }
 
 const FAILED_MESSAGE = 'Provider request failed.'
+const SERVER_MESSAGE = 'The gateway returned server_error while processing the Responses request.'
+
+/** A report can try an alternate only for an unambiguous, structured server_error. */
+function reportServerError(value: unknown): boolean {
+  if (!record(value) || structuredBudgetCode(value)) return false
+  const response = record(value.response) ? value.response : undefined
+  const parts = [value, response, value.error, response?.error].filter(record)
+  const codes = parts.flatMap(p => [p.code, p.error_code, p.type]).filter(c => c != null)
+  return codes.includes('server_error') && codes.every(c => c === 'error' || c === 'response.failed' || c === 'server_error' || c === 'api_error') &&
+    !parts.some(p => p.scope != null || p.budget_scope != null || p.param != null ||
+      (typeof p.message === 'string' && messageHint(p.message.slice(0, 1024))))
+}
 interface Identity { name: string; namespace?: string }
 
 /** Responses namespace+function pairs can exceed Bedrock's bound when a proxy joins them. Flatten at the wire only. */
@@ -198,7 +196,7 @@ export class CodexProviderTools {
       if (failed) {
         const rejection = failed.upstreamCode && Object.hasOwn(PROXY_REJECTIONS, failed.upstreamCode)
         const code = rejection ? 'invalid_prompt' : allowlisted(RELAYED_RESPONSES_ERROR_CODES, failed.upstreamCode) ?? 'api_error'
-        const message = tierBudgetCode(failed.upstreamCode) ? TIER_BUDGET_MESSAGE
+        const message = failed.upstreamCode === 'server_error' ? SERVER_MESSAGE : tierBudgetCode(failed.upstreamCode) ? TIER_BUDGET_MESSAGE
           : rejection ? `Gateway rejected the request (${failed.upstreamCode}${failed.upstreamParam ? `, field ${failed.upstreamParam}` : ''}).` : FAILED_MESSAGE
         // Codex reads an `error` event's code from the nested `error` object only; the top-level pair is the
         // Responses API's own shape and was what the gateway sent before.
@@ -226,24 +224,14 @@ export class CodexProviderTools {
  * `RELAYED_RESPONSES_ERROR_CODES` (else `api_error`) and fixed text, and reported once as `upstream-error-event` with
  * its code when it is on `REPORTED_RESPONSES_ERROR_CODES`.
  */
-export function startCodexToolGateway(base: string, apiKey: string, options: ProviderGatewayOptions & {
-  /** Private request correlation only. The local model id never enters a gateway failure report. */
-  onTierBudget?: (model: string) => void
-} = {}): Promise<ClaudeToolGateway> {
+export function startCodexToolGateway(base: string, apiKey: string, options: ProviderGatewayOptions = {}): Promise<ClaudeToolGateway> {
   const tools = new CodexProviderTools()
   return startProviderToolGateway(base, { token: apiKey }, {
     route: /^responses(?:\/compact)?(?:\?[^#]*)?$/,
-    request: body => {
-      const model = body.model
-      return { ...tools.request(body), onRejected(info) {
-        if (info.route === 'responses' && tierBudgetCode(info.upstreamCode) && typeof model === 'string' &&
-            (info.reason === 'upstream-error-event' || (info.reason === 'upstream-http-error' && info.status === 429))) {
-          options.onTierBudget?.(model)
-        }
-      } }
-    },
+    request: body => tools.request(body),
     httpError: responsesHttpError,
     httpErrorInfo: responseErrorInfo,
+    reportServerError,
     errorEvent: responsesErrorEvent
   }, options)
 }
