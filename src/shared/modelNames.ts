@@ -78,8 +78,10 @@ function claude(tokens: string[]): string | undefined {
 function gpt(tokens: string[]): string | undefined {
   const m = /^gpt-?(\d+(?:\.\d+)?o?)$/.exec(tokens[0]!) ?? (tokens[0] === 'gpt' && tokens[1] && /^\d+(?:\.\d+)?o?$/.test(tokens[1]) ? [tokens[0], tokens[1]] : null)
   if (!m) return undefined
-  const q = words(tokens.slice(tokens[0] === 'gpt' ? 2 : 1), true)
-  return q ? [`GPT-${m[1]}`, ...q].join(' ') : undefined
+  const rest = tokens.slice(tokens[0] === 'gpt' ? 2 : 1)
+  const minor = /^\d{1,2}$/.test(rest[0] ?? '') && !m[1]!.includes('.') ? rest.shift() : undefined
+  const q = words(rest, true)
+  return q ? [`GPT-${m[1]}${minor ? `.${minor}` : ''}`, ...q].join(' ') : undefined
 }
 
 function named(tokens: string[]): string | undefined {
@@ -96,6 +98,13 @@ function named(tokens: string[]): string | undefined {
 
 function derive(raw: string): string | undefined {
   let s = raw.toLowerCase()
+  // Normalize only a recognized model suffix. A catalog or schema can itself contain a vendor or tier name.
+  const alias = /(?:^|[/.])(?:databricks[-_])?((?:claude|gpt|grok|anthropic)[-_][a-z0-9_-]+)$/.exec(s)?.[1]
+  const latest = alias && /[-_]latest$/.test(alias) ? ' (Latest)' : ''
+  if (alias) s = alias.replaceAll('_', '-').replace(/^anthropic-(?:claude-)?/, 'claude-').replace(/-latest$/, '')
+  const namedGpt = /^gpt-(astra|sol|terra|luna)$/.exec(s)
+  if (namedGpt) return `GPT ${title(namedGpt[1]!)}${latest}`
+  if (s === 'grok' && latest) return 'Grok (Latest)'
   let context = ''
   const ctx = /\[(\d+)m\]$/.exec(s)
   if (ctx) {
@@ -106,6 +115,10 @@ function derive(raw: string): string | undefined {
   s = s.replace(/@[^@]*$/, '')
   s = s.replace(/-v\d+:\d+$/, '').replace(/:\d+$/, '')
   s = s.replace(REGION, '').replace(VENDOR, '')
+  // Enterprise catalogs often use catalog.schema.model or databricks-model aliases.
+  // Only strip routes when a recognizable model family follows.
+  s = s.replace(/^.*\.(?=(?:claude-|gpt-?\d|chatgpt-\d|o\d(?:-|$)))/, '')
+  s = s.replace(/^databricks-(?=(?:claude-|gpt-?\d|chatgpt-\d|o\d(?:-|$)))/, '')
   s = s.replace(/-\d{4}-\d{2}-\d{2}$/, '').replace(/-\d{8}$/, '')
   if (!s || s.includes('[') || s.includes(':')) return undefined
   const tokens = s.split('-')
@@ -121,7 +134,7 @@ function derive(raw: string): string | undefined {
     const q = words(tokens.slice(1), true)
     out = q ? [tokens[0]!, ...q].join(' ') : undefined
   } else out = named(tokens)
-  return out ? out + context : undefined
+  return out ? out + latest + context : undefined
 }
 
 /**

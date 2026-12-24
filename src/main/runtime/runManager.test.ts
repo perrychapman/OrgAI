@@ -1719,6 +1719,45 @@ describe('RunManager adapter selection, connections and MCP', () => {
       await m.stopAll()
     })
 
+    it('restricts tier budget recovery to idle same-proxy Codex models and rechecks local caps at dispatch', async () => {
+      const codex = recorder('codex')
+      const p = litellm('gpt-5')
+      const appSettings = () => ({ ...defaultSettingsLite(), proxies: [proxyRecord('litellm', 'LiteLLM')] })
+      const catalog = () => [
+        { id: 'gpt-5', connection: 'litellm', adapter: 'codex' as const },
+        { id: 'gpt-6', connection: 'litellm', adapter: 'codex' as const },
+        { id: 'claude-sonnet', connection: 'litellm', adapter: 'claude' as const },
+        { id: 'other', connection: 'openai', adapter: 'codex' as const }
+      ].map(m => ({ ...m, family: m.adapter === 'codex' ? 'openai' as const : 'claude' as const, label: m.id, source: 'discovered' as const }))
+      const { m } = setupManager(p, { codex: codex.adapter }, {
+        appSettings, catalog, resolveConnection: () => ({ connection: 'litellm', adapter: 'codex', budgetFallback: true,
+          models: ['gpt-5', 'gpt-6', 'claude-sonnet', 'other'],
+          tierModels: { top: 'gpt-6', deep: 'gpt-5', everyday: 'claude-sonnet', fast: 'other' } })
+      })
+      const run = await m.start({ project: p, prompt: 'go' })
+      const active = Reflect.get(m, 'runs').get(run.id)
+      const ctx = codex.ctxs[0]!
+      const change = vi.fn(async () => {})
+      active.session.switchModel = change
+      await expect(ctx.switchAfterTierBudget!('gpt-6')).resolves.toBeUndefined()
+      ctx.emit({ type: 'run.status', runId: run.id, status: 'idle' })
+      for (const id of ['claude-sonnet', 'other', 'missing']) await expect(ctx.switchAfterTierBudget!(id)).resolves.toBeUndefined()
+      active.execBudget = 2
+      active.modelPriced = () => false
+      await expect(ctx.switchAfterTierBudget!('gpt-6')).rejects.toThrow(/pric/)
+      expect(change).not.toHaveBeenCalled()
+      delete active.execBudget
+      const dispatch = await ctx.switchAfterTierBudget!('gpt-6')
+      expect(change).toHaveBeenCalledOnce()
+      expect(m.summary(run.id)?.modelSelection).toEqual({ model: 'gpt-6', connection: 'litellm' })
+      expect(dispatch).toBeTypeOf('function')
+      expect(dispatch!).not.toThrow()
+      active.execBudget = 1
+      active.chainPriorCostUsd = 1
+      expect(dispatch!).toThrow(/limit/)
+      await m.stopAll()
+    })
+
     it('starts a LiteLLM work run whose reports use another family on the root adapter, with one info line', async () => {
       const info = vi.spyOn(log, 'info')
       const claude = recorder('claude')

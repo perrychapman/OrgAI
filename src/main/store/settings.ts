@@ -134,6 +134,7 @@ type RawConnection =Partial<{
   name: unknown
   kind: unknown
   litellmFeatures: unknown
+  budgetFallback: unknown
   anthropicBaseUrl: unknown
   openaiBaseUrl: unknown
   modelsUrl: unknown
@@ -246,6 +247,7 @@ export function normalizeProxies(rawProxies: unknown, rawConnections?: unknown):
       name,
       kind,
       ...(typeof p.litellmFeatures === 'boolean' ? { litellmFeatures: p.litellmFeatures } : {}),
+      ...(p.budgetFallback === true ? { budgetFallback: true } : {}),
       anthropicBaseUrl: storedUrl(p.anthropicBaseUrl),
       ...(openaiBaseUrl ? { openaiBaseUrl } : {}),
       ...(modelsUrl ? { modelsUrl } : {}),

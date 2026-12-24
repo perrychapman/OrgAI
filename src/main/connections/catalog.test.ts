@@ -17,7 +17,7 @@ describe('classifyFamily', () => {
   it('recognizes dotted AWS ids without changing the request id or inventing metadata', () => {
     const id = 'us.openai.gpt-6.1-terra'
     expect(classifyFamily(id)).toBe('openai')
-    expect(inferTier(id, 'openai')).toBe('deep')
+    expect(inferTier(id, 'openai')).toBe('everyday')
     expect(makeDiscoveredModel('litellm', { id })).toMatchObject({ id, family: 'openai', adapter: 'codex' })
     expect(makeDiscoveredModel('litellm', { id })).not.toHaveProperty('contextWindow')
     expect(makeDiscoveredModel('litellm', { id })).not.toHaveProperty('price')
@@ -52,6 +52,18 @@ describe('inferTier', () => {
     expect(inferTier('gpt-5-codex', 'openai')).toBe('top')
     expect(inferTier('gpt-5', 'openai')).toBe('deep')
     expect(inferTier('o3', 'openai')).toBe('deep')
+  })
+  it('recognizes named GPT tiers through enterprise routes', () => {
+    for (const [id, tier] of [['system.ai.gpt-6-astra', 'top'], ['system.ai.gpt-6-1-sol', 'deep'], ['system.ai.gpt-6-1-terra', 'everyday'], ['databricks-gpt-6-luna', 'fast']] as const) {
+      const model = makeDiscoveredModel('litellm', { id })
+      expect(model).toMatchObject({ id, tier, family: 'openai' })
+    }
+    expect(makeDiscoveredModel('litellm', { id: 'company_gateway_prod.services.gpt_terra_latest' })).toMatchObject({ family: 'openai', tier: 'everyday' })
+    expect(makeDiscoveredModel('litellm', { id: 'company_astra_prod.services.gpt_luna_latest' })).toMatchObject({ family: 'openai', tier: 'fast' })
+    expect(makeDiscoveredModel('litellm', { id: 'system.ai.gpt_6_1_terra' })).toMatchObject({ family: 'openai', tier: 'everyday' })
+    expect(makeDiscoveredModel('litellm', { id: 'databricks-anthropic-opus' })).toMatchObject({ adapter: 'claude', tier: 'deep' })
+    expect(makeDiscoveredModel('litellm', { id: 'company_gateway_prod.services.anthropic_opus_latest' })).toMatchObject({ family: 'claude', tier: 'deep' })
+    expect(inferTier('team-terra', 'openai')).toBeUndefined()
   })
   it('other by size hints', () => {
     expect(inferTier('llama-3-8b', 'other')).toBe('fast')
@@ -99,6 +111,12 @@ describe('uniqueModelLabels', () => {
     const out = uniqueModelLabels(mk(['bedrock/claude-sonnet-4-5', 'vertex_ai/claude-sonnet-4-5', 'gpt-5']))
     expect(out.map((m) => m.label)).toEqual(['Claude Sonnet 4.5 (bedrock)', 'Claude Sonnet 4.5 (vertex_ai)', 'GPT-5'])
     expect(out.map((m) => m.id)).toEqual(['bedrock/claude-sonnet-4-5', 'vertex_ai/claude-sonnet-4-5', 'gpt-5'])
+  })
+  it('disambiguates enterprise aliases without changing ids', () => {
+    const ids = ['one.ai.gpt-6-1-terra', 'two.ai.gpt-6-1-terra']
+    const result = uniqueModelLabels(mk(ids))
+    expect(new Set(result.map((m) => m.label)).size).toBe(2)
+    expect(result.map((m) => m.id)).toEqual(ids)
   })
   it('tells a dated id from an undated one and regions apart', () => {
     expect(uniqueModelLabels(mk(['claude-sonnet-4-5', 'claude-sonnet-4-5-20250929'])).map((m) => m.label)).toEqual(['Claude Sonnet 4.5', 'Claude Sonnet 4.5 (20250929)'])

@@ -187,6 +187,8 @@ export interface ProxyConnection extends ConnectionBase {
   kind: ProxyKind
   /** Enable optional LiteLLM metadata/pricing/spend endpoints. Missing preserves legacy kind === 'litellm' behavior. */
   litellmFeatures?: boolean
+  /** Let new Codex runs try the most capable remaining tier on this proxy after gateway budget exhaustion. */
+  budgetFallback?: boolean
   /** The Anthropic / Claude Code base URL (ANTHROPIC_BASE_URL), e.g. "https://proxy.example.com". '' until set. */
   anthropicBaseUrl: string
   /** The OpenAI / Codex base URL. Unset or '' = `<anthropicBaseUrl>/v1` (defaults.ts `proxyOpenAIBase`). */
@@ -271,7 +273,11 @@ export interface ProxyRoute {
 }
 
 /** connections:update input. Address changes require the current saved route on the submitted proxy record. */
-export type ConnectionUpdateInput = ProviderConnection & { expectedRoute?: ProxyRoute }
+export type ConnectionUpdateInput = ProviderConnection & {
+  expectedRoute?: ProxyRoute
+  /** An explicit change to the proxy's budget fallback setting, with the saved route as a precondition. */
+  budgetFallbackChange?: boolean
+}
 
 /** connections:setSecret. Only proxies have a stored secret; `id` must be an existing proxy id. null clears the stored key. */
 export interface ConnectionSecretInput {

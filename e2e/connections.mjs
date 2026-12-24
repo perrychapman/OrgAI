@@ -627,6 +627,16 @@ try {
   check(/Test again/.test((await mg.locator('[data-testid=proxy-test]').textContent()) ?? ''), 'a connected proxy offers Test again')
   const genericRecord = await page.evaluate(async (id) => (await window.orgai.connections.list()).find((c) => c.connection.id === id).connection, await mg.getAttribute('data-provider'))
   check(genericRecord.kind === 'openai-compatible' && genericRecord.litellmFeatures === false, 'new default proxy saves reporting disabled')
+  const fallback = mg.getByTestId('proxy-budget-fallback')
+  check(!(await fallback.isChecked()) && !genericRecord.budgetFallback, 'a new proxy does not switch tiers by default')
+  for (const enabled of [true, false]) {
+    await fallback.click()
+    await mg.getByTestId('proxy-save').click()
+    await mg.getByTestId('proxy-save').waitFor({ state: 'hidden' })
+    const saved = await page.evaluate(async id => (await window.orgai.connections.list()).find(c => c.connection.id === id), genericRecord.id)
+    check(!!saved.connection.budgetFallback === enabled && saved.status.state === 'connected' && await fallback.isChecked() === enabled,
+      `budget fallback saved as ${enabled} without disconnecting the proxy`)
+  }
   check(!/Proxy key/.test((await mg.textContent()) ?? ''), 'no "Proxy key" wording')
   check((await page.locator('[data-testid=provider-tile][data-kind=proxy]').count()) === 1 && /1 of 20 proxies/.test((await paneFoot.textContent()) ?? ''), 'the pane shows one proxy')
   await shot('proxy-added')

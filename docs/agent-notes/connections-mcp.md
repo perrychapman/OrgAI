@@ -4,6 +4,29 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
 
 ## Main
 
+### Enterprise gateway diagnostics and budgets (#76, #111)
+
+- For a connected proxy, open **Settings → AI providers**, choose the proxy, and refresh **Models**.
+  A service such as `company.services.gpt_terra_latest` appears as **GPT Terra (Latest)**. The request,
+  permission checks and pricing still use the exact service ID. Check **Model for each tier** before
+  enabling **Switch tiers when budget runs out**, then choose **Save changes** and start a new run.
+- Fallback is off by default. A change to a saved gateway address clears the opt-in. For a Codex lead,
+  OrgAI can continue in the same thread after an explicit model or tier budget rejection. It checks Top,
+  Deep, Everyday and Fast in that order, skipping unavailable mappings, incompatible runtimes and models
+  already exhausted in this session. A higher tier may cost more. OrgAI rechecks local spending limits
+  when switching and at dispatch. Active reports, pending decisions and holds can prevent the switch.
+- The gateway enforces the budget. OrgAI cannot see remaining balances from the model list. Only structured
+  model or tier budget codes, or a budget rejection with explicit model or tier scope, can trigger fallback.
+  A plain 429, conflicting scopes, account limits, message hints and unknown errors never authorize it.
+  The automatic continuation applies to interactive lead turns, excluding setup helpers, headless runs and
+  delegated reports. It sends a continuation instruction without replaying the original request or tool calls.
+- A blocked MCP redirect is a separate event. A matching startup failure identifies a known, launched server.
+  Check its direct MCP endpoint in **Tools and services**, and reconnect if Codex indicates that sign-in is
+  required. A transport warning alone has no reliable server identity. OrgAI leaves cross-origin redirects
+  blocked and omits the addresses and surrounding error text.
+- Verified with local HTTP and event-stream fixtures, including Codex 0.179.0 and a blocked two-origin
+  redirect. The historical enterprise response and affected connector cannot be established from the reports.
+
 - Proxy adapter boundaries: `claudeToolGateway.ts` maps overlong Anthropic tool names to collision-checked aliases
   of at most 64 characters, restoring canonical SDK names on JSON/SSE responses. `codexToolGateway.ts` flattens
   Responses namespace/function pairs into unique bounded aliases, maps historical calls and tool choice, and
@@ -116,17 +139,19 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
     `REPORTED_RESPONSES_ERROR_CODES` for Codex; exact match, the constant's own string via `allowlisted`, so keys such
     as `__proto__` or `toString` never match); otherwise it is absent. `gatewayFailureLogger` adds it to the fixed line, e.g.
     `Proxy gateway failure in relaying the proxy's response (upstream-error-event, context_length_exceeded) on responses after 12 ms. ...`,
-    and drops any value not shaped `[a-z_]{1,64}` as a second guard. Upstream message text is never relayed or logged.
-    The non-streaming JSON path (`claudeToolGateway.ts`, `prepared.decode(parsed)` for an `application/json` body)
-    decodes an allowlisted code the same way but does not report through `errorEvent`.
+    and drops any value outside `[a-zA-Z_]{1,64}` as a second guard. The same classification covers JSON
+    and streamed errors. Non-2xx replies retain their status. Only validated retry delays pass through.
+    Databricks `error_code` and Responses `code` values are matched against fixed lists. A known field name
+    and a category hint may be reported. Upstream message text is never relayed or logged.
   - Two Codex allowlists (review M1, `codexToolGateway.ts`): `RELAYED_RESPONSES_ERROR_CODES` (sent to Codex as they
     are) = context_length_exceeded, invalid_prompt, model_not_found, content_policy_violation,
     api_key_spend_limit_exceeded, project_spend_limit_exceeded, organization_spend_limit_exceeded, rate_limit_exceeded,
     slow_down, api_error. `LOG_ONLY_RESPONSES_ERROR_CODES` = insufficient_quota, credit_balance_exhausted.
-    `REPORTED_RESPONSES_ERROR_CODES` (report, logger line, user line) = both. A log-only code reaches Codex as
-    `api_error`.
+    `REPORTED_RESPONSES_ERROR_CODES` also includes proxy rejections and transient gateway errors. Explicit
+    lasting request rejections use the terminal `invalid_prompt` signal with fixed text. Log-only and unknown
+    codes reach Codex as `api_error`.
   - Codex relay: `decode` keeps a relayed code (`error`: top-level `code`, else `error.code`; `response.failed`:
-    `response.error.code`), else `api_error`; message stays `Provider request failed.`. An `error` event now carries
+    `response.error.code`). All other codes follow the policy above. An `error` event now carries
     the code both top-level (the Responses shape, as before) and in a nested `error` object: Codex 0.172.0 reads an
     `error` event's code only from `event.error` (`process_responses_event` / `parse_error_event`), so the old
     top-level-only event was ignored and Codex saw the stream end without `response.completed`.
@@ -178,9 +203,8 @@ Tiers and model discovery, connections vs adapters, multi-provider, proxies, chi
     beside the logger): a run-log warn naming the connection's display name (`RunConnection.name`, control characters
     removed, at most 80 characters, "proxy" when unnamed; never its URL or key) and the code with plain advice, e.g.
     `The proxy connection Team LiteLLM answered with error code context_length_exceeded. The conversation is longer than the model accepts: start a new session or pick a model with a larger context window.`,
-    or, with no allowlisted code, "... answered with an error inside its response and gave no error code OrgAI
-    recognises. Codex treats this as a dropped response and retries; if it keeps failing, check the proxy's own logs
-    for these requests." At most once per code a minute and at most 3 lines a minute in all (review L2; lines over the
+    or, with no allowlisted code, a prompt to check the model and Responses endpoint. At most once per code,
+    field and hint a minute and at most 3 lines a minute in all (review L2; lines over the
     cap are counted and summed up in one line at the next logged event a minute or more later, as
     `gatewayFailureLogger` does). The Claude adapter gets the logger line only.
   - Checked by `codexToolGateway.test.ts` (loopback fake upstream: relayed, log-only, unknown and hostile codes

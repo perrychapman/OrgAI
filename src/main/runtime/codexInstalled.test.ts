@@ -7,8 +7,8 @@ import { createRequire } from 'node:module'
 import { expect, it } from 'vitest'
 import { CodexAppServer } from './codexAppServer'
 import { CODEX_PINNED_VERSION, codexPlatformPackage, codexVersion } from './codexBinary'
-import { parseTurnError } from './codexProtocol'
-import { LOG_ONLY_RESPONSES_ERROR_CODES, REPORTED_RESPONSES_ERROR_CODES, startCodexToolGateway } from './codexToolGateway'
+import { parseNotification, parseTurnError } from './codexProtocol'
+import { LOG_ONLY_RESPONSES_ERROR_CODES, PROXY_TRANSIENT, REPORTED_RESPONSES_ERROR_CODES, startCodexToolGateway, TIER_BUDGET_MESSAGE } from './codexToolGateway'
 
 const runInstalled = process.env.ORGAI_TEST_INSTALLED_CODEX === '1'
   && (process.platform === 'win32' || process.platform === 'darwin')
@@ -132,14 +132,66 @@ it.skipIf(!runInstalled).each([false, true])('installed Codex MCP wire identity 
   }
 }, 30000)
 
+it.skipIf(!runInstalled)('installed Codex refuses a cross-origin MCP redirect and identifies the failed registration offline', async () => {
+  const binary = await installedBinary()
+  const home = mkdtempSync(join(tmpdir(), 'orgai-mcp-redirect-'))
+  let followed = false
+  const destination = createServer((_req, res) => { followed = true; res.writeHead(403).end() })
+  let redirects = 0
+  const http = createServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/mcp') {
+      redirects++
+      res.writeHead(307, { location: `http://127.0.0.1:${(destination.address() as { port: number }).port}/private-destination` }).end()
+    } else res.writeHead(404).end()
+  })
+  let codex: CodexAppServer | undefined
+  try {
+    for (const server of [destination, http]) {
+      server.listen(0, '127.0.0.1')
+      await once(server, 'listening')
+    }
+    const base = `http://127.0.0.1:${(http.address() as { port: number }).port}`
+    const stderr: string[] = []
+    codex = new CodexAppServer({ binary, cwd: home,
+      env: { CODEX_HOME: home, OFFLINE_API_KEY: 'offline-key', NO_PROXY: '127.0.0.1', RUST_LOG: 'warn' },
+      onStderr: line => stderr.push(line),
+      config: [
+        'model_provider="offline"', 'model_providers.offline.name="Offline"', `model_providers.offline.base_url=${JSON.stringify(base + '/v1')}`,
+        `chatgpt_base_url=${JSON.stringify(base)}`, 'model_providers.offline.env_key="OFFLINE_API_KEY"', 'model_providers.offline.wire_api="responses"',
+        `mcp_servers.redirect_test.url=${JSON.stringify(base + '/mcp')}`, 'features.apps=false', 'features.plugins=false', 'features.multi_agent=false',
+        'analytics.enabled=false', 'check_for_update_on_startup=false'
+      ]
+    })
+    const failures: unknown[] = []
+    codex.onNotification((method, params) => {
+      const status = parseNotification(method, params)
+      if (status?.kind === 'mcpStartupFailure') failures.push(status)
+    })
+    await codex.start()
+    await codex.request('thread/start', { model: 'gpt-offline', cwd: home, approvalPolicy: 'never', approvalsReviewer: 'user', sandbox: 'read-only', experimentalRawEvents: false, persistExtendedHistory: false })
+    await codex.request('mcpServerStatus/list', {})
+    expect(redirects).toBeGreaterThan(0)
+    expect(followed).toBe(false)
+    expect(failures).toContainEqual(expect.objectContaining({ serverName: 'redirect_test', crossOriginRedirect: true }))
+    expect(JSON.stringify([failures, stderr])).not.toContain('private-destination')
+  } finally {
+    codex?.close()
+    await codex?.exited
+    for (const server of [http, destination]) { server.closeAllConnections(); server.close() }
+    rmSync(home, { recursive: true, force: true })
+  }
+}, 30000)
+
 // Log-only codes reach Codex as api_error (review M1), so they are retried like it and never become usageLimitExceeded.
-const RETRIED: ReadonlySet<string> = new Set(['rate_limit_exceeded', 'slow_down', 'api_error', ...LOG_ONLY_RESPONSES_ERROR_CODES])
+const RETRIED: ReadonlySet<string> = new Set(['rate_limit_exceeded', 'slow_down', 'api_error', ...LOG_ONLY_RESPONSES_ERROR_CODES, ...Object.keys(PROXY_TRANSIENT)])
 /**
  * Offline: Codex classifies an HTTP spend-limit failure and the issue #76 SSE errors through the gateway.
  * All traffic ends at a loopback fake. `stream_max_retries=1` keeps a retried SSE failure to two requests.
  */
 it.skipIf(!runInstalled).each([
   { event: 'HTTP 429', code: 'spend_limit_reached', requests: 1 },
+  { event: 'HTTP 429', code: 'MODEL_BUDGET_EXCEEDED', requests: 1 },
+  { event: 'error', code: 'INVALID_PARAMETER_VALUE', requests: 1 },
   ...[...REPORTED_RESPONSES_ERROR_CODES].map(code => ({ event: 'response.failed', code, requests: RETRIED.has(code) ? 2 : 1 })),
   { event: 'error', code: 'insufficient_quota', requests: 2 },
   { event: 'error', code: 'context_length_exceeded', requests: 1 },
@@ -160,7 +212,8 @@ it.skipIf(!runInstalled).each([
     count++
     if (httpSpendLimit) {
       response.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({
-        error: { type: 'usage_limit_reached', code, message: 'upstream text', resets_in_seconds: 17 }
+        ...(code === 'MODEL_BUDGET_EXCEEDED' ? { error_code: code, message: 'upstream text' }
+          : { error: { type: 'usage_limit_reached', code, message: 'upstream text', resets_in_seconds: 17 } })
       }))
       return
     }
@@ -194,9 +247,10 @@ it.skipIf(!runInstalled).each([
     expect(JSON.stringify(turn.error ?? {})).not.toContain('upstream text')
     if (httpSpendLimit) {
       expect(parseTurnError(turn.error)?.info).toBe('gatewaySpendLimitExceeded')
-      expect(reports).toEqual([{ reason: 'upstream-http-error' }])
+      expect(reports).toEqual([{ reason: 'upstream-http-error', ...(code === 'MODEL_BUDGET_EXCEEDED' && { upstreamCode: code }) }])
     } else {
       expect(reports[0]).toEqual({ reason: 'upstream-error-event', ...(REPORTED_RESPONSES_ERROR_CODES.has(code) ? { upstreamCode: code } : {}) })
+      if (code === 'MODEL_BUDGET_EXCEEDED') expect(parseTurnError(turn.error)).toMatchObject({ info: 'other', message: TIER_BUDGET_MESSAGE })
     }
     if (LOG_ONLY_RESPONSES_ERROR_CODES.has(code) || code === 'gateway_spend_limit_exceeded') {
       expect(JSON.stringify(turn.error ?? {})).not.toContain('usageLimitExceeded')

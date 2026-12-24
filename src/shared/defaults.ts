@@ -423,6 +423,9 @@ export function importTierForModel(model: unknown): ModelTier | undefined {
 /** Guess a model's family from its id, for discovered models the proxy does not describe. */
 export function modelFamily(model: ModelRef): ModelFamily {
   const id = bareModelId(model)
+  // The service name, not its catalog or schema, selects the runtime for enterprise aliases.
+  if (/(?:^|\.)(?:databricks[-_])?(?:anthropic[-_](?:claude[-_])?|claude[-_])(?:opus|sonnet|haiku|fable)[-_](?:latest|\d[\d._-]*(?:latest)?)$/.test(id)) return 'claude'
+  if (/(?:^|\.)(?:databricks[-_])?gpt[-_](?:\d|(?:astra|sol|terra|luna)(?:[-_]|$))/.test(id)) return 'openai'
   if (Object.hasOwn(CLAUDE_ALIAS_TIERS, id) || id.includes('claude')) return 'claude'
   if (/(^|\.)(gpt|o\d|codex|chatgpt)/.test(id)) return 'openai'
   return 'other'

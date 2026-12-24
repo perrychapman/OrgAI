@@ -2,15 +2,17 @@ import { ordinal } from '@shared/view/compactionText'
 import { showHidden } from '@shared/view/hiddenChars'
 import type { AgentInstance, AgentMessage, Effort, ImageAttachment, McpServerSpec, PermissionMode, Role, RunEvent, TranscriptBlock, WorktreeInfo } from '@shared/types'
 import { canNarrowPermissionMode } from './runOverrides'
-import { EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, OUTPUT_TOOLS, READ_DOCUMENT_TOOL, SKILL_HARNESS_TOOLS, isBuiltinConnectionId, isModelTier } from '@shared/types'
-import { effectiveSubagentLimits, effortOptionsFor, isolateWritersOn, newId, projectKindOf, settingTier, staffingGoalOf } from '@shared/defaults'
+import { EDIT_DOCUMENT_TOOL, KNOWLEDGE_RECALL_TOOL, MODEL_TIERS, OUTPUT_TOOLS, READ_DOCUMENT_TOOL, SKILL_HARNESS_TOOLS, isBuiltinConnectionId, isModelTier } from '@shared/types'
+import { connectorById } from '@shared/connectors'
+import { effectiveSubagentLimits, effortOptionsFor, isolateWritersOn, isValidMcpServerName, newId, projectKindOf, settingTier, staffingGoalOf } from '@shared/defaults'
 import { validModelId } from '../connections/codexAccount'
 import { PermissionModeRefusal } from './permissionModeRefusal'
 import { StopUnconfirmed } from './recoveryPolicy'
 import { PeerDeliveryHeld, ROOT_AGENT_ID, isSetupLikeRun, type BridgeSpawnResult,type BridgedRole, type CompletionInput, type PeerMessage, type RunConnection, type RuntimeAdapter, type RuntimeContext, type RuntimeSession, type RootTurnEnd, type SessionSettlement, type ExecActivityReason } from './types'
 import { CodexAppServer, CodexRpcError, codexExitMessage, codexStartLockKey, maskKeyLike, redactSecrets, withCodexStartLock, type CodexAppServerOptions } from './codexAppServer'
 import { catalogStartFailure, nativeAgentsCatalogConfig, rejectNativeCatalog, type NativeCatalogInput, type NativeCatalogResult } from './codexNativeCatalog'
-import { startCodexToolGateway, upstreamErrorEventNotifier } from './codexToolGateway'
+import { safeMcpRedirectError } from './codexMcp'
+import { startCodexToolGateway, TIER_BUDGET_MESSAGE, upstreamErrorEventNotifier } from './codexToolGateway'
 import { gatewayFailureLogger, type ClaudeToolGateway } from './claudeToolGateway'
 import {
   METHOD,
@@ -314,7 +316,9 @@ function startFailureText(e: unknown, server: CodexServerLike): string {
 
 /** The first line of a start error for a run warning, shortened. */
 function startFailureReason(e: unknown): string {
-  return String((e as Error)?.message ?? e).split('\n')[0]!.slice(0, 200)
+  const message = String((e as Error)?.message ?? e)
+  if (safeMcpRedirectError(message)) return 'Codex blocked an MCP HTTP redirect to a different origin'
+  return message.split('\n')[0]!.slice(0, 200)
 }
 
 /**
@@ -498,6 +502,8 @@ class CodexSession implements RuntimeSession {
   private harnessByCodexName = new Map<string, HarnessTool>()
   private rootThreadId = ''
   private rootModelOverride?: string
+  private tierRejection?: { model: string; turnId: string }
+  private readonly exhaustedModels = new Set<string>()
   /**
    * A live effort change (setEffort): every later root turn/start carries it (TurnStartParams.effort holds "for this turn
    * and subsequent turns"). Root thread only: report threads keep threadEffort / their role's effort (staffing).
@@ -573,8 +579,8 @@ class CodexSession implements RuntimeSession {
   /** Root turn ends in a row with a restart pending while other turns kept it from starting. */
   private restartWaits = 0
   private mcpRestartPending = false
-  /** MCP servers the running app-server was launched with (enabled, not skipped): callable by every thread until it restarts. */
-  private launchedMcp = new Set<string>()
+  /** Launched MCP server names and their preset display names, if any. These are callable until the next restart. */
+  private launchedMcp = new Map<string, string | undefined>()
   /**
    * The waiting notice that told the orchestrator removed servers stay reachable until the restart (stillReachable); the
    * restart's own notice replaces it, so it is taken back if still unsent then.
@@ -1205,7 +1211,7 @@ class CodexSession implements RuntimeSession {
   /** An error text fit for the run log: the connection key, gateway path, MCP env / header values and key-like tokens masked. */
   private redact(text: string): string {
     const secrets = [this.ctx.connection?.apiKey ?? '', ...this.gatewaySecrets, ...this.mcpSecretValues]
-    return maskKeyLike(redactSecrets(text, secrets))
+    return safeMcpRedirectError(text) ?? maskKeyLike(redactSecrets(text, secrets))
   }
 
   private noteMcpSecrets(servers: readonly ResolvedMcpServer[]): void {
@@ -1869,6 +1875,7 @@ class CodexSession implements RuntimeSession {
 
   private createServer(launch: LaunchConfig): CodexServerLike {
     let created: CodexServerLike | undefined
+    let mcpRedirectWarned = false
     const options: CodexAppServerOptions = {
       cwd: this.ctx.project.path,
       env: launch.env,
@@ -1877,6 +1884,13 @@ class CodexSession implements RuntimeSession {
       startLockHeld: true,
       redact: this.gatewaySecrets,
       onStderr: (line) => {
+        if (safeMcpRedirectError(line)) {
+          if (!mcpRedirectWarned && created === this.server && !this.ending) {
+            mcpRedirectWarned = true
+            this.log('warn', 'Codex blocked an MCP HTTP redirect to a different origin. Check the named MCP startup warnings in this run to identify the affected service, then verify its endpoint and sign-in in Tools and services.')
+          }
+          return
+        }
         // The CLI's tracing output is chatty; only surface real problems.
         if ((line.includes('Model metadata for `') && line.includes('not found. Defaulting to fallback metadata;')) ||
           (line.includes('Unknown model ') && line.includes(' is used. This will use fallback model metadata.'))) {
@@ -1995,7 +2009,15 @@ class CodexSession implements RuntimeSession {
       if (!this.toolGateway) {
         const logFailure = gatewayFailureLogger((line) => this.log('warn', line))
         const notifyUser = upstreamErrorEventNotifier((line) => this.log('warn', line), connection.name)
-        this.toolGateway = startCodexToolGateway(connection.openaiBaseUrl, connection.apiKey, { onFailure: (info) => { logFailure(info); notifyUser(info) } })
+        this.toolGateway = startCodexToolGateway(connection.openaiBaseUrl, connection.apiKey, {
+          onFailure: (info) => { logFailure(info); notifyUser(info) },
+          onTierBudget: model => {
+            const turnId = this.rootThreadId && this.activeTurn.get(this.rootThreadId)
+            if (!connection.budgetFallback || !turnId || this.ctx.bridgedChild || this.setupLike || this.ctx.run.overrides?.execMode ||
+                this.activeTurn.size !== 1 || model !== this.agents.get(ROOT_AGENT_ID)?.model) return
+            this.tierRejection = { model, turnId }
+          }
+        })
       }
       return this.toolGateway.then(gateway => {
         this.gatewaySecrets = [gateway.baseUrl, new URL(gateway.baseUrl).pathname.slice(1)]
@@ -2150,6 +2172,7 @@ class CodexSession implements RuntimeSession {
 
   private apply(u: CodexUpdate, replayed = false): void {
     if (u.type === 'log') return this.log(u.level, u.message)
+    if (u.type === 'mcpStartupFailure') return this.logMcpStartupFailure(u)
     const retired = this.retiredReportThreads.get(u.threadId)
     if (retired) {
       if (retired.server === this.server) {
@@ -2334,7 +2357,7 @@ class CodexSession implements RuntimeSession {
   }
 
   /** An update of a thread that is not part of this run: never attributed to an agent. */
-  private applyForeign(u: Exclude<CodexUpdate, { type: 'log' }>): void {
+  private applyForeign(u: Extract<CodexUpdate, { threadId: string }>): void {
     switch (u.type) {
       case 'turnStarted':
         this.log('warn', `Thread ${u.threadId} is not part of this run's org chart; interrupting its turn.`)
@@ -2418,9 +2441,53 @@ class CodexSession implements RuntimeSession {
     void this.ctx.noteArchitectureUpdated().catch((e) => this.log('warn', `Could not record the architecture update: ${(e as Error).message}`))
   }
 
+  /** Only resume the same idle thread. Never replay a tool call, re-submit the user's input or forward error text. */
+  private async recoverTierBudget(model: string, turnGen: number): Promise<void> {
+    const { connection, switchAfterTierBudget } = this.ctx
+    if (!connection?.budgetFallback || !switchAfterTierBudget) return
+    const generation = this.interruptGeneration
+    const root = this.agents.get(ROOT_AGENT_ID)
+    const ready = () => !this.ending && !this.restarting && !this.limited && !this.continuation.isHeld() &&
+      generation === this.interruptGeneration && this.rootTurnGen === turnGen && !this.ctx.pendingInteractions() &&
+      root?.state === 'error' && this.settlement().rootIdle && this.settlement().quiescent
+    this.exhaustedModels.add(model)
+    const candidates = new Set(MODEL_TIERS.map(tier => connection.tierModels?.[tier]))
+    for (const candidate of candidates) {
+      if (!candidate || !connection.models?.includes(candidate) || this.exhaustedModels.has(candidate)) continue
+      if (!ready() || !root || root.model !== model) return
+      let beforeDispatch: (() => void) | undefined
+      try {
+        beforeDispatch = await switchAfterTierBudget(candidate)
+        if (!beforeDispatch) continue
+      } catch {
+        // A candidate with unknown pricing may be refused under a cap. Each candidate still goes through the same checks.
+        continue
+      }
+      if (!ready() || this.rootModelOverride !== candidate) return
+      const tier = MODEL_TIERS.find(t => connection.tierModels?.[t] === candidate)
+      const summary = `The gateway budget for the previous model ran out. Continuing on the ${tier} tier of the same proxy.`
+      this.log('warn', summary)
+      root.state = 'idle'
+      this.notifyOrchestrator('Harness: the gateway declined the previous model for its tier budget. Review what has already been done and continue the pending work. Do not repeat completed actions.', 'Continuing on another model tier…', {
+        summary, checkDelivery: () => {
+          if (this.rootTurnGen !== turnGen || this.rootModelOverride !== candidate || generation !== this.interruptGeneration ||
+              this.continuation.isHeld() || !this.rootThreadId || this.activeTurn.has(this.rootThreadId) || this.ctx.pendingInteractions()) throw SEND_INTERRUPTED
+          beforeDispatch()
+        }
+      })
+      return
+    }
+    this.log('warn', 'No other mapped Codex tier on this gateway is available under the current spending limits. Choose a model or wait for the gateway budget to reset.')
+  }
+
   private rootTurnCompleted(u: Extract<CodexUpdate, { type: 'turnCompleted' }>): void {
     const root = this.agents.get(ROOT_AGENT_ID)
     if (!root) return
+    // A gateway rejection must match this model AND the failed lead turn. A rate limit or a message alone is insufficient.
+    const rejection = this.tierRejection
+    if (rejection?.turnId === u.turnId) this.tierRejection = undefined
+    const tierFailure = rejection && rejection.turnId === u.turnId && rejection.model === root.model && u.status === 'failed' &&
+      (u.error?.info === 'gatewaySpendLimitExceeded' || (u.error?.info === 'other' && u.error.message === TIER_BUDGET_MESSAGE))
     // Provider recovery (continuation.ts): a failed turn that is no auth failure and no usage limit is an API error; only
     // a transient one (codexFailureTransient: connection, stream, 5xx, overload) gets a bounded retry.
     const isAuthError = u.status === 'failed' && isAuthFailure({ text: u.error?.message ?? '', isError: true })
@@ -2459,6 +2526,7 @@ class CodexSession implements RuntimeSession {
     if (u.status === 'completed') this.continuation.turnEnded(turnGen)
     else if (apiError) this.continuation.turnFailed(turnGen, { transient })
     else this.continuation.skipTurn(turnGen)
+    if (tierFailure && !this.limited) void this.recoverTierBudget(rejection.model, turnGen)
     this.noteRestartWait()
     if (this.limited && !this.ending) {
       this.log('info', 'Ending the session at the usage limit; it continues when the window resets.')
@@ -3852,7 +3920,28 @@ class CodexSession implements RuntimeSession {
   /** Record which MCP servers the app-server being started runs (enabled and not skipped by buildLaunchConfig). */
   private noteLaunchedMcp(servers: readonly ResolvedMcpServer[], launch: LaunchConfig): void {
     const skipped = new Set(launch.skipped.map((s) => s.name))
-    this.launchedMcp = new Set(servers.filter((s) => s.spec.enabled && !skipped.has(s.spec.name)).map((s) => s.spec.name))
+    this.launchedMcp = new Map(servers
+      .filter(({ spec }) => spec.enabled && !skipped.has(spec.name))
+      .map(({ spec }) => [spec.name, spec.connectorId ? connectorById(spec.connectorId)?.name : undefined]))
+  }
+
+  private logMcpStartupFailure(failure: Extract<CodexUpdate, { type: 'mcpStartupFailure' }>): void {
+    const name = failure.serverName
+    let subject = 'An MCP server'
+    if (name && isValidMcpServerName(name) && this.launchedMcp.has(name)) {
+      const connector = this.launchedMcp.get(name)
+      subject = `MCP server ${name}${connector ? ` (${connector})` : ''}`
+    }
+    const reauthorize = 'Codex reported that this service needs reauthorization. Reconnect it in Tools and services and start a new session.'
+    if (failure.crossOriginRedirect) {
+      const checkEndpoint = "Check that the configured URL in Tools and services is the service's direct MCP endpoint."
+      const checkAuth = failure.reauthenticationRequired ? reauthorize : 'If the service redirects to sign-in, check its authorization in Tools and services.'
+      this.log('warn', `${subject}: Codex blocked an HTTP redirect to a different origin during startup. ${checkEndpoint} ${checkAuth}`)
+    } else if (failure.reauthenticationRequired) {
+      this.log('warn', `${subject} failed to start. ${reauthorize}`)
+    } else {
+      this.log('warn', `${subject} failed to start. Check its setup in Tools and services.`)
+    }
   }
 
   /**

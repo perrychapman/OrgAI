@@ -38,12 +38,25 @@ export interface GatewayFailure {
   code?: GatewayErrorCode
   route: GatewayRouteKind
   /**
-   * `upstream-error-event` only: the event's error code or type, and only when it is on the route's fixed allowlist
+   * The error code or type, and only when it is on the route's fixed allowlist
    * (`RELAYED_ERROR_TYPES` for Claude, `REPORTED_RESPONSES_ERROR_CODES` for Codex); absent otherwise. Always the
    * allowlist constant's own string, never upstream text.
    */
   upstreamCode?: string
+  /** A known Responses field, never a user-supplied name, value or arbitrary path. */
+  upstreamParam?: string
+  /** A coarse message hint only, never a signal to switch models, bill or change retry behaviour. */
+  upstreamHint?: string
 }
+
+export type GatewayErrorInfo = Pick<GatewayFailure, 'upstreamCode' | 'upstreamParam' | 'upstreamHint'>
+export const RESPONSE_HINTS = new Set(['budget', 'authentication', 'permissions', 'unsupported request', 'model availability', 'rate limit'])
+export const RESPONSE_PARAMS: ReadonlySet<string> = new Set([
+  'model', 'input', 'instructions', 'tools', 'tool_choice', 'parallel_tool_calls', 'web_search',
+  'reasoning', 'reasoning.effort', 'reasoning.summary', 'include', 'reasoning.encrypted_content',
+  'stream', 'stream_options', 'store', 'prompt_cache_key', 'prompt_cache_retention', 'client_metadata',
+  'metadata', 'service_tier', 'temperature', 'max_output_tokens', 'previous_response_id', 'text', 'text.verbosity'
+])
 
 /** The allowlist's own string equal to `value`, else undefined: upstream text never passes through. */
 export function allowlisted(list: ReadonlySet<string>, value: unknown): string | undefined {
@@ -168,8 +181,11 @@ export function gatewayFailureLogger(log: (line: string) => void, opts: { perMin
     logged++
     // Fixed values only: never the upstream address, headers, bodies or error text.
     // upstreamCode comes from an allowlist; the shape check is a second guard so no other text can reach the line.
-    const upstream = typeof info.upstreamCode === 'string' && /^[a-z_]{1,64}$/.test(info.upstreamCode) ? info.upstreamCode : undefined
-    const detail = [info.reason, info.status !== undefined ? `HTTP ${info.status}` : undefined, info.code, upstream].filter(Boolean).join(', ')
+    const upstream = typeof info.upstreamCode === 'string' && /^[a-zA-Z_]{1,64}$/.test(info.upstreamCode) ? info.upstreamCode : undefined
+    const param = allowlisted(RESPONSE_PARAMS, info.upstreamParam)
+    const hint = allowlisted(RESPONSE_HINTS, info.upstreamHint)
+    const detail = [info.reason, info.status !== undefined ? `HTTP ${info.status}` : undefined, info.code, upstream,
+      param && `field ${param}`, hint && `hint: ${hint}`].filter(Boolean).join(', ')
     const elapsed = Number.isFinite(info.elapsedMs) ? Math.max(0, Math.round(info.elapsedMs)) : 0
     log(`Proxy gateway failure in ${PHASE_WORDS[info.phase]} (${detail}) on ${info.route} after ${elapsed} ms. The agent sees this request fail with a provider error.`)
   }
@@ -228,7 +244,7 @@ export class ProviderToolNames {
  */
 export function canonicalToolResponse(value: unknown, names: ReadonlyMap<string, string>): unknown {
   if (!record(value)) return value
-  if (value.type === 'error') return { type: 'error', error: { type: relayedErrorType(value), message: 'Provider request failed.' } }
+  if (isClaudeFailure(value)) return { type: 'error', error: { type: relayedErrorType(value), message: 'Provider request failed.' } }
   if (value.type === 'tool_use') {
     if (typeof value.name !== 'string') throw new GatewayFault('response-invalid', 'Unknown provider tool name.')
     const name = names.get(value.name)
@@ -277,10 +293,21 @@ export async function relayToolEvents(source: AsyncIterable<Uint8Array>, respons
   const frame = (text: string): string => {
     const lines = text.split('\n')
     const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')
-    if (!data || data === '[DONE]') return text + '\n\n'
+    const event = lines.findLast(line => line.startsWith('event:'))?.slice(6).trim()
+    const errorFrame = event === 'error' || event === 'response.failed'
+    const empty = !data || data === '[DONE]'
+    if (empty && !errorFrame) return text + '\n\n'
     let parsed: unknown
-    try { parsed = JSON.parse(data) } catch { throw new GatewayFault('event-invalid', 'Invalid provider event.') }
+    try { parsed = empty ? {} : JSON.parse(data) } catch { throw new GatewayFault('event-invalid', 'Invalid provider event.') }
+    // A gateway can put the error discriminator in the SSE event line alone. Never pass through
+    // an error frame's upstream id, comments, retry hint or arbitrary event names.
+    if (errorFrame && (!record(parsed) || parsed.type !== event)) {
+      parsed = { ...(record(parsed) ? parsed : {}), type: event }
+    }
     const decoded = typeof names === 'function' ? names(parsed) : canonicalToolResponse(parsed, names)
+    if (record(decoded) && (decoded.type === 'error' || decoded.type === 'response.failed')) {
+      return `event: ${decoded.type}\ndata: ${JSON.stringify(decoded)}\n\n`
+    }
     return lines.filter(line => !line.startsWith('data:')).concat(`data: ${JSON.stringify(decoded)}`).join('\n') + '\n\n'
   }
   for await (const chunk of source) {
@@ -372,7 +399,7 @@ async function upstreamCall(target: URL, headers: OutgoingHttpHeaders, outgoing:
  * Reads, parses, maps and serializes one agent request. The raw text, parsed body and mapped body are locals here,
  * so only the serialized bytes and the protocol's decoder outlive the call.
  */
-async function readAgentRequest(request: IncomingMessage, protocol: ProviderGatewayProtocol): Promise<{ outgoing: OutgoingBody; decode(value: unknown): unknown }> {
+async function readAgentRequest(request: IncomingMessage, protocol: ProviderGatewayProtocol): Promise<{ outgoing: OutgoingBody; decode(value: unknown): unknown; onRejected?: (info: GatewayFailure) => void }> {
   let text: string
   try { text = await boundedBody(request, BODY_LIMIT, 'request-too-large') } catch (error) {
     if (error instanceof GatewayFault) throw error
@@ -383,7 +410,7 @@ async function readAgentRequest(request: IncomingMessage, protocol: ProviderGate
   if (!record(body)) throw new GatewayFault('request-invalid')
   let mapped: ReturnType<ProviderGatewayProtocol['request']>
   try { mapped = protocol.request(body) } catch { throw new GatewayFault('request-invalid') }
-  return { outgoing: { bytes: Buffer.from(JSON.stringify(mapped.body), 'utf8') }, decode: mapped.decode }
+  return { outgoing: { bytes: Buffer.from(JSON.stringify(mapped.body), 'utf8') }, decode: mapped.decode, onRejected: mapped.onRejected }
 }
 
 export interface ClaudeToolGateway {
@@ -395,7 +422,7 @@ type GatewayHttpError = { type: string; message: string; code?: string }
 
 export interface ProviderGatewayProtocol {
   route: RegExp
-  request(body: Json): { body: Json; decode(value: unknown): unknown }
+  request(body: Json): { body: Json; decode(value: unknown): unknown; onRejected?: (info: GatewayFailure) => void }
   /** A provider-specific HTTP error with fixed fields. The gateway omits upstream headers for this reply. */
   httpError?(status: number, value: unknown): GatewayHttpError | undefined
   /**
@@ -413,16 +440,23 @@ export interface ProviderGatewayProtocol {
    * the allowlisted code it carries, if any. The gateway reports `upstream-error-event` once per request and still
    * relays the decoded event.
    */
-  errorEvent?(value: unknown): { upstreamCode?: string } | undefined
+  errorEvent?(value: unknown): GatewayErrorInfo | undefined
+  /** Optional diagnostic for a bounded non-2xx body. Does not affect status or retry headers. */
+  httpErrorInfo?(value: unknown): GatewayErrorInfo | undefined
 }
 
 /** Anthropic's in-stream error event shape (as sent by the Messages API for a mid-stream failure). */
 export const claudeStreamError = (reason: GatewayFailureReason): string =>
   `event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: 'api_error', message: `OrgAI provider gateway: the provider stream failed (${reason}).` } })}\n\n`
 
+function isClaudeFailure(value: Json): boolean {
+  return value.type === 'error' || value.type === 'response.failed' ||
+    (value.type === undefined && (value.error != null || value.error_code != null))
+}
+
 /** An Anthropic in-stream `error` event, with its `error.type` when that is in `RELAYED_ERROR_TYPES`. */
 export function claudeErrorEvent(value: unknown): { upstreamCode?: string } | undefined {
-  if (!record(value) || value.type !== 'error') return undefined
+  if (!record(value) || !isClaudeFailure(value)) return undefined
   const upstreamCode = allowlisted(RELAYED_ERROR_TYPES, record(value.error) ? value.error.type : undefined)
   return upstreamCode !== undefined ? { upstreamCode } : {}
 }
@@ -468,14 +502,19 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
     const route = routeKind(suffix)
     // At most one report per request: an error event followed by a dropped stream is reported once, as the event.
     let reported = false
-    const report = (info: Pick<GatewayFailure, 'phase' | 'reason' | 'status' | 'code' | 'upstreamCode'>): void => {
+    let onRejected: ((info: GatewayFailure) => void) | undefined
+    const report = (info: Pick<GatewayFailure, 'phase' | 'reason' | 'status' | 'code'> & GatewayErrorInfo): void => {
       if (reported) return
       reported = true
-      notify({
+      const failure: GatewayFailure = {
         phase: info.phase, reason: info.reason, ...(info.status !== undefined ? { status: info.status } : {}),
         elapsedMs: Date.now() - startedAt, ...(info.code !== undefined ? { code: info.code } : {}), route,
-        ...(info.upstreamCode !== undefined ? { upstreamCode: info.upstreamCode } : {})
-      })
+        ...(info.upstreamCode !== undefined ? { upstreamCode: info.upstreamCode } : {}),
+        ...(info.upstreamParam !== undefined ? { upstreamParam: info.upstreamParam } : {}),
+        ...(info.upstreamHint !== undefined ? { upstreamHint: info.upstreamHint } : {})
+      }
+      notify(failure)
+      try { onRejected?.(failure) } catch { /* a local policy observer cannot break the response */ }
     }
     const abort = new AbortController()
     let timedOut = false
@@ -494,13 +533,14 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
     response.once('close', cancel)
     try {
       const prepared = await readAgentRequest(request, protocol)
+      onRejected = prepared.onRejected
       const outgoing = prepared.outgoing
       const decode = (value: unknown): unknown => {
         const out = prepared.decode(value)
         if (protocol.completes?.(value)) completed = true
         // Reported, not cut: the decoded event (allowlisted code, fixed text) still reaches the agent.
         const failed = protocol.errorEvent?.(value)
-        if (failed) report({ phase: 'stream', reason: 'upstream-error-event', upstreamCode: failed.upstreamCode })
+        if (failed) report({ phase: 'stream', reason: 'upstream-error-event', ...failed })
         return out
       }
       const headers: Record<string, string> = { 'content-type': 'application/json', 'accept-encoding': 'identity' }
@@ -523,42 +563,46 @@ export async function startProviderToolGateway(upstreamBase: string, credentials
       if (status >= 300 && status < 400) { result.destroy(); throw new GatewayFault('upstream-redirect') }
       const ok = status >= 200 && status < 300
       const contentType = result.headers['content-type']
-      const type = typeof contentType === 'string' ? contentType : 'application/json'
+      const type = typeof contentType === 'string' ? contentType.split(';', 1)[0]!.trim().toLowerCase() : 'application/json'
+      const streaming = type === 'text/event-stream'
       let providerError: GatewayHttpError | undefined
+      let errorInfo: GatewayErrorInfo | undefined
       let errorType = 'api_error'
       if (!ok) {
         try {
           const body: unknown = JSON.parse(await boundedBody(decodedBody(result), ERROR_BODY_LIMIT, 'response-too-large'))
           providerError = protocol.httpError?.(status, body)
+          errorInfo = protocol.httpErrorInfo?.(body)
           if (!providerError) errorType = relayedErrorType(body)
         } catch { /* keep the fixed fallback for unreadable or oversized bodies */ }
         result.destroy()
         if (clientGone) { response.destroy(); return }
       }
       response.statusCode = status
-      response.setHeader('content-type', ok ? type : 'application/json')
+      response.setHeader('content-type', ok && streaming ? 'text/event-stream' : 'application/json')
       if (!providerError) {
-        for (const name of ['request-id', 'retry-after']) {
-          const value = result.headers[name]
-          if (typeof value === 'string' && value) response.setHeader(name, value)
+        const retry = result.headers['retry-after']
+        if (typeof retry === 'string' && (/^\d{1,10}$/.test(retry) || new Date(retry).toUTCString() === retry && retry !== 'Invalid Date')) {
+          response.setHeader('retry-after', retry)
         }
       }
       if (!ok) {
-        report({ phase, reason: 'upstream-http-error', status })
+        report({ phase, reason: 'upstream-http-error', status, ...errorInfo })
         const error = providerError ?? { type: errorType, message: `Provider request failed (HTTP ${status}).` }
         response.end(JSON.stringify({ type: 'error', error }))
         return
       }
       phase = 'stream'
       const source = guardedSource(decodedBody(result), () => idle.refresh(), () => timedOut ? 'upstream-timeout' : 'upstream-dropped')
-      if (type.includes('text/event-stream')) await relayToolEvents(source, response, decode)
+      if (streaming) await relayToolEvents(source, response, decode)
       else {
         const text = await boundedBody(source, RESPONSE_LIMIT, 'response-too-large')
         let out = text
-        if (type.includes('application/json') && text) {
+        // Non-stream responses must decode as JSON, including application/problem+json and mislabeled errors.
+        if (text) {
           let parsed: unknown
           try { parsed = JSON.parse(text) } catch { throw new GatewayFault('response-invalid') }
-          out = JSON.stringify(prepared.decode(parsed))
+          out = JSON.stringify(decode(type === 'application/problem+json' ? { ...(record(parsed) && parsed), type: 'error' } : parsed))
         }
         await write(response, out)
       }

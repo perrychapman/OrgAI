@@ -5,6 +5,21 @@ import { activityKindFor, resetActivityKindsForTest } from './activity'
 import { CodexEventMapper, NETWORK_TOOLS, ThrottledPartial, canonicalNetworkTool, contentText, fileChangeTargets, fileChanges, imageViewMedia, parseJsonl, type CodexUpdate } from './codexEvents'
 import { parseNotification } from './codexProtocol'
 
+describe('MCP startup status', () => {
+  it('keeps only safe failure classifications and the name of an unscoped server', () => {
+    const mapper = new CodexEventMapper()
+    const method = 'mcpServer/startupStatus/updated'
+    const starting = { name: 'linear', status: 'starting', threadId: null, environmentId: null, error: null, failureReason: null }
+    expect(mapper.handle(method, starting)).toEqual([])
+    expect(mapper.handle(method, { ...starting, status: 'ready' })).toEqual([])
+    const failed = { ...starting, status: 'failed', failureReason: 'reauthenticationRequired',
+      error: 'MCP HTTP redirect to a different origin is not allowed: https://login.private.test/opaque-auth-data' }
+    const classifications = { type: 'mcpStartupFailure', crossOriginRedirect: true, reauthenticationRequired: true }
+    expect(mapper.handle(method, failed)).toEqual([{ ...classifications, serverName: 'linear' }])
+    expect(mapper.handle(method, { ...failed, environmentId: 'local-environment' })).toEqual([classifications])
+  })
+})
+
 describe('returned media', () => {
   const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='
   it('retains MCP source order and unsupported audio alongside text', () => {

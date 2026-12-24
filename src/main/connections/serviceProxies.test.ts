@@ -486,6 +486,47 @@ describe('update of a proxy', () => {
     })
   })
 
+  it('only enables and disables budget fallback explicitly for new Codex run connections on the configured proxy', async () => {
+    const ctx = setup({ fetch: hostFetch({ 'gw.example.com': ['gpt-5'] }) })
+    const { connection } = await ctx.service.createProxy({ name: 'Gateway', anthropicBaseUrl: 'https://gw.example.com', apiKey: KEY_A })
+    await ctx.service.connect(connection.id)
+    const saved = ctx.settings.get().proxies[0]
+    const choice = { connection: connection.id, adapter: 'codex' as const, mismatched: [] }
+    const codex = () => ctx.service.runConnection(undefined, choice)
+    expect(codex()).not.toHaveProperty('budgetFallback')
+
+    await expect(ctx.service.update({ ...saved, budgetFallbackChange: true })).rejects.toThrow(/confirm the addresses/)
+    await expect(ctx.service.update({ ...saved, expectedRoute: saved, budgetFallbackChange: 'true' } as never)).rejects.toThrow(/enabled or disabled/)
+    const enabled = await ctx.service.update({ ...saved, expectedRoute: saved, budgetFallbackChange: true })
+    expect(enabled.status.state).toBe('connected')
+    expect(new SettingsStore(ctx.dataDir).get().proxies[0].budgetFallback).toBe(true)
+    const started = codex()
+    expect(started.budgetFallback).toBe(true)
+    expect(ctx.service.runConnection(undefined, { ...choice, adapter: 'claude' })).not.toHaveProperty('budgetFallback')
+    expect(ctx.service.runConnection(undefined, { ...choice, connection: 'openai' })).not.toHaveProperty('budgetFallback')
+
+    // An edit based on an older record does not override the explicit choice in either direction.
+    await ctx.service.update({ ...saved, tierModels: { everyday: 'gpt-5' } })
+    expect(codex().budgetFallback).toBe(true)
+    const current = ctx.settings.get().proxies[0]
+    await ctx.service.update({ ...current, expectedRoute: current, budgetFallbackChange: false })
+    await ctx.service.update({ ...current, tierModels: { fast: 'gpt-5' } })
+    expect(codex()).not.toHaveProperty('budgetFallback')
+    expect(started.budgetFallback).toBe(true)
+  })
+
+  it('resets budget fallback when the saved proxy addresses change', async () => {
+    const ctx = setup()
+    const { connection } = await ctx.service.createProxy({ name: 'Gateway', anthropicBaseUrl: 'https://gw.example.com', apiKey: KEY_A })
+    const saved = connection as ProxyConnection
+    const enabled = (await ctx.service.update({ ...saved, expectedRoute: saved, budgetFallbackChange: true })).connection as ProxyConnection
+    const same = await ctx.service.update({ ...enabled, anthropicBaseUrl: `${enabled.anthropicBaseUrl}/`, expectedRoute: enabled })
+    expect(same.connection).toMatchObject({ budgetFallback: true })
+    const moved = await ctx.service.update({ ...enabled, openaiBaseUrl: 'https://gw.example.com/team/v1', expectedRoute: enabled })
+    expect(moved.connection).not.toHaveProperty('budgetFallback')
+    await expect(ctx.service.update({ ...enabled, expectedRoute: enabled, budgetFallbackChange: true })).rejects.toThrow(/confirm the addresses/)
+  })
+
   it('validates name and URLs, ignores id / kind / hasApiKey, and resets the status on a URL or name change', async () => {
     const ctx = setup({ fetch: hostFetch({ 'gw.example.com': ['claude-opus-5'] }) })
     const created = await ctx.service.createProxy({ name: 'Gateway', kind: 'litellm', anthropicBaseUrl: 'https://gw.example.com', apiKey: KEY_A })

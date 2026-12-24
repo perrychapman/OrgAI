@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { ImageAttachment, PermissionMode } from '@shared/types'
 import type { HarnessTool } from './harnessTools'
 import type { ResolvedMcpServer, RunConnection } from './types'
+import { safeMcpRedirectError } from './codexMcp'
 
 /**
  * Every Codex app-server method name, notification and request shape the adapter uses, in one place,
@@ -115,7 +116,7 @@ export type CodexNotification =
   | { kind: 'error'; threadId: string; turnId?: string; willRetry: boolean; error: CodexTurnError }
   | { kind: 'plan'; threadId: string; explanation?: string; steps: { step: string; status: string }[] }
   | { kind: 'warning'; threadId?: string; message: string }
-  | { kind: 'mcpStatus'; name: string; status: string; error?: string }
+  | { kind: 'mcpStartupFailure'; serverName?: string; crossOriginRedirect: boolean; reauthenticationRequired: boolean }
 
 export interface CodexTurnError {
   message: string
@@ -198,7 +199,15 @@ export function parseNotification(method: string, params: unknown): CodexNotific
       return { kind: 'warning', ...(threadId ? { threadId } : {}), message: str(params.message) ?? 'Codex warning' }
     case 'mcpServer/startupStatus/updated': {
       const name = str(params.name)
-      return name ? { kind: 'mcpStatus', name, status: str(params.status) ?? 'unknown', ...(str(params.error) ? { error: str(params.error) } : {}) } : null
+      const error = str(params.error)
+      if (!name || (params.status !== 'failed' && !error)) return null
+      return {
+        kind: 'mcpStartupFailure',
+        // An environment-scoped registration may use the same name as a launch-config server.
+        ...(params.environmentId == null ? { serverName: name } : {}),
+        crossOriginRedirect: error ? safeMcpRedirectError(error) !== undefined : false,
+        reauthenticationRequired: params.failureReason === 'reauthenticationRequired'
+      }
     }
     default:
       return null
@@ -721,7 +730,7 @@ export function buildLaunchConfig(
       }
       if (Object.keys(plain).length) config.push(`${base}.http_headers=${tomlTable(plain)}`)
       if (Object.keys(fromEnv).length) config.push(`${base}.env_http_headers=${tomlTable(fromEnv)}`)
-      summary.push(`mcp ${spec.name}: ${spec.transport} ${displayUrl(spec.url)}`)
+      summary.push(`mcp ${spec.name}: ${spec.transport}`)
     }
   })
   return { config, env, summary, skipped }
@@ -833,15 +842,4 @@ export function untilFromRateLimits(v: unknown): number | undefined {
   if (!resets.length) return undefined
   const latest = Math.max(...resets)
   return latest < 1e11 ? latest * 1000 : latest
-}
-
-/** A URL for summaries: origin and path only, so userinfo and query-string keys never reach the log. */
-export function displayUrl(url: string | undefined): string {
-  if (!url) return ''
-  try {
-    const u = new URL(url)
-    return `${u.origin}${u.pathname}`
-  } catch {
-    return '(invalid url)'
-  }
 }

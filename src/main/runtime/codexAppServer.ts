@@ -4,6 +4,7 @@ import { delimiter, join, resolve } from 'node:path'
 import { trackChildProcess } from '../host/shutdown'
 import { scrubControlEnv } from './childEnv'
 import { checkCodexBinary, lookupCodexBinary, type CodexBinary, type CodexLookupOptions, type CodexVersionRunner } from './codexBinary'
+import { safeMcpRedirectError } from './codexMcp'
 import { StreamingSecretRedactor } from './streamRedactor'
 
 /**
@@ -420,7 +421,7 @@ export class CodexAppServer {
   }
 
   private scrub(line: string): string {
-    return maskKeyLike(redactSecrets(line, this.secrets()))
+    return safeMcpRedirectError(line) ?? maskKeyLike(redactSecrets(line, this.secrets()))
   }
 
   /** stderr arrives in chunks that can split a line: complete lines go out, the rest waits for the next chunk. */

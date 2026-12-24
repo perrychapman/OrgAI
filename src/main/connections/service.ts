@@ -916,13 +916,20 @@ export class ConnectionService {
   private updateConnection(c: ConnectionUpdateInput, requireExpectedRoute: boolean): ConnectionInfo {
     if (!c || typeof c !== 'object') throw new Error('Unknown connection')
     const old = this.need(c.id)
-    const { expectedRoute, ...record } = c
+    const { expectedRoute, budgetFallbackChange, ...record } = c
     let incoming: ProviderConnection
     if (isProxyConnection(old)) {
       incoming = this.editedProxy(old, record)
-      if (expectedRoute ? !sameProxyRoute(old, expectedRoute) : requireExpectedRoute && !sameProxyRoute(old, incoming)) {
+      const routeChanged = !sameProxyRoute(old, incoming)
+      const needsExpectedRoute = budgetFallbackChange !== undefined || (requireExpectedRoute && routeChanged)
+      if (expectedRoute ? !sameProxyRoute(old, expectedRoute) : needsExpectedRoute) {
         throw new Error('The proxy addresses could not be confirmed. Reload the connection and confirm the addresses before saving changes.')
       }
+      if (budgetFallbackChange !== undefined && typeof budgetFallbackChange !== 'boolean') {
+        throw new Error('Gateway budget fallback must be enabled or disabled.')
+      }
+      if (routeChanged) delete incoming.budgetFallback
+      else if (budgetFallbackChange !== undefined) incoming.budgetFallback = budgetFallbackChange
     } else {
       if (isProxyConnection(c)) throw new Error('Unknown connection')
       incoming = record
@@ -1519,7 +1526,15 @@ export class ConnectionService {
     const pricing = pricingFromCatalog(this.catalogFor(conn.id))
     const priced = pricing ? { pricing } : {}
     if (choice.adapter === 'codex') {
-      return { ...base, codexAuth: 'apiKey', apiKey: key, openaiBaseUrl: proxyOpenAIBase(conn), env: codexHome(), ...priced }
+      return {
+        ...base,
+        codexAuth: 'apiKey',
+        apiKey: key,
+        openaiBaseUrl: proxyOpenAIBase(conn),
+        env: codexHome(),
+        ...priced,
+        ...(conn.budgetFallback ? { budgetFallback: true } : {})
+      }
     }
     const env: Record<string, string> = { ANTHROPIC_BASE_URL: baseUrl, ANTHROPIC_AUTH_TOKEN: key }
     const t = conn.tierModels

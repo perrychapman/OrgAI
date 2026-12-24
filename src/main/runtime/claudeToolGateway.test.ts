@@ -727,6 +727,19 @@ describe('upstream error types and pre-header statuses', () => {
     return { g, set: next => { handler = next } }
   }
 
+  it('normalizes conflicting or missing failure discriminators and drops all error frame metadata', async () => {
+    const { g, set } = await failing()
+    const secret = 'configured-token at https://proxy.internal'
+    for (const data of ['', '[DONE]', JSON.stringify({ type: 'error', error: { message: secret } }),
+      JSON.stringify({ response: { error: { message: secret } } })]) {
+      set(response => sse(response, `event: response.failed\nid: ${secret}\n: ${secret}\ndata: ${data}\n\n`))
+      const result = await raw(g.baseUrl)
+      expect(result.body).toBe('event: error\ndata: {"type":"error","error":{"type":"api_error","message":"Provider request failed."}}\n\n')
+    }
+    set(response => response.end(JSON.stringify({ error_code: 'PERMISSION_DENIED', message: secret })))
+    expect(JSON.parse((await raw(g.baseUrl)).body)).toEqual({ type: 'error', error: { type: 'api_error', message: 'Provider request failed.' } })
+  })
+
   it('relays an allowlisted in-stream error type, flattens any other to api_error and never relays the upstream text', async () => {
     const { g, set } = await failing()
     const types = ['overloaded_error', 'rate_limit_error', 'authentication_error', 'permission_error', 'invalid_request_error', 'not_found_error', 'request_too_large', 'timeout_error', 'api_error']

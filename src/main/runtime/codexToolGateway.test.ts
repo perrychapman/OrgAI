@@ -149,6 +149,66 @@ describe('Codex gateway error replies', () => {
   })
 
   // Issue #76: a 200 SSE stream carrying `error` / `response.failed` through a loopback fake upstream.
+  it('diagnoses Databricks errors in 200 streams, including an SSE-only discriminator, without forwarding upstream text', async () => {
+    const { base, failures, lines, set } = await rig()
+    set(response => response.writeHead(200, { 'content-type': 'text/event-stream' }).end(
+      `id: ${HOSTILE}\nevent: error\ndata: ${JSON.stringify({ error_code: 'INVALID_PARAMETER_VALUE', message: "Unsupported parameter: 'client_metadata' " + HOSTILE })}\n\n`))
+    const first = await read(base)
+    expect(first.events[0]).toMatchObject({ type: 'error', error: { code: 'invalid_prompt', message: 'Gateway rejected the request (INVALID_PARAMETER_VALUE, field client_metadata).' } })
+    expect(failures[0]).toMatchObject({ reason: 'upstream-error-event', upstreamCode: 'INVALID_PARAMETER_VALUE', upstreamParam: 'client_metadata' })
+    expect(lines[0]).toContain('INVALID_PARAMETER_VALUE, field client_metadata')
+    expect(lines[1]).toContain('request field client_metadata')
+    set(sse([{ type: 'response.failed', response: { error: { code: 'api_error', error_code: 'PERMISSION_DENIED', message: HOSTILE, param: HOSTILE } } }]))
+    const second = await read(base)
+    expect(second.events[0]).toMatchObject({ response: { error: { code: 'invalid_prompt' } } })
+    expect(lines[3]).toContain('workspace access')
+    set(sse([{ type: 'error', error: { type: 'invalid_request_error', param: 'reasoning.effort', message: HOSTILE } }]))
+    const third = await read(base)
+    expect(failures[2]).toMatchObject({ upstreamCode: 'invalid_request_error', upstreamParam: 'reasoning.effort' })
+    set(sse([{ type: 'error', error_code: 'TEMPORARILY_UNAVAILABLE', message: HOSTILE }]))
+    const fourth = await read(base)
+    expect(fourth.events[0]).toMatchObject({ code: 'api_error' })
+    expect(failures[3]?.upstreamCode).toBe('TEMPORARILY_UNAVAILABLE')
+    expect(JSON.stringify([first, second, third, fourth, lines, failures])).not.toMatch(/configured-key|proxy\.internal/)
+  })
+
+  it('reports structured non-2xx errors and a JSON error in a 200 without echoing a body or classifying arbitrary text', async () => {
+    const { base, failures, lines, set } = await rig()
+    set(response => response.writeHead(403, { 'retry-after': HOSTILE, 'request-id': HOSTILE }).end(JSON.stringify({ error_code: 'PERMISSION_DENIED', message: HOSTILE })))
+    const denied = await post(base)
+    expect(denied.status).toBe(403)
+    expect(denied.headers.get('request-id')).toBeNull()
+    expect(denied.headers.get('retry-after')).toBeNull()
+    expect(await denied.text()).not.toContain(HOSTILE)
+    expect(failures[0]).toMatchObject({ reason: 'upstream-http-error', status: 403, upstreamCode: 'PERMISSION_DENIED' })
+    set(response => response.writeHead(200, { 'content-type': 'Application/Problem+Json; charset=utf-8' })
+      .end(JSON.stringify({ type: HOSTILE, error_code: 'UNAUTHENTICATED', detail: HOSTILE })))
+    expect(await (await post(base)).json()).toMatchObject({ type: 'error', error: { code: 'invalid_prompt' } })
+    expect(failures[1]?.upstreamCode).toBe('UNAUTHENTICATED')
+    set(sse([{ type: 'error', error_code: 'PERMISSION_DENIED\nSECRET', param: 'tools.secret', message: 'TIER_BUDGET_EXCEEDED ' + HOSTILE }]))
+    expect((await read(base)).events[0]).toMatchObject({ code: 'api_error' })
+    expect(failures[2]?.upstreamCode).toBeUndefined()
+    expect(failures[2]?.upstreamHint).toBe('budget')
+    expect(lines.at(-1)).toContain('possible budget issue')
+    expect(JSON.stringify([lines, failures])).not.toMatch(/configured-key|proxy\.internal|SECRET|tools.secret|TIER_BUDGET_EXCEEDED/)
+  })
+
+  it('keeps ambiguous, global, or conflicting budget signals out of automatic tier switching', async () => {
+    const { base, failures, set } = await rig()
+    const cases = [
+      { code: 'MODEL_BUDGET_EXCEEDED', error: { code: 'organization_spend_limit_exceeded' } },
+      { response: { budget_scope: 'organization', error: { code: 'TIER_BUDGET_EXCEEDED' } } },
+      { scope: 'user', error: { code: 'budget_exceeded', budget_scope: 'model' } },
+      { code: 'BUDGET_EXCEEDED' },
+      { code: 'TIER_BUDGET_EXCEEDED', error: { type: 'usage_limit_reached' } }
+    ]
+    for (const value of cases) {
+      set(sse([{ type: 'response.failed', ...value }]))
+      expect((await read(base)).body).not.toContain('model tier budget is exhausted')
+      expect(failures.at(-1)?.upstreamCode).toBe('BUDGET_EXCEEDED')
+    }
+  })
+
   it('relays an allowlisted response.failed code with the fixed message and reports it once with that upstreamCode', async () => {
     const { base, failures, lines, set } = await rig()
     for (const code of ['context_length_exceeded', 'rate_limit_exceeded', 'project_spend_limit_exceeded']) {
@@ -257,7 +317,7 @@ describe('Codex upstream error line', () => {
     expect(upstreamErrorEventLine('Team LiteLLM', 'context_length_exceeded')).toBe(
       'The proxy connection Team LiteLLM answered with error code context_length_exceeded. The conversation is longer than the model accepts: start a new session or pick a model with a larger context window.')
     expect(upstreamErrorEventLine('Team LiteLLM', undefined)).toBe(
-      'The proxy connection Team LiteLLM answered with an error inside its response and gave no error code OrgAI recognises. Codex treats this as a dropped response and retries; if it keeps failing, check the proxy\'s own logs for these requests.')
+      'The proxy connection Team LiteLLM answered with an error inside its response and gave no error code OrgAI recognises. Check the model and Responses endpoint. If this repeats, give your gateway administrator the time of this failure.')
     expect(upstreamErrorEventLine('Team LiteLLM', 'configured-key')).toBe(upstreamErrorEventLine('Team LiteLLM', undefined))
     expect(upstreamErrorEventLine('evil\nname\u0000' + 'n'.repeat(200), 'api_error')).toMatch(/^The proxy connection evil name n{70} answered with error code api_error\. /)
     expect(upstreamErrorEventLine(undefined, 'slow_down')).toMatch(/^The proxy connection proxy answered with error code slow_down\. /)
@@ -289,8 +349,7 @@ describe('Codex upstream error line', () => {
     const notify = upstreamErrorEventNotifier(line => lines.push(line), 'P', { now: () => now })
     const event = (upstreamCode?: string): GatewayFailure => ({ phase: 'stream', reason: 'upstream-error-event', elapsedMs: 1, route: 'responses', ...(upstreamCode ? { upstreamCode } : {}) })
     const codes = [...REPORTED_RESPONSES_ERROR_CODES]
-    // 12 codes plus "no recognised code": 13 lines a minute with the per-code window alone.
-    expect(codes).toHaveLength(12)
+    expect(codes.length).toBeGreaterThan(3)
     for (const code of codes) notify(event(code))
     notify(event())
     expect(lines).toEqual(codes.slice(0, 3).map(code => upstreamErrorEventLine('P', code)))

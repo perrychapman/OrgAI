@@ -8,6 +8,7 @@ import { Button } from '../ui/Button'
 import { Chip } from '../ui/Chip'
 import { ProgressSteps } from '../ui/ProgressSteps'
 import { SecretField } from '../ui/SecretField'
+import { Switch } from '../ui/Switch'
 import { useConfirm } from '../ui/ConfirmDialog'
 import { relativeTime } from '../../lib/remap'
 import { cleanIpcError } from '../../lib/ipcError'
@@ -66,7 +67,14 @@ export default function ProxyProvider({
   const [showErrors, setShowErrors] = useState(false)
   const keyMutation = useRef(false)
   const savingChanges = useRef(false)
-  const saved = { name: conn.name, anthropicBaseUrl: conn.anthropicBaseUrl, openaiBaseUrl: conn.openaiBaseUrl ?? '', modelsUrl: conn.modelsUrl ?? '', litellmFeatures: conn.litellmFeatures ?? conn.kind === 'litellm' }
+  const saved = {
+    name: conn.name,
+    anthropicBaseUrl: conn.anthropicBaseUrl,
+    openaiBaseUrl: conn.openaiBaseUrl ?? '',
+    modelsUrl: conn.modelsUrl ?? '',
+    litellmFeatures: conn.litellmFeatures ?? conn.kind === 'litellm',
+    budgetFallback: conn.budgetFallback === true
+  }
   const [values, setValues] = useState(saved)
   const savedKey = JSON.stringify(saved)
   useEffect(() => {
@@ -173,7 +181,11 @@ export default function ProxyProvider({
         modelsUrl: values.modelsUrl.trim() || undefined,
         litellmFeatures: values.litellmFeatures
       }
-      const input = { ...next, expectedRoute }
+      const input = {
+        ...next,
+        expectedRoute,
+        ...(!routeDirty && values.budgetFallback !== saved.budgetFallback ? { budgetFallbackChange: values.budgetFallback } : {})
+      }
       const res = await window.orgai.connections.update(input)
       setInfo(res)
       // Only after main accepted the change: a failed save never says "Saved".
@@ -407,6 +419,26 @@ export default function ProxyProvider({
         }
         right={
           <>
+            <Group title="Gateway budget">
+              <div className="pp-switch-row">
+                <span className="pp-switch-text">
+                  <span className="pp-switch-label" aria-hidden="true">Switch tiers when budget runs out</span>
+                  <span className="ui-hint" id={`pc-${id}-budget-fallback-desc`}>
+                    {routeDirty
+                      ? 'Save the addresses before changing budget fallback.'
+                      : 'For new Codex runs, if this gateway reports an exhausted tier budget, try the most capable remaining tier on this proxy using Model for each tier. Higher tiers may cost more.'}
+                  </span>
+                </span>
+                <Switch
+                  checked={!routeDirty && values.budgetFallback}
+                  onChange={(budgetFallback) => setValues((v) => ({ ...v, budgetFallback }))}
+                  disabled={routeDirty || busy === 'save' || (!conn.anthropicBaseUrl && !saved.budgetFallback)}
+                  label="Switch tiers when budget runs out"
+                  describedBy={`pc-${id}-budget-fallback-desc`}
+                  testId="proxy-budget-fallback"
+                />
+              </div>
+            </Group>
             {connected ? (
               <div className="pp-stack motion-enter">
                 <TierEditor

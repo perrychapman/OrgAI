@@ -59,6 +59,7 @@ export type CodexUpdate =
   | { type: 'turnCompleted'; threadId: string; turnId: string; status: TurnStatus; result?: string; error?: CodexTurnError }
   | { type: 'error'; threadId: string; message: string; willRetry: boolean; usageLimit: boolean }
   | { type: 'log'; level: 'info' | 'warn'; message: string }
+  | { type: 'mcpStartupFailure'; serverName?: string; crossOriginRedirect: boolean; reauthenticationRequired: boolean }
   /** Codex's built-in multi-agent item started (once per item id). The adapter interrupts the turn. */
   | { type: 'nativeSpawn'; threadId: string; tool: string; itemId: string }
 
@@ -176,8 +177,10 @@ export class CodexEventMapper {
       }
       case 'warning':
         return [{ type: 'log', level: 'warn', message: n.message }]
-      case 'mcpStatus':
-        return n.status === 'failed' || n.error ? [{ type: 'log', level: 'warn', message: `MCP server ${n.name}: ${n.error ?? n.status}` }] : []
+      case 'mcpStartupFailure': {
+        const { kind: _kind, ...failure } = n
+        return [{ type: 'mcpStartupFailure', ...failure }]
+      }
       case 'plan':
         return [] // Codex's own plan tool; the run plan comes from the harness plan tools.
       case 'itemStarted':

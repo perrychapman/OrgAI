@@ -3565,6 +3565,7 @@ export class RunManager {
         },
         maxAutoContinues: runProject.maxAutoContinues ?? DEFAULT_MAX_AUTO_CONTINUES,
         onRootTurnEnded: (e: RootTurnEnd) => this.rootTurnEnded(active, e),
+        switchAfterTierBudget: (model) => this.switchAfterTierBudget(active, model),
         noteActivity: () => this.bumpActivity(active),
         otherRunsLive: () => this.otherRunsLive(summary.id, summary.projectId),
         ...(this.options.continuationDelayMs !== undefined ? { continuationDelayMs: this.options.continuationDelayMs } : {}),
@@ -6988,6 +6989,30 @@ export class RunManager {
     return this.switchRoot(input)
   }
 
+  /** Reuse the live model switch and its pricing, transcript and persistence checks. Never stage a handoff. */
+  private async switchAfterTierBudget(a: ActiveRun, model: string): Promise<(() => void) | undefined> {
+    const { id, connection, status } = a.summary
+    const proxy = a.ctx?.connection
+    if (!connection || isBuiltinConnectionId(connection) || proxy?.connection !== connection || !proxy.budgetFallback ||
+        a.adapter !== 'codex' || proxy.adapter !== 'codex' || !proxy.models?.includes(model) ||
+        !Object.values(proxy.tierModels ?? {}).includes(model) || a.summary.overrides?.execMode ||
+        this.runs.get(id) !== a || status !== 'idle' || this.delegationHold(a) || a.spendStopped || a.tornDown ||
+        a.summary.hold || pendingCount(a) || a.applyingPreferences || a.effortChanging || a.permissionModeChanging ||
+        !this.options.catalog?.().some(m => m.connection === connection && m.id === model && m.adapter === 'codex')) return
+    const { userTurn, holdRevision } = a
+    this.checkPreferenceSpend(a, model, true)
+    const result = await this.switchRoot({ runId: id, expectedRunId: id, connection, model }, a)
+    if (!result.applied) return
+    return () => {
+      if (this.runs.get(id) !== a || a.tornDown || a.spendStopped || this.delegationHold(a) || a.summary.hold ||
+          userTurn !== a.userTurn || holdRevision !== a.holdRevision || pendingCount(a) || a.modelChanging ||
+          a.summary.modelSelection?.model !== model || a.summary.modelSelection.connection !== connection) {
+        throw new Error('The run changed before the tier switch could continue.')
+      }
+      this.checkPreferenceSpend(a, model, true)
+    }
+  }
+
   private async switchRoot(input: SwitchRunModelInput, owner?: ActiveRun): Promise<SwitchRunModelResult> {
     this.refuseWhileQuitting()
     if (!input || typeof input.runId !== 'string' || typeof input.model !== 'string' || !input.model || input.model.length > 200 || input.model.trim() !== input.model || /[\x00-\x1f\x7f]/.test(input.model)) throw new Error('Invalid model selection')
@@ -7778,9 +7803,10 @@ export class RunManager {
     return id
   }
 
-  private checkPreferenceSpend(a: ActiveRun, model?: string): void {
+  private checkPreferenceSpend(a: ActiveRun, model?: string, tierFallback = false): void {
     const s = a.summary
-    const project = this.liveCapProject(s.projectId, false, a.liveProject?.() ?? a.ctx?.project)
+    const project = tierFallback && s.projectId === QUICK_PROJECT_ID ? a.ctx?.project
+      : this.liveCapProject(s.projectId, false, a.liveProject?.() ?? a.ctx?.project)
     if (!project) throw new Error('Cannot confirm the project spending limits.')
     this.assertSpendAllowed(project, false)
     const budget = this.runBudgetView(a)

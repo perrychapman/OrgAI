@@ -770,6 +770,67 @@ describe('CodexAdapter session', () => {
       proxy.close()
     }
   })
+  it.each(['enabled', 'disabled', 'unscoped', 'other-model', 'global', 'missing-proof', 'held'])('gateway tier budget fallback: %s', async mode => {
+    let status = 200
+    const proxy = createHttpServer((_request, response) => {
+      if (status === 429) {
+        response.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error_code: 'BUDGET_EXCEEDED', budget_scope: 'tier' }))
+      } else {
+        const error = { error_code: mode === 'unscoped' ? 'BUDGET_EXCEEDED' : 'MODEL_BUDGET_EXCEEDED',
+          ...(mode === 'global' && { budget_scope: 'organization' }), message: 'NEVER_ECHO' }
+        response.writeHead(200, { 'content-type': 'text/event-stream' }).end(`data: ${JSON.stringify({ type: 'response.failed', response: { error } })}\n\n`)
+      }
+    })
+    proxy.listen(0, '127.0.0.1')
+    await once(proxy, 'listening')
+    try {
+      const { adapter, servers } = setup()
+      const switchAfterTierBudget = vi.fn(async (model: string) => {
+        await session!.switchModel!({ model })
+        return () => {}
+      })
+      const top = 'company.services.gpt_astra_latest'
+      const ctx = ctxFor({ autoContinue: false, switchAfterTierBudget, connection: {
+        connection: 'proxy-0a1b2c3d', adapter: 'codex', codexAuth: 'apiKey', apiKey: 'fake-key',
+        openaiBaseUrl: `http://127.0.0.1:${(proxy.address() as { port: number }).port}/v1`,
+        budgetFallback: mode !== 'disabled', models: [top, 'gpt-test', 'fast'],
+        tierModels: { top, deep: 'missing', everyday: 'gpt-test', fast: 'fast' }
+      } })
+      session = await adapter.start(ctx)
+      await vi.waitFor(() => expect(servers[0]?.turnStarts('th-1')).toHaveLength(1))
+      const server = servers[0]!
+      const base = JSON.parse(server.options.config!.find(line => line.startsWith('model_providers.orgai.base_url='))!.split('=').slice(1).join('=')) as string
+      const fail = async (model: string, turn: number) => {
+        const result = await fetch(base + '/responses', { method: 'POST', body: JSON.stringify({ model, input: [] }) })
+        const body = await result.text()
+        expect(body).not.toContain('NEVER_ECHO')
+        const error = status === 429 ? { message: 'Budget', codexErrorInfo: 'gatewaySpendLimitExceeded' }
+          : { message: JSON.parse(body.split('data: ')[1]!).response.error.message, codexErrorInfo: mode === 'missing-proof' ? 'badRequest' : 'other' }
+        if (mode === 'held') ctx.pendingInteractions = () => 1
+        server.push('turn/completed', { threadId: 'th-1', turn: { id: `tu-${turn}`, status: 'failed', items: [], error } })
+      }
+      await fail(mode === 'other-model' ? 'different-model' : 'gpt-test', 1)
+      if (mode !== 'enabled') {
+        expect(switchAfterTierBudget).not.toHaveBeenCalled()
+        expect(server.turnStarts('th-1')).toHaveLength(1)
+        return
+      }
+      await vi.waitFor(() => expect(server.turnStarts('th-1')).toHaveLength(2))
+      expect(server.turnStarts('th-1')[1].params.model).toBe(top)
+      status = 429
+      await fail(top, 2)
+      await vi.waitFor(() => expect(server.turnStarts('th-1')).toHaveLength(3))
+      expect(server.turnStarts('th-1')[2].params.model).toBe('fast')
+      await fail('fast', 3)
+      expect(switchAfterTierBudget.mock.calls).toEqual([[top], ['fast']])
+      expect(server.of('thread/start')).toHaveLength(1)
+      expect(JSON.stringify(ctx.events)).not.toContain('NEVER_ECHO')
+    } finally {
+      proxy.closeAllConnections()
+      proxy.close()
+    }
+  })
+
   it('surfaces the installed metadata fallback warning once without changing the exact model id', async () => {
     const { adapter, servers } = setup()
     const ctx = ctxFor({ roles: [role({ id: 'lead', slug: 'lead', model: 'us.openai.gpt-6.1-terra' })], autoContinue: false })
@@ -784,6 +845,40 @@ describe('CodexAdapter session', () => {
     expect(logs.filter(line => line.includes(warning))).toHaveLength(1)
     expect(logs.filter(line => line.includes('model_catalog_json'))).toHaveLength(1)
     expect(s.of('thread/start')[0]!.params.model).toBe('us.openai.gpt-6.1-terra')
+    expect(ctx.events.some(e => e.type === 'run.status' && e.status === 'error')).toBe(false)
+  })
+  it('identifies an MCP redirect only from its named startup status and keeps sensitive details out of run events', async () => {
+    const { adapter, servers } = setup()
+    const endpoint = 'https://private.test/tenant-path?data=opaque-query-value'
+    const ctx = ctxFor({ autoContinue: false, resolvedMcpServers: async () => [
+      { spec: { id: 'm1', name: 'team-issues', connectorId: 'linear', transport: 'http', url: endpoint, enabled: true, source: 'library', addedAt: '' }, env: {}, headers: {} },
+      { spec: { id: 'm2', name: 'chat-tools', transport: 'sse', url: 'https://other.private.test/mcp', enabled: true, source: 'user', addedAt: '' }, env: {}, headers: {} }
+    ] })
+    session = await adapter.start(ctx)
+    const s = servers[0]!
+    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
+    const redirect = 'MCP HTTP redirect to a different origin is not allowed: https://login.private.test/redirect opaque-auth-value'
+    const method = 'mcpServer/startupStatus/updated'
+    const warnings = () => ctx.events.flatMap(e => e.type === 'log' && e.level === 'warn' ? [e.message] : [])
+
+    s.options.onStderr!(`WARN streamable_http_client: server=chat-tools error="${redirect}"`)
+    s.options.onStderr!(redirect)
+    expect(warnings()).toEqual([expect.stringMatching(/^Codex blocked an MCP HTTP redirect to a different origin\./)])
+    expect(warnings()[0]).not.toMatch(/chat-tools|team-issues/)
+
+    s.push(method, { name: 'team-issues', status: 'failed', error: redirect, failureReason: null })
+    s.push(method, { name: 'chat-tools', status: 'failed', error: 'opaque-auth-value', failureReason: 'reauthenticationRequired' })
+    s.push(method, { name: 'team-issues', environmentId: 'temporary-scope', status: 'failed', error: redirect })
+    s.push(method, { name: 'url-like-name https://login.private.test', status: 'failed', error: 'opaque-auth-value' })
+
+    expect(warnings().slice(1)).toEqual([
+      expect.stringMatching(/^MCP server team-issues \(Linear\): Codex blocked an HTTP redirect to a different origin during startup\. Check that the configured URL/),
+      expect.stringMatching(/^MCP server chat-tools failed to start\. Codex reported that this service needs reauthorization\./),
+      expect.stringMatching(/^An MCP server: Codex blocked an HTTP redirect to a different origin during startup\./),
+      'An MCP server failed to start. Check its setup in Tools and services.'
+    ])
+    expect(JSON.stringify(ctx.events)).not.toMatch(/private\.test|tenant-path|opaque-query-value|opaque-auth-value|temporary-scope|url-like-name/)
+    expect(s.options.config).toContain(`mcp_servers.team-issues.url="${endpoint}"`)
     expect(ctx.events.some(e => e.type === 'run.status' && e.status === 'error')).toBe(false)
   })
   it('forwards MCP media parts and emits standalone local references or fallbacks for native imageView', async () => {
@@ -3732,7 +3827,8 @@ describe('CodexAdapter session', () => {
 
         it('a non-catalog failure that repeats with the override: this session runs without it, the next one offers it again, file kept', async () => {
           const { path, result } = realCatalog()
-          const { adapter, servers, launched } = catalogSetup(result, (args) => withCatalog(args) && 'codex app-server exited (code 1) during initialize: something else')
+          const error = `codex app-server exited (code 1) during initialize at https://private.test/${'p'.repeat(210)}: MCP HTTP redirect to a different origin is not allowed`
+          const { adapter, servers, launched } = catalogSetup(result, (args) => withCatalog(args) && error)
           const ctx = ctxFor()
           session = await adapter.start(ctx)
           await vi.waitFor(() => expect(servers[1]?.turnStarts('th-1')).toHaveLength(1))
@@ -3743,6 +3839,8 @@ describe('CodexAdapter session', () => {
           const w = catalogWarnings(ctx)
           expect(w).toHaveLength(1)
           expect(w[0]).toContain('started again without it for this session')
+          expect(w[0]).toContain('Codex blocked an MCP HTTP redirect to a different origin')
+          expect(w[0]).not.toContain('private.test')
           await session.stop()
           // The next session in this process offers it again.
           session = await adapter.start(ctxFor())

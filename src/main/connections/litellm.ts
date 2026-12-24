@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { SPEND_PERIOD_DAYS, SPEND_PERIOD_NOTES, type ModelPrice, type ProviderModel, type SpendPeriod, type SpendPeriodsNote, type UsageSpend } from '@shared/types'
 import { proxyModelFamily } from '@shared/defaults'
+import { friendlyModelName } from '@shared/modelNames'
 import type { ProxyKind } from '@shared/types'
 import { classifyFamily, cleanOwnedBy, makeDiscoveredModel, uniqueModelLabels } from './catalog'
 import { validModelId } from './codexAccount'
@@ -165,6 +166,7 @@ export function parseModelIds(body: unknown, key?: string): string[] {
 
 export interface ModelInfoEntry {
   litellmProvider?: string
+  displayName?: string
   contextWindow?: number
   mode?: string
   /** USD per token from model_info; absent when the proxy has no input or output price. */
@@ -214,6 +216,7 @@ export function parseModelInfo(body: unknown, key?: string): Map<string, ModelIn
     const paramModel = str(params.model)?.slice(0, LITELLM_MAX_ID_CHARS)
     const provider = (str(info.litellm_provider) ?? (paramModel?.includes('/') ? paramModel.slice(0, paramModel.indexOf('/')) : undefined))?.slice(0, LITELLM_MAX_ID_CHARS)
     const prev = out.get(name)
+    const displayName = contains?.(e.display_name) || contains?.(info.display_name) ? undefined : cleanDisplayName(e.display_name) ?? cleanDisplayName(info.display_name)
     const priceFields = [info.input_cost_per_token, info.output_cost_per_token, info.cache_read_input_token_cost, info.cache_creation_input_token_cost]
     const parsedPrice = priceFields.some(numericEcho) ? undefined : parsePrice(info)
     const price = prev?.price ?? (parsedPrice && !Object.values(parsedPrice).some(numericEcho) ? parsedPrice : undefined)
@@ -221,6 +224,7 @@ export function parseModelInfo(body: unknown, key?: string): Map<string, ModelIn
     const contextWindow = num(info.max_input_tokens) ?? num(info.max_tokens)
     out.set(name, {
       litellmProvider: prev?.litellmProvider ?? provider,
+      ...(prev?.displayName ?? displayName ? { displayName: prev?.displayName ?? displayName } : {}),
       contextWindow: prev?.contextWindow ?? (numericEcho(contextWindow) ? undefined : contextWindow),
       mode: prev?.mode ?? str(info.mode)?.slice(0, 40),
       ...(price ? { price } : {}),
@@ -236,7 +240,7 @@ export const LITELLM_MAX_MODELS = 2000
 export const LITELLM_MAX_ID_CHARS = 200
 
 /** Merge the two endpoints into catalog entries. Non-chat models (embeddings, images, audio) are dropped. */
-export function buildLiteLLMModels(ids: string[], info: Map<string, ModelInfoEntry>): ProviderModel[] {
+export function buildLiteLLMModels(ids: string[], info: Map<string, ModelInfoEntry>, labels = new Map<string, string>()): ProviderModel[] {
   const models: ProviderModel[] = []
   for (const id of ids) {
     if (models.length >= LITELLM_MAX_MODELS) break
@@ -245,7 +249,7 @@ export function buildLiteLLMModels(ids: string[], info: Map<string, ModelInfoEnt
     const e = info.get(id)
     if (e?.mode && !CHAT_MODES.has(e.mode)) continue
     models.push(
-      makeDiscoveredModel('litellm', { id, litellmProvider: e?.litellmProvider, contextWindow: e?.contextWindow, price: e?.price, upstream: e?.upstream })
+      makeDiscoveredModel('litellm', { id, label: friendlyModelName(id) === id ? labels.get(id) ?? e?.displayName : undefined, litellmProvider: e?.litellmProvider, contextWindow: e?.contextWindow, price: e?.price, upstream: e?.upstream })
     )
   }
   return uniqueModelLabels(models)
@@ -254,20 +258,27 @@ export function buildLiteLLMModels(ids: string[], info: Map<string, ModelInfoEnt
 /** Discover the proxy's models. Throws a short human Error on failure; the key is never in the message. */
 export async function fetchLiteLLMModels(baseUrl: string, key: string, fetchImpl: FetchLike = fetch): Promise<ProviderModel[]> {
   const base = normalizeBaseUrl(baseUrl)
-  const ids = parseModelIds(await getJson('/v1/models', base, key, fetchImpl), key)
+  const entries = parseProxyModelList(await getJson('/v1/models', base, key, fetchImpl), key)
+  const ids = entries.map(({ id }) => id)
   let info = new Map<string, ModelInfoEntry>()
   try {
     info = parseModelInfo(await getJson('/model/info', base, key, fetchImpl), key)
   } catch {
     // best effort: /model/info is often admin-only
   }
-  return safeCatalogText(buildLiteLLMModels(ids, info), key)
+  return safeCatalogText(buildLiteLLMModels(ids, info, new Map(entries.filter((e) => e.displayName).map((e) => [e.id, e.displayName!]))), key)
+}
+
+/** Untrusted display names must be short, printable single-line text. */
+function cleanDisplayName(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 200 || hiddenCharIn(value)) return undefined
+  return value.trim() || undefined
 }
 
 /** The entries of an OpenAI-style models body with their sanitized `owned_by`. Tolerates a bare array and string entries. */
-export function parseProxyModelList(body: unknown, key?: string): { id: string; ownedBy?: string }[] {
+export function parseProxyModelList(body: unknown, key?: string): { id: string; ownedBy?: string; displayName?: string }[] {
   const list = Array.isArray(body) ? body : Array.isArray(obj(body).data) ? (obj(body).data as unknown[]) : []
-  const out = new Map<string, { id: string; ownedBy?: string }>()
+  const out = new Map<string, { id: string; ownedBy?: string; displayName?: string }>()
   const contains = key ? catalogEcho(key) : undefined
   for (const item of list) {
     if (out.size >= LITELLM_MAX_MODELS) break
@@ -277,7 +288,8 @@ export function parseProxyModelList(body: unknown, key?: string): { id: string; 
     const id = str(rawId)
     if (!id || id.length > LITELLM_MAX_ID_CHARS || out.has(id)) continue
     const ownedBy = contains?.(entry.owned_by) ? undefined : cleanOwnedBy(entry.owned_by)
-    out.set(id, { id, ...(ownedBy ? { ownedBy } : {}) })
+    const displayName = contains?.(entry.display_name) ? undefined : cleanDisplayName(entry.display_name)
+    out.set(id, { id, ...(ownedBy ? { ownedBy } : {}), ...(displayName ? { displayName } : {}) })
   }
   return [...out.values()]
 }
@@ -329,16 +341,17 @@ export async function fetchProxyModels(modelsUrl: string, key: string, fetchImpl
     }
   }
   const models: ProviderModel[] = []
-  for (const { id, ownedBy } of entries) {
+  for (const { id, ownedBy, displayName } of entries) {
     if (models.length >= LITELLM_MAX_MODELS) break
     if (!validModelId(id)) continue
     const e = info.get(id)
     if (e?.mode && !CHAT_MODES.has(e.mode)) continue
     let family = proxyModelFamily(id, ownedBy)
-    if (family === 'other' && e?.litellmProvider) family = classifyFamily(id, e.litellmProvider)
+    if (family === 'other') family = classifyFamily(id, e?.litellmProvider)
     models.push(
       makeDiscoveredModel(opts.connection, {
         id,
+        label: friendlyModelName(id) === id ? displayName ?? e?.displayName : undefined,
         family,
         ownedBy,
         litellmProvider: e?.litellmProvider,

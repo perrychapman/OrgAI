@@ -378,6 +378,20 @@ describe('stderr helpers', () => {
 
     expect(seen).toEqual(['(non-JSON stdout) not-json [redacted]'])
   })
+
+  it('keeps only the MCP redirect refusal marker in stderr and the exit tail', () => {
+    const seen: string[] = []
+    const s = new CodexAppServer({ onStderr: (line) => seen.push(line) })
+    const feed = (s as unknown as { onStderrData(c: string): void }).onStderrData.bind(s)
+    const marker = 'MCP HTTP redirect to a different origin is not allowed'
+
+    feed(`WARN from https://private.test/workspace to https://login.private.test/a: ${marker.slice(0, 22)}`)
+    feed(`${marker.slice(22)} opaque-auth-value\n`)
+
+    expect(seen).toEqual([marker])
+    expect(s.stderrTail()).toBe(marker)
+    expect(codexExitMessage(1, s.stderrTail())).toBe(`codex app-server exited (code 1): ${marker}`)
+  })
 })
 
 describe.skipIf(!runInstalledChecks)('real codex app-server (token-free)', () => {

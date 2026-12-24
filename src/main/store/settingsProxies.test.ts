@@ -119,6 +119,18 @@ describe('SettingsStore and proxies', () => {
     }, legacy())
   })
 
+  it('persists budget fallback only for proxies with an explicit true value', () => {
+    withStore((dir, store) => {
+      const [proxy] = store.get().proxies
+      expect(proxy).not.toHaveProperty('budgetFallback')
+      store.setProxies([{ ...proxy, budgetFallback: true }])
+      expect(new SettingsStore(dir).get().proxies[0].budgetFallback).toBe(true)
+      store.setProxies([{ ...proxy, budgetFallback: false }])
+      expect(new SettingsStore(dir).get().proxies[0]).not.toHaveProperty('budgetFallback')
+      expect(normalizeProxies([{ ...proxy, budgetFallback: 'true' }])[0]).not.toHaveProperty('budgetFallback')
+    }, legacy())
+  })
+
   it('setProxies replaces the list, notifies listeners and returns a removed default to anthropic / automatic', () => {
     withStore((_dir, store) => {
       let seen = 0

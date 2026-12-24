@@ -608,3 +608,36 @@ describe('fetchLiteLLMSpend', () => {
     expect(aggregated).not.toHaveBeenCalled()
   })
 })
+
+
+it('uses safe gateway display names for opaque ids and filters credential echoes', async () => {
+  const key = 'secret-key-for-test'
+  const list = { data: [
+    { id: 'opaque', display_name: 'Team Assistant' },
+    { id: 'opaque2', display_name: 'Team Assistant' },
+    { id: 'safe', display_name: `Prefix ${key}` },
+    { id: 'bad', display_name: 'Bad\nName' },
+    { id: 'system.ai.gpt-6-1-terra', display_name: 'Ignored Custom Name' }
+  ] }
+  const fake = async (): Promise<Response> => json(list)
+  const models = await fetchProxyModels('https://proxy.example.com/v1/models', key, fake, { kind: 'openai-compatible', connection: 'proxy' })
+  expect(models.map((m) => m.id)).toEqual(list.data.map((m) => m.id))
+  expect(new Set(models.map((m) => m.label)).size).toBe(models.length)
+  expect(models.find((m) => m.id === 'safe')?.label).toBe('safe')
+  expect(models.find((m) => m.id === 'bad')?.label).toBe('bad')
+  expect(models.find((m) => m.id === 'system.ai.gpt-6-1-terra')).toMatchObject({ label: 'GPT-6.1 Terra', tier: 'everyday' })
+  expect(JSON.stringify(models)).not.toContain(key)
+})
+
+
+it('accepts safe LiteLLM display metadata and rejects credential echoes', () => {
+  const key = 'secret-key-for-test'
+  const info = parseModelInfo({ data: [
+    { model_name: 'opaque', model_info: { display_name: 'Research Assistant' } },
+    { model_name: 'unsafe', display_name: `Name ${key}` },
+    { model_name: 'bad', display_name: 'Bad\nName' }
+  ] }, key)
+  expect(info.get('opaque')?.displayName).toBe('Research Assistant')
+  expect(info.get('unsafe')?.displayName).toBeUndefined()
+  expect(info.get('bad')?.displayName).toBeUndefined()
+})

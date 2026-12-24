@@ -28,6 +28,17 @@ describe('friendlyModelName', () => {
     ['gpt-4o-mini', 'GPT-4o mini'],
     ['gpt-4o-2024-08-06', 'GPT-4o'],
     ['gpt-6-sol', 'GPT-6 Sol'],
+    ['company_gateway_prod.services.gpt_terra_latest', 'GPT Terra (Latest)'],
+    ['company_gateway_prod.services.anthropic_opus_latest', 'Claude Opus (Latest)'],
+    ['company_gateway_prod.services.claude_sonnet_latest', 'Claude Sonnet (Latest)'],
+    ['company_gateway_prod.services.grok_4_fast', 'Grok 4 Fast'],
+    ['company_gateway_prod.services.grok_latest', 'Grok (Latest)'],
+    ['company_gateway_prod.services.anthropic_claude_sonnet_latest', 'Claude Sonnet (Latest)'],
+    ['company_gateway_prod.services.claude_opus_5_6_latest', 'Claude Opus 5.6 (Latest)'],
+    ['system.ai.gpt-6-1-terra', 'GPT-6.1 Terra'],
+    ['catalog.schema.claude-sonnet-5-6', 'Claude Sonnet 5.6'],
+    ['databricks-claude-sonnet-5-6', 'Claude Sonnet 5.6'],
+    ['databricks-gpt-6-1-sol', 'GPT-6.1 Sol'],
     ['gpt-5.6-terra', 'GPT-5.6 Terra'],
     ['azure/gpt-4.1', 'GPT-4.1'],
     ['o3-mini', 'o3 mini'],
@@ -49,7 +60,7 @@ describe('friendlyModelName', () => {
     expect(friendlyModelName(id)).toBe(label)
   })
 
-  it.each(['team-fast', 'qwen38', 'muse-spark-1.3', 'opus', 'claude', 'claude-unknown-5', 'gpt-oss-120b', 'mistral-large-2411', 'gemini-2.0-flash-001', 'my_model:v2', 'a b'])(
+  it.each(['team-fast', 'system.ai.team-fast', 'databricks-team-fast', 'qwen38', 'muse-spark-1.3', 'opus', 'claude', 'claude-unknown-5', 'gpt-oss-120b', 'mistral-large-2411', 'gemini-2.0-flash-001', 'my_model:v2', 'a b'])(
     'passes %s through unchanged',
     (id) => {
       expect(friendlyModelName(id)).toBe(id)

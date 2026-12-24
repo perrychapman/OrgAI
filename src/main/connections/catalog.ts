@@ -15,12 +15,12 @@ import type { ConnectionId, ModelFamily, ModelPrice, ModelRef, ModelTier, Provid
 export function classifyFamily(id: string, litellmProvider?: string | null): ModelFamily {
   const p = (litellmProvider ?? '').toLowerCase()
   const b = id.trim().toLowerCase()
-  const claudeId = b.includes('claude')
+  const claudeId = b.includes('claude') || /(?:^|[/.])(?:databricks[-_])?anthropic[-_](?:opus|sonnet|haiku|fable)(?:[-_]|$)/.test(b)
   if (p === 'anthropic' || p.startsWith('anthropic')) return 'claude'
   if ((p.includes('bedrock') || p.includes('vertex')) && claudeId) return 'claude'
   if (p === 'openai' || p === 'text-completion-openai' || p.startsWith('azure')) return 'openai'
   if (claudeId) return 'claude'
-  if (/(^|[/.])(gpt|o\d|codex|chatgpt)/.test(b)) return 'openai'
+  if (/(^|[/.]|databricks[-_])(gpt|o\d|codex|chatgpt)/.test(b)) return 'openai'
   return 'other'
 }
 
@@ -40,12 +40,19 @@ export function inferTier(id: string, family: ModelFamily): ModelTier | undefine
     return undefined
   }
   if (family === 'openai') {
+    // Only assign named tiers when the alias contains a recognizable GPT model.
+    const alias = /(?:^|[/.])(?:databricks[-_])?gpt(?:[-_]?\d+(?:[._-]\d+)?)?[-_](astra|sol|terra|luna)(?:[-_]|$)/.exec(b)?.[1]
+    if (alias === 'astra') return 'top'
+    if (alias === 'sol') return 'deep'
+    if (alias === 'terra') return 'everyday'
+    if (alias === 'luna') return 'fast'
     if (/nano/.test(b)) return 'fast'
     if (/mini/.test(b)) return 'everyday'
     if (/codex/.test(b) || /(^|-)pro($|-)/.test(b)) return 'top'
     if (/(^|\.)(gpt|o\d|chatgpt)/.test(b)) return 'deep'
     return undefined
   }
+  if (/(?:^|[/.]|databricks[-_])grok[-_]\d/.test(b) && /(?:^|[-_])fast(?:$|[-_])/.test(b)) return 'fast'
   const size = /(?:^|[^\d.])(\d+(?:\.\d+)?)b(?:$|[^a-z])/.exec(b)
   if (size) {
     const n = Number(size[1])
