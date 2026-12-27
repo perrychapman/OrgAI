@@ -456,7 +456,10 @@ try {
       // and in e2e/run-start.mjs section 11). Only the user's own Hide hides it.
       check(m.layout === 'conversation' ? m.panels === 0 && m.flag === 'none' : inside(m.composer), `no run panel in the conversation layout; on the canvas the composer is on screen whatever the dock does at ${w}x${h} ${theme}`, JSON.stringify([m.layout, m.panels, m.flag, m.side]))
       check((await page.locator('.react-flow__controls').count()) === 0, `React Flow controls are gone from the canvas at ${w}x${h} ${theme}`)
-      check((await page.locator('[data-testid=run-strip] .btn:visible').first().evaluate((el) => el.getBoundingClientRect().height).catch(() => 28)) <= 36, `strip buttons fit the 40 px strip at ${w}x${h} ${theme}`)
+      const buttonHeights = await page.locator('[data-testid=run-strip] button:visible')
+        .evaluateAll(buttons => buttons.map(el => el.getBoundingClientRect().height))
+      check(buttonHeights.length > 0 && buttonHeights.every(height => height > 0 && height <= 36),
+        `strip buttons fit the 40 px strip at ${w}x${h} ${theme}`, JSON.stringify(buttonHeights))
       log(`chrome above canvas at ${w}x${h} ${theme}:`, m.stage ? Math.round(m.stage.t) : '?', 'px; stage', m.stage ? `${Math.round(m.stage.r - m.stage.l)}x${Math.round(m.stage.b - m.stage.t)}` : '?')
       // The legend lives in the toolbar's View menu: a shape plus a word per state.
       // An ended single-agent run opens as the conversation under 1100 px; the legend belongs to the agents layout.
