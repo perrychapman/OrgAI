@@ -876,7 +876,7 @@ export function specialistSteps(role: string): MockStep[] {
   return [
     { type: 'harness', name: 'set_plan', args: { goal: 'Reconcile both regional summaries', steps: [
       { title: 'Locate the source tables', staff: { role, tier: 'fast', effort: 'low' } },
-      { title: 'Check the first region', after: ['p1'], staff: { role, tier: 'everyday', effort: 'medium' } },
+      { title: 'Check the first region', after: ['p1'], staff: { role } },
       { title: 'Confirm the combined totals', after: ['p2'] }
     ] } },
     { type: 'spawn', id: 'source', role, description: 'Find the regional tables' },

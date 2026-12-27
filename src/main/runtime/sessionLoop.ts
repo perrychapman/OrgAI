@@ -104,6 +104,9 @@ interface Item {
   /** Only preflight can yield a slot. A running report is never preempted. */
   yielded?: boolean
   launchEvidence?: Map<string,WorkSignals['evidence']>
+  /** Keep the comparison identity during reservation. A cheaper deployment
+   * chosen at launch must not make its own slot oscillate. */
+  timingWorker?: Pick<SessionSpecialist,'model'|'tier'|'effort'>
 }
 interface Job { attempts: number; check: string; methods: Set<string>; last: SessionSpecialist }
 export interface LoopHost {
@@ -246,8 +249,9 @@ export class SessionLoop implements SessionLoopPort {
     const graph = unfinishedWork(plan).map(s => {
       const item = attached.get(s.id)
       let work = s.work
-      if (timing?.policy.mode === 'adaptive' && !work?.minutes && item?.procedure && pending(item.view)) {
-        const {model,tier,effort} = item.view
+      if (timing?.policy.mode === 'adaptive' && !work?.minutes && item?.procedure &&
+          (pending(item.view) || item.view.phase === 'starting')) {
+        const {model,tier,effort} = item.timingWorker ?? item.view
         const role = this.profiles().find(r => r.id === item.roleId)
         const connection = role && (this.host.route(role)?.connection ?? this.ctx.run.connection)
         if (model && tier && effort && connection) {
@@ -343,7 +347,8 @@ export class SessionLoop implements SessionLoopPort {
         }
         return
       }
-      if (this.ended || this.items.get(v.id) !== i || !pending(v) || !this.host.available()) return
+      if (this.ended || this.items.get(v.id) !== i || (v.phase !== 'ready' && v.phase !== 'retry') ||
+          !this.host.available() || this.ctx.pendingInteractions() || this.plan?.status !== 'active') return
       if (this.plan && this.yieldsToAnother(i,this.plan)) {
         i.yielded = true
         return
@@ -1040,7 +1045,7 @@ export class SessionLoop implements SessionLoopPort {
       effort:args.effort ?? prior?.explicit.effort
     }
     const initialLevel = explicitComplexity ?? (
-      !step?.staff && !explicit.tier && !explicit.model && !explicit.effort && this.ctx.run.planning !== 'approve'
+      !(step?.staff?.tier && step.staff.effort) && !explicit.tier && !explicit.model && !explicit.effort && this.ctx.run.planning !== 'approve'
         ? suggestedComplexity(objective,check,handoff) : undefined)
     const reasoningRetry = args.action === 'retry' && !args.complexity && classifyFailure(args.evidence ?? '') === 'reasoning'
     const explicitAfter = args.after ?? prior?.explicitAfter ?? []
@@ -1082,7 +1087,9 @@ export class SessionLoop implements SessionLoopPort {
       if (!dep || id === stepId || dep.status === 'skipped') throw new Error('Use existing prerequisites other than the selected step. Remove skipped dependencies.')
       after.set(id, identity(dep))
     }
-    const planned = !explicitComplexity || step?.work || this.ctx.run.planning === 'approve' ? step?.staff : undefined
+    // An estimate (including an explicit difficulty) never unpins a plan.
+    // A concrete launch choice still wins field by field in non-approval runs.
+    const planned = step?.staff
     const requested = {
       tier: explicit.tier ?? (explicit.model ? undefined : planned?.tier),
       effort: explicit.effort ?? planned?.effort,
@@ -1315,6 +1322,7 @@ export class SessionLoop implements SessionLoopPort {
     const revision = planRevision(plan)
     const profileRevision = JSON.stringify(role)
     item.reservation = key
+    item.timingWorker = { model:v.model, tier:v.tier, effort:v.effort }
     this.change(item, { phase: 'starting', ...(v.complexity ? { requested: proposed } : {}),
       model: pick.model, tier: pick.tier, effort: pick.effort,
       ...(learned ? 'examples' in learned ? {projectSamples:learned.examples} : {staffedFrom:learned.source} : {}) })
@@ -1354,6 +1362,7 @@ export class SessionLoop implements SessionLoopPort {
         // Even a late start consumes an attempt. Its result cannot silently
         // certify a newer goal. The adapter has its own interruption checks.
         delete item.reservation
+        delete item.timingWorker
         const attempts = (this.jobs.get(item.job)?.attempts ?? 0) + 1
         const methods = this.jobs.get(item.job)?.methods ?? new Set<string>()
         methods.add(approach(item.method.instruction, item.handoff,item.chosenSteps,item.procedure?.record.anchors))
@@ -1366,13 +1375,15 @@ export class SessionLoop implements SessionLoopPort {
       cancel: () => {
         if (item.reservation !== key || this.ended) return
         delete item.reservation
+        const previousWorker = item.timingWorker
+        delete item.timingWorker
         const p = this.plan
         if (v.phase === 'starting' && !item.recheck && p && planRevision(p) === revision && (preempted || assessmentKey(p) !== assessment)) {
           // The adapter confirmed that no worker started. Recompute a fresh
           // decision without consuming an attempt or reusing authorization.
           delete item.approvedRetry
           if (item.launchToken) item.yielded = true
-          this.change(item,{phase:v.attempts ? 'retry' : 'ready'})
+          this.change(item,{...previousWorker,phase:v.attempts ? 'retry' : 'ready',staffedFrom:undefined,projectSamples:undefined})
         } else if (v.phase === 'starting') this.change(item, { phase: 'blocked', note: 'Startup did not complete. Check the cause before revising.' })
         this.changed()
       }

@@ -63,6 +63,84 @@ function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
 }
 
 describe('session-owned specialists', () => {
+  it.each([true,false])('difficulty and timing do not unpin step staffing (initial focus %s)',focused=>{
+    const {loop,plan,last}=fixture(true)
+    plan.steps[0].status='done'
+    if(focused)plan.steps[1].work={focus:true}
+    loop.command({...draft,step:'p2',tier:undefined,effort:undefined,complexity:'critical'})
+    expect(last()).toMatchObject({tier:'fast',effort:'low'})
+    plan.steps[1].work={focus:!focused,evidence:'conflicting'}
+    loop.changed()
+    expect(loop.reserve(spawn)).toMatchObject({tier:'fast',effort:'low'})
+  })
+
+  it('holds the learned duration across reservation without a self-preemption loop',async()=>{
+    const history:LearningSnapshot={entries:[],policy:{mode:'adaptive',autonomy:'guided',shareStats:false},shared:0,lessons:[]}
+    const {loop,ctx,plan,limits,record}=fixture(true,'Prioritize the active decision',history)
+    ctx.project.maxConcurrentSubagents=1
+    const now=Date.now()
+    plan.steps=[
+      {id:'p1',title:'One',status:'pending',work:{dueAt:now+900_000,minutes:5}},
+      {id:'p2',title:'Two',status:'pending',work:{dueAt:now+1080_000}}]
+    const memo=chooseProcedure({ctx,role:ctx.roles[1],route,history,objective:draft.objective,check:draft.check,
+      complexity:'standard',anchors:[],modes:[],revised:false}).record
+    for(let n=0;n<3;n++)history.entries.push({roleId:'r-eng',connection:route.connection,model:'service/writer-a',
+      tier:'everyday',effort:'medium',outcome:'passed',agents:1,interventions:0,retries:0,at:now-n,
+      runId:'old-'+n,task:classifyTask(draft.objective),memory:{...memo,result:'accepted'},goal:'balanced',duration:600_000})
+    limits.cards=1
+    const attempts:Array<[string|undefined,boolean]>=[]
+    loop.connect(async launch=>{
+      const ticket=loop.reserve({...spawn,brief:launch.marker})!
+      attempts.push([ticket.stepId,ticket.current()])
+      if (attempts.length>1 || !ticket.current()) {
+        limits.available=false
+        ticket.cancel()
+        return
+      }
+      record.agents.agent=worker()
+      ticket.started('agent')
+    })
+    loop.command({...draft,step:'p1',objective:'Other routine work'})
+    loop.command({...draft,step:'p2',tier:undefined,effort:undefined,complexity:'standard'})
+    limits.cards=0
+    loop.changed()
+    await vi.waitFor(()=>expect(attempts).toEqual([['p2',true]]))
+    loop.dispose()
+  })
+
+  it('keeps the draft waiting if a dependency appears during an evidence read',async()=>{
+    const {ctx,loop,plan,limits,last,record}=fixture(true)
+    plan.steps=[{id:'p1',title:'New input',status:'pending'},{id:'p2',title:'Work',status:'pending'}]
+    limits.cards=1
+    ctx.projectMap={lookup:async()=>'',clear:()=>{},modes:()=>['find'],check:async()=>true,
+      signatures:()=>['a'.repeat(32)+':'+'b'.repeat(32)]}
+    const calls:string[]=[]
+    loop.connect(async launch=>{
+      calls.push(launch.name)
+      const ticket=loop.reserve({...spawn,brief:launch.marker})!
+      record.agents.agent=worker()
+      ticket.started('agent')
+    })
+    await loop.checkedCommand({...draft,step:'p2',sources:['m1']})
+    let done!:(ok:boolean)=>void
+    const read=new Promise<boolean>(resolve=>{done=resolve})
+    ctx.projectMap.check=vi.fn(()=>read)
+    limits.cards=0
+    loop.changed()
+    await vi.waitFor(()=>expect(ctx.projectMap!.check).toHaveBeenCalledTimes(1))
+    plan.steps[1].after=['p1']
+    loop.changed()
+    done(true)
+    await new Promise(resolve=>setTimeout(resolve,0))
+    expect(last()).toMatchObject({phase:'preparing',waitingOn:['p1']})
+    expect(calls).toEqual([])
+    plan.steps[0].status='done'
+    loop.changed()
+    await vi.waitFor(()=>expect(last().phase).toBe('running'))
+    expect(calls).toHaveLength(1)
+    loop.dispose()
+  })
+
   it('releases a conditional draft on a new decision only with fresh authorized inputs',()=>{
     const {loop,last}=fixture(true,'Original decision')
     loop.command({...draft,when:'After the decision',inputLines:[1]})
