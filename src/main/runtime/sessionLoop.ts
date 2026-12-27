@@ -1,0 +1,788 @@
+import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import { effectiveSubagentLimits, effortOptionsFor } from '@shared/defaults'
+import { stepViews } from '@shared/planGraph'
+import { EFFORTS, MODEL_TIERS, type AgentInstance, type Role, type RunPlan,
+  type RunRecord, type SessionLoopSnapshot, type SessionSpecialist } from '@shared/types'
+import { hiddenCharProblem } from '../capabilities/sanitize'
+import { isLiveAgent } from './activity'
+import { resolveStaffing, roleModelTier } from './staffing'
+import { ROOT_AGENT_ID, type RunConnection, type RuntimeContext } from './types'
+import type { SessionLoopPort, SpecialistLaunch, SpecialistReservation, SpecialistSpawn } from './sessionLoopApi'
+
+/** The controller cannot run commands, grant tools, edit the roster or spend on a separate model. */
+export const specialistInput = z.object({
+  action: z.enum(['prepare', 'revise', 'release', 'guide', 'accept', 'retry', 'retire', 'status', 'models']),
+  id: z.string().max(32).optional(),
+  name: z.string().trim().min(1).max(72).optional(),
+  role: z.string().trim().min(1).max(120).optional(),
+  objective: z.string().trim().min(1).max(600).optional(),
+  method: z.string().trim().min(1).max(1600).optional(),
+  check: z.string().trim().min(1).max(500).optional(),
+  when: z.string().trim().min(1).max(320).optional(),
+  handoff: z.string().trim().min(1).max(1200).optional(),
+  summary: z.string().trim().min(1).max(140).optional(),
+  step: z.string().max(32).optional(),
+  after: z.array(z.string().max(32)).max(16).optional(),
+  tier: z.enum(MODEL_TIERS).optional(),
+  model: z.string().trim().min(1).max(200).optional(),
+  effort: z.enum(EFFORTS).optional(),
+  evidence: z.string().trim().min(1).max(600).optional(),
+  reuse: z.string().max(32).optional()
+}).strict()
+
+type Input = z.infer<typeof specialistInput>
+interface Method {
+  instruction: string
+  source?: string
+  /** A dependency, not a copy of the other worker's unverified instructions. */
+  awaiting?: boolean
+  sourceVersion?: string
+}
+interface Item {
+  view: SessionSpecialist
+  roleId: string
+  routeKey: string
+  planGoal: string
+  stepIdentity?: string
+  when?: string
+  handoff?: string
+  guided?: Set<string>
+  after: Map<string, string>
+  method: Method
+  /** Invalidated by plan edits and scoped to the version the lead actually activated. */
+  reservation?: symbol
+  failed?: boolean
+  lastError?: string
+  requested: Pick<Input, 'tier' | 'model' | 'effort'>
+  /** Prevent resetting a retry allowance by renaming a specialist. */
+  job: string
+  recheck?: boolean
+  /** Only the active session sees the observation. It never becomes another worker's input. */
+  assessment?: { version: string; agentId: string; evidence: string }
+  launchToken?: string
+}
+interface Job { attempts: number; check: string; methods: Set<string> }
+export interface LoopHost {
+  ctx: RuntimeContext
+  record: RunRecord
+  publish(snapshot: SessionLoopSnapshot): void
+  /** Resolves the connection serving the backing role, including bridged roles. */
+  route(role: Role): RunConnection | undefined
+  available(): boolean
+  modelRefusal?(profile: Role, effective: string | undefined): string | undefined
+  models?(profile: Role): readonly { id: string; tier: import('@shared/types').ModelTier; inputPerMillion?: number; outputPerMillion?: number }[]
+  redact(text: string): string
+}
+
+const MAX_ITEMS = 32
+const MAX_OPEN = 8
+const MAX_ATTEMPTS = 3
+const CLOSED = new Set(['accepted', 'retired'])
+const briefMarker = /^@specialist\s+(s[1-9]\d*\.[1-9]\d*)(?:\/([a-f0-9-]+))?(?:\s+([\s\S]*))?$/i
+const normalize = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase()
+const guard = (ok: unknown, why: string): void => { if (!ok) throw new Error(why) }
+const version = (v: SessionSpecialist) => `${v.id}.${v.revision}`
+const handle = (v: SessionSpecialist) => {
+  const base = v.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 22) || 'specialist'
+  return `${base}-${v.id}-${v.revision}`
+}
+const pending = (v: SessionSpecialist) => ['preparing', 'ready', 'retry'].includes(v.phase)
+const identity = (s: RunPlan['steps'][number]) => JSON.stringify([s.title, s.paths, s.after, s.staff])
+function returned(agent?: AgentInstance) {
+  return agent?.state === 'done' && !!agent.result?.trim() &&
+    agent.delegation?.verdict !== 'failed' && !/^(?:stopped|interrupted|failed|cancelled|skipped required reports)\b/i.test(agent.activity) &&
+    (!agent.worktree || agent.worktree.status === 'merged' || agent.worktree.status === 'empty')
+}
+
+/**
+ * Only the active run owns methods and in-flight reservations. A public
+ * snapshot can be read from history but cannot cause work to restart.
+ */
+export class SessionLoop implements SessionLoopPort {
+  private items = new Map<string, Item>()
+  private jobs = new Map<string, Job>()
+  private dispatch?: (launch: SpecialistLaunch) => Promise<void>
+  private guideWorker?: import('./sessionLoopApi').SpecialistGuide
+  private queued = false
+  private sent = new Set<string>()
+  private reuseCount = 0
+  private ended = false
+  private dirty = false
+  private sequence = 0
+
+  constructor(private host: LoopHost) {}
+
+  connect(dispatch: (launch: SpecialistLaunch) => Promise<void>, guide?: import('./sessionLoopApi').SpecialistGuide): void {
+    guard(!this.dispatch && !this.ended, 'This session already has a specialist dispatcher.')
+    this.dispatch = dispatch
+    this.guideWorker = guide
+    this.schedule()
+  }
+
+  private routeKey(role: Role) {
+    const route = this.host.route(role)
+    return JSON.stringify([route?.connection ?? this.ctx.run.connection, route?.adapter ?? this.ctx.project.provider.id])
+  }
+
+  /** A reservation occupies a place even while its permission card is open.
+   * An agent visible before its first turn must not count twice. */
+  private freeSlots(profileId?: string) {
+    const live = Object.values(this.host.record.agents).filter(a => a.id !== ROOT_AGENT_ID && isLiveAgent(a))
+    const handles = new Set(live.map(a => a.handle))
+    const pending = [...this.items.values()].filter(i => i.reservation && !handles.has(handle(i.view))).length
+    const global = effectiveSubagentLimits({ ...this.ctx.project, roles: this.ctx.roles }).concurrency - live.length - pending
+    const cap = profileId && this.profiles().find(r => r.id === profileId)?.maxConcurrent
+    if (!cap) return global
+    const same = live.filter(a => a.roleId === profileId).length +
+      [...this.items.values()].filter(i => i.roleId === profileId && i.reservation && !handles.has(handle(i.view))).length
+    return Math.min(global, cap - same)
+  }
+
+  /** Coalesce synchronous plan, staffing and worker events. Never poll for
+   * an opening. Re-evaluate gates immediately before the adapter takes over. */
+  private schedule() {
+    if (!this.dispatch || this.queued || this.ended || !this.items.size) return
+    this.queued = true
+    queueMicrotask(() => {
+      this.queued = false
+      if (this.ended || !this.dispatch || !this.host.available() || this.ctx.autoContinue === false ||
+          this.plan?.status !== 'active' || this.ctx.pendingInteractions() || this.ctx.planSpawnRefusal?.()) return
+      let room = this.freeSlots()
+      for (const i of this.items.values()) {
+        if (room <= 0 || this.ctx.pendingInteractions() || !this.host.available()) break
+        if (i.launchToken || i.reservation || i.when || !['ready', 'retry'].includes(i.view.phase) || this.freeSlots(i.roleId) <= 0) continue
+        this.refresh(i)
+        if (!['ready', 'retry'].includes(i.view.phase)) continue
+        room--
+        void this.launch(i, this.dispatch)
+      }
+      this.publish()
+    })
+  }
+
+  private async launch(i: Item, dispatch: (launch: SpecialistLaunch) => Promise<void>) {
+    const v = i.view
+    i.launchToken = randomUUID()
+    try {
+      await dispatch({ roleId: i.roleId, role: v.role, name: v.name, handle: handle(v),
+        marker: `@specialist ${version(v)}/${i.launchToken}` })
+      if (!i.reservation && !v.agentId) throw new Error('No worker registered')
+    } catch {
+      if (this.ended || this.items.get(v.id) !== i || v.agentId) return
+      delete i.reservation
+      // Adapter errors may contain private URLs or tool input. Keep the
+      // detailed provider log in its own redacted channel.
+      this.change(i, { phase: 'blocked', note: 'Could not start this assignment. Review its access and staffing.' })
+      this.publish()
+    } finally {
+      delete i.launchToken
+    }
+  }
+
+  private get ctx() { return this.host.ctx }
+  private get plan() { return this.ctx.getPlan() }
+
+  private root() {
+    return this.ctx.roles.find(r => r.reportsTo === null)
+  }
+
+  private profiles() {
+    const root = this.root()
+    return root?.canSpawn ? this.ctx.roles.filter(r => r !== root && root.spawnable.includes(r.id)) : []
+  }
+
+  private assertReady(): RunPlan {
+    const plan = this.plan
+    guard(!this.ended && this.host.available() && this.ctx.autoContinue !== false,
+      'This run cannot start or change a specialist right now.')
+    guard(plan?.status === 'active', 'Set an active work plan first.')
+    const refusal = this.ctx.planSpawnRefusal?.()
+    if (refusal) throw new Error(refusal)
+    return plan!
+  }
+
+  private snapshot(): SessionLoopSnapshot {
+    const all = [...this.items.values()]
+    return {
+      specialists: all.map(i => structuredClone(i.view)),
+      methods: new Set(all.filter(i => i.view.phase === 'accepted').map(i => normalize(i.method.instruction))).size,
+      reuses: this.reuseCount
+    }
+  }
+
+  private publish() {
+    if (!this.dirty || !this.items.size) return
+    this.dirty = false
+    this.host.publish(this.snapshot())
+  }
+
+  private change(item: Item, fields: Partial<SessionSpecialist>) {
+    if (Object.entries(fields).some(([k, val]) => {
+      const old = item.view[k as keyof SessionSpecialist]
+      return Array.isArray(old) && Array.isArray(val)
+        ? old.length !== val.length || old.some((id, n) => val[n] !== id)
+        : old !== val
+    })) {
+      Object.assign(item.view, fields, { updatedAt: Date.now() })
+      this.dirty = true
+    }
+  }
+
+  private item(id?: string): Item {
+    const item = this.items.get(id?.split('.')[0] ?? '')
+    if (!item || (id !== item.view.id && id !== version(item.view))) throw new Error('Unknown or superseded specialist. Check status.')
+    return item
+  }
+
+  private method(args: Input, profile: Role, current?: Item): Method {
+    const compatible = !current && !args.reuse && args.check
+      ? [...this.items.values()].reverse().find(i => i.view.phase === 'accepted' && i.roleId === profile.id &&
+        i.routeKey === this.routeKey(profile) && !!i.assessment &&
+        (args.method ? normalize(i.method.instruction) === normalize(args.method) : normalize(i.view.check) === normalize(args.check!)))
+      : undefined
+    if (args.reuse || compatible) {
+      const source = compatible ?? this.item(args.reuse)
+      guard(source !== current, 'Choose a different specialist as the source.')
+      const from = this.profiles().find(r => r.id === source.roleId)
+      guard(from && source.routeKey === this.routeKey(from) && source.routeKey === this.routeKey(profile),
+        'The source method belongs to a different or unavailable connection.')
+      if (source.view.phase !== 'accepted') {
+        const step = this.plan?.steps.find(s => s.id === args.step)
+        const dependency = source.view.stepId
+        guard(!current && dependency && (args.after?.includes(dependency) || step?.after?.includes(dependency)) &&
+          source.view.phase !== 'retired' && !args.method, 'Wait for acceptance or name the source step in after.')
+        return { instruction: '', source: source.view.id, awaiting: true }
+      }
+      guard(source.assessment && !this.invalid(source), 'The source result needs review.')
+      const addition = args.method && normalize(source.method.instruction) !== normalize(args.method) ? args.method : ''
+      const instruction = [source.method.instruction, addition].filter(Boolean).join('\n')
+      guard(instruction.length <= 1800, 'Shorten the added method or prepare a replacement.')
+      return { instruction, source: source.view.id, sourceVersion: version(source.view) }
+    }
+    if (args.method) return { instruction: args.method }
+    if (current) return current.method
+    throw new Error('Give a task-specific method, or reuse an accepted method.')
+  }
+
+  /** Accept a mapped ID or a tiered model on the same adapter and account.
+   * All picks use the shared resolver, including after a pending decision. */
+  private choice(profile: Role, requested: Item['requested']) {
+    const route = this.host.route(profile)
+    const map = { ...route?.tierModels }
+    let tier = requested.tier
+    if (requested.model) {
+      const candidate = this.host.models?.(profile)?.find(m => m.id === requested.model)
+      const match = MODEL_TIERS.find(t => map[t] === requested.model && (!tier || tier === t)) ??
+        (!tier || candidate?.tier === tier ? candidate?.tier : undefined)
+      guard(match || (!tier && requested.model === profile.model), 'Choose an eligible model on this connection or use its tier.')
+      tier = match ?? profile.tier
+      if (tier) map[tier] = requested.model
+    }
+    const result = resolveStaffing({
+      role: profile, project: this.ctx.project, parentTier: this.root() ? roleModelTier(this.root()!) : undefined,
+      tierModels: map, adapterEfforts: effortOptionsFor(route?.adapter ?? this.ctx.project.provider.id),
+      requested: { tier, effort: requested.effort }, goal: this.ctx.staffingGoal
+    })
+    if (requested.model) guard((result.mode === 'auto' && result.tier === tier && result.model === requested.model) ||
+      (!result.tierChanged && profile.model === requested.model), 'This exact model is outside the role’s staffing limits.')
+    return result
+  }
+
+  /** Undefined means a dependency was changed or removed. */
+  private dependencies(i: Item, plan: RunPlan): string[] | undefined {
+    if (i.planGoal !== plan.goal) return
+    const waiting = new Set<string>()
+    const step = plan.steps.find(s => s.id === i.view.stepId)
+    if (i.view.stepId) {
+      if (!step || identity(step) !== i.stepIdentity || (step.staff && step.staff.role !== i.view.role)) return
+      if (pending(i.view) || i.view.phase === 'starting') {
+        if (step.status === 'skipped' || step.status === 'done') return
+        if (step.status === 'blocked') waiting.add(step.id)
+        // Explicit graph dependencies and overlapping writer paths both apply
+        // when the lead has already marked its step in progress.
+        const steps = plan.steps.map(s => s === step ? { ...s, status: 'pending' as const } : s)
+        for (const id of stepViews({ steps })[plan.steps.indexOf(step)].waitingOn) waiting.add(id)
+      }
+    }
+    for (const [id, signature] of i.after) {
+      const prereq = plan.steps.find(s => s.id === id)
+      if (!prereq || identity(prereq) !== signature || prereq.status === 'skipped') return
+      if (prereq.status !== 'done') waiting.add(id)
+      const assignments = this.ctx.getStaffing()?.assignments.filter(row => row.stepId === id && row.agentId)
+      if (assignments?.some(row => {
+        const a = this.host.record.agents[row.agentId!]
+        return a && (isLiveAgent(a) || (a.worktree && ['active', 'review', 'merging', 'waiting-children'].includes(a.worktree.status)))
+      })) waiting.add(id)
+    }
+    // A plan tick alone cannot release dependent work before the lead has
+    // actually checked its specialist's result.
+    for (const other of this.items.values()) {
+      const id = other.view.stepId
+      if (other !== i && id && (i.after.has(id) || step?.after?.includes(id)) && !CLOSED.has(other.view.phase)) waiting.add(id)
+    }
+    return [...waiting]
+  }
+
+  private invalid(i: Item) {
+    const v = i.view
+    const profile = this.profiles().find(r => r.id === i.roleId && r.slug === v.role)
+    if (!profile) return 'This access profile is unavailable.'
+    if (this.routeKey(profile) !== i.routeKey) return 'The assignment connection changed. Prepare new work.'
+    if (i.method.source) {
+      const source = this.items.get(i.method.source)
+      if (!source || source.view.phase === 'retired' || source.routeKey !== i.routeKey ||
+          !this.profiles().some(r => r.id === source.roleId && this.routeKey(r) === source.routeKey))
+        return 'The source method is unavailable. Reassess the assignment.'
+      if (!i.method.awaiting && (!source.assessment || source.view.phase !== 'accepted' ||
+          version(source.view) !== i.method.sourceVersion)) return 'The reused method needs review.'
+      if (i.method.awaiting && (!source.view.stepId || !i.after.has(source.view.stepId))) return 'The source step changed.'
+    }
+    if (this.ctx.run.planning === 'approve') {
+      const target = this.plan?.steps.find(s => s.id === v.stepId)
+      if (!target?.staff || target.staff.role !== v.role || i.requested.model || target.staff.tier !== i.requested.tier ||
+        target.staff.effort !== i.requested.effort) return 'Match the role, tier and effort of an approved step first.'
+    }
+    return undefined
+  }
+
+  private refresh(i: Item) {
+    const plan = this.plan
+    const v = i.view
+    if (!plan || v.phase === 'retired') return
+    const agent = v.agentId ? this.host.record.agents[v.agentId] : undefined
+    const assigned = agent && this.ctx.getStaffing()?.assignments.find(row => row.agentId === agent.id)
+    if (agent && ['running', 'checking', 'accepted'].includes(v.phase)) {
+      this.change(i, {
+        model: agent.model || assigned?.model || v.model,
+        tier: assigned?.tier ?? v.tier, effort: assigned?.effort ?? v.effort
+      })
+      if (isLiveAgent(agent)) {
+        delete i.assessment
+        if (v.phase !== 'running') this.change(i, { phase: 'running', note: 'Working again. Check the new result.' })
+        return
+      }
+      if (v.phase === 'accepted' && returned(agent)) return
+      const merging = agent.worktree && ['active','review','merging','waiting-children'].includes(agent.worktree.status)
+      if (merging && agent.state === 'done') {
+        this.change(i, { phase: 'running', note: 'Waiting for integration.' })
+        return
+      }
+      if (v.phase === 'running' || !returned(agent)) {
+        i.failed = !returned(agent)
+        this.change(i, { phase: 'checking', note: i.failed ? 'No usable result. Revise or retire this assignment.' : 'The lead needs to check this result.' })
+      }
+    }
+    if (!pending(v)) return
+    const waiting = this.dependencies(i, plan)
+    const reason = this.invalid(i)
+    if (!waiting || reason) {
+      this.change(i, { phase: 'blocked', note: reason ?? 'The plan changed. Revise or retire this assignment.' })
+      return
+    }
+    if (i.method.awaiting && i.method.source && waiting.length === 0) {
+      const source = this.items.get(i.method.source)
+      if (!source?.assessment || source.view.phase !== 'accepted' || this.invalid(source) ||
+          this.jobs.get(i.job)?.methods.has(normalize(source.method.instruction))) {
+        this.change(i, { phase: 'blocked', note: 'The previous method is no longer usable. Choose another approach.' })
+        return
+      }
+      i.method = { source: source.view.id, instruction: source.method.instruction, sourceVersion: version(source.view) }
+    }
+    this.change(i, { waitingOn: waiting, phase: waiting.length ? 'preparing' : v.attempts ? 'retry' : 'ready',
+      ...(i.when ? { note: waiting.length ? 'The lead will reassess the handoff.' : 'Waiting for the lead to confirm this work is needed.' } : {}) })
+  }
+
+  /** Synchronous host events are the only source of report identity and lifecycle. */
+  changed(agentId?: string): void {
+    if (this.ended || !this.items.size) return
+    if (agentId && ![...this.items.values()].some(i => i.view.agentId === agentId) &&
+        isLiveAgent(this.host.record.agents[agentId] ?? { state: 'done' })) return
+    for (const i of this.items.values()) this.refresh(i)
+    this.publish()
+    this.schedule()
+  }
+
+  removed(id: string): void {
+    for (const i of this.items.values()) {
+      if (i.view.agentId !== id || !['running', 'checking', 'accepted'].includes(i.view.phase)) continue
+      i.failed = true
+      delete i.assessment
+      this.change(i, { phase: 'checking', note: 'The worker ended without a result.' })
+    }
+    this.changed()
+  }
+
+  /** A user steering the session invalidates prepared work. Never replay it on a late handoff. */
+  steer(): void {
+    if (this.ended) return
+    for (const i of this.items.values()) {
+      if (pending(i.view) || i.view.phase === 'starting') {
+        this.change(i, { phase: 'blocked', note: 'The user changed direction. Reassess before starting.' })
+      }
+    }
+    this.publish()
+  }
+
+  dispose(): void {
+    if (this.ended) return
+    this.ended = true
+    this.dispatch = undefined
+    this.guideWorker = undefined
+    for (const i of this.items.values()) {
+      if (!CLOSED.has(i.view.phase)) this.change(i, { phase: 'retired', note: 'Session ended before acceptance.' })
+    }
+    this.publish()
+    this.items.clear()
+    this.sent.clear()
+    this.jobs.clear()
+  }
+
+  /** A correction uses the existing worker and never revives a completed
+   * agent. Recheck the original lease at the adapter's send boundary. */
+  async guide(raw: unknown): Promise<string> {
+    const parsed = specialistInput.safeParse(raw)
+    if (!parsed.success || parsed.data.action !== 'guide') return 'REFUSED: invalid guidance.'
+    const args = parsed.data
+    try {
+      this.assertReady()
+      const i = this.item(args.id)
+      const id = i.view.agentId
+      const source = args.reuse ? this.item(args.reuse) : undefined
+      if (source) guard(source.view.phase === 'accepted' && source.routeKey === i.routeKey &&
+        !!source.assessment && !this.invalid(source), 'Reuse requires an accepted method on this connection.')
+      const change = [args.handoff, source?.method.instruction].filter(Boolean).join('\n')
+      if (!change || !id || !this.guideWorker || change.length > 2600 ||
+          hiddenCharProblem('handoff', change, { multiline: true }) || this.host.redact(change) !== change)
+        return 'REFUSED: send a short correction or an accepted method to a live worker.'
+      const guardKey = normalize(change)
+      const sent = i.guided ??= new Set()
+      guard(sent.size < 3 && !sent.has(guardKey), 'A correction must be new and within this attempt’s limit.')
+      const current = () => {
+        const agent = this.host.record.agents[id]
+        return !!agent && isLiveAgent(agent) && !this.ended && this.host.available() &&
+          this.ctx.autoContinue !== false && this.plan?.status === 'active' && !this.ctx.pendingInteractions() &&
+          !this.ctx.planSpawnRefusal?.() && this.items.get(i.view.id) === i && args.id === version(i.view) &&
+          i.view.agentId === id && i.view.phase === 'running' && !this.invalid(i) &&
+          this.dependencies(i, this.plan)?.length === 0 && (!source || source.view.phase === 'accepted')
+      }
+      guard(current(), 'This worker is no longer available.')
+      sent.add(guardKey)
+      await this.guideWorker(id, 'Additional evidence from your lead. Keep the original check and scope. ' + JSON.stringify(change), current)
+      if (source) { this.reuseCount++; this.dirty = true; this.change(i, { reusedFrom: source.view.id }) }
+      if (i.view.phase === 'running') this.change(i, { note: 'The lead sent a correction to the active worker.' })
+      this.publish()
+      return 'Sent to the active worker. Wait for the updated result.'
+    } catch {
+      return 'REFUSED: the worker, scope or correction changed. Check status before proceeding.'
+    }
+  }
+
+  command(raw: unknown): string {
+    try {
+      const args = specialistInput.parse(raw)
+      for (const [key, value] of Object.entries(args)) {
+        if (typeof value !== 'string') continue
+        guard(!hiddenCharProblem(key, value, { multiline: true }), 'Remove invisible characters from the request.')
+        guard(this.host.redact(value) === value, 'Leave credentials out of specialist instructions and evidence.')
+      }
+      this.changed()
+      if (args.action === 'models') {
+        const profile = this.profiles().find(r => r.slug === args.role)
+        if (!profile) return 'REFUSED: choose an allowed role slug.'
+        const route = this.host.route(profile)
+        const available = this.host.models?.(profile) ?? []
+        const rows = available.filter(m => {
+          try {
+            this.choice(profile, { tier: m.tier, model: m.id })
+            return !this.host.modelRefusal?.(profile, m.id)
+          } catch { return false }
+        }).slice(0, 12)
+        return 'Eligible model data. Missing prices are unknown. ' + JSON.stringify({
+          configured: profile.model, efforts: effortOptionsFor(route?.adapter ?? this.ctx.project.provider.id),
+          models: rows
+        })
+      }
+      if (args.action === 'status') {
+        if (args.id) return this.describe(this.item(args.id))
+        return this.context() || 'No specialists in this run.'
+      }
+      if (args.action === 'guide') return 'REFUSED: use the active worker channel.'
+      const plan = this.assertReady()
+      const item = args.action === 'prepare' ? undefined : this.item(args.id)
+      if (item) {
+        guard(args.id === version(item.view), 'Use the current version from status, for example s1.1.')
+        guard(!item.reservation && !item.launchToken && !['running', 'starting'].includes(item.view.phase),
+          'This specialist is active. Send a message or wait for its report.')
+        guard(!CLOSED.has(item.view.phase), 'This assignment has ended. Prepare a new one for new work.')
+        if (args.action === 'retire') {
+          guard(args.evidence, 'Explain why the work is no longer needed.')
+          this.change(item, { phase: 'retired', note: 'The lead retired this assignment.', waitingOn: [] })
+          this.changed()
+          return 'Retired. Required reports and plan steps still apply.'
+        }
+        if (args.action === 'release') {
+          guard(item.when && item.view.phase === 'ready' && !!args.evidence, 'Release a conditional assignment only after its handoff, with evidence.')
+          guard(!args.when, 'Set a new condition with revise instead.')
+        }
+        if (args.action === 'accept' || args.action === 'retry') {
+          guard(item.view.phase === 'checking', 'Wait for this worker to finish and submit a result.')
+          guard(args.evidence, 'Give the result of the check, including what failed or passed.')
+          if (args.action === 'accept') {
+            const a = this.host.record.agents[item.view.agentId!]
+            guard(!item.failed && returned(a) && a.roleId === item.roleId && a.parentId === ROOT_AGENT_ID,
+              'There is no completed, integrated report for this version. Retry or retire it.')
+            guard(!this.invalid(item) && this.dependencies(item, plan)?.length === 0 && !item.recheck,
+              'The assignment has changed. Review the latest inputs and retry or retire this version.')
+            guard(!args.method && !args.reuse && !args.objective && !args.check,
+              'Accept only the method that ran. Test changes on a new assignment.')
+            item.assessment = { version: version(item.view), agentId: a.id, evidence: args.evidence! }
+            this.change(item, { phase: 'accepted', change: args.summary ?? item.view.change, note: item.view.attempts > 1
+              ? 'The lead accepted the revised method.' : 'The lead accepted the result.' })
+            this.changed()
+            return `Lead accepted ${version(item.view)}. Reuse with reuse="${item.view.id}". Mark the step done.`
+          }
+          guard(args.method || args.reuse, 'Give a changed method before retrying.')
+        } else {
+          guard(item.view.phase !== 'checking', 'Check the report and accept, retry or retire it.')
+        }
+      }
+      return this.prepare(plan, args, item)
+    } catch (error) {
+      return 'REFUSED: ' + (error instanceof z.ZodError ? 'Invalid specialist fields.' :
+        error instanceof Error ? this.host.redact(error.message).slice(0, 260) : 'Could not update this specialist.')
+    }
+  }
+
+  private prepare(plan: RunPlan, args: Input, prior?: Item): string {
+    const all = [...this.items.values()]
+    const old = prior?.view
+    if (!prior) {
+      guard(!args.id && this.sequence < MAX_ITEMS && all.filter(i => !CLOSED.has(i.view.phase)).length < MAX_OPEN,
+        'Prepare up to eight active specialists and 32 total. Omit id on prepare and retire obsolete drafts.')
+    }
+    const stepId = args.step ?? old?.stepId
+    const step = plan.steps.find(s => s.id === stepId)
+    if (stepId) {
+      guard(step && !['done', 'skipped'].includes(step.status), 'Use an open step. Reopen it before retrying.')
+      guard(!all.some(i => i !== prior && i.view.stepId === stepId && !CLOSED.has(i.view.phase)), 'Another specialist owns this step.')
+    }
+    const profiles = this.profiles()
+    const slug = args.role ?? step?.staff?.role ?? old?.role
+    const role = slug ? profiles.find(r => r.slug === slug) : profiles.length === 1 ? profiles[0] : undefined
+    if (!role) throw new Error('Choose an authorized role slug for the new specialist.')
+    if (prior) guard(prior.routeKey === this.routeKey(role), 'Prepare a fresh assignment to change connections.')
+    guard(!step?.staff || step.staff.role === role.slug, 'The selected step is staffed by another role. Update the plan first.')
+    const objective = args.objective ?? old?.objective
+    const check = args.check ?? old?.check
+    const name = args.name ?? old?.name
+    if (!objective || !check || !name) throw new Error('Prepare requires name, objective, method or reuse, and check.')
+    const method = this.method(args, role, prior)
+    const attempted = !!old?.attempts
+    const job = normalize(objective)
+    guard(!all.some(i => i !== prior && i.job === job && !CLOSED.has(i.view.phase)), 'This work already has a specialist. Revise it or wait for its report.')
+    if (attempted) {
+      guard(job === prior!.job && old!.check === check && old!.stepId === stepId,
+        'Keep the original objective, check and step across attempts.')
+    }
+    const history = this.jobs.get(job)
+    if (history) {
+      guard(history.attempts < MAX_ATTEMPTS, 'This work has reached three attempts. Investigate the blocker or retire it.')
+      guard(history.check === check, 'Keep the original success check for this work.')
+      guard(!history.methods.has(normalize(method.instruction)), 'This work already tried that method.')
+    }
+    const used = history?.attempts ?? 0
+    const after = new Map<string, string>()
+    for (const id of new Set([...(args.after ?? prior?.after.keys() ?? []), ...(step?.after ?? [])])) {
+      const dep = plan.steps.find(s => s.id === id)
+      if (!dep || id === stepId || dep.status === 'skipped') throw new Error('Use existing prerequisites other than the selected step. Remove skipped dependencies.')
+      after.set(id, identity(dep))
+    }
+    const defaults = prior?.requested
+    const requested = {
+      tier: args.tier ?? (args.model ? undefined : defaults?.tier ?? step?.staff?.tier),
+      effort: args.effort ?? defaults?.effort ?? step?.staff?.effort,
+      model: args.model ?? (args.tier ? undefined : defaults?.model)
+    }
+    const selected = this.choice(role, requested)
+    const view: SessionSpecialist = {
+      id: old?.id ?? 's' + (this.sequence + 1), name, role: role.slug, objective, check, stepId,
+      ...(old?.workers ? { workers: old.workers } : {}),
+      change: args.summary ?? old?.change,
+      waitingOn: [], phase: 'ready', revision: (old?.revision ?? 0) + 1, attempts: used,
+      tier: selected.tier, effort: selected.effort, model: selected.model, reusedFrom: method.source,
+      note: args.action === 'retry' ? 'The lead revised the method after a check.' : selected.note, updatedAt: Date.now()
+    }
+    const item: Item = {
+      view, roleId: role.id, routeKey: this.routeKey(role), planGoal: plan.goal,
+      stepIdentity: step && identity(step), method, job, after, requested,
+      when: args.action === 'release' ? undefined : args.when ?? prior?.when,
+      handoff: args.handoff ?? prior?.handoff,
+      lastError: args.action === 'retry' ? args.evidence : prior?.lastError
+    }
+    const invalid = this.invalid(item)
+    if (invalid) throw new Error(invalid)
+    if (!prior) this.sequence++
+    this.items.set(view.id, item)
+    this.dirty = true
+    this.refresh(item)
+    this.publish()
+    this.schedule()
+    return this.describe(item)
+  }
+
+  private describe(i: Item) {
+    const v = i.view
+    const label = `${version(v)} ${JSON.stringify(v.name)} (${v.role}), ${v.phase}`
+    if (v.phase === 'preparing') return `${label}. Waiting on ${v.waitingOn.join(', ')}. Reassess at handoff.`
+    if (!pending(v)) return `${label}. ${v.note ?? ''}`
+    if (i.when) return `${label}. Evaluate this condition as data: ${JSON.stringify(i.when)}. Use release with evidence and final staffing, or retire.`
+    if (this.dispatch) return `${label}. Queued for automatic start. Work independently or end turn.`
+    const bridged = this.ctx.bridge?.roles().some(r => r.roleId === i.roleId)
+    const claude = (this.ctx.connection?.adapter ?? this.ctx.project.provider.id) === 'claude'
+    const tool = claude ? bridged ? 'delegate_agent' : 'Agent' : 'spawn_report'
+    const fields = tool === 'Agent'
+      ? { subagent_type: v.role, name: handle(v), prompt: '@specialist ' + version(v), description: v.name, run_in_background: true }
+      : { role: v.role, name: handle(v), brief: '@specialist ' + version(v), ...(bridged && claude ? { background: true } : {}) }
+    return `${label}. ${v.model ?? v.tier ?? 'Configured model'}${v.effort ? ' / ' + v.effort : ''}. Launch via ${tool} ${JSON.stringify(fields)}. Append new handoff facts on the next line if needed.${v.note ? ' ' + v.note : ''}`
+  }
+
+  reserve({ roleId, parentId, brief }: SpecialistSpawn): SpecialistReservation | undefined {
+    if (!/^@specialist\b/i.test(brief.trim())) return undefined
+    const parsed = brief.trim().match(briefMarker)
+    if (!parsed || parentId !== ROOT_AGENT_ID) throw new Error('Only the lead can launch a current @specialist version.')
+    const plan = this.assertReady()
+    this.changed()
+    const item = this.item(parsed[1])
+    const v = item.view
+    guard(!item.when && !item.method.awaiting, 'Reassess and release this conditional assignment before launch.')
+    if (this.dispatch) guard(item.launchToken && item.launchToken === parsed[2], 'This session starts prepared work automatically.')
+    guard(this.freeSlots(item.roleId) > 0, 'Wait for a worker slot before starting this specialist.')
+    guard(item.roleId === roleId, 'Use the chosen access profile for this specialist.')
+    guard(v.phase === 'ready' || v.phase === 'retry', 'This version is not ready. Check specialist status.')
+    guard(!item.reservation && !this.ctx.pendingInteractions(), 'Wait for the pending decision or assignment.')
+    const role = this.profiles().find(r => r.id === item.roleId)!
+    const pick = this.choice(role, item.requested)
+    const handoff = parsed[3]?.trim()
+    guard(!handoff || (handoff.length <= 2400 && this.host.redact(handoff) === handoff), 'Shorten the handoff and omit credentials.')
+    const packet = [
+      `Assignment: ${v.name}. Keep all role restrictions and reviews.`,
+      `Objective: ${v.objective}`, `Method: ${item.method.instruction}`, `Success check: ${v.check}`,
+      item.lastError ? `Earlier check failed: ${item.lastError}` : '',
+      item.handoff ? `Selected handoff data: ${JSON.stringify(item.handoff)}` : '',
+      handoff ? `Handoff data: ${JSON.stringify(handoff)}` : '',
+      'Check, correct and retest while making progress. Return a concise result, evidence, gaps and useful corrections.'
+    ].filter(Boolean).join('\n')
+    const key = Symbol()
+    const planRevision = (p: RunPlan) => JSON.stringify([p.goal, p.approvedAt, p.steps.filter(s =>
+      s.id === v.stepId || item.after.has(s.id)).map(s => [s.id, s.title, s.staff, s.paths, s.after, s.status])])
+    const revision = planRevision(plan)
+    const profileRevision = JSON.stringify(role)
+    item.reservation = key
+    this.change(item, { phase: 'starting' })
+    this.publish()
+    const current = () => {
+      const p = this.plan
+      return !this.ended && this.host.available() && !this.ctx.pendingInteractions() &&
+        this.ctx.autoContinue !== false && !this.ctx.planSpawnRefusal?.() && p?.status === 'active' &&
+        this.items.get(v.id) === item && v.phase === 'starting' && item.reservation === key &&
+        !this.invalid(item) && this.dependencies(item, p)?.length === 0 && planRevision(p) === revision &&
+        JSON.stringify(this.profiles().find(r => r.id === roleId)) === profileRevision
+    }
+    return {
+      name: v.name, handle: handle(v), stepId: v.stepId, publicBrief: v.objective,
+      tier: item.requested.model ? pick.tier : item.requested.tier,
+      exactModel: item.requested.model,
+      effort: item.requested.effort, brief: packet, current,
+      modelRefusal: effective => {
+        if (!current()) return 'The specialist is no longer ready.'
+        if (item.requested.model && effective !== item.requested.model) return 'The adapter cannot honor this exact model. Revise the staffing.'
+        if (item.requested.model) {
+          try { this.choice(role, item.requested) }
+          catch { return 'This model is no longer eligible.' }
+        }
+        return this.host.modelRefusal?.(role, effective)
+      },
+      started: agentId => {
+        if (item.reservation !== key || this.ended) return
+        // Even a late start consumes an attempt. Its result cannot silently
+        // certify a newer goal. The adapter has its own interruption checks.
+        delete item.reservation
+        const attempts = (this.jobs.get(item.job)?.attempts ?? 0) + 1
+        const methods = this.jobs.get(item.job)?.methods ?? new Set<string>()
+        methods.add(normalize(item.method.instruction))
+        this.jobs.set(item.job, { attempts, check: v.check, methods })
+        if (item.method.source) this.reuseCount++
+        if (v.phase !== 'starting') item.recheck = true
+        this.change(item, { phase: 'running', agentId, workers: [...(v.workers ?? []), agentId], attempts, note: pick.note })
+        this.changed()
+      },
+      cancel: () => {
+        if (item.reservation !== key || this.ended) return
+        delete item.reservation
+        if (v.phase === 'starting') this.change(item, { phase: 'blocked', note: 'Startup did not complete. Check the cause before revising.' })
+        this.changed()
+      }
+    }
+  }
+
+  completionRefusal(): string | undefined {
+    this.changed()
+    const open = [...this.items.values()].filter(i => !CLOSED.has(i.view.phase))
+    if (!open.length) {
+      if (this.items.size && this.plan?.steps.some(s => s.status !== 'done' && s.status !== 'skipped'))
+        return 'Resolve the remaining plan steps before completing specialist work.'
+      return
+    }
+    return 'Check the outstanding specialists before completion. Accept a checked result, retry with a changed method or retire obsolete work. ' +
+      open.map(i => version(i.view) + ' ' + i.view.phase).join(', ')
+  }
+
+  context(): string {
+    const all = [...this.items.values()]
+    if (!all.length || this.ended) return ''
+    const active = all.filter(i => !CLOSED.has(i.view.phase))
+    const usable = all.filter(i => i.view.phase === 'accepted').slice(-4)
+    return [...active, ...usable].map(i => {
+      const v = i.view
+      return `${version(v)} ${JSON.stringify(v.name)} ${v.phase}${v.waitingOn.length ? ' after ' + v.waitingOn.join(',') : ''}`
+    }).join(' | ').slice(0, 1200)
+  }
+
+  next(): ReturnType<SessionLoopPort['next']> {
+    const plan = this.plan
+    if (!plan || plan.status !== 'active' || this.ended || !this.host.available() || this.ctx.autoContinue === false) return
+    this.changed()
+    const agents = Object.values(this.host.record.agents).filter(a => a.id !== ROOT_AGENT_ID && isLiveAgent(a))
+    const capacity = effectiveSubagentLimits({ ...this.ctx.project, roles: this.ctx.roles }).concurrency
+    const items = [...this.items.values()]
+    const waiting = items.filter(i => ['checking', 'blocked'].includes(i.view.phase) || (i.when && i.view.phase === 'ready'))
+    const ready = this.dispatch ? [] : items.filter(i => ['ready', 'retry'].includes(i.view.phase)).slice(0, Math.max(0, capacity - agents.length))
+    if (waiting.length || ready.length) {
+      const key = [...waiting, ...ready].map(i => version(i.view) + i.view.phase).join('|')
+      if (this.sent.has(key)) return
+      return {
+        key, summary: 'Reviewing specialist results and ready assignments.', activity: 'Checking specialist work…',
+        text: [
+          'Harness: reassess the latest handoffs. Use specialist accept with observed evidence, retry with a new method, revise a blocked draft, or retire obsolete work.',
+          ...waiting.map(i => this.describe(i)), ...ready.map(i => this.describe(i))
+        ].join('\n').slice(0, 2800)
+      }
+    }
+    // A single lookahead opportunity per meaningful wave. In particular,
+    // idle time, repeated list calls and individual token events do not count.
+    if (!agents.length || this.ctx.staffingGoal === 'cost' || items.some(i => ['preparing', 'ready', 'retry', 'starting'].includes(i.view.phase)) ||
+        !this.profiles().length || plan.steps.length < 2 || this.sent.size >= 24) return
+    const completed = plan.steps.filter(s => s.status === 'done').length
+    const key = 'ahead-' + completed
+    if (this.sent.has(key)) return
+    return {
+      key, summary: 'Looking ahead while the team works.', activity: 'Preparing the next assignment…',
+      text: 'Harness: research likely follow-ups while reports run. Use specialist prepare for useful conditional work. Otherwise end this turn without polling.'
+    }
+  }
+
+  delivered(key: string) {
+    if (this.sent.size < 128) this.sent.add(key)
+  }
+}

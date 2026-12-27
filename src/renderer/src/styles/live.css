@@ -1175,6 +1175,61 @@ html[data-resizing] .live-split {
 .plan-strip[data-plan-status='blocked'] .plan-strip-lead {
   color: var(--warning-text);
 }
+.plan-strip[data-specialists] .plan-strip-title {
+  max-width: 25%;
+}
+.plan-strip-signal {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 50%;
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+}
+.plan-strip-signal svg {
+  flex: none;
+  color: var(--accent-text);
+}
+.plan-strip-signal > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@container frame (max-width: 640px) {
+  .plan-strip[data-specialists] .plan-strip-title {
+    display: none;
+  }
+}
+@container frame (max-width: 420px) {
+  .plan-strip[data-specialists] {
+    flex-wrap: wrap;
+    gap: 2px var(--space-2);
+  }
+  .plan-strip[data-specialists] .plan-strip-meter {
+    min-width: var(--space-3);
+  }
+  .plan-strip-signal {
+    order: 1;
+    flex-basis: 100%;
+    max-width: 100%;
+  }
+}
+/* A narrow rail leaves the composer below the canvas. Keep the Plan strip above the composer as its settings wrap. */
+.live-split[data-dock='rail'][data-specialists] > .live-composer-region {
+  max-block-size: 40dvh;
+  scrollbar-width: thin;
+}
+.live-split[data-specialists] .live-main > .live-canvas {
+  min-block-size: 0;
+}
+@media (max-width: 560px) {
+  /* The text area keeps its accessible name. At the narrowest widths the
+     inline recipient hint would otherwise wrap into individual letters. */
+  .live-split[data-specialists] .live-composer-region .composer-mode-label {
+    display: none;
+  }
+}
 
 /* ---------- The one stream (Live.md 3.8; the reference's og-feed and og-item) ---------- */
 .conversation-body {
@@ -1763,6 +1818,103 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   font-size: var(--text-small);
   color: var(--text-secondary);
   white-space: nowrap;
+}
+.live-plan-specialists {
+  grid-column: 2 / -1;
+  min-width: 0;
+  margin: 0;
+  padding: 0 0 0 var(--space-2);
+  border-inline-start: 1px solid var(--border-default);
+  list-style: none;
+}
+.live-plan-specialist + .live-plan-specialist {
+  margin-block-start: var(--space-1);
+}
+.live-plan-specialist .ui-disc-h {
+  display: flex;
+  align-items: flex-start;
+  width: 100%;
+  padding: var(--space-1);
+  text-align: start;
+}
+.live-plan-specialist .ui-disc-chev {
+  margin-block-start: 2px;
+}
+.live-plan-specialist-line {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0 var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.live-plan-specialist-name {
+  font-weight: var(--weight-semibold);
+  color: var(--text-primary);
+}
+.live-plan-specialist-phase,
+.live-plan-specialist-meta {
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+  font-weight: var(--weight-regular);
+}
+.live-plan-specialist-meta {
+  flex-basis: 100%;
+  color: var(--text-tertiary);
+}
+.live-plan-specialist[data-phase='accepted'] .live-plan-specialist-phase {
+  color: var(--success-text);
+}
+.live-plan-specialist[data-phase='running'] .live-plan-specialist-phase,
+.live-plan-specialist[data-phase='checking'] .live-plan-specialist-phase {
+  color: var(--working-text);
+}
+.live-plan-specialist[data-phase='blocked'] .live-plan-specialist-phase {
+  color: var(--warning-text);
+}
+.live-plan-specialist-detail {
+  overflow-wrap: anywhere;
+}
+.live-specialist-attempts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+}
+.live-plan-specialist-detail p {
+  margin: 0 0 var(--space-1);
+}
+.live-plan-specialist-note {
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+}
+.live-plan-specialist-detail dl {
+  display: grid;
+  grid-template-columns: minmax(0, 7.5rem) minmax(0, 1fr);
+  gap: var(--space-1) var(--space-2);
+  margin: var(--space-2) 0 var(--space-1);
+  font-size: var(--text-caption);
+  line-height: var(--text-caption-lh);
+}
+.live-plan-specialist-detail dt {
+  color: var(--text-secondary);
+}
+.live-plan-specialist-detail dd {
+  margin: 0;
+}
+.live-plan-specialist-detail dd ul {
+  margin: 0;
+  padding-inline-start: var(--space-3);
+}
+.live-plan-related {
+  padding-block-start: var(--space-2);
+  border-block-start: 1px solid var(--border-subtle);
+}
+.live-plan-related h2 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-title-sm);
 }
 .live-plan-summary {
   padding-top: 8px;

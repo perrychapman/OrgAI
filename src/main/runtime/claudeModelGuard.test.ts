@@ -1,6 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ClaudeSession, buildAgents, buildCompletionOptions } from './claude'
 import { fakeCtx, orgChart, project, role } from './testHelpers'
+
+// The session constructor must never open an actual provider in a hook test.
+vi.mock('@anthropic-ai/claude-agent-sdk', async (original) => ({
+  ...await original<typeof import('@anthropic-ai/claude-agent-sdk')>(),
+  query: async function* () {}
+}))
 
 const BAD = ['--dangerous', 'a b', 'x'.repeat(201), '-m', 'a\nb']
 

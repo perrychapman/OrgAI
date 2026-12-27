@@ -52,7 +52,7 @@ import {
   type WorkspaceWriteTemp
 } from './codexProtocol'
 import { countUsage, setModelTokens } from './runUsage'
-import { CodexEventMapper, ThrottledPartial, fileChangeTargets, fileChanges, imageViewMedia, type CodexUpdate } from './codexEvents'
+import { CodexEventMapper, NETWORK_TOOLS, ThrottledPartial, fileChangeTargets, fileChanges, imageViewMedia, type CodexUpdate } from './codexEvents'
 import { costFromPrice, openAiMix, priceFor } from './pricing'
 import {
   CodexAgentNetwork,
@@ -67,6 +67,7 @@ import {
   networkToolNames,
   reportMessage,
   type NetworkHost,
+  type SpawnedReport,
   type SpawnRequest
 } from './codexAgents'
 import { SETUP_TOOLS_INSTRUCTIONS, bridgedResultText, datum, harnessToolsFor, isBlockingHarnessTool, type ConfigChange, type ConfigChangeResult, type HarnessTool, type HarnessToolHooks, type McpAttachResult } from './harnessTools'
@@ -82,6 +83,7 @@ import { WorktreeIntegrator } from './integration'
 import { orphanedAgentCopy } from './worktreeGuard'
 import { StaffingBook } from './staffingBook'
 import { decideWithStrongerGate, recordStaffing } from './staffing'
+import type { SpecialistLaunch, SpecialistReservation } from './sessionLoopApi'
 import { buildContextPack, contextPackRefusal, contextPackResultLine, contextPackRoots, isolatedPackSummary, withContextPack, type ContextPack, type ProtectedDeepCache } from './contextPack'
 import { waitingNote, waitingNoteExcluded } from './waitingNote'
 import { allowRuleStrings, applyAllowScope, chooseSuggestions, listRules, suggestionLabels } from './permissionRules'
@@ -376,7 +378,17 @@ interface ReportFirstTurn {
   authorize(): void
   accepted: boolean
   onAccepted?: () => void
+  acceptanceWaiter?: () => void
 }
+
+function acceptReportFirstTurn(firstTurn: ReportFirstTurn | undefined): void {
+  if (!firstTurn || firstTurn.accepted) return
+  firstTurn.accepted = true
+  firstTurn.acceptanceWaiter?.()
+  firstTurn.onAccepted?.()
+}
+
+type NativeSpawnRequest = SpawnRequest & { specialist?: SpecialistReservation }
 
 interface StoppingTurn {
   awaitingEnd?: boolean
@@ -744,6 +756,7 @@ class CodexSession implements RuntimeSession {
       delayMs: ctx.continuationDelayMs,
       getPlan: () => ctx.getPlan(),
       updatePlan: (plan) => ctx.updatePlan(plan),
+      sessionLoop: ctx.sessionLoop,
       // Bridged reports are not threads of this session but still count as working reports.
       liveReports: live,
       // Interactive work runs only (see claude.ts): a headless exec run keeps the set-plan nudge.
@@ -783,6 +796,15 @@ class CodexSession implements RuntimeSession {
           this.upsert(r)
         }
       }
+    })
+    ctx.sessionLoop?.connect?.((launch) => this.dispatchSpecialist(launch), async (id, text, current) => {
+      if (this.bridgedLive.has(id) && ctx.guideSpecialist) return ctx.guideSpecialist(id, text, current)
+      const checkDelivery = () => {
+        if (!current() || !this.net.isLive(id) || this.reportStopped(id) || this.ending || this.continuation.isHeld())
+          throw SEND_INTERRUPTED
+      }
+      checkDelivery()
+      await this.deliverTo(id, text, { agentMessage: true, checkDelivery })
     })
     this.finished = this.run()
   }
@@ -1565,6 +1587,7 @@ class CodexSession implements RuntimeSession {
         submitted = true
         try {
           await this.server.request(METHOD.turnSteer, { threadId, input, expectedTurnId: turnId })
+          acceptReportFirstTurn(firstTurn)
           return
         } catch (e) {
           if (this.ending || held()) throw e
@@ -1612,12 +1635,12 @@ class CodexSession implements RuntimeSession {
             /^turn\/start timed out after \d+ s$/.test(e.message)) {
           await new Promise<void>((resolve) => {
             const timer = setTimeout(resolve, 1000)
-            firstTurn.onAccepted = () => {
+            firstTurn.acceptanceWaiter = () => {
               clearTimeout(timer)
               resolve()
             }
           })
-          delete firstTurn.onAccepted
+          delete firstTurn.acceptanceWaiter
         }
         throw e
       } finally {
@@ -1633,7 +1656,10 @@ class CodexSession implements RuntimeSession {
         throw new Error('The isolated report thread is no longer available.')
       }
       if (pending && target) this.settlePolicy(threadId, target, sentMode)
-      if (id) this.trackTurnStart(threadId, id)
+      if (id) {
+        acceptReportFirstTurn(firstTurn)
+        this.trackTurnStart(threadId, id)
+      }
       // A report runs again: a lead waiting in 'waiting-children' is active again and merges at its next finish.
       if (info && !this.reportStopped(info.agentId)) this.noteResumed(info.agentId)
     }
@@ -1786,7 +1812,7 @@ class CodexSession implements RuntimeSession {
     // Constant for the run (RunManager computes it once), so every thread's instructions carry the same index.
     const knowledgeBrief = this.ctx.knowledgeBrief?.()
     // spawnFiles: spawn_report takes `files` (contextPack.ts); only where a pack can be inlined (contextPackRefusal).
-    const base = buildRolePrompt(role, this.ctx.roles, this.ctx.project, { isSetup, isolation: this.isolation, ...(this.cliReads ? { cliReads: true } : {}),...(this.ctx.run.overrides?.strictDelegation ? { strictDelegation: true } : {}), ...(this.ctx.staffingGoal ? { staffingGoal: this.ctx.staffingGoal } : {}), ...(this.ctx.run.quick ? { quick: this.ctx.run.quick } : {}), ...(this.ctx.run.team ? { team: this.ctx.run.team } : {}), ...(this.ctx.allowedDirectories?.().length ? { allowedDirectories: this.ctx.allowedDirectories() } : {}), ...(this.ctx.referenceDirectories?.().length ? { referenceDirectories: this.ctx.referenceDirectories() } : {}), ...(engagementDocument ? { engagementDocument } : {}), ...(knowledgeBrief ? { knowledgeBrief } : {}), ...(this.ctx.todos && !this.ctx.bridgedChild ? { todos: true } : {}), ...(skills.length ? { skills, skillTool: 'load_skill' as const } : {}), ...this.bridgeFlags(), ...(contextPackRefusal(this.ctx.run, isSetup) ? {} : { spawnFiles: true }) })
+    const base = buildRolePrompt(role, this.ctx.roles, this.ctx.project, { isSetup, sessionLoop: isRoot && !!this.ctx.sessionLoop, isolation: this.isolation, ...(this.cliReads ? { cliReads: true } : {}),...(this.ctx.run.overrides?.strictDelegation ? { strictDelegation: true } : {}), ...(this.ctx.staffingGoal ? { staffingGoal: this.ctx.staffingGoal } : {}), ...(this.ctx.run.quick ? { quick: this.ctx.run.quick } : {}), ...(this.ctx.run.team ? { team: this.ctx.run.team } : {}), ...(this.ctx.allowedDirectories?.().length ? { allowedDirectories: this.ctx.allowedDirectories() } : {}), ...(this.ctx.referenceDirectories?.().length ? { referenceDirectories: this.ctx.referenceDirectories() } : {}), ...(engagementDocument ? { engagementDocument } : {}), ...(knowledgeBrief ? { knowledgeBrief } : {}), ...(this.ctx.todos && !this.ctx.bridgedChild ? { todos: true } : {}), ...(skills.length ? { skills, skillTool: 'load_skill' as const } : {}), ...this.bridgeFlags(), ...(contextPackRefusal(this.ctx.run, isSetup) ? {} : { spawnFiles: true }) })
     const { names } = this.toolsFor(role, isRoot)
     const notes = codexToolNotes(names, { renamedPlanTool: names.includes('orgai_update_plan'), nativeRule: !this.nativeAgentsOff })
     const parts = [base]
@@ -1851,10 +1877,10 @@ class CodexSession implements RuntimeSession {
   }
 
   /** Start or resume with an explicit reviewer, including when falling back from the auto reviewer. */
-  private async startThread(params: Record<string, unknown>, method: string = METHOD.threadStart): Promise<{ threadId: string; model?: string }> {
+  private async startThread(params: Record<string, unknown>, method: string = METHOD.threadStart, authorize?: () => void): Promise<{ threadId: string; model?: string }> {
     this.threadStarts += 1
     try {
-      const started = await this.startThreadNow(params, method)
+      const started = await this.startThreadNow(params, method, authorize)
       if (params.isolatedDynamicTools !== true && typeof params.developerInstructions === 'string') this.sentInstructions.set(started.threadId, params.developerInstructions)
       return started
     } finally {
@@ -1870,7 +1896,7 @@ class CodexSession implements RuntimeSession {
     }
   }
 
-  private async startThreadNow(params: Record<string, unknown>, method: string): Promise<{ threadId: string; model?: string }> {
+  private async startThreadNow(params: Record<string, unknown>, method: string, authorize?: () => void): Promise<{ threadId: string; model?: string }> {
     const isolated = params.isolatedDynamicTools === true
     const resuming = method === METHOD.threadResume
     const requestParams = resuming ? { ...params, excludeTurns: true } : params
@@ -1884,11 +1910,13 @@ class CodexSession implements RuntimeSession {
       }
     }
     const send = async (sent: Record<string, unknown>): Promise<unknown> => {
+      authorize?.()
       try {
         return await this.server.request(method, sent)
       } catch (e) {
         if (isolated || !(e instanceof CodexRpcError) || params.approvalsReviewer !== 'auto_review') throw e
         this.log('warn', `Codex rejected the auto reviewer (${e.message}); routing approvals through OrgAI.`)
+        authorize?.()
         return await this.server.request(method, { ...sent, approvalsReviewer: 'user' })
       }
     }
@@ -2255,6 +2283,7 @@ class CodexSession implements RuntimeSession {
           beforeRestart: true,
           checkDelivery: () => {
             if (ctx.assignmentCurrent?.() === false) throw new Error('The assignment was cancelled before the report could start.')
+            ctx.beginAssignment?.(started.model)
           }
         }, generation)
       } catch (e) {
@@ -2294,11 +2323,7 @@ class CodexSession implements RuntimeSession {
     // Turn tracking first, for any thread (a replayed update was tracked when it first arrived).
     if (!replayed) {
       if (u.type === 'turnStarted' && u.turnId) {
-        const firstTurn = this.threads.get(u.threadId)?.firstTurn
-        if (firstTurn) {
-          firstTurn.accepted = true
-          firstTurn.onAccepted?.()
-        }
+        acceptReportFirstTurn(this.threads.get(u.threadId)?.firstTurn)
         this.trackTurnStart(u.threadId, u.turnId)
       } else if (u.type === 'turnCompleted') {
         const info = this.threads.get(u.threadId)
@@ -2471,6 +2496,8 @@ class CodexSession implements RuntimeSession {
     if (this.setupLike) return
     const contextWindow = this.contextWindows.get(threadId)
     this.continuation.compacted({ agentId, name, ...(agent?.model ? { model: agent.model } : {}), ...(contextWindow ? { contextWindow } : {}) })
+    const context = agentId === ROOT_AGENT_ID && this.ctx.sessionLoop?.context()
+    if (context) void this.steerRootWithHostNotice(`[OrgAI harness] Session specialist status (data): ${context}`, 'the specialist context after compaction')
   }
 
   /** An update of a thread that is not part of this run: never attributed to an agent. */
@@ -2629,7 +2656,7 @@ class CodexSession implements RuntimeSession {
     this.heldReports.delete(agentId)
     this.finishAgent(agentId, u.status === 'failed')
     this.wakeReportWaiters(child.parentId ?? ROOT_AGENT_ID, 'changed')
-    if (u.result) child.result = u.result
+    if (u.status === 'completed' || u.result) child.result = u.result
     if (u.status === 'interrupted') {
       child.state = 'done'
       child.activity = INTERRUPTED_ACTIVITY
@@ -2663,10 +2690,10 @@ class CodexSession implements RuntimeSession {
     const gate = this.ctx.delegation
     if (!gate) return
     const d = gate.completion(child.id, { canCorrect: true, canWait: true, reportText: result ?? '' })
+    child.result = result
     if (d.action === 'wait') {
       this.heldReports.set(child.id, { result, waiting: true })
       this.net.park(child.id)
-      if (result) child.result = result
       child.endedAt = undefined
       this.upsert(child)
       this.setState(child.id, 'waiting', 'Waiting for reports')
@@ -2674,7 +2701,6 @@ class CodexSession implements RuntimeSession {
     }
     if (d.action === 'correct') {
       this.heldReports.set(child.id, { result, waiting: false })
-      if (result) child.result = result
       this.setState(child.id, 'thinking', 'Reading a harness notice…')
       if (d.text) this.deliverTo(child.id, d.text, { correction: true }).catch((e: Error) => this.log('warn', `Could not deliver the delegation correction to ${child.handle ?? child.id}: ${e.message}`))
       return
@@ -2683,7 +2709,6 @@ class CodexSession implements RuntimeSession {
     const failed = d.action === 'fail'
     this.finishAgent(child.id, failed)
     this.wakeReportWaiters(child.parentId ?? ROOT_AGENT_ID, 'changed')
-    if (result) child.result = result
     child.state = 'done'
     child.endedAt = Date.now()
     child.activity = failed ? 'Skipped required reports' : 'Reported back'
@@ -3355,6 +3380,30 @@ class CodexSession implements RuntimeSession {
 
   // ---------- subagents ----------
 
+  private async dispatchSpecialist({ roleId, role, name, handle, marker }: SpecialistLaunch): Promise<void> {
+    const threadId = this.rootThreadId
+    const thread = threadId && this.threads.get(threadId)
+    const lead = this.agents.get(ROOT_AGENT_ID)
+    if (!threadId || !thread || thread.agentId !== ROOT_AGENT_ID || !this.requestThreadCurrent(threadId, thread) ||
+        !lead || lead.state === 'error' || this.ctx.bridgedChild || !this.ctx.sessionLoop || this.limited ||
+        this.restarting || this.mcpRestartPending || this.rosterRestartPending || this.continuation.isHeld() ||
+        this.ctx.callerCurrent?.(ROOT_AGENT_ID) === false) {
+      throw new Error('The Codex session is unavailable for specialist launch.')
+    }
+    const parent = this.ctx.roles.find((r) => r.reportsTo === null)
+    const target = this.ctx.roles.find((r) => r.slug.toLowerCase() === role.toLowerCase())
+    if (parent?.id !== this.root.id || !networkToolNames(parent, { setupLike: this.setupLike }).includes(NETWORK_TOOLS.spawn) ||
+        target?.id !== roleId || !parent.spawnable.includes(roleId)) {
+      throw new Error('The current team roles do not authorize this specialist launch.')
+    }
+    if (this.ctx.pendingInteractions() > 0) throw new Error('Resolve the pending decision before launching this specialist.')
+    if (!/^\s*@specialist\b/i.test(marker)) throw new Error('The specialist launch marker is invalid.')
+    const outcome = await callNetworkTool(this.net, this.networkHost, ROOT_AGENT_ID, newId('specialist'), NETWORK_TOOLS.spawn, {
+      role, name: handle, description: name, brief: marker
+    })
+    if (!outcome.success) throw new Error(this.redact(outcome.text))
+  }
+
   private networkHost: NetworkHost = {
     agents: () => this.agents.values(),
     spawn: (req) => this.spawnChild(req),
@@ -3539,6 +3588,7 @@ class CodexSession implements RuntimeSession {
       return
     }
     this.deliverReport({ parentId, text })
+    if (r.ok) this.ctx.delegation?.delivered(r.agentId)
     const parent = this.agents.get(parentId)
     if (parent && this.heldReports.get(parentId)?.waiting) this.recheckParent({ ...parent, id: r.agentId, parentId } as AgentInstance)
     this.recheckLead(parentId)
@@ -3576,7 +3626,7 @@ class CodexSession implements RuntimeSession {
     this.holdReport(child.parentId ?? ROOT_AGENT_ID, reportMessage(child, { status: 'stopped' }), `${child.handle ?? child.name} was stopped.`)
   }
 
-  private async spawnChild(req: SpawnRequest): Promise<{ staffing?: string; note?: string; pack?: string }> {
+  private async spawnChild(req: NativeSpawnRequest): Promise<SpawnedReport> {
     const roleAtStart = req.role
     if (req.isolated) req = { ...req, role: structuredClone(req.role) }
     const stopGeneration = this.spawnStops.get(req.parentId)?.generation ?? 0
@@ -3590,6 +3640,7 @@ class CodexSession implements RuntimeSession {
       const stop = this.spawnStops.get(req.parentId)
       if (stop?.pending || (stop?.generation ?? 0) !== stopGeneration ||
           this.ctx.callerCurrent?.(req.parentId) === false || assignment?.current?.() === false) throw SEND_INTERRUPTED
+      if (req.specialist?.current() === false) throw new Error('The specialist assignment changed before startup. Request its current launch details.')
       const parent = this.net.roleOf(req.parentId)
       const role = this.ctx.roles.find((r) => r.id === req.role.id)
       if (role !== roleAtStart || role.slug !== slug || !parent?.canSpawn || !parent.spawnable.includes(role.id) ||
@@ -3600,29 +3651,49 @@ class CodexSession implements RuntimeSession {
       if (denial) throw new Error(denial)
     }
     assertAvailable()
-    if (this.ctx.prepareAssignment) {
-      assignment = await this.ctx.prepareAssignment({
-        roleId: req.role.id,
-        brief: req.brief,
-        ...(req.parentId !== ROOT_AGENT_ID ? { parentId: req.parentId } : {})
-      })
-    }
+    if (!this.ctx.sessionLoop && /^\s*@specialist\b/i.test(req.brief)) throw new Error('Session specialists are unavailable in this run.')
+    const specialist = this.ctx.sessionLoop?.reserve({ roleId: req.role.id, parentId: req.parentId, brief: req.brief })
     let started = false
     try {
+      if (specialist) {
+        req = {
+          ...req,
+          specialist,
+          brief: specialist.brief,
+          handle: this.net.preferHandle(req, specialist.handle, this.agents.values()),
+          description: specialist.name,
+          onCall: {
+            ...(specialist.tier ? { tier: specialist.tier } : {}),
+            ...(specialist.effort ? { effort: specialist.effort } : {})
+          }
+        }
+        assertAvailable()
+      }
+      if (this.ctx.prepareAssignment) {
+        assignment = await this.ctx.prepareAssignment({
+          roleId: req.role.id,
+          brief: req.brief,
+          ...(req.parentId !== ROOT_AGENT_ID ? { parentId: req.parentId } : {})
+        })
+      }
       if (assignment?.denial) throw new Error(assignment.denial)
       assertAvailable()
-      return await this.spawnStaffedChild(req, assignment?.guidance, assertAvailable, () => { started = true })
+      return await this.spawnStaffedChild(req, assignment?.guidance, assertAvailable, () => {
+        started = true
+        specialist?.started(req.id)
+      })
     } finally {
+      if (!started) specialist?.cancel()
       assignment?.release(started ? req.id : undefined)
     }
   }
 
   private async spawnStaffedChild(
-    req: SpawnRequest,
-    guidance?: string,
-    assertAvailable?: () => void,
-    onStarted?: () => void
-  ): Promise<{ staffing?: string; note?: string; pack?: string }> {
+    req: NativeSpawnRequest,
+    guidance: string | undefined,
+    assertAvailable: () => void,
+    onStarted: () => void
+  ): Promise<SpawnedReport> {
     const parent = this.agents.get(req.parentId)
     const parentRole = this.net.roleOf(req.parentId) ?? this.root
     // Run staffing: bind to the plan step and resolve tier / effort before anything is created (cancelled below on failure).
@@ -3639,6 +3710,8 @@ class CodexSession implements RuntimeSession {
           key: req.id,
           role: req.role,
           ...(req.parentId !== ROOT_AGENT_ID ? { parentAgentId: req.parentId } : {}),
+          ...(req.specialist ? { specialistStep: req.specialist.stepId ?? null } : {}),
+          ...(req.specialist?.exactModel && !keepTier ? { specialistModel: req.specialist.exactModel } : {}),
           ...(call ? { onCall: call } : {})
         })
       },
@@ -3649,13 +3722,14 @@ class CodexSession implements RuntimeSession {
     // The model only when the tier changed, the effort only when the effort changed: an effort-only pick keeps the
     // model the role would run on anyway (its own, or its parent's when it inherits).
     const { resolved } = decision
-    const staffedModel = resolved.tierChanged && validModelId(resolved.model) ? resolved.model : undefined
+    const staffedModel = (resolved.tierChanged || req.specialist?.exactModel === resolved.model) &&
+      validModelId(resolved.model) ? resolved.model : undefined
     const staffedEffort = resolved.effortChanged ? resolved.effort : undefined
     let pack: ContextPack | undefined
     try {
       // `started` runs only once the first message was accepted, so a spawn that did not start leaves no row and no attempt.
       pack = await this.spawnChildNow(req, parent, parentRole, { model: staffedModel, effort: staffedEffort }, () => {
-        onStarted?.()
+        onStarted()
         const row = this.staffing.started(req.id, req.id, Date.now())
         if (row) recordStaffing(this.ctx, row).catch((e: Error) => this.log('warn', `Could not record the staffing of ${req.handle}: ${e.message}`))
       }, guidance, assertAvailable)
@@ -3668,6 +3742,7 @@ class CodexSession implements RuntimeSession {
     const ignored = resolved.mode === 'fixed' && (req.onCall?.tier || req.onCall?.effort)
     const packLine = pack && (req.isolated ? isolatedPackSummary(pack) : contextPackResultLine(pack))
     return {
+      handle: req.handle,
       ...(packLine ? { pack: packLine } : {}),
       ...(resolved.mode === 'auto' ? { staffing: decision.label } : {}),
       ...(ignored ? { note: `It runs on its configured model and effort; the ${req.onCall?.tier && req.onCall?.effort ? 'tier and effort' : req.onCall?.tier ? 'tier' : 'effort'} you gave ${req.onCall?.tier && req.onCall?.effort ? 'were' : 'was'} ignored.` } : {})
@@ -3706,7 +3781,7 @@ class CodexSession implements RuntimeSession {
   }
 
   private async spawnChildNow(
-    req: SpawnRequest,
+    req: NativeSpawnRequest,
     parent: AgentInstance | undefined,
     parentRole: Role,
     staffed: { model?: string; effort?: string },
@@ -3749,14 +3824,25 @@ class CodexSession implements RuntimeSession {
     const policy = req.isolated ? ISOLATED_POLICY : this.policyFor(req.role)
     const isolatedSpecs = req.isolated ? codexToolsFor([], req.role, false, { setupLike: this.setupLike, isolated: true }).specs : undefined
     let registered = false
+    let accepted = false
     let startedThreadId: string | undefined
+    const noteStarted = (): void => {
+      if (accepted) return
+      accepted = true
+      onStarted()
+    }
     try {
+      if (req.specialist) authorize()
       const params = this.threadParams(req.role, false, cwd, parent?.model, staffed.model, isolatedSpecs)
+      const refusal = req.specialist?.modelRefusal?.(typeof params.model === 'string' ? params.model : undefined)
+      if (refusal) throw new Error(refusal)
       // The definition this thread starts on (taken with its params): an org change later pins it (configChanged roles).
       this.startRoles.set(req.id, structuredClone(req.role))
-      const started = await this.startThread(params)
+      const started = await this.startThread(params, METHOD.threadStart, req.specialist ? authorize : undefined)
       startedThreadId = started.threadId
       authorize()
+      const resolvedRefusal = req.specialist?.modelRefusal?.(started.model ?? (typeof params.model === 'string' ? params.model : undefined))
+      if (resolvedRefusal) throw new Error(resolvedRefusal)
       this.bindThread(started.threadId, req.id, policy, isolatedSpecs?.map((spec) => spec.name))
       if (staffed.model) this.staffedModel.set(req.id, staffed.model)
       if (staffed.effort) this.threadEffort.set(started.threadId, staffed.effort)
@@ -3765,36 +3851,43 @@ class CodexSession implements RuntimeSession {
         parentId: req.parentId,
         spawnToolUseId: req.callId || null,
         handle: req.handle,
+        ...(req.specialist ? { name: req.specialist.name } : {}),
         state: 'thinking',
         activity: (req.description ?? req.brief).replace(/\s+/g, ' ').slice(0, 90) || 'Reading the brief…',
         // AgentInstance.brief: what the parent wrote on spawn_report (before known items or a context pack are added).
-        ...(agentBriefOf(req.brief) ? { brief: agentBriefOf(req.brief) } : {}),
+        ...(agentBriefOf(req.specialist?.publicBrief ?? req.brief) ? { brief: agentBriefOf(req.specialist?.publicBrief ?? req.brief) } : {}),
         ...(started.model ?? parent?.model ? { model: started.model ?? parent?.model } : {}),
         ...(worktree ? { worktree } : {})
       })
       registered = true
       this.ctx.delegation?.noteSpawn(req.id, req.parentId, req.role.id)
-      this.transcript(req.id, { kind: 'user', text: req.brief })
+      this.transcript(req.id, { kind: 'user', text: req.specialist?.publicBrief ?? req.brief })
       const effort = staffed.effort ? { effort: staffed.effort } : this.turnEffort(req.role.effort)
       // After newAgent, so the "Added N known items" row lands on the report; the block stays out of its transcript entry.
       const prompt = guidance ? `${req.brief}\n\n${guidance}` : req.brief
       const brief = req.isolated ? prompt : withSpawnKnowledge(prompt, spawnKnowledge(this.ctx, req.brief, req.id, (m) => this.log('warn', m)))
       // Context pack: the lead's paths resolve against its own working folder; the block stays out of the transcript entry.
       const pack = this.contextPackFor(req.files, parentWt?.path ?? this.ctx.project.path, cwd)
-      const firstTurn = { authorize, accepted: false }
+      const firstTurn: ReportFirstTurn = { authorize, accepted: false, ...(req.specialist ? { onAccepted: noteStarted } : {}) }
       try {
         await this.sendToThread(started.threadId, withContextPack(childFirstMessage(parentLabel, brief), pack), undefined, effort, { firstTurn, beforeRestart: true })
       } catch (e) {
-        if (this.retiredReportThreads.has(started.threadId)) return pack
+        if (this.retiredReportThreads.has(started.threadId) && !req.specialist) return pack
         if (!firstTurn.accepted) throw e
       }
-      if (this.retiredReportThreads.has(started.threadId)) return pack
-      onStarted()
+      if (this.retiredReportThreads.has(started.threadId)) {
+        if (req.specialist) throw SEND_INTERRUPTED
+        return pack
+      }
+      if (req.specialist && !firstTurn.accepted) throw new Error('Codex did not confirm the specialist’s first turn.')
+      noteStarted()
       return pack
     } catch (e) {
-      if (this.userStopped.get(req.id)?.awaitingEnd) throw e
-      if (req.isolated) {
-        const threadId = this.agentThread.get(req.id)
+      if (this.userStopped.get(req.id)?.awaitingEnd || (req.specialist && startedThreadId && this.retiredReportThreads.has(startedThreadId))) throw e
+      const threadId = this.agentThread.get(req.id)
+      if (req.specialist && threadId) {
+        this.retireStoppedReportThread(threadId, req.id)
+      } else if (req.isolated || req.specialist) {
         if (threadId) this.detachReportThread(threadId, req.id)
         else this.startRoles.delete(req.id)
         if (startedThreadId && !this.threads.has(startedThreadId)) {
@@ -4001,7 +4094,7 @@ class CodexSession implements RuntimeSession {
    * before it has its id by then). Never turn/start: with no running root turn, or when the steer is refused, the
    * notice waits in hostNotes for the next message to the orchestrator (or, once the run is held, the user's next message).
    */
-  private steerRootWithHostNotice(text: string): Promise<void> {
+  private steerRootWithHostNotice(text: string, notice = 'the configuration change'): Promise<void> {
     const threadId = this.rootThreadId
     const generation = this.interruptGeneration
     const wait = (): void => {
@@ -4020,12 +4113,12 @@ class CodexSession implements RuntimeSession {
           await this.server.request(METHOD.turnSteer, { threadId, input: userInput(text), expectedTurnId: turnId })
           return
         } catch (e) {
-          this.log('info', `Could not steer the running turn with the configuration change (${this.redact((e as Error)?.message ?? String(e))}); it is told with the next message.`)
+          this.log('info', `Could not steer the running turn with ${notice} (${this.redact((e as Error)?.message ?? String(e))}); it is told with the next message.`)
         }
       }
       wait()
     }).catch((e: unknown) => {
-      this.log('warn', `Could not deliver the configuration change notice: ${this.redact((e as Error)?.message ?? String(e))}`)
+      this.log('warn', `Could not deliver ${notice}: ${this.redact((e as Error)?.message ?? String(e))}`)
       wait()
     })
   }

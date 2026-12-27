@@ -8,7 +8,7 @@ import { useViewMotion } from '../lib/useViewMotion'
 import type { ReactElement, ReactNode, RefObject } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Circle, CircleDot, MinusCircle, type LucideIcon } from 'lucide-react'
-import type { AgentInstance, PlanStep, RunPlan, RunStaffing } from '@shared/types'
+import type { AgentInstance, PlanStep } from '@shared/types'
 import { DEFAULT_MAX_AUTO_CONTINUES } from '@shared/types'
 import { projectKindOf } from '@shared/defaults'
 import { selectedProject, useAppStore, useProjectSummaries, type LogLine, type SideTab } from '../store/useAppStore'
@@ -17,6 +17,7 @@ import { outputsCountLabel, outputsOfRuns } from '../lib/outputs'
 import { planProgress } from '../lib/layout'
 import { planHasGraph, stepViews, waitingOnText } from '../lib/planGraph'
 import { stepRanLabel } from '../lib/runStaffing'
+import { rolesForRun } from '../lib/runRoster'
 import { stoppedAtLimit } from '../lib/runHold'
 import { autoContinueLine } from '../lib/transcriptRows'
 import { formatDuration } from '../lib/cost'
@@ -28,6 +29,7 @@ import { countReplies, replyArrived, resolveRunTab, runTabIds, showsAgentsTab, s
 import { agentCounts, waitingAgentIds, type AgentFilterValue } from '../lib/canvasAgents'
 import { useLiveRun } from './live/liveRunContext'
 import { AgentDetails } from './live/AgentDetails'
+import { PlanSpecialists } from './live/SessionSpecialists'
 import { ChangedFiles } from './live/ChangedFiles'
 import FinishedList from './FinishedList'
 import { SegmentedControl } from './ui/SegmentedControl'
@@ -84,6 +86,16 @@ function subscribeFinder(l: () => void): () => void {
 /** The Agents tab's body: the flat agent list over the run's agents, wired to the store (selection is the canvas selection). */
 function AgentsPanel({ runId }: { runId: string }): ReactElement {
   const byId = useAppStore((s) => s.runs[runId]?.agents)
+  const loop = useAppStore((s) => s.runs[runId]?.sessionLoop)
+  const assignments = useMemo(() => {
+    if (!loop) return undefined
+    const labels = new Map<string, string>()
+    for (const item of loop.specialists) {
+      const workers = item.workers ?? (item.agentId ? [item.agentId] : [])
+      workers.forEach((id, index) => labels.set(id, workers.length === 1 ? item.name : `${item.name} · Attempt ${index + 1}`))
+    }
+    return labels
+  }, [loop])
   const permissions = useAppStore((s) => s.runs[runId]?.permissions)
   const questions = useAppStore((s) => s.runs[runId]?.questions)
   const ruleRequests = useAppStore((s) => s.runs[runId]?.ruleRequests)
@@ -115,6 +127,7 @@ function AgentsPanel({ runId }: { runId: string }): ReactElement {
   return (
     <div className="live-agents">
       <AgentList
+        assignments={assignments}
         agents={agents}
         waitingIds={waitingIds}
         selectedId={selectedId}
@@ -145,8 +158,14 @@ export function stepDuration(step: Pick<PlanStep, 'startedAt' | 'endedAt' | 'sta
  * with its icon), notes and staff lines, and the closing summary. Plan text is untrusted plain text (the summary goes
  * through Markdown, as before).
  */
-function PlanView({ plan, staffing }: { plan: RunPlan | undefined; staffing?: RunStaffing }): ReactElement {
+function PlanView({ runId, idPrefix }: { runId: string; idPrefix: string }): ReactElement {
   const project = useAppStore(selectedProject)
+  const plan = useAppStore((s) => s.runs[runId]?.plan)
+  const staffing = useAppStore((s) => s.runs[runId]?.staffing)
+  const loop = useAppStore((s) => s.runs[runId]?.sessionLoop)
+  const roster = useAppStore((s) => s.runs[runId]?.roster)
+  const selectAgent = useAppStore((s) => s.selectAgent)
+  const setTab = useAppStore((s) => s.setSideTab)
   // The running step's elapsed time moves while the tab is open (every 5 s is enough for "4m so far").
   const running = !!plan?.steps.some((s) => s.status === 'in_progress' && typeof s.startedAt === 'number' && typeof s.endedAt !== 'number')
   const [now, setNow] = useState(() => Date.now())
@@ -156,10 +175,37 @@ function PlanView({ plan, staffing }: { plan: RunPlan | undefined; staffing?: Ru
     const t = setInterval(() => setNow(Date.now()), 5000)
     return () => clearInterval(t)
   }, [running])
+  const viewAgent = (id: string): void => {
+    const from = document.activeElement
+    selectAgent(id)
+    setTab('agents')
+    requestAnimationFrame(() => {
+      const active = document.activeElement
+      if (active === from || active === document.body) {
+        document.getElementById(tabDomId(idPrefix, 'agents'))?.focus({ preventScroll: true })
+      }
+    })
+  }
+  const specialists = loop?.specialists ?? []
+  const stepNames = new Map(plan?.steps.map(({ id, title }) => [id, title]))
+  const rowProps = {
+    runId, onViewAgent: viewAgent,
+    roles: new Map(rolesForRun(roster, project?.roles).map(({ slug, name }) => [slug, name])),
+    related: new Map(specialists.map(({ id, name }) => [id, name])),
+    steps: stepNames
+  }
+  const followups = specialists.filter(({ stepId }) => !stepId || !stepNames.has(stepId))
+  const relatedWork = followups.length > 0 && (
+    <section className="live-plan-related" data-testid="plan-specialist-followups">
+      <h2>Related work</h2>
+      <PlanSpecialists {...rowProps} specialists={followups} />
+    </section>
+  )
   if (!plan) {
     return (
-      <div className="live-plan">
+      <div className="live-plan" data-testid="run-plan">
         <p className="panel-note">No plan yet. The orchestrator writes one first.</p>
+        {relatedWork}
       </div>
     )
   }
@@ -173,7 +219,7 @@ function PlanView({ plan, staffing }: { plan: RunPlan | undefined; staffing?: Ru
   const cur = plan.steps.findIndex((s) => s.status === 'in_progress')
   const lead = done === total ? `All ${total} ${total === 1 ? 'step' : 'steps'} done` : `Step ${Math.min((cur >= 0 ? cur : done) + 1, total)} of ${total}`
   return (
-    <div className="live-plan">
+    <div className="live-plan" data-testid="run-plan">
       <p className="live-plan-goal">{plan.goal}</p>
       <p className="live-plan-auto" title={cont.explain}>
         <Badge tone={plan.status === 'done' ? 'success' : plan.status === 'blocked' ? 'attention' : 'info'}>{status}</Badge> {cont.pill}. {cont.explain}
@@ -196,7 +242,7 @@ function PlanView({ plan, staffing }: { plan: RunPlan | undefined; staffing?: Ru
           const duration = stepDuration(s, now)
           const meta = s.owner ?? ''
           return (
-            <li key={s.id} className={`live-plan-step is-${s.status}`} aria-current={s.status === 'in_progress' ? 'step' : undefined}>
+            <li key={s.id} className={`live-plan-step is-${s.status}`} data-plan-step-id={s.id} aria-current={s.status === 'in_progress' ? 'step' : undefined}>
               <span className="live-plan-icon" title={STEP_LABELS[s.status]} role="img" aria-label={STEP_LABELS[s.status]}>
                 <Icon icon={STEP_ICONS[s.status]} size="sm" />
               </span>
@@ -223,10 +269,12 @@ function PlanView({ plan, staffing }: { plan: RunPlan | undefined; staffing?: Ru
                 {STEP_LABELS[s.status]}
                 {duration ? ` · ${duration}` : ''}
               </span>
+              <PlanSpecialists {...rowProps} specialists={specialists.filter(({ stepId }) => stepId === s.id)} />
             </li>
           )
         })}
       </ol>
+      {relatedWork}
       {plan.summary && (
         <div className="live-plan-summary">
           <Markdown text={plan.summary} />
@@ -353,8 +401,6 @@ export function useRunTabs(
 /** The body of every tab but the first: Agents, Plan, Usage, Outputs (labelled Files), Knowledge and Logs. Renders nothing for 'transcript'. */
 export function RunTabBody({ runId, tab, idPrefix, agent, logs, className }: { runId: string; tab: SideTab; idPrefix: string; agent: AgentInstance | undefined; logs: readonly LogLine[]; className?: string }): ReactElement | null {
   const projectId = useAppStore((s) => s.runs[runId]?.summary.projectId)
-  const plan = useAppStore((s) => s.runs[runId]?.plan)
-  const staffing = useAppStore((s) => s.runs[runId]?.staffing)
   const bottom = useRef<HTMLDivElement>(null)
   // The log list follows its end like the transcript (lib/useTranscriptFollow.ts): any user scroll releases it, and it
   // resumes after a quiet spell. Only the tab panel scrolls (scrollIntoView would also scroll every ancestor).
@@ -377,7 +423,7 @@ export function RunTabBody({ runId, tab, idPrefix, agent, logs, className }: { r
     case 'plan':
       return (
         <TabPanel idPrefix={idPrefix} id="plan" value={tab} className={cls()}>
-          <PlanView plan={plan} staffing={staffing} />
+          <PlanView runId={runId} idPrefix={idPrefix} />
         </TabPanel>
       )
     case 'usage':

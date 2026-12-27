@@ -22,6 +22,8 @@ export function canWrite(role: Role): boolean {
 }
 
 export interface PromptFlags {
+  /** A real dispatcher is attached to this team session. Lead only. */
+  sessionLoop?: boolean
   /** Setup run (the Architect): no "no reports" fallback, no architecture or brief paragraphs. */
   isSetup: boolean
   /** Writing reports run in their own git worktrees. */
@@ -453,6 +455,14 @@ export function orgChangeText(): string {
   )
 }
 
+/** Cache with the lead's instructions, never in a report or a user's message. */
+export const SESSION_LOOP_GUIDANCE =
+  'You design and run the team in this session. Prefer the specialist tool for delegated tasks. An independent check requested by the user needs another agent, even for a small task. Never claim an independent result from your own work. ' +
+  'After set_plan, call specialist with action prepare, name, role (an allowed access profile), objective, method and check. Choose tier and effort per task. This starts a fresh worker automatically. Do not duplicate it with a spawn call. ' +
+  'While workers run, investigate likely follow-ups. Prepare new work with after (prerequisite step ids). For uncertain work set when. On handoff, release with evidence, selected handoff facts and final staffing, or retire. ' +
+  'Guide an active worker with a short correction. End your turn to wait for reports, never poll. Check each returned result. Use its versioned id to accept with evidence or retry with a changed method. ' +
+  'For related work, set reuse to the first specialist id (e.g. s1) and omit method. You can queue that reuse ahead of time with after set to its plan step. Only an accepted method transfers. Verify the combined result before complete_plan. Required delegations, approvals and limits still apply.'
+
 /** unattendedText (plan nudges on): plan calls ride along with work, never a turn of their own (design 4.6). */
 export const PLAN_BATCHING_TEXT =
   'Send set_plan with your first working tool calls and complete_plan with your last calls or final answer, never in a turn of their own.'
@@ -858,6 +868,7 @@ export function buildRolePrompt(role: Role, roles: Role[], project: Project, fla
       if (isRoot) parts.push(architectureDriftText(archPath, kind))
     }
     if (isRoot) parts.push(unattendedText(kind, flags.team !== 'single'))
+    if (isRoot && flags.sessionLoop && reports.length && flags.team !== 'single') parts.push(SESSION_LOOP_GUIDANCE)
     if (flags.team === 'single') {
       if (isRoot) parts.push(singleAssistantText(kind))
     } else {

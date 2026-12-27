@@ -3,11 +3,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BridgeSpawnInput, BridgeSpawnResult, BridgedRole, RuntimeContext, RuntimeSession } from './types'
-import type { Role } from '@shared/types'
+import type { Role, RunRecord, SessionLoopSnapshot } from '@shared/types'
 import { CodexAdapter, type CodexServerLike } from './codex'
 import type { CodexAppServerOptions } from './codexAppServer'
 import { fakeCtx, fakeQuestion, project, role } from './testHelpers'
 import { STRONGER_MODEL_ASK_TIMEOUT_MS } from './staffing'
+import type { SessionLoopPort, SpecialistReservation } from './sessionLoopApi'
+import { SessionLoop } from './sessionLoop'
 
 // Run staffing on the Codex adapter (orchestration-efficiency 4.3 "Mechanics"): spawn_report tier / effort, the thread's
 // model and the effort every message to it carries, against a scripted app-server (no codex binary, no tokens).
@@ -25,6 +27,8 @@ class FakeServer implements CodexServerLike {
   /** turn/start numbers (1-based, counting every start) that fail. */
   failTurns = new Set<number>()
   private turnStartCount = 0
+  beforeReportThreadStart?: () => Promise<void>
+  onReportTurnStart?: (threadId: string, turnId: string) => void
   readonly exited: Promise<void>
   private markExited!: () => void
   constructor(readonly options: CodexAppServerOptions) {
@@ -36,12 +40,22 @@ class FakeServer implements CodexServerLike {
   async request<T>(method: string, params?: unknown): Promise<T> {
     this.requests.push({ method, params })
     switch (method) {
-      case 'thread/start':
+      case 'thread/start': {
         if (this.failStarts.has(++this.startCount)) throw new Error('thread/start refused')
-        return { thread: { id: `th-${++this.threadCount}` }, model: 'gpt-test', cwd: (params as { cwd?: string })?.cwd } as T
-      case 'turn/start':
+        if (this.startCount > 1 && this.beforeReportThreadStart) await this.beforeReportThreadStart()
+        const request = params as { cwd?: string; isolatedDynamicTools?: boolean }
+        const thread = { id: `th-${++this.threadCount}` }
+        const result = { thread, model: 'gpt-test', cwd: request.cwd }
+        if (!request.isolatedDynamicTools) return result as T
+        return { ...result, thread: { ...thread, ephemeral: true, path: null }, isolatedDynamicTools: true, approvalPolicy: 'never', sandbox: { type: 'readOnly', networkAccess: false }, instructionSources: [] } as T
+      }
+      case 'turn/start': {
         if (this.failTurns.has(++this.turnStartCount)) throw new Error('turn/start refused')
-        return { turn: { id: `tu-${++this.turnCount}` } } as T
+        const turnId = `tu-${++this.turnCount}`
+        const { threadId } = params as { threadId: string }
+        if (threadId !== 'th-1') this.onReportTurnStart?.(threadId, turnId)
+        return { turn: { id: turnId } } as T
+      }
       case 'turn/steer':
         return { turnId: (params as { expectedTurnId: string }).expectedTurnId } as T
       default:
@@ -78,6 +92,10 @@ class FakeServer implements CodexServerLike {
 
 const TIER_MODELS = { top: 'gpt-top', deep: 'gpt-deep', everyday: 'gpt-everyday', fast: 'gpt-fast' }
 const CONNECTION = { connection: 'chatgpt' as never, adapter: 'codex' as const, tierModels: TIER_MODELS }
+const PROXY_CONNECTION = {
+  connection: 'proxy-0a1b2c3d', adapter: 'codex', codexAuth: 'apiKey', apiKey: 'fake-proxy-key',
+  openaiBaseUrl: 'http://unused.invalid/v1', tierModels: { ...TIER_MODELS, fast: 'proxy-fast' }
+} satisfies NonNullable<RuntimeContext['connection']>
 
 /** Lead (root, deep) -> engineer (everyday, effort high), analyst2 (everyday, effort xhigh) and a bridged analyst. */
 function chart(): Role[] {
@@ -94,6 +112,28 @@ const call = (threadId: string, callId: string, tool: string, args: Record<strin
 const turnDone = (threadId: string, turnId: string) => ({ threadId, turn: { id: turnId, status: 'completed', items: [], error: null } })
 const turnFailed = (threadId: string, turnId: string) => ({ threadId, turn: { id: turnId, status: 'failed', items: [], error: { message: 'boom' } } })
 const agentMessage = (threadId: string, id: string, body: string) => ({ threadId, turnId: 'x', item: { type: 'agentMessage', id, text: body, phase: 'final_answer' } })
+const SPECIALIST_BRIEF = '@specialist s1.1\nCheck the inputs.'
+const LOOP_CONTEXT = 's1.1 "Input Auditor" ready'
+
+function specialistLoop(fields: Partial<SpecialistReservation> = {}) {
+  const ticket = {
+    name: 'Input Auditor', handle: 'input-auditor', brief: 'Audit input assumptions with the approved evidence.',
+    tier: 'fast' as const, effort: 'low' as const,
+    ...fields,
+    current: vi.fn(() => true), started: vi.fn(), cancel: vi.fn()
+  }
+  const loop = {
+    connect: vi.fn<NonNullable<SessionLoopPort['connect']>>(),
+    reserve: vi.fn<SessionLoopPort['reserve']>(() => ticket),
+    command: vi.fn(() => 'Specialist command accepted.'),
+    context: vi.fn(() => LOOP_CONTEXT),
+    completionRefusal: vi.fn(),
+    next: vi.fn(),
+    delivered: vi.fn()
+  } satisfies SessionLoopPort
+  const launch = { roleId: 'r-eng', role: 'engineer', name: ticket.name, handle: ticket.handle, marker: SPECIALIST_BRIEF }
+  return { loop, ticket, launch }
+}
 
 describe('Codex run staffing', () => {
   let dir = ''
@@ -113,8 +153,8 @@ describe('Codex run staffing', () => {
     const roles = chart()
     const ctx = fakeCtx({ project: project({ path: dir, roles, isolateWriters: false, ...projectOver }), roles, connection: CONNECTION, autoContinue: false, ...over })
     session = await adapter.start(ctx)
+    await vi.waitFor(() => expect(servers[0]?.turnStarts('th-1')).toHaveLength(1))
     const s = servers[0]!
-    await vi.waitFor(() => expect(s.turnStarts('th-1')).toHaveLength(1))
     return { ctx, s }
   }
   const plan = (s: FakeServer, steps: unknown[]) => s.ask('item/tool/call', call('th-1', 'cp', 'set_plan', { goal: 'Ship', steps }))
@@ -202,6 +242,319 @@ describe('Codex run staffing', () => {
     expect(out.contentItems[0].text).not.toContain('ignored')
     expect(spawnBridge.mock.calls[0]![0]).toMatchObject({ tier: 'top', effort: 'max' })
     expect(ctx.updateStaffing).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('starts the requested specialist on its role and connection, isolated=%s', async (isolated) => {
+    const { loop, ticket } = specialistLoop({ stepId: 'p2' })
+    const release = vi.fn()
+    const prepareAssignment = vi.fn(async () => ({ guidance: 'Preserve the assignment guard guidance.', release }))
+    const connection = isolated ? PROXY_CONNECTION : CONNECTION
+    const { ctx, s } = await start({ sessionLoop: loop, prepareAssignment, connection })
+    await plan(s, [
+      { title: 'Other engineering work', staff: { role: 'engineer', tier: 'everyday' } },
+      { title: 'Audit input assumptions', staff: { role: 'engineer', tier: 'everyday' } }
+    ])
+
+    const out = await spawn(s, 'c1', { role: 'engineer', brief: SPECIALIST_BRIEF, tier: 'everyday', effort: 'high', isolated })
+
+    expect(out.success).toBe(true)
+    expect(out.contentItems[0].text).toContain('Spawned input-auditor (engineer) on fast / low')
+    expect(loop.reserve).toHaveBeenCalledWith({ roleId: 'r-eng', parentId: 'root', brief: SPECIALIST_BRIEF })
+    expect(prepareAssignment).toHaveBeenCalledWith({ roleId: 'r-eng', brief: ticket.brief })
+    expect(s.of('thread/start')[1]!.params).toMatchObject({ model: isolated ? 'proxy-fast' : 'gpt-fast' })
+    if (isolated) {
+      expect(s.options.env?.ORGAI_CODEX_API_KEY).toBe('fake-proxy-key')
+      expect(s.of('thread/start')[1]!.params).toMatchObject({ isolatedDynamicTools: true, ephemeral: true, sandbox: 'read-only' })
+    }
+    const first = s.turnStarts('th-2')[0]!.params
+    expect(first.effort).toBe('low')
+    expect(first.input[0].text).toContain(ticket.brief)
+    expect(first.input[0].text).toContain('Preserve the assignment guard guidance.')
+    expect(first.input[0].text).not.toContain('@specialist')
+    const child = ctx.events.find((e) => e.type === 'agent.upsert' && e.agent.handle === ticket.handle)
+    expect(child).toMatchObject({ agent: { name: ticket.name, roleId: 'r-eng', roleSlug: 'engineer' } })
+    const agentId = child?.type === 'agent.upsert' ? child.agent.id : undefined
+    expect(ticket.started.mock.calls).toEqual([[agentId]])
+    expect(release.mock.calls).toEqual([[agentId]])
+    expect(ticket.cancel).not.toHaveBeenCalled()
+    expect(ctx.getStaffing()?.assignments).toMatchObject([{ agentId, stepId: 'p2', tier: 'fast', effort: 'low' }])
+  })
+
+  it.each([false, true])('dispatches a specialist through the registered host launcher, proxy=%s', async (proxy) => {
+    const { loop, ticket, launch } = specialistLoop({ stepId: 'p1' })
+    const connection = proxy ? PROXY_CONNECTION : CONNECTION
+    const { ctx, s } = await start({ sessionLoop: loop, connection })
+    await plan(s, [{ title: 'Audit input assumptions', staff: { role: 'engineer' } }])
+    expect(loop.connect).toHaveBeenCalledTimes(1)
+
+    await loop.connect.mock.calls[0]![0](launch)
+
+    expect(loop.reserve.mock.calls).toEqual([[{ roleId: 'r-eng', parentId: 'root', brief: launch.marker }]])
+    expect(s.of('thread/start')[1]!.params.model).toBe(proxy ? 'proxy-fast' : 'gpt-fast')
+    const first = s.turnStarts('th-2')[0]!.params
+    expect(first).toMatchObject({ effort: 'low', input: [expect.objectContaining({ text: expect.stringContaining(ticket.brief) })] })
+    const agentId = ticket.started.mock.calls[0]![0]
+    expect(ctx.events).toContainEqual(expect.objectContaining({
+      type: 'agent.upsert', agent: expect.objectContaining({ id: agentId, parentId: 'root', name: ticket.name, handle: ticket.handle, roleId: 'r-eng', spawnToolUseId: expect.any(String) })
+    }))
+    expect(ctx.getStaffing()?.assignments).toMatchObject([{ agentId, stepId: 'p1', tier: 'fast', effort: 'low' }])
+    expect(ticket.started).toHaveBeenCalledTimes(1)
+  })
+
+  it('launches with the real loop controller and reuses a method after the lead checks the report', async () => {
+    const roles = chart()
+    const ctx = fakeCtx({ project: project({ path: dir, roles, isolateWriters: false }), roles, connection: PROXY_CONNECTION, autoContinue: true })
+    const record: RunRecord = { summary: ctx.run, agents: {}, transcript: [], logs: [] }
+    const snapshots: SessionLoopSnapshot[] = []
+    const loop = new SessionLoop({ ctx, record, route: () => PROXY_CONNECTION, available: () => true,
+      publish: (snapshot) => snapshots.push(snapshot), redact: (text) => text })
+    const emit = ctx.emit
+    ctx.emit = (event) => {
+      emit(event)
+      if (event.type === 'agent.upsert') {
+        record.agents[event.agent.id] = event.agent
+        loop.changed(event.agent.id)
+      }
+    }
+    ctx.sessionLoop = loop
+    let server: FakeServer | undefined
+    const adapter = new CodexAdapter({ createServer: (options) => (server = new FakeServer(options)) })
+    session = await adapter.start(ctx)
+    await vi.waitFor(() => expect(server?.turnStarts('th-1')).toHaveLength(1))
+    const s = server!
+    await plan(s, [{ title: 'Audit input totals', staff: { role: 'engineer' } }, { title: 'Audit output totals', staff: { role: 'engineer' } }])
+    const command = (id: string, args: Record<string, unknown>) => s.ask('item/tool/call', call('th-1', id, 'specialist', args))
+    const latest = () => snapshots.at(-1)
+    const method = 'Cross-check each total against the rows in both feeds.'
+    const prepared = await command('c1', { action: 'prepare', name: 'Input Auditor', role: 'engineer', step: 'p1',
+      objective: 'Verify input totals', check: 'The input sums must agree.', method, tier: 'fast', effort: 'low' })
+    expect(prepared.contentItems[0].text).toContain('Queued for automatic start.')
+    await vi.waitFor(() => expect(latest()?.specialists[0]?.phase).toBe('running'))
+    expect(s.turnStarts('th-2')[0]!.params.input[0].text.includes(method)).toBe(true)
+    expect(ctx.getStaffing()?.assignments[0]).toMatchObject({ stepId: 'p1', model: 'proxy-fast' })
+
+    s.push('turn/started', { threadId: 'th-2', turn: { id: 'tu-2' } })
+    s.push('item/completed', agentMessage('th-2', 'm1', 'Each source feed sums to 15.'))
+    s.push('turn/completed', turnDone('th-2', 'tu-2'))
+    expect(latest()?.specialists[0]?.phase).toBe('checking')
+    const accepted = await command('c2', { action: 'accept', id: 's1.1', evidence: 'Independently summed both source feeds and verified 15 in each.' })
+    expect(accepted.contentItems[0].text).toContain('Lead accepted s1.1')
+    expect(latest()?.specialists[0]?.phase).toBe('accepted')
+    expect(snapshots.map((snapshot) => snapshot.specialists[0]?.phase)).toEqual(expect.arrayContaining(['ready', 'starting', 'running', 'checking', 'accepted']))
+
+    const reused = await command('c3', { action: 'prepare', name: 'Output Auditor', role: 'engineer', step: 'p2',
+      objective: 'Verify output totals', check: 'The output sums must agree.', reuse: 's1', tier: 'fast', effort: 'low' })
+    expect(reused.contentItems[0].text).toContain('Queued for automatic start.')
+    await vi.waitFor(() => expect(latest()).toMatchObject({ reuses: 1, specialists: [{ phase: 'accepted' }, { phase: 'running', reusedFrom: 's1' }] }))
+    const outputBrief = s.turnStarts('th-3')[0]!.params.input[0].text
+    expect(outputBrief.includes(method)).toBe(true)
+    expect(outputBrief.includes('Independently summed both source feeds')).toBe(false)
+    expect(/@specialist\s+s\d+\.\d+\//i.test(JSON.stringify([s.requests, ctx.events, snapshots]))).toBe(false)
+  })
+
+  it('refuses automatic dispatch while a plan needs approval or the target role has changed', async () => {
+    const { loop, launch } = specialistLoop()
+    let refusal: string | undefined = 'The plan needs approval.'
+    const { ctx, s } = await start({ sessionLoop: loop, planSpawnRefusal: () => refusal })
+    const dispatch = loop.connect.mock.calls[0]![0]
+
+    await expect(dispatch(launch)).rejects.toThrow('The plan needs approval.')
+    refusal = undefined
+    ctx.roles.find((role) => role.id === launch.roleId)!.slug = 'renamed'
+    await expect(dispatch(launch)).rejects.toThrow('The current team roles do not authorize this specialist launch.')
+    expect(loop.reserve).not.toHaveBeenCalled()
+    expect(s.of('thread/start')).toHaveLength(1)
+  })
+
+  it('refuses specialist markers when the run has proactive specialists disabled', async () => {
+    const { s } = await start()
+    const out = await spawn(s, 'c1', { role: 'engineer', brief: SPECIALIST_BRIEF })
+
+    expect(out.success).toBe(false)
+    expect(out.contentItems[0].text).toContain('Session specialists are unavailable in this run.')
+    expect(s.of('thread/start')).toHaveLength(1)
+  })
+
+  it('ignores the spawn call staffing fields when the specialist leaves its staffing to the plan', async () => {
+    const { loop } = specialistLoop({ stepId: 'p1', tier: undefined, effort: undefined })
+    const { ctx, s } = await start({ sessionLoop: loop })
+    await plan(s, [{ title: 'Audit input assumptions', staff: { role: 'engineer', tier: 'fast', effort: 'medium' } }])
+
+    const out = await spawn(s, 'c1', { role: 'engineer', brief: SPECIALIST_BRIEF, tier: 'everyday', effort: 'high' })
+    expect(out.success).toBe(true)
+    expect(s.of('thread/start')[1]!.params.model).toBe('gpt-fast')
+    expect(efforts(s, 'th-2')).toEqual(['medium'])
+    expect(ctx.getStaffing()?.assignments).toMatchObject([{ stepId: 'p1', tier: 'fast', effort: 'medium' }])
+  })
+
+  it('withholds the specialist brief when Codex substitutes a model the ticket refuses', async () => {
+    const modelRefusal = vi.fn((model) => model === 'gpt-fast' ? undefined : 'Specialist model refused.')
+    const { loop, ticket, launch } = specialistLoop({ modelRefusal })
+    const { s } = await start({ sessionLoop: loop })
+
+    await expect(loop.connect.mock.calls[0]![0](launch)).rejects.toThrow('Specialist model refused.')
+    expect(modelRefusal.mock.calls).toEqual([['gpt-fast'], ['gpt-test']])
+    expect(s.turnStarts('th-2')).toHaveLength(0)
+    expect(ticket.started).not.toHaveBeenCalled()
+    expect(ticket.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears a specialist’s prior result when a resumed turn completes without output', async () => {
+    const { loop, ticket, launch } = specialistLoop()
+    const { ctx, s } = await start({ sessionLoop: loop })
+    await loop.connect.mock.calls[0]![0](launch)
+    const latest = () => ctx.events.findLast((e) => e.type === 'agent.upsert' && e.agent.handle === ticket.handle)
+    s.push('turn/started', { threadId: 'th-2', turn: { id: 'tu-2' } })
+    s.push('item/completed', agentMessage('th-2', 'm1', 'Old report output'))
+    s.push('turn/completed', turnDone('th-2', 'tu-2'))
+    expect(latest()).toMatchObject({ agent: { state: 'done', result: 'Old report output' } })
+
+    const out = await s.ask('item/tool/call', call('th-1', 'c2', 'message_agent', { to: ticket.handle, message: 'Recheck the updated inputs' }))
+    expect(out.success).toBe(true)
+    const resumedTurn = 'tu-resumed'
+    s.push('turn/started', { threadId: 'th-2', turn: { id: resumedTurn } })
+    s.push('turn/completed', turnDone('th-2', resumedTurn))
+    expect(latest()).toMatchObject({ agent: { state: 'done', result: undefined } })
+  })
+
+  it('passes a bridged specialist marker to the bridge without reserving it locally', async () => {
+    const { loop } = specialistLoop()
+    const spawnBridge = vi.fn(async (input: BridgeSpawnInput): Promise<BridgeSpawnResult> => {
+      input.onStarted?.({ agentId: 'b1', handle: 'analyst-1' })
+      return { agentId: 'b1', handle: 'analyst-1', ok: true, text: 'Complete.' }
+    })
+    const { s } = await start({ sessionLoop: loop, bridge: { roles: () => [BRIDGED], spawn: spawnBridge } })
+    const out = await spawn(s, 'c1', { role: 'analyst', brief: SPECIALIST_BRIEF })
+
+    expect(out.success).toBe(true)
+    expect(spawnBridge).toHaveBeenCalledWith(expect.objectContaining({ parentAgentId: 'root', role: 'r-ext', brief: SPECIALIST_BRIEF }))
+    expect(s.of('thread/start')).toHaveLength(1)
+    expect(loop.reserve).not.toHaveBeenCalled()
+  })
+
+  it('does not bypass the role check or turn a refused specialist into an ordinary spawn', async () => {
+    const { loop } = specialistLoop()
+    loop.reserve.mockImplementation(() => { throw new Error('This specialist version is closed.') })
+    const prepareAssignment = vi.fn()
+    const { s } = await start({ sessionLoop: loop, prepareAssignment })
+
+    expect((await spawn(s, 'c1', { role: 'unknown', brief: SPECIALIST_BRIEF })).success).toBe(false)
+    expect(loop.reserve).not.toHaveBeenCalled()
+    const refused = await spawn(s, 'c2', { role: 'engineer', brief: SPECIALIST_BRIEF })
+    expect(refused.success).toBe(false)
+    expect(refused.contentItems[0].text).toContain('This specialist version is closed.')
+    expect(prepareAssignment).not.toHaveBeenCalled()
+    expect(s.of('thread/start')).toHaveLength(1)
+  })
+
+  it('cancels a stale specialist after assignment approval without making a provider thread', async () => {
+    const { loop, ticket } = specialistLoop()
+    const release = vi.fn()
+    let allow!: () => void
+    const gate = new Promise<void>((resolve) => { allow = resolve })
+    const prepareAssignment = vi.fn(async () => {
+      await gate
+      return { release }
+    })
+    const { ctx, s } = await start({ sessionLoop: loop, prepareAssignment })
+    const pending = spawn(s, 'c1', { role: 'engineer', brief: SPECIALIST_BRIEF })
+
+    await vi.waitFor(() => expect(prepareAssignment).toHaveBeenCalledTimes(1))
+    ticket.current.mockReturnValue(false)
+    allow()
+
+    expect((await pending).success).toBe(false)
+    expect(ticket.started).not.toHaveBeenCalled()
+    expect(ticket.cancel).toHaveBeenCalledTimes(1)
+    expect(release).toHaveBeenCalledWith(undefined)
+    expect(s.of('thread/start')).toHaveLength(1)
+    expect(ctx.updateStaffing).not.toHaveBeenCalled()
+  })
+
+  it.each(['stale', 'interrupted'] as const)('cancels a %s specialist before sending its brief after thread creation', async (outcome) => {
+    const { loop, ticket } = specialistLoop()
+    const { ctx, s } = await start({ sessionLoop: loop })
+    let allow!: () => void
+    const gate = new Promise<void>((resolve) => { allow = resolve })
+    s.beforeReportThreadStart = () => gate
+    const pending = spawn(s, 'c1', { role: 'engineer', brief: SPECIALIST_BRIEF })
+
+    await vi.waitFor(() => expect(s.of('thread/start')).toHaveLength(2))
+    if (outcome === 'stale') ticket.current.mockReturnValue(false)
+    else await session!.interrupt()
+    allow()
+
+    expect((await pending).success).toBe(false)
+    expect(ticket.started).not.toHaveBeenCalled()
+    expect(ticket.cancel).toHaveBeenCalledTimes(1)
+    expect(ctx.updateStaffing).not.toHaveBeenCalled()
+    expect(s.turnStarts('th-2')).toHaveLength(0)
+    expect(s.of('thread/unsubscribe').map((r) => r.params.threadId)).toEqual(['th-2'])
+  })
+
+  it('cancels the specialist when its first turn is refused', async () => {
+    const { loop, ticket } = specialistLoop()
+    const { ctx, s } = await start({ sessionLoop: loop })
+    s.failTurns.add(2)
+
+    expect((await spawn(s, 'c1', { role: 'engineer', brief: SPECIALIST_BRIEF })).success).toBe(false)
+    expect(ticket.started).not.toHaveBeenCalled()
+    expect(ticket.cancel).toHaveBeenCalledTimes(1)
+    expect(ctx.updateStaffing).not.toHaveBeenCalled()
+  })
+
+  it('rechecks the specialist at first-turn dispatch after its thread and agent have been registered', async () => {
+    const { loop, ticket } = specialistLoop()
+    const { s } = await start({ sessionLoop: loop, emit(event) {
+      if (event.type === 'agent.upsert' && event.agent.handle === ticket.handle) ticket.current.mockReturnValue(false)
+    } })
+
+    expect((await spawn(s, 'c1', { role: 'engineer', brief: SPECIALIST_BRIEF })).success).toBe(false)
+    expect(s.of('thread/start')).toHaveLength(2)
+    expect(s.turnStarts('th-2')).toHaveLength(0)
+    expect(ticket.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('settles a specialist once when its first turn starts and completes before the RPC reply', async () => {
+    const { loop, ticket } = specialistLoop()
+    const { s } = await start({ sessionLoop: loop })
+    let startsBeforeCompletion = 0
+    s.onReportTurnStart = (threadId, turnId) => {
+      s.push('turn/started', { threadId, turn: { id: turnId } })
+      startsBeforeCompletion = ticket.started.mock.calls.length
+      s.push('item/completed', agentMessage(threadId, 'm1', 'Audit complete.'))
+      s.push('turn/completed', turnDone(threadId, turnId))
+    }
+
+    expect((await spawn(s, 'c1', { role: 'engineer', brief: SPECIALIST_BRIEF })).success).toBe(true)
+    expect(startsBeforeCompletion).toBe(1)
+    expect(ticket.started).toHaveBeenCalledTimes(1)
+    expect(ticket.cancel).not.toHaveBeenCalled()
+  })
+
+  it('steers specialist context into a compacted root turn without starting another turn', async () => {
+    const { loop } = specialistLoop()
+    const { s } = await start({ sessionLoop: loop })
+    s.push('item/completed', { threadId: 'th-1', item: { type: 'contextCompaction', id: 'c1' } })
+
+    await vi.waitFor(() => expect(s.of('turn/steer').some((r) => r.params.input[0].text.includes(LOOP_CONTEXT))).toBe(true))
+    expect(s.turnStarts('th-1')).toHaveLength(1)
+  })
+
+  it('exposes the specialist tool only to the identified root, even when a report can spawn', async () => {
+    const { loop } = specialistLoop()
+    loop.reserve.mockReturnValue(undefined)
+    const roles = chart()
+    roles[1] = { ...roles[1]!, canSpawn: true, spawnable: ['r-x'] }
+    const { s } = await start({ sessionLoop: loop, roles }, { roles })
+    expect((await spawn(s, 'c1', { role: 'engineer' })).success).toBe(true)
+    const toolNames = (index: number) => s.of('thread/start')[index]!.params.dynamicTools.map((tool: { name: string }) => tool.name)
+    expect(toolNames(0)).toContain('specialist')
+    expect(toolNames(1)).not.toContain('specialist')
+
+    expect((await s.ask('item/tool/call', call('th-1', 'c2', 'specialist', { action: 'status' }))).success).toBe(true)
+    expect((await s.ask('item/tool/call', call('th-2', 'c3', 'specialist', { action: 'status' }))).success).toBe(false)
+    expect(loop.command.mock.calls).toEqual([[{ action: 'status' }]])
   })
 
   it('cancels the decision when the thread fails to start, so the step is still unattempted', async () => {

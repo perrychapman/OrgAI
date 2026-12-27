@@ -514,6 +514,7 @@ export function checkRunOverrides(
   if (ctx.surface === 'desktop') {
     const preferences: RunOverrides = {}
     if (overrides.goal) preferences.goal = overrides.goal
+    if (overrides.proactive === false) preferences.proactive = false
     if (overrides.extraVerification !== undefined) preferences.extraVerification = overrides.extraVerification
     return Object.keys(preferences).length ? { overrides: preferences, allowWidening: false } : { allowWidening: false }
   }

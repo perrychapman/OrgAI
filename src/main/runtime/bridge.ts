@@ -18,8 +18,15 @@
 import type { AgentInstance, BridgedRoleChoice, ConnectionId, ModelTier, PermissionMode, ProviderId, Project, Role, RunEvent, RunSummary, TranscriptEntry } from '@shared/types'
 import { canNarrowPermissionMode, overlaidByAcceptEdits } from './runOverrides'
 import { BRIDGE_RESULT_MAX_CHARS, PERMISSION_MODE_OPTIONS } from '@shared/types'
-import { effectiveSubagentLimits, effortOptionsFor, newId, staffingGoalOf } from '@shared/defaults'
-import { resolveStaffing } from './staffing'
+import { effectiveSubagentLimits, effortOptionsFor, isolateWritersOn, newId, staffingGoalOf } from '@shared/defaults'
+import { recordStaffing, resolveStaffing, roleModelTier, staffingAssignment } from './staffing'
+import { obligationsFor } from './delegation'
+import { canWrite } from './prompts'
+import { isGitRepo } from './worktrees'
+import { createAgentWorktree } from './codexAgents'
+import { WorktreeIntegrator } from './integration'
+import { StopUnconfirmed } from './recoveryPolicy'
+import type { SpecialistReservation } from './sessionLoopApi'
 import { HandleNamer, spawnHandle } from './network'
 import { settleAgent, isLiveAgent, type RunOutcome } from './activity'
 import { spawnAllowanceAfter, spawnCapRefusal } from './spawnCaps'
@@ -71,7 +78,20 @@ export const BRIDGE_NO_BUDGET_LEFT_USD = 1e-6
 /** Key of a RunConnection in BridgedSessionsDeps.connections. */
 export const bridgeKey = (connection: ConnectionId, adapter: ProviderId): string => `${connection}|${adapter}`
 
+interface LocalDispatch {
+  connection: RunConnection
+  planGuard?: () => boolean
+}
+
 interface Child {
+  publicBrief?: string
+  specialist?: boolean
+  began?: boolean
+  integrating?: boolean
+  integration?: WorktreeIntegrator
+  workspace?: Promise<void>
+  completion?: Promise<void>
+  cancelled?: boolean
   agentId: string
   handle: string
   role: Role
@@ -203,7 +223,7 @@ export class BridgedSessions {
 
   activeCount(): number {
     let n = 0
-    for (const c of this.children.values()) if (!c.done) n++
+    for (const c of this.children.values()) if (!c.done || c.integrating) n++
     return n
   }
 
@@ -224,6 +244,43 @@ export class BridgedSessions {
 
   hasActive(): boolean {
     return this.activeCount() > 0
+  }
+
+  ownsSpecialist(id: string): boolean {
+    return this.children.get(id)?.specialist === true
+  }
+
+  async guideSpecialist(id: string, text: string, current: () => boolean): Promise<void> {
+    const child = this.children.get(id)
+    if (!child?.specialist || !child.session) throw new Error('The worker is unavailable.')
+    const check = () => {
+      if (!current() || !child.began || child.done || child.cancelled || child.idle || !child.session)
+        throw new Error('This worker is no longer running.')
+    }
+    check()
+    await child.session.send(text, undefined, check)
+  }
+
+  async stopSpecialist(id: string): Promise<boolean> {
+    const child = this.children.get(id)
+    if (!child?.specialist || child.done) return false
+    child.cancelled = true
+    this.finish(child, false, 'Stopped by the user.', 'stopped')
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        (async () => {
+          await child.workspace
+          await child.opening
+          await child.stopped
+          await child.completion
+        })(),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new StopUnconfirmed()), BRIDGE_STOP_TIMEOUT_MS) })
+      ])
+      return true
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
   }
 
   /** The run's own adapter hands over how it lists its approved-but-not-started spawns (the run context's spawnCapPending). */
@@ -316,19 +373,56 @@ export class BridgedSessions {
   // ---------- spawn ----------
 
   async spawn(input: BridgeSpawnInput): Promise<BridgeSpawnResult> {
-    return this.spawnChecked(input)
+    return this.launch(input)
   }
 
-  private async spawnChecked(input: BridgeSpawnInput, approved?: {roleId:string;parentId:string;guidance?:string;current?:()=>boolean}): Promise<BridgeSpawnResult> {
+  /** The private automatic launcher may give a Claude specialist its own
+   * query on the lead's exact connection. Ordinary delegate_agent calls
+   * cannot choose a different adapter or opt into this path. */
+  async dispatchSpecialist(input: BridgeSpawnInput, connection: RunConnection, planGuard?: () => boolean): Promise<BridgeSpawnResult> {
+    if (input.parentAgentId !== ROOT_AGENT_ID || connection.adapter !== 'claude' ||
+        !/^\s*@specialist\b/i.test(input.brief)) throw new Error('Invalid specialist dispatch.')
+    return this.launch(input, { connection, planGuard })
+  }
+
+  private async launch(input: BridgeSpawnInput, local?: LocalDispatch): Promise<BridgeSpawnResult> {
     const parent = this.deps.parent()
+    const marker = /^\s*@specialist\b/i.test(input.brief)
+    const target = parent.roles.find(r => r.id === input.role.trim() || r.slug === input.role.trim())
+    if (marker && (!parent.sessionLoop || !target)) throw new Error('Session specialists are unavailable for this role.')
+    const specialist = target && parent.sessionLoop?.reserve({
+      roleId: target.id, parentId: input.parentAgentId ?? '', brief: input.brief
+    })
+    if (!specialist) {
+      if (local || marker) throw new Error('This specialist could not be reserved.')
+      return this.spawnChecked(input)
+    }
+    try {
+      return await this.spawnChecked({
+        ...input, role: target!.id, brief: specialist.brief, description: specialist.name, name: specialist.handle,
+        tier: specialist.tier, effort: specialist.effort
+      }, undefined, specialist, local)
+    } finally {
+      // A child that was refused or stopped before its first turn has no
+      // recorded attempt. A committed ticket ignores a late cancellation.
+      specialist.cancel()
+    }
+  }
+
+  private async spawnChecked(input: BridgeSpawnInput, approved?: {roleId:string;parentId:string;guidance?:string;current?:()=>boolean}, specialist?: SpecialistReservation, local?: LocalDispatch): Promise<BridgeSpawnResult> {
+    const parent = this.deps.parent()
+    if (specialist && !specialist.current()) throw new Error('This specialist is no longer ready for delegation.')
     const want = String(input.role ?? '').trim()
-    const choice = this.deps.bridged.find((b) => {
+    const foreign = this.deps.bridged.find((b) => {
       const r = parent.roles.find((x) => x.id === b.roleId)
       return !!r && (r.id === want || r.slug === want)
     })
+    const choice = foreign ?? (local && { roleId: want, connection: local.connection.connection, adapter: local.connection.adapter })
     const role = choice ? parent.roles.find((x) => x.id === choice.roleId) : undefined
     if (!choice || !role) throw new Error(`${want || 'That role'} does not run on another connection.`)
-    const conn = this.deps.connections.get(bridgeKey(choice.connection, choice.adapter))
+    if (specialist && (obligationsFor(parent.roles, parent.run.overrides?.strictDelegation === true)[role.id]?.length ?? 0) > 0)
+      throw new Error('This profile must delegate. Start it normally or select an authorized leaf profile.')
+    const conn = foreign ? this.deps.connections.get(bridgeKey(choice.connection, choice.adapter)) : local?.connection
     const adapter = this.deps.adapters[choice.adapter]
     if (!conn || !adapter) throw new Error(`${role.name} cannot start: no runtime for ${this.deps.connectionName(choice.connection)}.`)
 
@@ -385,6 +479,7 @@ export class BridgedSessions {
     // Spawns the run's own adapter (or a live child) approved that have no agent yet count too (spawnCapPending): a delegation
     // in that window cannot pass maxAgentsPerRun or Role.maxConcurrent.
     pending.push(...this.readPending(this.rootPending), ...this.pendingOthers(undefined))
+    if (live + pending.length >= limits.concurrency) throw new Error('All report slots are occupied or reserved.')
     const capped = spawnCapRefusal({ project: parent.project, roles: parent.roles, roleId: role.id, agents, pending })
     if (capped) throw new Error(capped)
     // The run's spending cap: with nothing left nothing starts (the known cost of every agent of the run, bridged ones included).
@@ -396,7 +491,7 @@ export class BridgedSessions {
       const lease = await parent.prepareAssignment({ roleId:role.id, brief:input.brief, parentId:parentAgentId })
       try {
         if (lease.denial) throw new Error(lease.denial)
-        const result = await this.spawnChecked(input, {roleId:role.id,parentId:parentAgentId,guidance:lease.guidance,current:lease.current})
+        const result = await this.spawnChecked(input, {roleId:role.id,parentId:parentAgentId,guidance:lease.guidance,current:lease.current}, specialist, local)
         lease.release(result.agentId)
         return result
       } finally { lease.release() }
@@ -426,11 +521,26 @@ export class BridgedSessions {
       depth: Math.max(1, childDepthBudget),
       concurrency: Math.max(1, limits.concurrency - live - 1)
     }
-    const childRoles = this.childRoles(this.staffedRole(role, choice, conn, input, parent), choice, parent.roles, childDepthBudget <= 0 || allowance.agentsLeft === 0)
+    const guard = !foreign && local?.planGuard?.() === true
+    const exactModel = specialist?.exactModel
+    const selected = exactModel && input.tier ? { ...conn, tierModels: { ...conn.tierModels, [input.tier]: exactModel } } : conn
+    const resolved = this.resolveAssignment(role, choice, selected, input, parent, guard)
+    const staffed = (resolved.overrides || (exactModel && exactModel === resolved.model)) && (specialist || input.tier || input.effort || staffingGoalOf(parent.project, parent.staffingGoal) === 'cost')
+      ? { ...role,
+        ...((resolved.tierChanged || exactModel === resolved.model) && resolved.model ? { model: resolved.model } : {}),
+        ...(resolved.tierChanged && resolved.tier ? { tier: resolved.tier } : {}),
+        ...(resolved.effortChanged && resolved.effort ? { effort: resolved.effort } : {}) }
+      : role
+    const denied = specialist?.modelRefusal?.(staffed.model)
+    if (denied) throw new Error(denied)
+    const childRoles = this.childRoles(staffed, choice, parent.roles, !!specialist || childDepthBudget <= 0 || allowance.agentsLeft === 0)
+    if (specialist) childRoles[0].name = specialist.name
     const child: Child = {
+      publicBrief: specialist?.publicBrief,
+      specialist: !!specialist,
       agentId,
       handle,
-      role,
+      role: specialist ? { ...role, name: specialist.name } : role,
       choice,
       parentAgentId,
       agents: new Map(),
@@ -446,14 +556,29 @@ export class BridgedSessions {
 
     const ctx = this.childContext(child, conn, childRoles, approved?.guidance ? {...input,brief:input.brief+approved.guidance} : input, childLimits)
     const childCurrent = ctx.assignmentCurrent
-    ctx.assignmentCurrent = () => approved?.current?.() !== false && childCurrent?.() !== false
+    ctx.assignmentCurrent = () => approved?.current?.() !== false && childCurrent?.() !== false &&
+      (!specialist || child.began === true || (specialist.current() && (!!foreign || guard || !local?.planGuard?.())))
+    if (specialist) {
+      ctx.beginAssignment = model => {
+        if (child.began) return
+        if (!ctx.assignmentCurrent?.()) throw new Error('The specialist assignment changed before dispatch.')
+        const refusal = specialist.modelRefusal?.(model ?? staffed.model)
+        if (refusal) throw new Error(refusal)
+        child.began = true
+        parent.delegation?.noteSpawn(agentId, parentAgentId, role.id)
+        specialist.started(agentId)
+        const row = staffingAssignment(resolved, { roleId: role.id, agentId, stepId: specialist.stepId }, Date.now())
+        if (model) row.model = redactText(model, this.secrets())
+        void recordStaffing(parent, row).catch(() => this.deps.log?.warn('Could not record specialist staffing.'))
+      }
+    }
     // The agent exists on the canvas at once, before the child's first turn.
     const now = Date.now()
     const first: AgentInstance = {
       id: agentId,
       roleId: role.id,
       roleSlug: role.slug,
-      name: role.name,
+      name: child.role.name,
       parentId: parentAgentId,
       spawnToolUseId: input.toolUseId ?? null,
       state: 'starting',
@@ -474,7 +599,12 @@ export class BridgedSessions {
     }
     this.deps.parent().noteActivity?.('subagent')
 
-    void this.run(child, adapter, ctx)
+    if (specialist && canWrite(role) && isolateWritersOn(parent.project) && isGitRepo(parent.project.path)) {
+      child.workspace = this.prepareWorkspace(child, ctx)
+      void child.workspace.then(() => {
+        if (!child.done) return this.run(child, adapter, ctx)
+      }, () => this.finish(child, false, 'Could not prepare the specialist worktree.'))
+    } else void this.run(child, adapter, ctx)
     return result
   }
 
@@ -483,24 +613,16 @@ export class BridgedSessions {
    * through resolveStaffing on the bridged connection (its tier map, its adapter's efforts, the role's own bounds and the
    * project's staffing mode), so a request never goes past a ceiling and a fixed role keeps its chart values.
    */
-  private staffedRole(role: Role, choice: BridgedRoleChoice, conn: RunConnection, input: BridgeSpawnInput, parent: RuntimeContext): Role {
-    // Nothing asked for and no cost goal to apply: the role runs as configured.
-    if (!input.tier && !input.effort && staffingGoalOf(parent.project, parent.staffingGoal) !== 'cost') return role
-    const resolved = resolveStaffing({
-      role,
+  private resolveAssignment(role: Role, choice: BridgedRoleChoice, conn: RunConnection, input: BridgeSpawnInput, parent: RuntimeContext, planGuard = false) {
+    return resolveStaffing({
+      role, planGuard,
+      parentTier: roleModelTier(parent.roles.find(r => r.reportsTo === null) ?? role),
       project: parent.project,
       requested: { ...(input.tier ? { tier: input.tier } : {}), ...(input.effort ? { effort: input.effort } : {}) },
       tierModels: Object.fromEntries(Object.entries(conn.tierModels ?? {}).filter(([, m]) => typeof m === 'string')) as Partial<Record<ModelTier, string>>,
       adapterEfforts: effortOptionsFor(choice.adapter),
       goal: staffingGoalOf(parent.project, parent.staffingGoal)
     })
-    if (!resolved.overrides) return role
-    return {
-      ...role,
-      ...(resolved.tierChanged && resolved.model ? { model: resolved.model } : {}),
-      ...(resolved.tierChanged && resolved.tier ? { tier: resolved.tier } : {}),
-      ...(resolved.effortChanged && resolved.effort ? { effort: resolved.effort } : {})
-    }
   }
 
   /** The child's roles: the bridged role (as root) plus roles reachable through its spawnable chain on the same (connection, adapter). */
@@ -766,6 +888,7 @@ export class BridgedSessions {
         const isRoot = a.id === ROOT_AGENT_ID
         const mapped: AgentInstance = {
           ...a,
+          ...(isRoot && child.integration ? { worktree: child.integration.worktreeOf(child.agentId) } : {}),
           id: this.mapId(child, a.id),
           parentId: isRoot ? child.parentAgentId : a.parentId ? this.mapId(child, a.parentId) : child.agentId,
           ...(a.handle ? { handle: `${child.handle}.${a.handle}` } : {}),
@@ -783,6 +906,9 @@ export class BridgedSessions {
         return
       case 'transcript': {
         const entry: TranscriptEntry = { ...e.entry, agentId: this.mapId(child, e.entry.agentId) }
+        if (child.publicBrief && e.entry.agentId === ROOT_AGENT_ID && e.entry.block.kind === 'user') {
+          entry.block = { kind: 'user', text: child.publicBrief }
+        }
         if (e.entry.agentId === ROOT_AGENT_ID && e.entry.block.kind === 'text' && e.entry.source !== 'harness' && e.entry.block.text.trim()) child.lastText = e.entry.block.text
         this.deps.emit({ type: 'transcript', runId: parent.run.id, entry: redactDeep(entry, secrets) })
         return
@@ -814,8 +940,35 @@ export class BridgedSessions {
 
   // ---------- start, completion, stop ----------
 
+  /** Isolated specialists use exactly the parent's normal test, review,
+   * branch pinning and merge machinery. Never merge an interrupted worker. */
+  private async prepareWorkspace(child: Child, ctx: RuntimeContext): Promise<void> {
+    const parent = this.deps.parent()
+    const id = child.agentId
+    if (child.done || ctx.assignmentCurrent?.() === false) throw new Error('Cancelled before checkout.')
+    const created = await createAgentWorktree(parent.project.path, id)
+    const publish = (info: import('@shared/types').WorktreeInfo) => {
+      const agent = { ...child.agents.get(id)!, worktree: info }
+      child.agents.set(id, agent)
+      this.deps.emit({ type: 'agent.upsert', runId: parent.run.id, agent: redactDeep(agent, this.secrets()) })
+    }
+    const integrator = child.integration = new WorktreeIntegrator(parent, {
+      agent: key => child.agents.get(key),
+      setWorktree: (_, wt) => publish(wt),
+      notify: text => this.deps.emit({ type: 'log', runId: parent.run.id, level: 'info', message: redactText(text, this.secrets()) })
+    })
+    integrator.noteBrief(id, child.role.name)
+    publish(integrator.track(id, { ...created, status: 'active' }))
+    ctx.project.path = created.path
+    if (child.done || ctx.assignmentCurrent?.() === false) {
+      publish({ ...created, status: 'held' })
+      throw new Error('Cancelled before specialist launch.')
+    }
+  }
+
   private async run(child: Child, adapter: RuntimeAdapter, ctx: RuntimeContext): Promise<void> {
     try {
+      if (child.specialist && ctx.assignmentCurrent?.() === false) throw new Error('This specialist is no longer active.')
       const opening = adapter.start(ctx)
       child.opening = opening.then(
         () => {},
@@ -874,6 +1027,14 @@ export class BridgedSessions {
     child.poll = undefined
     const parent = this.deps.parent()
     const secrets = this.secrets()
+    if (child.specialist) {
+      if (!child.began || !text.trim()) ok = false
+      if (ok) {
+        const d = parent.delegation?.completion(child.agentId, { canWait: false, canCorrect: false, reportText: text })
+        if (d && d.action !== 'allow') ok = false
+      } else if (child.began) parent.delegation?.ended(child.agentId)
+      if (!ok && outcome === 'finished') outcome = 'failed'
+    }
     for (const a of [...child.agents.values()]) {
       const settled = settleAgent(a, a.id !== child.agentId && isLiveAgent(a), outcome, child.agentId)
       const final = a.id === child.agentId && ok ? { ...settled, ...(text && !settled.result ? { result: cutResult(text, 500) } : {}) } : settled
@@ -889,19 +1050,51 @@ export class BridgedSessions {
         () => {}
       )
     }
-    child.resolve({ agentId: child.agentId, handle: child.handle, text: cutResult(redactText(text, secrets)), ok, ...(outcome === 'stopped' ? { stopped: true } : {}) })
+    const result: BridgeSpawnResult = { agentId: child.agentId, handle: child.handle, text: cutResult(redactText(text, secrets)), ok, ...(outcome === 'stopped' ? { stopped: true } : {}) }
+    if (!child.integration) {
+      child.resolve(result)
+      return
+    }
+    child.integrating = true
+    const complete = async () => {
+      try {
+        await child.stopped
+        if (!ok || child.cancelled || parent.callerCurrent?.(child.parentAgentId) === false) throw new Error('Incomplete specialist')
+        await child.integration!.onSubagentFinished(child.agentId)
+        const state = child.integration!.worktreeOf(child.agentId)?.status
+        if (state !== 'merged' && state !== 'empty') throw new Error('Unmerged work')
+      } catch {
+        const agent = child.agents.get(child.agentId)
+        if (agent?.worktree?.status === 'active') {
+          const held = { ...agent, worktree: { ...agent.worktree, status: 'held' as const } }
+          child.agents.set(child.agentId, held)
+          this.deps.emit({ type: 'agent.upsert', runId: parent.run.id, agent: redactDeep(held, secrets) })
+        }
+        result.ok = false
+        result.text = 'Specialist changes were not integrated. Inspect the held branch before continuing.'
+      } finally {
+        child.integrating = false
+        child.resolve(result)
+      }
+    }
+    child.completion = complete()
   }
 
   /** Stop every child. Their spawns resolve `ok: false` "Stopped: <reason>". Waits for the sessions to end (bounded). */
   async stopAll(reason: string): Promise<void> {
     const list = [...this.children.values()]
-    for (const c of list) if (!c.done) this.finish(c, false, `Stopped: ${reason}`, 'stopped')
+    for (const c of list) {
+      c.cancelled = true
+      if (!c.done) this.finish(c, false, `Stopped: ${reason}`, 'stopped')
+    }
     // A child still opening is stopped as soon as it opens (run() sees `done`); wait for that too, within the bound below.
     const waits = list
-      .filter((c) => c.stopped || (c.opening && !c.session))
+      .filter((c) => c.stopped || c.workspace || c.completion || (c.opening && !c.session))
       .map(async (c) => {
+        await c.workspace
         await c.opening
         await c.stopped
+        await c.completion
       })
     if (!waits.length) return
     let timer: ReturnType<typeof setTimeout> | undefined

@@ -4119,7 +4119,45 @@ export interface CiWatchStatus {
   state: 'watching' | 'queued' | 'running' | 'retrying' | 'stopped' | 'unknown' | 'success' | 'failure' | 'cancelled' | 'skipped' | 'timed_out' | 'action_required' | 'neutral' | 'stale' | 'startup_failure'
 }
 
+/** A work session owns the instructions. Only bounded display fields leave the controller. */
+export type SpecialistPhase = 'preparing' | 'ready' | 'starting' | 'running' | 'checking' | 'retry' | 'accepted' | 'retired' | 'blocked'
+export interface SessionSpecialist {
+  id: string
+  name: string
+  /** The existing role whose grants and staffing limits govern this specialist. */
+  role: string
+  objective: string
+  check: string
+  phase: SpecialistPhase
+  /** Current unmet plan prerequisites. */
+  waitingOn: string[]
+  stepId?: string
+  /** Worker IDs in launch order, including superseded attempts. */
+  workers?: string[]
+  /** Safe short explanation supplied for display, kept separate from private evidence. */
+  change?: string
+  /** Attempts already launched. */
+  attempts: number
+  revision: number
+  agentId?: string
+  tier?: ModelTier
+  model?: string
+  effort?: Effort
+  /** Last decision or blocker. All display text is plain, untrusted data. */
+  note?: string
+  reusedFrom?: string
+  updatedAt: number
+}
+export interface SessionLoopSnapshot {
+  specialists: SessionSpecialist[]
+  /** Number of distinct methods accepted by the lead and available in this session. */
+  methods: number
+  /** Times an accepted method was used in another assignment. */
+  reuses: number
+}
+
 export interface RunRecord {
+  sessionLoop?: SessionLoopSnapshot
   ciWatch?: CiWatchStatus
   /** Required-delegation ledger, persisted with the run. */
   delegation?: DelegationLedgerState
@@ -4620,6 +4658,7 @@ export type RunEvent =
   /** The orchestrator's plan changed (plan tools, or the harness counting an automatic continue). */
   | { type: 'plan.updated'; runId: string; plan: RunPlan }
   | { type: 'run.ci'; runId: string; watch: CiWatchStatus }
+  | { type: 'run.loop'; runId: string; loop: SessionLoopSnapshot }
   /** The run's staffing changed (RuntimeContext.updateStaffing); carries the whole RunStaffing, like plan.updated. */
   | { type: 'staffing.updated'; runId: string; staffing: RunStaffing }
   /** One agent messaged another (SendMessage). Live only; the sender's transcript carries a persisted copy. */
@@ -7809,6 +7848,8 @@ export const DEFAULT_HEADLESS_DECISION_POLICY: Readonly<Required<HeadlessDecisio
 }
 
 export interface RunOverrides {
+  /** Only narrows. Omission allows proactive preparation in eligible team work runs. */
+  proactive?: false
   /** Every role that canSpawn requires its whole spawnable list this run (--strict-delegation). Only adds requirements. */
   strictDelegation?: true
   /**

@@ -7,6 +7,7 @@ import { isRunLive, useAppStore } from '../../store/useAppStore'
 import { cleanIpcError } from '../../lib/ipcError'
 import { useConfirm } from '../ui/ConfirmDialog'
 import { agentLabel } from '../../lib/agentTree'
+import { specialistStatus } from '../../lib/sessionSpecialists'
 import { agentCostInput, costView } from '../../lib/cost'
 import { waitingAgentIds } from '../../lib/canvasAgents'
 import {
@@ -74,6 +75,7 @@ export default function AgentFocus({ runId, agentId, onClose, onSelect }: AgentF
 
   const agents = run?.agents
   const agent = agents?.[agentId]
+  const specialist = run?.sessionLoop?.specialists.find((item) => item.agentId === agentId || item.workers?.includes(agentId))
   const [tab, setTab] = useState('activity')
   const [stopBusy, setStopBusy] = useState(false)
   const [stopNote, setStopNote] = useState('')
@@ -97,11 +99,11 @@ export default function AgentFocus({ runId, agentId, onClose, onSelect }: AgentF
   const entries = useMemo(() => entriesOfAgent(transcript ?? [], agentId), [transcript, agentId])
   // The runtime's brief wins; the transcript's spawn call is the fallback for older records and adapters without one.
   const brief = useMemo(() => {
-    if (!agent) return undefined
+    if (!agent || specialist) return undefined
     const fromTranscript = transcript ? extractBrief(transcript, agent) : undefined
     if (agent.brief?.trim()) return { text: agent.brief.trim(), fromId: fromTranscript?.fromId ?? agent.parentId ?? '', at: fromTranscript?.at ?? agent.startedAt }
     return fromTranscript
-  }, [agent, transcript])
+  }, [agent, specialist, transcript])
 
   const color = (roleId: string | null, slug: string): string => runRoleColor(run?.roster, project?.roles, roleId, slug, neutral)
 
@@ -138,7 +140,7 @@ export default function AgentFocus({ runId, agentId, onClose, onSelect }: AgentF
   const model = agent.model ? modelDisplayName(agent.model) : undefined
   const agentConn = agent.connection ?? run.summary.connection
   const ended = agent.endedAt !== undefined
-  const label = agentLabel(agent)
+  const label = specialist?.name ?? agentLabel(agent)
   const live = isRunLive(run)
   const canMessage = live && !ended
   const canStop = canMessage && !isRoot
@@ -387,7 +389,13 @@ export default function AgentFocus({ runId, agentId, onClose, onSelect }: AgentF
         </div>
 
         <aside className="agent-focus-side" aria-label="About this agent">
-          {brief && (
+          {specialist ? (
+            <section className="agent-focus-card glass" aria-labelledby={`${ID_PREFIX}-assignment`} data-testid="agent-specialist-assignment">
+              <h2 id={`${ID_PREFIX}-assignment`} className="agent-focus-label">Temporary assignment</h2>
+              <p className="agent-focus-text">{specialist.objective}</p>
+              <p className="agent-focus-text">{specialist.agentId === agentId ? specialistStatus(specialist) : 'Earlier attempt'}</p>
+            </section>
+          ) : brief && (
             <section className="agent-focus-card glass" aria-labelledby={`${ID_PREFIX}-brief`}>
               <h2 id={`${ID_PREFIX}-brief`} className="agent-focus-label">
                 Its brief, from {agents?.[brief.fromId] ? agentLabel(agents[brief.fromId]) : 'its lead'}

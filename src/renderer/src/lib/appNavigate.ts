@@ -21,7 +21,7 @@ import {
 } from '@shared/view/atlas'
 
 export type ProjectViewId = 'run' | 'history' | 'outputs' | 'knowledge' | 'team' | 'settings'
-export type RunSideTab = 'transcript' | 'usage' | 'outputs' | 'knowledge'
+export type RunSideTab = 'transcript' | 'plan' | 'usage' | 'outputs' | 'knowledge'
 
 export type NavTarget =
   | { kind: 'dashboard'; newProject?: true }
@@ -127,6 +127,7 @@ export const SURFACE_TARGETS: Readonly<Record<AtlasSurfaceId, NavTarget>> = {
   'mcp-assistant-start': { kind: 'assistant', id: 'harness' },
   'skill-assistant-start': { kind: 'assistant', id: 'skills' },
   'run-strip': { kind: 'run' },
+  'run-plan': { kind: 'run', sideTab: 'plan' },
   'run-toolbar': { kind: 'run' },
   'run-canvas-style': { kind: 'run' },
   'run-legend': { kind: 'run' },

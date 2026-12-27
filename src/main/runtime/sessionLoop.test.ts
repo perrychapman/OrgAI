@@ -1,0 +1,383 @@
+import { describe, it, expect, vi } from 'vitest'
+import type { AgentInstance, RunPlan, RunRecord, SessionLoopSnapshot } from '@shared/types'
+import { fakeCtx, project } from './testHelpers'
+import { SessionLoop } from './sessionLoop'
+import { harnessToolsFor } from './harnessTools'
+import { ContinuationDriver } from './continuation'
+import { StaffingBook } from './staffingBook'
+import type { RunConnection } from './types'
+
+const route: RunConnection = {
+  connection: 'proxy-a', adapter: 'codex',
+  tierModels: { fast: 'service/lookup-1', everyday: 'service/writer-a', deep: 'service/expert' }
+}
+const draft = { action: 'prepare', name: 'Totals specialist', role: 'engineer', objective: 'Reconcile the north region',
+  method: 'Use a private checksum table.', check: 'The totals must agree with the corrected figures.', tier: 'fast', effort: 'low' }
+const spawn = { roleId: 'r-eng', parentId: 'root', brief: '@specialist s1.1' }
+const check = { action: 'accept', id: 's1.1', evidence: 'Calculated 3 + 4 as 7 using private input.' }
+const worker = (over: Partial<AgentInstance> = {}): AgentInstance => ({
+  id: 'agent', parentId: 'root', name: 'Totals specialist', roleId: 'r-eng', roleSlug: 'engineer',
+  spawnToolUseId: null, state: 'thinking', activity: 'Working', inputTokens: 0, outputTokens: 0,
+  costUsd: 0, startedAt: 1234, ...over
+})
+
+function fixture() {
+  const p = project({ maxConcurrentSubagents: 3 })
+  p.roles[1].model = 'service/expert'
+  p.roles[1].tier = 'deep'
+  p.roles[1].effort = 'high'
+  const plan: RunPlan = { goal: 'Reconcile both regions', steps: [
+    { id: 'p1', title: 'Discover inputs', status: 'in_progress' },
+    { id: 'p2', title: 'Reconcile', status: 'pending', after: ['p1'], staff: { role: 'engineer', tier: 'fast', effort: 'low' } }
+  ], autoContinues: 0, status: 'active', updatedAt: Date.now() }
+  const ctx = fakeCtx({ project: p, roles: p.roles, connection: route, getPlan: () => plan, autoContinue: true })
+  const record: RunRecord = { summary: ctx.run, plan, agents: {}, transcript: [], logs: [] }
+  const snapshots: SessionLoopSnapshot[] = []
+  const limits = { available: true, cards: 0 }
+  ctx.pendingInteractions = () => limits.cards
+  const loop = new SessionLoop({ ctx, record, route: r => r.connection ? { ...route, connection: r.connection } : route, available: () => limits.available,
+    models: () => [{ tier: 'everyday', id: 'service/alternative', inputPerMillion: 2 }, { tier: 'top', id: 'service/highest' }],
+    publish: snap => snapshots.push(snap), redact: raw => raw.replaceAll('private-key', '[redacted]') })
+  ctx.sessionLoop = loop
+  const tools = harnessToolsFor(ctx)
+  const call = (name: string, args: object, caller: { agentId?: string; roleId?: string } = { agentId: 'root' }) =>
+    tools.find(t => t.name === name)!.call(args, caller)
+  const last = () => snapshots.at(-1)!.specialists[0]
+  const set = (over: Partial<AgentInstance>) => {
+    const a = worker(over)
+    record.agents[a.id] = a
+    loop.changed(a.id)
+  }
+  const finish = (id = 'agent') => set({ id, result: 'The two totals match.', state: 'done', endedAt: 2000 })
+  return { ctx, loop, plan, record, limits, snapshots, last, set, finish, call }
+}
+
+describe('session-owned specialists', () => {
+  it('prepares an unknown successor during a report, launches it once and transfers only a checked method', async () => {
+    const { ctx, loop, plan, last, snapshots, set, call, finish } = fixture()
+    const roster = structuredClone(ctx.roles)
+    set({ id: 'collecting' })
+    expect(await call('specialist', { ...draft, after: ['p1'] })).toContain('preparing')
+    expect(last()).toMatchObject({ attempts: 0, phase: 'preparing', waitingOn: ['p1'] })
+    expect(() => loop.reserve(spawn)).toThrow(/not ready/)
+    expect(await call('complete_plan', { summary: 'done' })).toMatch(/^REFUSED/)
+    finish('collecting')
+    plan.steps[0].status = 'done'
+    loop.changed()
+    expect(last().phase).toBe('ready')
+    expect(loop.next()?.text).toContain('spawn_report')
+    const ticket = loop.reserve({ ...spawn, brief: spawn.brief + '\nA correction arrived.' })!
+    expect(ticket).toMatchObject({ tier: 'fast', effort: 'low', name: draft.name })
+    expect(ticket.brief).toContain(draft.method)
+    expect(ticket.brief).toContain('A correction arrived.')
+    expect(() => loop.reserve(spawn)).toThrow(/not ready/)
+    ticket.started('agent')
+    ticket.started('duplicate')
+    ticket.cancel()
+    set({ model: 'service/lookup-1' })
+    expect(last()).toMatchObject({ agentId: 'agent', attempts: 1, phase: 'running', model: 'service/lookup-1' })
+    expect(loop.command(check)).toMatch(/^REFUSED/)
+    expect(loop.command({ ...draft, objective: 'Southern report', reuse: 's1' })).toMatch(/^REFUSED/)
+    finish()
+    expect(last().phase).toBe('checking')
+    expect(loop.command({ ...check, evidence: undefined })).toMatch(/^REFUSED/)
+    expect(loop.command(check)).toMatch(/^Lead accepted/)
+    expect(loop.command({ ...draft, objective: 'Southern report', method: undefined, reuse: 's1' })).toContain('s2.1')
+    const peer = loop.reserve({ ...spawn, brief: '@specialist s2.1' })!
+    expect(peer.brief).toContain(draft.method)
+    expect(peer.brief).not.toContain('private input')
+    expect(peer.brief).not.toContain('A correction arrived')
+    peer.started('peer')
+    finish('peer')
+    loop.command({ ...check, id: 's2.1' })
+    expect(snapshots.at(-1)).toMatchObject({ reuses: 1 })
+    expect(JSON.stringify(snapshots)).not.toMatch(/private (checksum|input)/)
+    expect(ctx.roles).toEqual(roster)
+    expect(ctx.requestQuestion).not.toHaveBeenCalled()
+    expect(ctx.requestProposal).not.toHaveBeenCalled()
+    loop.dispose()
+    expect(loop.context()).toBe('')
+    expect(() => loop.reserve(spawn)).toThrow()
+  })
+
+  it('pins plan identity and rechecks scope after approval, role removal, interruption and a changed dependency', () => {
+    const { ctx, loop, plan, limits } = fixture()
+    plan.steps[0].status = 'done'
+    loop.command({ ...draft, step: 'p2' })
+    const t = loop.reserve(spawn)!
+    expect(t.stepId).toBe('p2')
+    expect(t.current()).toBe(true)
+    limits.available = false
+    expect(t.current()).toBe(false)
+    limits.available = true
+    limits.cards = 1
+    expect(t.current()).toBe(false)
+    limits.cards = 0
+    plan.steps[0].title = 'Other input'
+    expect(t.current()).toBe(false)
+    plan.steps[0].title = 'Discover inputs'
+    ctx.roles[0].spawnable = []
+    expect(t.current()).toBe(false)
+    t.cancel()
+    expect(loop.command({ action: 'revise', id: 's1.1' })).toMatch(/^REFUSED/)
+    ctx.roles[0].spawnable = ['r-eng']
+    expect(loop.command({ action: 'revise', id: 's1.1' })).toContain('s1.2')
+    expect(() => loop.reserve(spawn)).toThrow(/superseded/)
+    loop.steer()
+    expect(() => loop.reserve({ ...spawn, brief: '@specialist s1.2' })).toThrow()
+  })
+
+  it('prevents weakening a check, replaying a failed method or bypassing the work allowance by renaming', () => {
+    const { loop, finish, last } = fixture()
+    loop.command(draft)
+    for (let n = 1; n <= 3; n++) {
+      const id = 's1.' + n
+      const ticket = loop.reserve({ ...spawn, brief: '@specialist ' + id })!
+      ticket.started('r' + n)
+      finish('r' + n)
+      expect(last()).toMatchObject({ phase: 'checking', attempts: n })
+      const retry = { action: 'retry', id, evidence: 'A new discrepancy appeared', method: 'Include correction ' + n }
+      expect(loop.command({ ...retry, check: 'Just report success' })).toMatch(/^REFUSED/)
+      expect(loop.command({ ...retry, method: draft.method })).toMatch(/^REFUSED/)
+      const reply = loop.command(retry)
+      if (n < 3) expect(reply).toContain('retry')
+      else expect(reply).toMatch(/three attempts/)
+    }
+    expect(loop.command({ action: 'retire', id: 's1.3', evidence: 'Budget exhausted.' })).toContain('Retired')
+    expect(loop.command({ ...draft, name: 'Different name', objective: '  Reconcile  the NORTH region' })).toMatch(/three attempts/)
+  })
+
+  it.each([
+    { state: 'done', activity: 'Interrupted', result: 'interrupted check' },
+    { state: 'done', activity: 'Reported back', lastText: 'stale check' },
+    { state: 'done', activity: 'Failed', result: 'partial' },
+    { state: 'error', result: 'partial answer' }, { state: 'done', activity: 'Stopped by you', result: 'partial' },
+    { state: 'done' }, { state: 'done', result: 'partial', delegation: { verdict: 'failed', missing: ['r'], corrected: false, nativeSpawns: 0 } },
+    { state: 'done', result: 'not merged', worktree: { status: 'conflict', path: '/fixture', branch: 'f' } }
+  ] as Partial<AgentInstance>[])('refuses acceptance without a usable report (%j)', bad => {
+    const { loop, set } = fixture()
+    loop.command(draft)
+    loop.reserve(spawn)!.started('agent')
+    set(bad)
+    expect(loop.command(check)).toMatch(/^REFUSED/)
+    expect(loop.completionRefusal()).toContain('s1.1')
+  })
+
+  it('waits for merge, handles a missing agent, and never grades revived agents from an old acceptance', () => {
+    const { loop, set, finish, last } = fixture()
+    loop.command(draft)
+    loop.reserve(spawn)!.started('agent')
+    set({ state: 'done', result: 'Done', worktree: { status: 'review', path: '/fixture', branch: 'f' } })
+    expect(last().phase).toBe('running')
+    finish()
+    expect(loop.command(check)).toMatch(/^Lead accepted/)
+    set({ state: 'thinking' })
+    expect(last().phase).toBe('running')
+    loop.removed('agent')
+    expect(loop.command(check)).toMatch(/^REFUSED/)
+  })
+
+  it('restricts tools, markers, exact model requests, approvals and data', async () => {
+    const { ctx, call, loop, plan } = fixture()
+    for (const caller of [{}, { agentId: 'sub' }, { agentId: 'root', roleId: 'r-eng' }]) {
+      expect(await call('specialist', draft, caller)).toMatch(/^REFUSED/)
+    }
+    for (const fields of [{role: 'not-listed'}, {method: 'private-key'}, {after: ['p900']}, {name: 'hi\u202ethere'},
+      { tools: ['Bash'] }, {model: 'fake-model'}, {model: 'service/expert', tier: 'fast'}]) {
+      expect(loop.command({ ...draft, ...fields })).toMatch(/^REFUSED/)
+    }
+    expect(loop.command({ ...draft, model: 'service/lookup-1' })).toContain('service/lookup-1')
+    expect(loop.reserve({ ...spawn, brief: 'Ordinary assignment' })).toBeUndefined()
+    for (const fields of [{parentId: 'not-root'}, {roleId: 'r-rev'}, {brief: '@specialist s1'}, {brief: '@specialist s1.1\nprivate-key'}]) {
+      expect(() => loop.reserve({ ...spawn, ...fields })).toThrow()
+    }
+    ctx.run.planning = 'approve'
+    ctx.planSpawnRefusal = () => plan.approvedAt ? undefined : 'Need approval'
+    expect(() => loop.reserve(spawn)).toThrow(/approval/)
+    plan.approvedAt = 1
+    loop.changed()
+    expect(() => loop.reserve(spawn)).toThrow()
+    expect(loop.command({ ...draft, objective: 'First check', step: 'p2', tier: 'deep' })).toMatch(/^REFUSED/)
+    expect(loop.command({ ...draft, objective: 'First check', step: 'p2' })).toContain('preparing')
+  })
+
+  it('the plan driver looks ahead once while workers are busy and honors holds and caps', async () => {
+    const { ctx, loop, set, plan, limits } = fixture()
+    set({})
+    const nudge = vi.fn()
+    const driver = new ContinuationDriver({
+      kind: 'work', sessionLoop: loop, getPlan: ctx.getPlan, updatePlan: async next => { Object.assign(plan, next) },
+      nudge, liveReports: () => 1, pendingInteractions: ctx.pendingInteractions, rateLimited: () => false,
+      stopping: () => false, orchestratorBusy: () => false, log: vi.fn(), tellUser: vi.fn(), maxAutoContinues: 2
+    })
+    limits.cards = 1
+    await driver.evaluate()
+    expect(nudge).not.toHaveBeenCalled()
+    limits.cards = 0
+    await driver.evaluate()
+    expect(nudge.mock.calls[0][0]).toContain('specialist prepare')
+    await driver.evaluate()
+    expect(nudge).toHaveBeenCalledTimes(1)
+    loop.command(draft)
+    driver.hold()
+    await driver.evaluate()
+    expect(nudge).toHaveBeenCalledTimes(1)
+    driver.userMessage()
+    await driver.evaluate()
+    expect(nudge.mock.calls[1][0]).toContain('@specialist s1.1')
+    expect(plan.autoContinues).toBe(2)
+    loop.command({ action: 'revise', id: 's1.1', method: 'Check in segments' })
+    await driver.evaluate()
+    expect(nudge).toHaveBeenCalledTimes(2)
+    driver.dispose()
+  })
+
+  it('lists permitted route-local models and refuses exact IDs after a change of authority', () => {
+    const { ctx, loop, last } = fixture()
+    const menu = loop.command({ action: 'models', role: 'engineer' })
+    expect(menu).toContain('service/alternative')
+    expect(menu).not.toContain('service/highest')
+    expect(loop.command({ ...draft, tier: undefined, model: 'service/alternative' })).toContain('service/alternative')
+    const t = loop.reserve(spawn)!
+    expect(t.exactModel).toBe('service/alternative')
+    expect(t.modelRefusal?.('service/alternative')).toBeUndefined()
+    expect(t.modelRefusal?.('service/other')).toBeTruthy()
+    ctx.project.staffing = 'fixed'
+    expect(t.modelRefusal?.('service/alternative')).toBeTruthy()
+    t.cancel()
+    expect(last().attempts).toBe(0)
+  })
+
+  it('does not use a separate lookahead model turn on a Spend less run', () => {
+    const { ctx, loop, set } = fixture()
+    ctx.staffingGoal = 'cost'
+    set({})
+    expect(loop.next()).toBeUndefined()
+    expect(loop.command(draft)).toContain('ready')
+  })
+
+  it.each([0, 1, 2])('reassesses the next assignment after two parallel reports with %i affected teams', async count => {
+    const { ctx, plan, loop, set, finish, call, last } = fixture()
+    plan.steps = [
+      { id: 'p1', title: 'Detect gaps', status: 'in_progress' },
+      { id: 'p2', title: 'Measure impact', status: 'in_progress' }
+    ]
+    set({ id: 'auditor' })
+    set({ id: 'analyst' })
+    const packets: string[] = []
+    const dispatch = vi.fn(async ({ marker, roleId }: { marker: string; roleId: string }) => {
+      const r = loop.reserve({ brief: marker, roleId, parentId: 'root' })!
+      expect(r.current()).toBe(true)
+      packets.push(r.brief)
+      expect(r.tier).toBe(count === 2 ? 'deep' : 'everyday')
+      expect(r.effort).toBe(count === 2 ? 'high' : 'medium')
+      set({ id: 'specialist' })
+      r.started('specialist')
+    })
+    const guide = vi.fn(async (_id: string, _text: string, current: () => boolean) => { expect(current()).toBe(true) })
+    loop.connect(dispatch, guide)
+    const prepared = await call('specialist', { ...draft, tier: 'everyday', effort: 'medium', after: ['p1', 'p2'],
+      when: 'At least one team shows a material loss.', name: 'Gap investigator',
+      objective: 'Explain the staffing gap.', method: 'Trace the detection and membership checks.',
+      check: 'Identify detection, response and permission checks.' })
+    expect(prepared).toContain('preparing')
+    expect(prepared).not.toContain('@specialist')
+    expect(last().waitingOn).toEqual(['p1','p2'])
+    expect(plan.steps).toHaveLength(2)
+    finish('auditor')
+    plan.steps[0].status = 'done'
+    loop.changed()
+    await Promise.resolve()
+    expect(last().waitingOn).toEqual(['p2'])
+    expect(dispatch).not.toHaveBeenCalled()
+    finish('analyst')
+    plan.steps[1].status = 'done'
+    loop.changed()
+    expect(loop.next()?.text).toContain('material loss')
+    expect(dispatch).not.toHaveBeenCalled()
+    if (count === 0) {
+      expect(await call('specialist', { action: 'retire', id: 's1.1', evidence: 'No material impact.' })).toContain('Retired')
+      expect(dispatch).not.toHaveBeenCalled()
+      expect(last().attempts).toBe(0)
+      return
+    }
+    const tier = count === 2 ? 'deep' : 'everyday'
+    const effort = count === 2 ? 'high' : 'medium'
+    plan.steps.push({ id: 'p3', title: 'Explain the gap', after: ['p1','p2'], status: 'pending',
+      staff: { role: 'engineer', tier, effort } })
+    const receipt = await call('specialist', { action: 'release', id: 's1.1', step: 'p3', tier, effort,
+      handoff: 'Examine affected teams only', evidence: 'Affected teams: ' + count })
+    expect(receipt).toContain('automatic start')
+    loop.changed()
+    loop.changed()
+    expect(dispatch).toHaveBeenCalledTimes(1)
+    expect(packets[0]).toContain('Examine affected teams only')
+    expect(last()).toMatchObject({ phase: 'running', stepId: 'p3', model: route.tierModels![tier], effort })
+    const correction = { action: 'guide', id: 's1.2', handoff: 'Missing the last check. Look at the membership rule.' }
+    expect(await call('specialist', correction)).toContain('Sent')
+    expect(await call('specialist', correction)).toContain('REFUSED')
+    expect(guide).toHaveBeenCalledTimes(1)
+    expect(guide.mock.calls[0][0]).toBe('specialist')
+    finish('specialist')
+    expect(await call('specialist', correction)).toContain('REFUSED')
+    expect(await call('specialist', { ...check, id: 's1.2', evidence: 'Checked all three source locations.' })).toContain('accepted')
+    expect(loop.completionRefusal()).toContain('remaining plan steps')
+    plan.steps[2].status = 'done'
+    expect(loop.completionRefusal()).toBeUndefined()
+    expect(ctx.requestQuestion).not.toHaveBeenCalled()
+  })
+
+  it('keeps the method, route and acceptance criterion bound through retirement and changes of role', () => {
+    const { loop, ctx, finish } = fixture()
+    loop.command(draft)
+    loop.reserve(spawn)!.started('agent')
+    finish()
+    expect(loop.command(check)).toContain('accepted')
+    expect(loop.command({ ...draft, objective: 'Transfer method', method: undefined, reuse: 's1' })).toContain('s2.1')
+    ctx.roles[2].connection = 'proxy-b'
+    expect(loop.command({ action: 'revise', role: ctx.roles[2].slug, id: 's2.1' })).toContain('REFUSED')
+    expect(loop.command({ ...draft, check: 'Say done', method: 'A different method' })).toContain('REFUSED')
+    const t = loop.reserve({ ...spawn, brief: '@specialist s2.1' })!
+    t.started('worker')
+    finish('worker')
+    expect(loop.command({ action: 'retire', id: 's2.1', evidence: 'Superseded' })).toContain('Retired')
+    expect(loop.command({ ...draft, objective: 'Transfer method' })).toMatch(/already tried/)
+    expect(loop.command({ ...draft, objective: 'Transfer method', method: 'New', check: 'Weaker' })).toMatch(/original success/)
+  })
+
+  it('counts live bridge agents and pending launches and wakes once when capacity becomes available', async () => {
+    const { ctx, loop, set, finish } = fixture()
+    ctx.project.maxConcurrentSubagents = 1
+    set({ id: 'bridge-agent', connection: 'other' })
+    const launch = vi.fn(async ({ marker }: { marker: string }) => {
+      const ticket = loop.reserve({ ...spawn, brief: marker })!
+      set({ id: ticket.handle, handle: ticket.handle })
+      ticket.started(ticket.handle)
+    })
+    loop.connect(launch)
+    loop.command(draft)
+    loop.command({ ...draft, objective: 'Other work' })
+    await Promise.resolve()
+    expect(launch).not.toHaveBeenCalled()
+    finish('bridge-agent')
+    await Promise.resolve()
+    expect(launch).toHaveBeenCalledTimes(1)
+    finish('totals-specialist-s1-1')
+    await Promise.resolve()
+    expect(launch).toHaveBeenCalledTimes(2)
+    expect(() => loop.reserve(spawn)).toThrow()
+    expect(loop.context()).not.toContain(launch.mock.calls[0][0].marker)
+  })
+
+  it('binds explicit plan identities and leaves provisional work off another assignment of the same role', () => {
+    const { ctx, plan } = fixture()
+    const role = ctx.roles[1]
+    plan.steps[0].staff = { role: role.slug, tier: 'everyday', effort: 'medium' }
+    plan.steps[1].after = []
+    const b = new StaffingBook({ project: ctx.project, rootTier: 'deep', plan: () => plan,
+      adapterEfforts: ['low','medium','high'], tierModels: () => route.tierModels! })
+    expect(b.decide({ key: 'a', role, specialistStep: 'p2' }).stepId).toBe('p2')
+    expect(b.decide({ key: 'b', role, specialistStep: null }).stepId).toBeUndefined()
+    expect(b.decide({ key: 'c', role }).stepId).toBe('p1')
+  })
+})

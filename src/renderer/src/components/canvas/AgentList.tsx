@@ -35,6 +35,7 @@ const BUCKET_WORD: Record<AgentBucket, string> = { waiting: 'Waiting for you', w
 const BUCKET_STATE: Record<AgentBucket, StatusState> = { waiting: 'needs', working: 'working', failed: 'failed', other: 'idle', done: 'done' }
 
 interface RowProps {
+  assignment?: string
   agent: AgentInstance
   bucket: AgentBucket
   group: string | undefined
@@ -46,7 +47,7 @@ interface RowProps {
   stoppedAtLimit?: boolean
 }
 
-const AgentRow = memo(function AgentRow({ agent, bucket, group, selected, breathe, onSelect, stoppedAtLimit }: RowProps): ReactElement {
+const AgentRow = memo(function AgentRow({ agent, assignment, bucket, group, selected, breathe, onSelect, stoppedAtLimit }: RowProps): ReactElement {
   const stopped = stoppedAtLimit && bucket === 'failed'
   const doing = stopped ? 'Stopped at its spending limit' : nodeActivity(agent, { isRoot: agent.parentId === null })
   const model = agent.model ? friendlyModelName(agent.model) : ''
@@ -65,9 +66,9 @@ const AgentRow = memo(function AgentRow({ agent, bucket, group, selected, breath
         {initials(agent.name)}
       </span>
       <span className="agent-row-text">
-        <span className="agent-row-name">
+        <span className="agent-row-name" title={assignment ? agent.handle : undefined}>
           <span className="sr-only">{stopped ? 'Stopped' : BUCKET_WORD[bucket]}. </span>
-          {agentLabel(agent)}
+          {assignment ?? agentLabel(agent)}
         </span>
         <span className="agent-row-doing">{[model, doing, group && group !== agentLabel(agent) ? `under ${group}` : ''].filter(Boolean).join(' · ')}</span>
       </span>
@@ -91,6 +92,7 @@ const AgentRow = memo(function AgentRow({ agent, bucket, group, selected, breath
  * `filter` narrows to a bucket (the toolbar's "Show" group); it defaults to all.
  */
 export function AgentList({
+  assignments,
   agents,
   waitingIds,
   selectedId,
@@ -104,6 +106,7 @@ export function AgentList({
 }: {
   /** The run stopped at a spending limit: its failed agents read Stopped. */
   stoppedAtLimit?: boolean
+  assignments?: ReadonlyMap<string, string>
   agents: readonly AgentInstance[]
   waitingIds: ReadonlySet<string>
   selectedId: string | null
@@ -142,7 +145,7 @@ export function AgentList({
   const items = rows.map((a) => {
     const bucket = agentBucket(a, waitingIds)
     const breathe = bucket === 'working' && breathing < BREATHE_MAX_NODES ? breathing++ : undefined
-    return <AgentRow key={a.id} agent={a} bucket={bucket} group={groupName(a)} selected={a.id === selectedId} breathe={breathe} onSelect={onSelect} stoppedAtLimit={stoppedAtLimit} />
+    return <AgentRow key={a.id} agent={a} assignment={assignments?.get(a.id)} bucket={bucket} group={groupName(a)} selected={a.id === selectedId} breathe={breathe} onSelect={onSelect} stoppedAtLimit={stoppedAtLimit} />
   })
 
   const onSearchKey = (e: KeyboardEvent<HTMLDivElement>): void => {

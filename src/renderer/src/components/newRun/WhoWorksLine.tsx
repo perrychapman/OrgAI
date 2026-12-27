@@ -68,6 +68,7 @@ export function WhoWorksLine({
   onSchedule,
   modeSwitch,
   askLead,
+  proactive,
   before
 }: {
   project: Project
@@ -86,6 +87,8 @@ export function WhoWorksLine({
   modeSwitch?: ReactNode
   /** The Ask mode's one-line explanation. */
   askLead?: string
+  /** The lead can start temporary specialists in eligible Team runs. This applies to the draft alone. */
+  proactive?: { checked: boolean; onChange: (checked: boolean) => void }
   /** Shown first, right under the box (the refused-limit line). */
   before?: ReactNode
 }): ReactElement {
@@ -222,6 +225,16 @@ export function WhoWorksLine({
               )
             })}
           </ul>
+          {proactive && (
+            <div className="nr-who-specialists">
+              <Checkbox
+                {...proactive}
+                label="Let the lead add specialists"
+                description="The lead can bring in temporary specialists as the plan develops, using the team’s permissions and this run’s limits."
+                testId="new-run-proactive"
+              />
+            </div>
+          )}
         </Disclosure>
       )}
     </div>

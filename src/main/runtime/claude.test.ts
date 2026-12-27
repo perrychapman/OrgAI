@@ -491,6 +491,13 @@ describe('HarnessCallerTracker', () => {
       expect(t.resolveKnown(R, meta('sub-call'), true)).toBe('sub-1')
       expect(t.resolveKnown(R, meta('root-call'), true)).toBe(ROOT_AGENT_ID)
     })
+    it('does not use the sighting of a different tool to authenticate the caller', () => {
+      const t = new HarnessCallerTracker()
+      t.record(T, 'other-tool', undefined)
+      t.record(R, 'report-call', 'report-1')
+      expect(t.resolveKnown(R, meta('other-tool'), true)).toBeUndefined()
+      expect(t.resolveKnown(R, meta('report-call'), true)).toBe('report-1')
+    })
     it('a first-in-first-out guess is the root only while no report is live', () => {
       const t = new HarnessCallerTracker()
       t.record(R, 'a', undefined)

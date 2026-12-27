@@ -87,6 +87,7 @@ import RuleRequestCard from '../components/RuleRequestCard'
 import MergeReviewCard from '../components/MergeReviewCard'
 import { FrameProvider, useFrameAnnounce } from '../components/layout/frameAnnounce'
 import { LiveDock, type DockReport } from '../components/live/LiveDock'
+import { specialistSignal } from '../lib/sessionSpecialists'
 import { DECISIONS_COMPACT_BELOW, DECISIONS_COMPACT_MARGIN, dockStateOf } from '../lib/liveDock'
 import { stoppedAtLimit } from '../lib/runHold'
 import { decisionsShown, interruptedText, lastBeforeIsYours, streamMarks } from '../lib/liveStream'
@@ -564,6 +565,16 @@ function RunView({ project, runId, registerJarvis }: {
   const showTab = (tab: Parameters<typeof setSideTab>[0]): void => {
     showDock(false)
     setSideTab(tab)
+  }
+  const openPlan = (): void => {
+    const from = document.activeElement
+    showTab('plan')
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const active = document.activeElement
+      if (active !== from && active !== document.body) return
+      const tabs = bodyRef.current?.querySelectorAll<HTMLElement>('[data-testid="side-tab-plan"][aria-selected="true"]')
+      Array.from(tabs ?? []).find((tab) => tab.getClientRects().length > 0)?.focus({ preventScroll: true })
+    }))
   }
   // A tab asked for from elsewhere (a knowledge item opened in a run window, a file shown in the Files tab) shows the
   // panel first; the dock's own tab clicks happen while it is open, so they change nothing here.
@@ -1733,6 +1744,7 @@ function RunView({ project, runId, registerJarvis }: {
   const ciStatus = ci && (!sessionOpen && ['watching', 'queued', 'running', 'retrying'].includes(ci.state)
     ? ciLabels.stopped : ciLabels[ci.state])
   const sceneInspector = usesScenePalette(options.presentation) || factoryOn
+  const planSignal = specialistSignal(run.sessionLoop, !sessionOpen)
   const voiceRunId = !registerJarvis && sendMode === 'reply' && !session && !run.summary.hold ? runId : undefined
   const officeMessages = usesScenePalette(options.presentation) && selectedAgent ? (messages ?? []).filter((m) => m.from === selectedAgent.id || m.to === selectedAgent.id) : []
 
@@ -1763,7 +1775,7 @@ function RunView({ project, runId, registerJarvis }: {
       )}
       {savingAsProject && <SaveAsProjectDialog summary={run.summary} onClose={() => setSavingAsProject(false)} />}
       <ProposalNextNote runId={run.summary.id} />
-      <div className="live-split" ref={bodyRef} data-layout={layout} data-dock={dockState}>
+      <div className="live-split" ref={bodyRef} data-layout={layout} data-dock={dockState} data-specialists={planSignal ? '' : undefined}>
         <div className="live-main">
           <div className="live-canvas" ref={canvasRef} data-place={drawerPlace} data-testid="live-canvas" data-file-beside={chartFileWidth !== null || undefined} style={chartFileWidth === null ? undefined : { '--live-file-width': `${chartFileWidth}px` } as CSSProperties}>
             <RunMetaAnnouncer run={run} />
@@ -1968,7 +1980,7 @@ function RunView({ project, runId, registerJarvis }: {
             </div>
             {!conversation && !focusAgentId && run.plan && run.plan.steps.length > 0 && (
               <div className="live-planstrip" data-float={drawerPlace}>
-                <PlanStrip plan={run.plan} onOpenPlan={() => showTab('plan')} />
+                <PlanStrip plan={run.plan} signal={planSignal} onOpenPlan={openPlan} />
               </div>
             )}
           </div>

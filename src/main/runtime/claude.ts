@@ -82,7 +82,7 @@ import { requireClaudeExecutable } from './claudeBinary'
 import { PartialText } from './claudePartial'
 import { buildSkillPlugin, livePluginNames, pluginStale, skillGate, type SkillPlugin } from './claudeSkills'
 import { HOST_CHANGE_LEAD } from './hostConfigNotice'
-import { SETUP_TOOLS_INSTRUCTIONS, datum, harnessToolsFor, isBlockingHarnessTool, type BackgroundReport, type ConfigChange, type ConfigChangeResult, type HarnessTool, type HarnessToolAudience, type HarnessToolCaller, type McpAttachResult } from './harnessTools'
+import { SETUP_TOOLS_INSTRUCTIONS, bridgedResultText, datum, harnessToolsFor, isBlockingHarnessTool, type BackgroundReport, type ConfigChange, type ConfigChangeResult, type HarnessTool, type HarnessToolAudience, type HarnessToolCaller, type McpAttachResult } from './harnessTools'
 import { agentInstalledServers, isMcpGated, mcpCallDenial, rolesGrantedServer, withoutServerRules } from './mcpGrants'
 import {
   REFERENCE_EDIT_TOOLS,
@@ -110,6 +110,7 @@ import { CLAUDE_HOOK_CONTEXT_INLINE_MAX, ReadTextStore, briefFiles, buildContext
 import { waitingNote, waitingNoteExcluded } from './waitingNote'
 import { resolveParent } from './agentTree'
 import { agentBriefOf, spawnCapRefusal } from './spawnCaps'
+import type { SpecialistLaunch, SpecialistReservation } from './sessionLoopApi'
 import {
   mapRateLimitEvent,
   mapUsageResponse,
@@ -128,6 +129,9 @@ import {
 const USAGE_POLL_MS = 60_000
 const USAGE_METHOD = 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET'
 const DEFAULT_OPUS_GUARD = 80
+const SPECIALIST_TOOL = 'specialist'
+const SPECIALIST_COMPACTION_CHARS = 2_000
+const SPECIALIST_MARKER = /^\s*@specialist\b/i
 
 type UserContent = SDKUserMessage['message']['content']
 
@@ -1111,7 +1115,7 @@ export function buildAgents(
     const isRoot = role.reportsTo === null
     if (!isRoot && bridgedIds.has(role.id)) continue
     const tools: string[] = [...role.tools]
-    for (const t of harness) if (isRoot || t.audience === 'all' || (role.canSpawn && t.audience === 'spawners')) tools.push(`${ORGAI_TOOL_PREFIX}${t.name}`)
+    for (const t of harness) if ((isRoot && !ctx.bridgedChild) || t.audience === 'all' || (role.canSpawn && t.audience === 'spawners')) tools.push(`${ORGAI_TOOL_PREFIX}${t.name}`)
     if (role.canSpawn) tools.push(SPAWN_TOOL)
     // A lead addresses its running reports by handle, so it always gets the messaging tools on work runs.
     if (role.canSpawn && !isSetup) for (const t of [MESSAGE_TOOL, LIST_AGENTS_TOOL]) if (!tools.includes(t)) tools.push(t)
@@ -1125,6 +1129,7 @@ export function buildAgents(
       description: role.description,
       prompt: buildRolePrompt(role, ctx.roles, ctx.project, {
         isSetup,
+        sessionLoop: isRoot && !!ctx.sessionLoop && !!ctx.dispatchSpecialist,
         isolation,
         // The orgai read allowance, the same value the session's self-control gate checks with.
         ...(extra.cliReads === true ? { cliReads: true } : {}),
@@ -1500,6 +1505,8 @@ export class HarnessCallerTracker {
    * a guess: it counts only as the root, and only while no report is live (nothing else could have made the call).
    */
   resolveKnown(toolName: string, meta: unknown, reportsLive: boolean): string | undefined {
+    const id = toolUseIdFromMeta(meta)
+    if (id && !this.queues.get(toolName)?.some((call) => call.toolUseId === id)) return undefined
     const { agentId, how } = this.take(toolName, meta)
     if (how === 'id') return agentId ?? ROOT_ID
     return how === 'queue' && agentId === undefined && !reportsLive ? ROOT_ID : undefined
@@ -1571,8 +1578,12 @@ export function buildHarnessServer(
         // produce_output with a template reads an existing file the way read_document does, so it is resolved the same way;
         // without a template it is resolved as before.
         const doc = t.name === READ_DOCUMENT_TOOL || t.name === EDIT_DOCUMENT_TOOL || (t.name === OUTPUT_TOOLS.produce && hasTemplateArg(args))
-        const known = t.name === KNOWLEDGE_RECALL_TOOL || doc
+        const specialistDelegate = t.name === BRIDGE_HARNESS_TOOLS.delegate && isSpecialistBrief(args)
+        const known = t.name === KNOWLEDGE_RECALL_TOOL || t.name === SPECIALIST_TOOL || specialistDelegate || doc
         const agentId = known ? callers.resolveKnown(ORGAI_TOOL_PREFIX + t.name, meta, reportsLive()) : callers.resolve(ORGAI_TOOL_PREFIX + t.name, meta)
+        if (specialistDelegate && agentId !== ROOT_ID) {
+          return { content: [{ type: 'text' as const, text: 'REFUSED: only the identified run lead can launch specialists.' }] }
+        }
         // delegate_agent, read_document and edit_document: the calling report's role too (missing = the root role, which is right for the root).
         const wantsRole = t.name === BRIDGE_HARNESS_TOOLS.delegate || doc
         const roleId = wantsRole && agentId && agentId !== ROOT_ID ? roleOf?.(agentId) : undefined
@@ -1586,6 +1597,11 @@ export function buildHarnessServer(
       })
     )
   })
+}
+
+function isSpecialistBrief(args: unknown): boolean {
+  const brief = (args as { brief?: unknown } | null | undefined)?.brief
+  return typeof brief === 'string' && SPECIALIST_MARKER.test(brief)
 }
 
 /** True when a tool's arguments carry a non-empty string `template` (read as unknown input). */
@@ -1742,6 +1758,8 @@ export class ClaudeSession implements RuntimeSession {
   private handles = new HandleNamer()
   /** Agent tool_use id -> the handle the report was spawned with; stored on the agent at task_started. */
   private spawnHandles = new Map<string, string>()
+  /** Specialist handles are unique even when a native Agent call supplies its own name. */
+  private specialistHandles = new Set<string>()
   /** Native spawns this session let through and how many the hook rewrote, by reason (countSpawn). */
   private spawnStats = { spawns: 0, rewritten: 0, reasons: new Map<SpawnRewriteReason, number>(), summarized: false }
   /** agent id -> message id -> latest usage, so streamed and re-sent messages are counted once. */
@@ -1978,7 +1996,10 @@ export class ClaudeSession implements RuntimeSession {
     roleId?: string
     brief?: string
     release?: (agentId?: string) => void
+    specialist?: SpecialistReservation
   }>()
+  /** Specialists reserved by hooks that are still waiting for assignment approval. */
+  private preparingSpecialists = new Map<string, () => void>()
   /** Approved, unstarted spawns that existed when interrupt() was called: swept once their caller's turn is over. */
   private spawnsCutByInterrupt = new Set<string>()
   /**
@@ -2144,6 +2165,7 @@ export class ClaudeSession implements RuntimeSession {
         return last
       },
       pendingInteractions: () => ctx.pendingInteractions(),
+      sessionLoop: ctx.sessionLoop,
       rateLimited: () => this.limited,
       // A window-cap stop waits for the user like an interrupt does.
       stopping: () => this.ending || this.capTripped || this.abort.signal.aborted,
@@ -2171,6 +2193,9 @@ export class ClaudeSession implements RuntimeSession {
       }
     })
     this.finished = this.run()
+    if (this.liveRoster && ctx.dispatchSpecialist) {
+      ctx.sessionLoop?.connect?.((launch) => this.launchSpecialist(launch), ctx.guideSpecialist)
+    }
   }
 
   // ---------- public API ----------
@@ -2254,6 +2279,7 @@ export class ClaudeSession implements RuntimeSession {
 
   async interrupt(): Promise<void> {
     this.assignmentInterruptGeneration += 1
+    this.cancelSpecialistPreparations()
     this.cancelGuardedSends(new Error('The Claude send was interrupted.'))
     // An interrupted turn waits for the user; no automatic continue (and no MCP restart) until they reply.
     this.continuation.hold()
@@ -2340,7 +2366,8 @@ export class ClaudeSession implements RuntimeSession {
       const caller = entry.caller === ROOT_ID ? undefined : this.agents.get(entry.caller)
       const callerRunning = !!caller && caller.state !== 'done' && caller.state !== 'error'
       if (entry.caller !== ROOT_ID && callerRunning) continue
-      this.finishPendingSpawn(id)
+      if (entry.specialist) this.staffingRefused(id)
+      else this.finishPendingSpawn(id)
     }
   }
 
@@ -2348,11 +2375,31 @@ export class ClaudeSession implements RuntimeSession {
     const entry = this.spawnModes.get(id)
     this.spawnModes.delete(id)
     this.spawnsCutByInterrupt.delete(id)
-    entry?.release?.(agentId)
+    try {
+      entry?.release?.(agentId)
+    } finally {
+      const specialist = entry?.specialist
+      if (specialist && agentId) specialist.started(agentId)
+      else if (specialist) {
+        this.specialistHandles.delete(specialist.handle.toLowerCase())
+        this.spawnHandles.delete(id)
+        this.isolatedSpawns.delete(id)
+        specialist.cancel()
+      }
+    }
   }
 
   private clearPendingSpawns(): void {
-    for (const id of this.spawnModes.keys()) this.finishPendingSpawn(id)
+    this.cancelSpecialistPreparations()
+    for (const [id, entry] of this.spawnModes) {
+      if (entry.specialist) this.staffingRefused(id)
+      else this.finishPendingSpawn(id)
+    }
+  }
+
+  private cancelSpecialistPreparations(): void {
+    for (const cancel of this.preparingSpecialists.values()) cancel()
+    this.preparingSpecialists.clear()
   }
 
   /** A message from another run's orchestrator. RunManager writes the transcript block, so none is written here. */
@@ -2788,7 +2835,8 @@ export class ClaudeSession implements RuntimeSession {
     const required = this.startObligations[this.rootId] ?? []
     const delivered = new Set([...this.agents.values()].filter((a) => a.id !== ROOT_ID && a.state === 'done' && !!a.result).map((a) => a.roleId))
     const owed = required.filter((id) => !delivered.has(id)).map((id) => this.roleOfId(id)?.name ?? id)
-    return compactionStateText({ plan: this.ctx.getPlan(), live, owed })
+    const specialists = this.ctx.sessionLoop?.context().trim().slice(0, SPECIALIST_COMPACTION_CHARS)
+    return [compactionStateText({ plan: this.ctx.getPlan(), live, owed }), specialists].filter(Boolean).join('\n\n')
   }
 
   private reportFinished(agentId?: string): void {
@@ -3470,6 +3518,58 @@ export class ClaudeSession implements RuntimeSession {
     return undefined
   }
 
+  /** The controller authorized a ready specialist. The host owns reservation and provider start. */
+  private async launchSpecialist(launch: SpecialistLaunch): Promise<void> {
+    const dispatch = this.ctx.dispatchSpecialist
+    const runStatus = this.ctx.run.status
+    if (!dispatch || this.ending || this.abort.signal.aborted || this.held || this.interruptPending || this.capTripped || this.limited || this.authFailed ||
+        runStatus === 'stopping' || runStatus === 'finished' || runStatus === 'paused' || runStatus === 'error' ||
+        this.ctx.autoContinue === false || this.ctx.callerCurrent?.(ROOT_ID) === false || !this.agents.has(ROOT_ID) || this.ctx.pendingInteractions()) {
+      throw new Error('Specialist launch is unavailable while the run is held or stopping.')
+    }
+    const planRefusal = this.ctx.planSpawnRefusal?.()
+    if (planRefusal) throw new Error(planRefusal)
+    if (this.ctx.getPlan()?.status !== 'active') throw new Error('Specialists need an active plan.')
+    const root = this.ctx.roles.find((role) => role.id === this.rootId && role.reportsTo === null)
+    const target = this.ctx.roles.find((role) => role.id === launch.roleId && role.slug === launch.role)
+    if (!target || !root?.canSpawn || !root.spawnable.includes(target.id)) {
+      throw new Error('The run lead no longer has access to this specialist profile.')
+    }
+
+    return new Promise<void>((resolve, reject) => {
+      let report: BackgroundReport | undefined
+      let ended = false
+      const finish = (result: BridgeSpawnResult) => {
+        if (ended) return
+        ended = true
+        if (!report) {
+          reject(new Error(result.ok ? 'The specialist finished without registering a worker.' : redactSecrets(result.text, this.secrets)))
+          return
+        }
+        this.backgroundEnded(report, result, bridgedResultText(result, report.roleName))
+      }
+      const failed = (error: unknown) => {
+        const text = redactSecrets(error instanceof Error ? error.message : 'The specialist could not start.', this.secrets)
+        finish({ agentId: report?.agentId ?? '', handle: report?.handle ?? launch.handle, ok: false, text })
+      }
+      try {
+        void dispatch({
+          role: target.id, brief: launch.marker, name: launch.handle, description: launch.name,
+          parentAgentId: ROOT_ID, parentRoleId: root.id,
+          onStarted: ({ agentId, handle }) => {
+            if (ended || report) return
+            report = { agentId, handle, roleName: launch.name, parentAgentId: ROOT_ID }
+            this.bridgedLive.set(agentId, report)
+            resolve()
+            this.noteActivity('subagent')
+          }
+        }, () => this.planGuardSteers()).then(finish, failed).catch(() => this.log('warn', 'Could not deliver a specialist result.'))
+      } catch (error) {
+        failed(error)
+      }
+    })
+  }
+
   /**
    * A background bridged report ended: it stops counting as live and its result (bridgedResultText) goes to the
    * orchestrator as a harness message. While the run is held (interrupt, window cap) or when the harness stopped the
@@ -3486,8 +3586,11 @@ export class ClaudeSession implements RuntimeSession {
     }
     const message = `Harness: ${text}`
     const summary = result.stopped ? `${report.handle} was stopped.` : result.ok ? `${report.handle} reported back.` : `${report.handle} failed.`
-    if (result.stopped || this.held || this.capTripped) this.holdNotice(message, summary)
-    else this.notifyOrchestrator(message, 'Reading a report…', { summary })
+    if (result.stopped || this.held || this.capTripped || this.limited) this.holdNotice(message, summary)
+    else {
+      this.notifyOrchestrator(message, 'Reading a report…', { summary })
+      if (result.ok) this.ctx.delegation?.delivered(report.agentId)
+    }
   }
 
   /** RuntimeSession.nudge: the root's one delegation correction. A harness message, never counted as an auto-continue. */
@@ -3815,16 +3918,17 @@ export class ClaudeSession implements RuntimeSession {
     key: string,
     parentAgentId: string | undefined,
     target: Role,
-    toolInput: Record<string, unknown>
+    toolInput: Record<string, unknown>,
+    specialist?: SpecialistReservation
   ): Promise<{ model?: string; effort?: Effort; drop: Array<'model' | 'effort'>; stepId?: string }> {
-    const callModel = typeof toolInput.model === 'string' ? toolInput.model.trim() : undefined
+    const callModel = !specialist && typeof toolInput.model === 'string' ? toolInput.model.trim() : undefined
     const callAlias = callModel && SPAWN_MODEL_ALIASES.has(callModel) ? callModel : undefined
-    if ('model' in toolInput && !callAlias) {
+    if (!specialist && 'model' in toolInput && !callAlias) {
       const shown = callModel && validModelId(callModel) ? `the model "${callModel}"` : 'an invalid model'
       this.log('warn', `Dropped ${shown} on a spawn of ${target.slug}: a spawn takes only ${[...SPAWN_MODEL_ALIASES].join(', ')}.`)
     }
-    const callTier = callModel ? settingTier(callModel) : undefined
-    const callEffort = isEffort(toolInput.effort) ? toolInput.effort : undefined
+    const callTier = specialist ? specialist.tier : callModel ? settingTier(callModel) : undefined
+    const callEffort = specialist ? specialist.effort : isEffort(toolInput.effort) ? toolInput.effort : undefined
     const onCall = callTier || callEffort ? { ...(callTier ? { tier: callTier } : {}), ...(callEffort ? { effort: callEffort } : {}) } : undefined
     const planGuard = this.planGuardSteers()
     // Project.askBeforeStrongerModel: a result on a stronger model than the role's own waits for the user's answer here
@@ -3840,6 +3944,7 @@ export class ClaudeSession implements RuntimeSession {
           role: target,
           ...(parentAgentId ? { parentAgentId } : {}),
           ...(call ? { onCall: call } : {}),
+          ...(specialist ? { specialistStep: specialist.stepId ?? null } : {}),
           planGuard
         })
       },
@@ -3901,6 +4006,8 @@ export class ClaudeSession implements RuntimeSession {
             ? { model: this.liveRootModel(), ...(rootTier ? { tier: rootTier } : {}) }
             : { model: 'inherit', ...(resolved.tier ? { tier: resolved.tier } : {}) }
     if (runEffort) ran.effort = runEffort
+    const refusal = specialist?.modelRefusal?.(ran.model)
+    if (refusal) throw new Error(refusal)
     if (this.staffingRan.size >= 100) this.staffingRan.delete(this.staffingRan.keys().next().value!)
     this.staffingRan.set(key, ran)
 
@@ -4481,6 +4588,17 @@ export class ClaudeSession implements RuntimeSession {
     const preToolUse: HookCallback = async (raw, _toolUseId, options) => {
       const input = raw as PreToolUseHookInput
       const agentId = input.agent_id ?? ROOT_ID
+      if (input.tool_name === `${ORGAI_TOOL_PREFIX}${SPECIALIST_TOOL}` && input.agent_id) {
+        return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Only the run lead can manage session specialists.' } }
+      }
+      // A projected child runs as the query's main thread, but its backing report still owns its built-in tool grants.
+      if (this.ctx.bridgedChild && this.ctx.beginAssignment && !input.agent_id && !isMcpGated(input.tool_name)) {
+        const tools = this.queryGrants?.get(this.root.slug)?.tools
+        const toolName = input.tool_name === 'Task' ? SPAWN_TOOL : input.tool_name
+        if (!tools?.has(toolName)) {
+          return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'This tool is outside the specialist’s access profile.' } }
+        }
+      }
       // A hook from a report that had stopped is the first sign of its new activation (hooks reach the session in the
       // CLI's order, so it follows that report's SubagentStop): its branch is active again before this call is judged.
       // Bookkeeping only, no allow path.
@@ -4586,6 +4704,9 @@ export class ClaudeSession implements RuntimeSession {
       // delegate_agent's own caller is a first-in-first-out guess (HarnessCallerTracker), so the org chart is enforced
       // here from the hook's agent_type, before any allow path.
       if (input.tool_name === `${ORGAI_TOOL_PREFIX}${BRIDGE_HARNESS_TOOLS.delegate}`) {
+        if (this.ctx.dispatchSpecialist && this.ctx.sessionLoop?.connect && isSpecialistBrief(input.tool_input)) {
+          return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'OrgAI launches ready specialists automatically.' } }
+        }
         const delegateDenial = this.delegateDenial(input)
         if (delegateDenial) {
           this.log('warn', `Blocked ${input.tool_name} by ${this.agents.get(agentId)?.name ?? agentId}: ${delegateDenial}`)
@@ -4641,7 +4762,7 @@ export class ClaudeSession implements RuntimeSession {
           this.log('warn', `Blocked spawn: ${parentSlug} -> ${requested || '(unspecified)'}: ${reason}`)
           return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }
         }
-        const checkSpawn = (): { denial: string } | { parentRole: Role; target: Role } => {
+        const checkSpawn = (excludePending?: string): { denial: string } | { parentRole: Role; target: Role } => {
           // A running caller of a retired role keeps that role. Its targets must come from the live roster.
           const parentRole = input.agent_type ? this.callerRole(input) : this.root
           const bridgedDenial = bridgedSpawnDenial(this.ctx, requested)
@@ -4665,34 +4786,82 @@ export class ClaudeSession implements RuntimeSession {
           const planDenial = this.ctx.planSpawnRefusal?.()
           if (planDenial) return { denial: planDenial }
           // Approved spawns without an agent yet count toward the live caps.
+          const extra = this.ctx.spawnCapAgents?.() ?? []
+          const pending = [...this.spawnModes].filter(([id]) => id !== excludePending).map(([, entry]) => entry.roleId)
+          // The native SDK cannot see agents executing in other queries.
+          // Pending approved launches occupy capacity until task_started.
+          const outside = extra.filter(a => a.state !== 'done' && a.state !== 'error' && !this.agents.has(a.id))
+          if (outside.length && this.ctx.sessionLoop) {
+            const local = [...this.agents.values()].filter(a => a.id !== ROOT_ID && a.state !== 'done' && a.state !== 'error')
+            if (local.length + outside.length + pending.length >= effectiveSubagentLimits({ ...this.ctx.project, roles: this.ctx.roles }).concurrency)
+              return { denial: 'All report slots are occupied or reserved. Wait for the next handoff.' }
+          }
           const capDenial = spawnCapRefusal({
             project: this.ctx.project, roles: this.ctx.roles, roleId: target.id, agents: this.agents.values(),
-            extraAgents: this.ctx.spawnCapAgents?.() ?? [], pending: [...this.spawnModes.values()].map((e) => e.roleId)
+            extraAgents: extra, pending
           })
           return capDenial ? { denial: capDenial } : { parentRole, target }
         }
         const checked = checkSpawn()
         if ('denial' in checked) return denySpawn(checked.denial)
         let { parentRole, target } = checked
-        const brief = typeof toolInput.prompt === 'string' ? toolInput.prompt : ''
+        const requestedBrief = typeof toolInput.prompt === 'string' ? toolInput.prompt : ''
+        const sessionLoop = this.ctx.sessionLoop
+        if (sessionLoop?.connect && this.ctx.dispatchSpecialist && SPECIALIST_MARKER.test(requestedBrief)) {
+          return denySpawn('OrgAI launches ready specialists automatically.')
+        }
+        if (!sessionLoop && SPECIALIST_MARKER.test(requestedBrief)) return denySpawn('Session specialists are unavailable in this run.')
+        if (this.spawnModes.get(input.tool_use_id)?.specialist || this.preparingSpecialists.has(input.tool_use_id)) return denySpawn('This specialist spawn is already pending.')
+        let specialist: SpecialistReservation | undefined
+        try {
+          specialist = sessionLoop?.reserve({ roleId: target.id, parentId: agentId, brief: requestedBrief })
+        } catch (error) {
+          return denySpawn(error instanceof Error ? datum(error.message, 300) : 'OrgAI could not reserve this specialist.')
+        }
+        const brief = specialist?.brief ?? requestedBrief
+        const specialistHandle = specialist?.handle.toLowerCase()
         let guidance: string | undefined
         let release: ((agentId?: string) => void) | undefined
+        let assignmentCurrent: (() => boolean) | undefined
         let cancelled: (() => boolean | undefined) | undefined
+        let handleReserved = false
+        let pendingRegistered = false
+        let preparationCancelled = false
+        const cancelPreparation = () => {
+          if (!specialist || preparationCancelled) return
+          preparationCancelled = true
+          if (specialistHandle && handleReserved) this.specialistHandles.delete(specialistHandle)
+          specialist.cancel()
+        }
         const cancelledDenial = 'The assignment was cancelled before the report could start.'
         try {
           try {
-            if (this.ctx.prepareAssignment) {
+            if (specialist && specialistHandle) {
+              if (this.specialistHandles.has(specialistHandle) || [...this.spawnHandles.values()].some((handle) => handle.toLowerCase() === specialistHandle)) {
+                return denySpawn('This specialist handle is already in use.')
+              }
+              this.specialistHandles.add(specialistHandle)
+              this.handles.reserve(specialist.handle)
+              handleReserved = true
+              this.preparingSpecialists.set(input.tool_use_id, cancelPreparation)
+              options?.signal?.addEventListener('abort', cancelPreparation, { once: true })
+            }
+            if (this.ctx.prepareAssignment || specialist) {
               const interruptGeneration = this.assignmentInterruptGeneration
               const restarts = this.restarts
               cancelled = () => options?.signal?.aborted || this.abort.signal.aborted || this.ending ||
                 this.held || this.interruptPending || this.capTripped || this.limited ||
-                this.assignmentInterruptGeneration !== interruptGeneration || this.restarts !== restarts
+                this.assignmentInterruptGeneration !== interruptGeneration || this.restarts !== restarts ||
+                preparationCancelled || specialist?.current() === false || assignmentCurrent?.() === false
               if (cancelled()) return denySpawn(cancelledDenial)
+            }
+            if (this.ctx.prepareAssignment) {
               const assignment = await this.ctx.prepareAssignment({
                 roleId: target.id, brief, ...(input.agent_id ? { parentId: input.agent_id } : {})
               })
               release = assignment.release
-              if (cancelled()) return denySpawn(cancelledDenial)
+              if (specialist) assignmentCurrent = assignment.current
+              if (cancelled?.()) return denySpawn(cancelledDenial)
               if (input.agent_id && this.stoppedBackground.has(input.agent_id)) return denySpawn(STOPPED_REPORT_DENIAL)
               if (assignment.denial) return denySpawn(assignment.denial)
               const callerDenial = input.agent_id
@@ -4713,11 +4882,21 @@ export class ClaudeSession implements RuntimeSession {
               caller: agentId,
               roleId: target.id,
               ...(spawnBrief ? { brief: spawnBrief } : {}),
-              ...(release ? { release } : {})
+              ...(release ? { release } : {}),
+              ...(specialist ? { specialist } : {})
             })
+            pendingRegistered = true
             release = undefined
           } finally {
-            release?.()
+            try {
+              release?.()
+            } finally {
+              if (specialist) {
+                if (this.preparingSpecialists.get(input.tool_use_id) === cancelPreparation) this.preparingSpecialists.delete(input.tool_use_id)
+                options?.signal?.removeEventListener('abort', cancelPreparation)
+                if (!pendingRegistered) cancelPreparation()
+              }
+            }
           }
         } catch {
           // SDK hook errors are non-blocking. Refuse the call if we could not complete preflight.
@@ -4732,9 +4911,11 @@ export class ClaudeSession implements RuntimeSession {
         const parentIsolated = !input.agent_id || !!this.integrator.worktreeOf(input.agent_id)
         const updates: Record<string, unknown> = {}
         // Every report gets a handle so peers and its lead can reach it with SendMessage({to: handle}).
-        const { handle, generated } = spawnHandle(this.handles, requested, toolInput.name)
+        const requestedHandle = typeof toolInput.name === 'string' && this.specialistHandles.has(toolInput.name.trim().toLowerCase()) ? undefined : toolInput.name
+        const { handle, generated } = specialist ? { handle: specialist.handle, generated: true } : spawnHandle(this.handles, requested, requestedHandle)
         this.spawnHandles.set(input.tool_use_id, handle)
-        if (generated) updates.name = handle
+        if (generated && toolInput.name !== handle) updates.name = handle
+        if (specialist) updates.prompt = brief
         // A call that already asks for the worktree is left as it is (the prompt tells the model to), but it is tracked
         // the same way, so the integrator merges its branch.
         const drop = new Set<string>()
@@ -4750,11 +4931,18 @@ export class ClaudeSession implements RuntimeSession {
         // Run staffing (orchestration-efficiency 4.3): the resolver decides the call's model alias and effort, the plan
         // guard included (near the weekly limit deep/top reports run on the everyday tier). Values the model wrote that
         // the resolver did not confirm are dropped. Decided only here, after every denial above.
-        const staff = await this.staffSpawn(input.tool_use_id, input.agent_id, target, toolInput)
+        const staff = await this.staffSpawn(input.tool_use_id, input.agent_id, target, toolInput, specialist)
         if (cancelled && (cancelled() || !this.spawnModes.has(input.tool_use_id) ||
             (input.agent_id && this.stoppedBackground.has(input.agent_id)))) {
           this.staffingRefused(input.tool_use_id)
           return denySpawn(cancelledDenial)
+        }
+        if (specialist) {
+          const current = checkSpawn(input.tool_use_id)
+          if ('denial' in current || current.target.id !== target.id) {
+            this.staffingRefused(input.tool_use_id)
+            return denySpawn('denial' in current ? current.denial : cancelledDenial)
+          }
         }
         for (const k of staff.drop) drop.add(k)
         // A value the call already carries is left as it is (no updatedInput for an unchanged call).
@@ -4976,7 +5164,7 @@ export class ClaudeSession implements RuntimeSession {
         ...(existing ?? this.ensureAgent(input.agent_id, { roleSlug: input.agent_type, parentId: ROOT_ID })),
         roleId: role?.id ?? null,
         roleSlug: input.agent_type,
-        name: role?.name ?? input.agent_type,
+        name: existing?.handle && this.specialistHandles.has(existing.handle.toLowerCase()) ? existing.name : role?.name ?? input.agent_type,
         state: 'thinking',
         activity: existing?.activity && existing.activity !== 'Starting…' ? existing.activity : 'Reading the brief…'
       })
@@ -5056,13 +5244,17 @@ export class ClaudeSession implements RuntimeSession {
     // deny stays a deny). The root gets its answers as harness messages instead (deniedCallAnswered). So do harness notes
     // for that report (tellAgent: what happened to its own report's branch).
     const preToolUseWithAnswers: HookCallback = async (raw, toolUseId, options) => {
-      const id = (raw as PreToolUseHookInput).tool_use_id
+      const input = raw as PreToolUseHookInput
+      const id = input.tool_use_id
       const out = await preToolUse(raw, toolUseId, options).catch((error: unknown): HookJSONOutput => {
-        if (!this.spawnModes.has(id)) throw error
+        const prompt = (input.tool_input as { prompt?: unknown } | undefined)?.prompt
+        const specialist = (input.tool_name === SPAWN_TOOL || input.tool_name === 'Task') && typeof prompt === 'string' && SPECIALIST_MARKER.test(prompt)
+        // Hook errors alone do not block an SDK tool call. A specialist without a valid preflight must be denied.
+        if (!this.spawnModes.has(id) && !specialist) throw error
         this.staffingRefused(id)
         return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Assignment preparation failed.' } }
       })
-      const agentId = (raw as PreToolUseHookInput).agent_id
+      const agentId = input.agent_id
       if (!agentId) return out
       const notes = [...(this.deniedAnswers.get(agentId) ?? []), ...(this.agentNotes.get(agentId) ?? [])]
       if (!notes.length) return out
@@ -5081,6 +5273,7 @@ export class ClaudeSession implements RuntimeSession {
       if (typeof input.tool_use_id === 'string') {
         this.deniedSightings.delete(input.tool_use_id)
         this.hookCwds.delete(input.tool_use_id)
+        if (this.spawnModes.get(input.tool_use_id)?.specialist) this.staffingRefused(input.tool_use_id)
       }
       return {}
     }
@@ -5132,12 +5325,20 @@ export class ClaudeSession implements RuntimeSession {
   /** The run's MCP servers with secrets, minus any a restarted query could not start with (droppedMcp). */
   private async resolvedServers(): Promise<ResolvedMcpServer[]> {
     const all = (await this.ctx.resolvedMcpServers?.()) ?? []
+    if (this.ctx.bridgedChild && this.ctx.beginAssignment) {
+      const granted = new Set(this.liveMcpServers().map((spec) => spec.name))
+      return all.filter((server) => granted.has(server.spec.name) && !this.droppedMcp.has(server.spec.name))
+    }
     return this.droppedMcp.size ? all.filter((r) => !this.droppedMcp.has(r.spec.name)) : all
   }
 
   /** The run's MCP servers as they are now (project servers plus run-scoped installs, with the card's roles). */
   private liveMcpServers(): McpServerSpec[] {
-    return this.ctx.mcpServers ? this.ctx.mcpServers() : (this.ctx.project.mcpServers ?? [])
+    const servers = this.ctx.mcpServers ? this.ctx.mcpServers() : (this.ctx.project.mcpServers ?? [])
+    if (this.ctx.bridgedChild && this.ctx.beginAssignment) {
+      return servers.filter((spec) => rolesGrantedServer(this.ctx.roles, servers, spec.name).length > 0)
+    }
+    return servers
   }
 
   /**
@@ -5255,7 +5456,7 @@ export class ClaudeSession implements RuntimeSession {
   /** The MCP gate for one call (mcp__ tools and the resource tools). Fails closed if the live server list cannot be read. */
   private mcpGateDenial(input: PreToolUseHookInput): string | undefined {
     try {
-      return mcpCallDenial(input.tool_name, { role: this.callerRole(input), isRoot: !input.agent_id }, this.liveMcpServers(), this.harnessAudiences, input.tool_input)
+      return mcpCallDenial(input.tool_name, { role: this.callerRole(input), isRoot: !input.agent_id && !this.ctx.bridgedChild }, this.liveMcpServers(), this.harnessAudiences, input.tool_input)
     } catch (e) {
       this.log('warn', `Could not read the run's MCP servers for ${input.tool_name}: ${(e as Error).message}`)
       return 'OrgAI could not check which MCP servers this agent may use, so the call was refused. Try again shortly.'
@@ -6674,6 +6875,7 @@ export class ClaudeSession implements RuntimeSession {
       this.queryBypass = first.allowDangerouslySkipPermissions === true
       this.queryMode = first.permissionMode ?? this.ctx.project.permissionMode
       if (this.ctx.assignmentCurrent?.() === false) throw new Error('The assignment was cancelled before the report could start.')
+      this.ctx.beginAssignment?.(first.model)
       this.q = query({ prompt: this.input, options: first })
       for (;;) {
         try {
@@ -6949,14 +7151,15 @@ export class ClaudeSession implements RuntimeSession {
                 })
               : undefined)
           // AgentInstance.brief: what the parent wrote on the Agent call, set once on the call's own task_started.
-          const spawnBrief = msg.tool_use_id ? this.spawnModes.get(msg.tool_use_id)?.brief : undefined
+          const spawn = msg.tool_use_id ? this.spawnModes.get(msg.tool_use_id) : undefined
+          const spawnBrief = spawn?.brief
           this.upsert({
             // The brief goes into the creation too, so the agent.upsert that first creates the agent already carries it.
             ...(existing ?? this.ensureAgent(msg.task_id, { roleSlug: slug, parentId, ...(spawnBrief ? { brief: spawnBrief } : {}) })),
             ...(spawnBrief && !existing?.brief ? { brief: spawnBrief } : {}),
             roleId: role?.id ?? null,
             roleSlug: slug,
-            name: role?.name ?? slug,
+            name: spawn?.specialist?.name ?? (existing?.handle && this.specialistHandles.has(existing.handle.toLowerCase()) ? existing.name : role?.name ?? slug),
             parentId,
             spawnToolUseId: msg.tool_use_id ?? null,
             activity: msg.description?.slice(0, 90) || existing?.activity || 'Starting…',
@@ -6964,7 +7167,7 @@ export class ClaudeSession implements RuntimeSession {
             ...(handle ? { handle } : {})
           })
           // The modes fixed when the hook approved the spawn and the parent's (review M1a/b) join the report's.
-          const spawnSnapshot = msg.tool_use_id ? this.spawnModes.get(msg.tool_use_id)?.modes : undefined
+          const spawnSnapshot = spawn?.modes
           if (msg.tool_use_id) this.finishPendingSpawn(msg.tool_use_id, msg.task_id)
           const resumed = this.gateKnown.has(msg.task_id)
           this.noteReportModes(msg.task_id, spawnSnapshot, this.parentModes(parentId), resumed ? this.modesInForce() : undefined)

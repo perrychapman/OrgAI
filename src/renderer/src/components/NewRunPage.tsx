@@ -109,7 +109,8 @@ export default function NewRunPage({ project, voice }: { project: Project; voice
   const needsSetup = setupPending(project)
   const kind = projectKindOf(project)
   const engagement = kind === 'engagement'
-  const rootName = project.roles.find((r) => r.reportsTo === null)?.name ?? 'the orchestrator'
+  const root = project.roles.find((r) => r.reportsTo === null)
+  const rootName = root?.name ?? 'the orchestrator'
   const canChooseMode = !needsSetup && !isVirtualProjectId(project.id)
   useNewRunStudio(voiceState, !!voice && canChooseMode && !jarvis)
   // A caller (Home's Start) may ask for a mode for this opening only: read once, never written to the sticky choice.
@@ -133,6 +134,8 @@ export default function NewRunPage({ project, voice }: { project: Project; voice
     if (consumed && canChooseMode && oneShotMode.jarvis) voice?.open()
   }, [oneShotMode, project.id, canChooseMode, voice?.open])
   const ask = canChooseMode && mode === 'ask'
+  const offersProactive = canChooseMode && !ask && project.autoContinue !== false &&
+    root?.canSpawn === true && project.roles.some((role) => role.id !== root.id && root.spawnable.includes(role.id))
   const setMode = (m: NewRunMode): void => {
     setModeState(m)
     try {
@@ -145,6 +148,7 @@ export default function NewRunPage({ project, voice }: { project: Project; voice
   const [pickedGoal, setPickedGoal] = useState<StaffingGoal | null>(null)
   const [extra, setExtra] = useState<boolean | null>(null)
   const [suggest, setSuggest] = useState(false)
+  const [proactive, setProactive] = useState(true)
   const [history, setHistory] = useState<{id:string; data:LearningSnapshot}>()
   const learning = history?.id === project.id ? history.data : undefined
   useEffect(() => {
@@ -187,6 +191,7 @@ export default function NewRunPage({ project, voice }: { project: Project; voice
     setPickedGoal(null)
     setExtra(null)
     setSuggest(false)
+    setProactive(true)
     setPickedModel(null)
     setPickedEffort(null)
     setOffGroups([])
@@ -206,7 +211,7 @@ export default function NewRunPage({ project, voice }: { project: Project; voice
   const defaultEffort = defaultRunEffort(runProject, ask)
   const runAdapter = (pickedModel ?? defaultModel)?.adapter ?? null
   const routingNow = useRef('')
-  const routingKey = JSON.stringify([project.id, project.updatedAt, project.permissionMode, defaultModel, pickedModel, pickedEffort, pickedMode, goal, tierModels, catalog, suggest])
+  const routingKey = JSON.stringify([project.id, project.updatedAt, project.permissionMode, defaultModel, pickedModel, pickedEffort, pickedMode, goal, tierModels, catalog, suggest, offersProactive, proactive])
   routingNow.current = routingKey
   const permissionChoices = useMemo(() => newRunPermissionChoices(), [])
   const shownMode = pickedMode ?? project.permissionMode
@@ -311,6 +316,7 @@ export default function NewRunPage({ project, voice }: { project: Project; voice
       ...(ask ? { team: 'single' as const } : {}),
       ...(sendGoal ? { goal: sendGoal } : {}),
       ...(teamRun && extra !== null ? { extraVerification: extra } : {}),
+      ...(offersProactive && !proactive ? { proactive: false as const } : {}),
       ...(proposal ? { recommendedModel:true, modelSelection: { model: proposal.model.model, connection: proposal.model.connection }, effort: proposal.effort } : {}),
       ...(proposal || (canChooseMode && pickedMode) ? {
         expectedPermissionMode: project.permissionMode, expectedProjectUpdatedAt: project.updatedAt } : {}),
@@ -511,6 +517,7 @@ export default function NewRunPage({ project, voice }: { project: Project; voice
                       limitUsd={limit.ok ? limit.usd : null}
                       onSchedule={() => setScheduleOpen(true)}
                       askLead={askLead}
+                      proactive={offersProactive ? { checked: proactive, onChange: setProactive } : undefined}
                       modeSwitch={
                         <span className="nr-mode" data-testid="new-run-mode">
                           <SegmentedControl<NewRunMode>

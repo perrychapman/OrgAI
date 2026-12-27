@@ -93,6 +93,7 @@ export const ATLAS_SURFACE_IDS = [
   'mcp-assistant-start',
   'skill-assistant-start',
   'run-strip',
+  'run-plan',
   'run-toolbar',
   'run-canvas-style',
   'run-legend',
@@ -505,13 +506,13 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
     path: [PROJ, 'Live', 'New run'],
     kind: 'section',
     scope: 'project',
-    summary: 'Write what the team should do and start a run. Choose Team to use the whole org chart or Ask for one assistant.',
+    summary: 'Write the task and start a Team run or Ask one assistant. For an eligible Team run, open Who works on it to choose whether the lead can add temporary specialists.',
     reach: [
       { via: 'menu', action: 'new-run' },
       { via: 'shortcut', label: 'Ctrl/Cmd+T' },
       { via: 'button', label: '+ tab', on: 'run-strip' }
     ],
-    testIds: ['new-run-mode', 'folder-trust-notice']
+    testIds: ['new-run-mode', 'new-run-who-toggle', 'new-run-proactive', 'folder-trust-notice']
   },
   {
     id: 'project-history',
@@ -1159,6 +1160,19 @@ export const ATLAS_SURFACES: readonly AtlasSurface[] = [
       { via: 'menu', action: 'save-chat-as-project' }
     ],
     testIds: ['run-strip', 'run-tabs', 'run-save-as-project']
+  },
+  {
+    id: 'run-plan',
+    label: 'Plan',
+    path: [PROJ, 'Live', 'Plan'],
+    kind: 'tab',
+    scope: 'run',
+    summary: 'Review plan progress and temporary specialists under their plan steps or in Related work. Expand an assignment for its prerequisites, staffing, check, attempts and any reused method. Acceptance reflects the lead’s assessment.',
+    reach: [
+      { via: 'button', label: 'Plan progress', on: 'project-live' },
+      { via: 'tab', label: 'Plan' }
+    ],
+    testIds: ['run-plan', 'plan-strip', 'side-tab-plan', 'session-specialist', 'session-specialist-toggle']
   },
   {
     id: 'run-toolbar',

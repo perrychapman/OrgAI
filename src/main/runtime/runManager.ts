@@ -130,7 +130,8 @@ const AUTO_MODE_DENIAL_REASON_MAX = 400
 /** run.liveChange `what` when the run's applier never looked at the change (still starting, or it threw). */
 const coarseWhat = (change: HostProjectChange): LiveChangeWhat[] =>
   change.kind === 'mcp' ? ['mcpServers'] : change.kind === 'skills' ? ['skills'] : change.kind === 'orgChart' ? ['orgChart'] : ['orgChart', 'grants']
-import { BridgedSessions, bridgeKey } from './bridge'
+import { BridgedSessions, bridgeKey, connectionSecrets, redactText } from './bridge'
+import { SessionLoop } from './sessionLoop'
 import { TeamGatewayBudget } from './proxyBudget'
 import { MODEL_TIERS } from '@shared/types'
 import { applyRosterChange, liveRosterApplies, liveRosterTakesSave, rosterChanged, rosterOf, runBaselineOf } from './runRoster'
@@ -687,6 +688,7 @@ interface ActiveRun {
   // ---------- headless exec (cli-spec 6.2) ----------
   /** The run's RuntimeContext (exec settlement reads ctx.autoContinue). Set before adapter.start. */
   ctx?: RuntimeContext
+  sessionLoop?: SessionLoop
   /** The caller held the 'configure' scope: widening overrides apply (effectiveRunProject). Never persisted. */
   allowWidening?: boolean
   /** The newest root turn generation the adapter reported (ctx.onRootTurnEnded). */
@@ -1431,7 +1433,7 @@ export interface ContinueRunOptions {
 }
 
 /** Narrowing overrides a continuation always keeps (goal never widens: picks stay inside the roles' ceilings). */
-const NARROWING_KEYS = ['permissionMode', 'maxBudgetUsd', 'autoContinue', 'maxAutoContinues', 'strictDelegation', 'goal', 'extraVerification'] as const
+const NARROWING_KEYS = ['permissionMode', 'maxBudgetUsd', 'autoContinue', 'maxAutoContinues', 'strictDelegation', 'goal', 'extraVerification', 'proactive'] as const
 /** Exec fields a continuation keeps only with `exec` or on the automatic resume. */
 const EXEC_KEYS = ['execMode', 'execChainId', 'waitForReset', 'decisionPolicy', 'allowUnmerged', 'allowUnpricedBudget', 'execStallTimeoutMs', 'allowPeerMessages'] as const
 
@@ -2505,7 +2507,7 @@ export class RunManager {
       // Usage is computed by the host; an adapter's run.usage is dropped.
       if (raw.type === 'run.usage' || raw.type === 'run.usageSeries' || raw.type === 'run.model' || raw.type === 'run.effort' || raw.type === 'run.permissionMode' || raw.type === 'run.roster' || raw.type === 'run.liveChange') return
       // Holds and spending warnings are RunManager's alone (an adapter can neither set nor clear them).
-      if (raw.type === 'run.hold' || raw.type === 'run.spendWarning' || raw.type === 'run.ci') return
+      if (raw.type === 'run.hold' || raw.type === 'run.spendWarning' || raw.type === 'run.ci' || raw.type === 'run.loop') return
       // The provider is retrying (adapters): RunSummary.providerRetry follows it; the event is rebuilt, never passed through.
       if (raw.type === 'provider.retry') {
         this.noteProviderRetry(active, raw)
@@ -2650,6 +2652,12 @@ export class RunManager {
       this.recordEvent(active, e)
       logRunEvent(summary, e)
       this.broadcast(e)
+      if (active.sessionLoop) {
+        if (closing) active.sessionLoop.dispose()
+        else if (e.type === 'agent.upsert') active.sessionLoop.changed(e.agent.id)
+        else if (e.type === 'agent.remove') active.sessionLoop.removed(e.agentId)
+        else if (e.type === 'plan.updated' || e.type === 'staffing.updated') active.sessionLoop.changed()
+      }
       // The provider answered again: a retry in progress is over (a user or harness line is not an answer).
       if ((active.providerTries !== undefined || summary.providerRetry) && (e.type === 'run.cost' || (e.type === 'transcript' && e.entry.source !== 'harness' && e.entry.block.kind !== 'user' && e.entry.block.kind !== 'system'))) {
         this.clearProviderRetry(active, { keepTries: false, persist: true })
@@ -3249,7 +3257,14 @@ export class RunManager {
       // What the run sees (cli-spec 6.2(1)): the project with its overrides applied, before ctx exists, so the adapter's
       // permission mode and continuation host read the effective values from turn 1.
       const runProject = this.runProjectFor(active, project)
-      const bridge = bridging.bridged.length
+      // Claude launches session-defined workers as child queries. The SDK
+      // freezes its native agent definitions for the lifetime of a query.
+      const canSpecialize = !bare && !restricted && !quick && team !== 'single' &&
+        kind === 'work' && overrides?.proactive !== false && runProject.autoContinue !== false &&
+        runProject.roles.some(r => r.reportsTo === null && r.canSpawn && r.spawnable.length > 0)
+      const localQueries = canSpecialize && choice.adapter === 'claude'
+      if (localQueries) active.bridgedAgents ??= new Map()
+      const bridge = bridging.bridged.length || localQueries
         ? new BridgedSessions({
             adapters: this.adapters,
             parent: () => ctx,
@@ -3613,6 +3628,71 @@ export class RunManager {
         this.store.upsert(summary)
       }
       active.ctx = ctx
+      if (canSpecialize && ctx.autoContinue && root?.canSpawn &&
+          ctx.roles.some(r => r !== root && root.spawnable.includes(r.id))) {
+        if (bridge) ctx.guideSpecialist = (id, text, current) => bridge.guideSpecialist(id, text, current)
+        if (localQueries && bridge) {
+          const on: RunConnection = connection ?? { connection: choice.connection, adapter: choice.adapter }
+          ctx.dispatchSpecialist = (request, guard) => bridge.dispatchSpecialist(request, on, guard)
+        }
+        const secrets = connectionSecrets(routes)
+        const route = (role: Role) => {
+          const spec = bridging.bridged.find(b => b.roleId === role.id)
+          return spec ? bridging.connections.get(bridgeKey(spec.connection, spec.adapter)) : ctx.connection
+        }
+        const loop = new SessionLoop({
+          ctx, record: active.record, route,
+          redact: text => redactText(text, secrets),
+          models: role => {
+            const rc = route(role)
+            const on = rc?.connection ?? choice.connection
+            const adapter = rc?.adapter ?? choice.adapter
+            const roster = new Map<string, ModelTier>()
+            const catalog = this.options.catalog?.() ?? []
+            for (const tier of MODEL_TIERS) {
+              const id = rc?.tierModels?.[tier]
+              if (id && validModelId(id) && !roster.has(id)) roster.set(id, tier)
+            }
+            for (const m of catalog) {
+              if (m.connection !== on || m.adapter !== adapter || !validModelId(m.id) || !m.tier || roster.has(m.id)) continue
+              if (rc?.models?.length && !rc.models.includes(m.id)) continue
+              const price = resolvePrice(m.id, this.pricingContext(on, rc))
+              if (price) roster.set(m.id, m.tier)
+            }
+            return [...roster].filter(([id]) => !secrets.some(secret => id.includes(secret)) &&
+              !catalog.some(m => m.connection === on && m.id === id && m.adapter !== adapter)).map(([id, tier]) => {
+              const p = resolvePrice(id, this.pricingContext(on, rc))?.price
+              return { id, tier, ...(p ? { inputPerMillion: p.inputPerToken * 1e6, outputPerMillion: p.outputPerToken * 1e6 } : {}) }
+            })
+          },
+          available: () => {
+            if (this.quitting || this.runs.get(summary.id) !== active || this.delegationHold(active) ||
+                active.spendStopped || active.tornDown || active.limited || active.applyingPreferences ||
+                active.modelChanging || active.permissionModeChanging || active.effortChanging) return false
+            const cap = this.runBudgetView(active)
+            return !cap || cap.spentUsd < cap.limitUsd
+          },
+          modelRefusal: (role, model) => {
+            const current = this.liveCapProject(summary.projectId, false, active.liveProject?.() ?? ctx.project)
+            const rc = route(role)
+            if (choice.adapter === 'mock' || rc?.adapter === 'mock') return
+            try {
+              if (current) this.assertSpendAllowed(current, false)
+              if (!this.runBudgetView(active) && !this.capsOn(current)) return
+              if (!model || model === 'inherit' || (rc && !this.modelIsPriced(model, rc.connection, rc)) ||
+                  (!rc && !this.modelIsPriced(model, choice.connection, undefined))) return 'The specialist needs a priced model under this spending limit.'
+            } catch {
+              return 'Cannot confirm the specialist’s spending allowance.'
+            }
+          },
+          publish: loop => {
+            const event: RunEvent = { type: 'run.loop', runId: summary.id, loop }
+            this.recordEvent(active, event)
+            this.broadcast(event)
+          }
+        })
+        active.sessionLoop = ctx.sessionLoop = loop
+      }
       // Card folders (folder offer review N1): every addDirectories folder a card shows, and every folder a card answer
       // grants or saves, passes isGrantableDirectory with the run's project, data folder and reference folders.
       active.cardFolderOk = (dir) => isGrantableDirectory(dir, cardFolderOpts())
@@ -5336,6 +5416,7 @@ export class RunManager {
       return
     }
     active.tornDown = true
+    active.sessionLoop?.dispose()
     const runId = active.summary.id
     this.endAcceptEditsGrant(active)
     // Bridged children never outlive their run.
@@ -5466,6 +5547,9 @@ export class RunManager {
         break
       case 'run.ci':
         r.ciWatch = e.watch
+        break
+      case 'run.loop':
+        r.sessionLoop = e.loop
         break
       case 'plan.updated':
         r.plan = e.plan
@@ -6028,6 +6112,7 @@ export class RunManager {
 
   /** A card was answered: if it was the last one and the run is not held, deliver held peer messages. */
   private cardSettled(a: ActiveRun): void {
+    a.sessionLoop?.changed()
     if (a.inbox.length) void this.flushInbox(a)
   }
 
@@ -7331,7 +7416,10 @@ export class RunManager {
       const markStopped = (id: string) => {
         if (subtree.has(id)) (active.stoppedCallers ??= new Set()).add(id)
       }
-      if (!await session.stopAgent(agent.id, markStopped)) return { stopped: false, reason: 'That agent has already finished or cannot be stopped now.' }
+      const stopped = active.bridge?.ownsSpecialist(agent.id)
+        ? await active.bridge.stopSpecialist(agent.id)
+        : await session.stopAgent(agent.id, markStopped)
+      if (!stopped) return { stopped: false, reason: 'That agent has already finished or cannot be stopped now.' }
       markStopped(agent.id)
       return { stopped: true }
     } catch (e) {
@@ -7982,6 +8070,7 @@ export class RunManager {
       }
     } else await active.session.send(text, images.length ? images : undefined)
     if (revision !== active.holdRevision || this.runs.get(runId) !== active || active.userStopped || active.finalizing) return
+    active.sessionLoop?.steer()
     active.held = false
     active.limitHold = false
     active.limitTimer.set(false, Date.now())

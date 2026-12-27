@@ -52,6 +52,11 @@ export interface StaffingBookDeps {
 
 /** What `decide` asks for a spawn. */
 export interface StaffingDecideInput {
+  /** Explicit specialist target. null deliberately leaves the assignment unbound.
+   * Undefined keeps normal role-based matching, including for ad hoc reports. */
+  specialistStep?: string | null
+  /** A checked catalog ID within the requested tier. Never crosses a tier boundary. */
+  specialistModel?: string
   /**
    * Identifies this spawn until its agent id is known: the Claude adapter passes the Agent call's tool_use_id; Codex and
    * mock may pass the agent id itself. Unique per spawn within the book. Deciding again under a key that is still
@@ -179,13 +184,17 @@ export class StaffingBook {
     let atLimit = false
 
     // 1. A step never attempted.
-    const first = staffRequestForSpawn(plan, slug, new Set(this.steps.keys()), onCall)
+    // A specialist can be prepared for a later step of the same role. Never
+    // steal a sibling's step, plan staffing, retry history or starting time.
+    const eligible = input.specialistStep === undefined ? planSteps : planSteps.filter(s => s.id === input.specialistStep)
+      .map(s => !s.staff && slug ? { ...s, staff: { role: slug } } : s)
+    const first = staffRequestForSpawn(plan ? { ...plan, steps: eligible } : undefined, slug, new Set(this.steps.keys()), onCall)
     requested = first.requested
     if (first.stepId) {
       stepId = first.stepId
       step = planSteps.find((s) => s.id === stepId)
     } else if (slug) {
-      const named = planSteps.filter((s) => isOpen(s) && roleOf(s) === slug && this.steps.has(s.id))
+      const named = eligible.filter((s) => isOpen(s) && roleOf(s) === slug && this.steps.has(s.id))
       // 2. Every attempt of the step has ended: a retry when the last one failed, else a plain new attempt.
       const again = named.find((s) => this.steps.get(s.id)!.attempts.every((a) => a.state === 'ended'))
       const state = again ? this.steps.get(again.id)! : undefined
@@ -234,6 +243,7 @@ export class StaffingBook {
     }
     // 4. No step: `requested` stays onCall (from staffRequestForSpawn).
 
+    const tierModels = this.deps.tierModels()
     let resolved = resolveStaffing({
       role,
       project: this.deps.project,
@@ -241,7 +251,8 @@ export class StaffingBook {
       requested,
       profile: this.deps.learnedStaffing ? this.deps.learnedStaffing(role.id, step?.title, this.deps.tierModels()) : this.deps.profile?.(role.id),
       ...(this.deps.goal?.() ? { goal: this.deps.goal() } : {}),
-      tierModels: this.deps.tierModels(),
+      tierModels: input.specialistModel && requested?.tier
+        ? { ...tierModels, [requested.tier]: input.specialistModel } : tierModels,
       adapterEfforts: this.deps.adapterEfforts,
       planGuard,
       ...(rootTier ? { inheritTier: rootTier } : {}),
@@ -271,7 +282,9 @@ export class StaffingBook {
       if (staffAt) attempt.staffAt = staffAt
       let state = this.steps.get(stepId)
       if (!state) {
-        state = { title: step?.title ?? '', role: slug, attempts: [], touched: attempt.seq }
+        // Track the plan's actual staff identity, even when a temporary
+        // specialist occupies a step that has no saved staff field.
+        state = { title: step?.title ?? '', role: step ? roleOf(step) : slug, attempts: [], touched: attempt.seq }
         this.steps.set(stepId, state)
       }
       state.attempts.push(attempt)

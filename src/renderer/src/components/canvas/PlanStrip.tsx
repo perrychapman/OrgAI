@@ -1,7 +1,9 @@
 import type { ReactElement } from 'react'
+import { Workflow } from 'lucide-react'
 import type { PlanStep, RunPlan } from '@shared/types'
 import { planProgress } from '../../lib/layout'
 import { Meter } from '../charts'
+import { Icon } from '../ui/Icon'
 
 /** The step the strip talks about: the one in progress, else the first blocked or pending one, else the last. */
 export function currentStepIndex(steps: readonly Pick<PlanStep, 'status'>[]): number {
@@ -24,7 +26,7 @@ export function planStripSummary(plan: RunPlan): string {
  * steps done", "Blocked"), the step's title, the chart kit's stepped meter and "Plan". The whole strip is one button that
  * calls `onOpenPlan` (the Plan tab). Renders nothing without a plan. The test id and data-plan-status are kept.
  */
-export function PlanStrip({ plan, onOpenPlan }: { plan: RunPlan | undefined; onOpenPlan: () => void }): ReactElement | null {
+export function PlanStrip({ plan, signal, onOpenPlan }: { plan: RunPlan | undefined; signal?: string; onOpenPlan: () => void }): ReactElement | null {
   if (!plan || plan.steps.length === 0) return null
   const steps = plan.steps
   const cur = currentStepIndex(steps)
@@ -32,10 +34,10 @@ export function PlanStrip({ plan, onOpenPlan }: { plan: RunPlan | undefined; onO
   const allDone = done === total
   const lead = allDone ? `All ${total} ${total === 1 ? 'step' : 'steps'} done` : plan.status === 'done' ? 'Plan done' : plan.status === 'blocked' ? 'Blocked' : `Step ${cur + 1} of ${total}`
   return (
-    <button type="button" className="plan-strip" data-testid="plan-strip" data-plan-status={plan.status} onClick={onOpenPlan} title="Show the plan">
+    <button type="button" className="plan-strip" data-testid="plan-strip" data-plan-status={plan.status} data-specialists={signal ? '' : undefined} onClick={onOpenPlan} title="Show the plan">
       <span className="sr-only">
         {plan.status === 'blocked' ? 'Plan blocked. ' : ''}
-        {planStripSummary(plan)}. Show the plan.
+        {planStripSummary(plan)}. {signal && `${signal}. `}Show the plan.
       </span>
       <b className="plan-strip-lead" aria-hidden="true">
         {lead}
@@ -48,6 +50,12 @@ export function PlanStrip({ plan, onOpenPlan }: { plan: RunPlan | undefined; onO
       <span className="plan-strip-meter" aria-hidden="true">
         <Meter value={null} steps={{ done, total }} label={lead} draw={false} />
       </span>
+      {signal && (
+        <span className="plan-strip-signal" aria-hidden="true" data-testid="plan-specialist-signal">
+          <Icon icon={Workflow} size="sm" />
+          <span>{signal}</span>
+        </span>
+      )}
       <span className="plan-strip-link" aria-hidden="true">
         Plan
       </span>

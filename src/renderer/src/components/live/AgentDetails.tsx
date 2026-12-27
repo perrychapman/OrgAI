@@ -8,6 +8,7 @@ import { agentCostInput, costView } from '../../lib/cost'
 import { agentStateWord, tokensLabel, wallTimeLabel } from '../../lib/runDetails'
 import { connectionTag, connectionTagTitle } from '../../lib/roleConnection'
 import { agentLabel } from '../../lib/agentTree'
+import { specialistStatus } from '../../lib/sessionSpecialists'
 import { Cost } from '../ui/Cost'
 import { Button } from '../ui/Button'
 import { Chip } from '../ui/Chip'
@@ -21,6 +22,7 @@ import { Chip } from '../ui/Chip'
 export function AgentDetails({ runId, agent, onOpen }: { runId: string; agent: AgentInstance; onOpen?: (id: string) => void }): ReactElement {
   const runConnection = useAppStore((s) => s.runs[runId]?.summary.connection)
   const assignment = useAppStore((s) => assignmentOf(s.runs[runId]?.staffing, agent.id))
+  const specialist = useAppStore((s) => s.runs[runId]?.sessionLoop?.specialists.find((item) => item.agentId === agent.id || item.workers?.includes(agent.id)))
   const parentName = useAppStore((s) => {
     const p = agent.parentId ? s.runs[runId]?.agents[agent.parentId] : undefined
     return p ? agentLabel(p) : null
@@ -33,14 +35,20 @@ export function AgentDetails({ runId, agent, onOpen }: { runId: string; agent: A
   return (
     <section className="live-agent-details" aria-label={`Details: ${agentLabel(agent)}`} data-testid="agent-details">
       <div className="live-agent-details-head">
-        <span className="live-agent-details-name">{agentLabel(agent)}</span>
+        <span className="live-agent-details-name" title={agent.handle}>{specialist?.name ?? agentLabel(agent)}</span>
         {onOpen && (
           <Button size="sm" variant="link" testId="agent-focus-open" onClick={() => onOpen(agent.id)}>
             Open agent view
           </Button>
         )}
       </div>
-      {agent.brief && (
+      {specialist ? (
+        <p className="live-agent-brief" data-testid="agent-specialist-assignment">
+          <strong>Temporary assignment</strong> · {agent.id === specialist.agentId ? specialistStatus(specialist) : 'Earlier attempt'}
+          <br />
+          {specialist.objective}
+        </p>
+      ) : agent.brief && (
         <p className="live-agent-brief">
           Brief{parentName ? ` from ${parentName}` : ''}: {agent.brief}
         </p>

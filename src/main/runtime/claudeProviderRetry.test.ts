@@ -1,9 +1,19 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RunPlan } from '@shared/types'
 import { ClaudeSession } from './claude'
 import type { RuntimeContext } from './types'
 import { STRONGER_MODEL_ASK_TIMEOUT_MS } from './staffing'
 import { fakeCtx, fakeQuestion, project, role } from './testHelpers'
+
+vi.mock('@anthropic-ai/claude-agent-sdk', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@anthropic-ai/claude-agent-sdk')>(),
+  query: ({ prompt }: { prompt: AsyncIterable<unknown> }) => ({
+    async *[Symbol.asyncIterator]() {
+      // Tests feed stream events directly into the session and close its input during teardown.
+      for await (const _message of prompt) continue
+    }
+  })
+}))
 
 // Two adapter behaviours of the UI overhaul, against the session's own handlers (no CLI, no tokens):
 // 1. `provider.retry` from the SDK's `api_retry` system message (SDKAPIRetryMessage: attempt, max_retries, retry_delay_ms,
@@ -13,11 +23,20 @@ import { fakeCtx, fakeQuestion, project, role } from './testHelpers'
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const lead = role({ id: 'r-lead', slug: 'lead', name: 'Lead', canSpawn: true, spawnable: ['r-eng'], model: 'opus', tier: 'deep' })
 const engineer = role({ id: 'r-eng', slug: 'engineer', name: 'Engineer', tools: ['Read'], reportsTo: 'r-lead', model: 'sonnet', tier: 'everyday', effort: 'high' })
+const sessions: ClaudeSession[] = []
+
+afterEach(async () => {
+  for (const s of sessions.splice(0)) {
+    await s.stop()
+    await s.finished
+  }
+})
 
 function session(over: Parameters<typeof fakeCtx>[0] = {}, projectOver: Record<string, unknown> = {}) {
   const roles = [lead, engineer]
   const ctx = fakeCtx({ project: project({ roles, ...projectOver }), roles, ...over })
   const s = new ClaudeSession(ctx) as any
+  sessions.push(s)
   return { s, ctx }
 }
 

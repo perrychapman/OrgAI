@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { specialistInput } from './sessionLoop'
 import { prepareCiWatch } from './ciWatch'
 import { constants as fsConstants, promises as fsp } from 'node:fs'
 import path from 'node:path'
@@ -179,6 +180,7 @@ export type HarnessToolAudience = 'root' | 'spawners' | 'all'
 
 /** Harness tools that return at once; every other harness tool waits on the user (the node shows "waiting"). */
 const NON_BLOCKING_TOOLS = new Set<string>([
+  'specialist',
   PLAN_TOOLS.set,
   PLAN_TOOLS.update,
   PLAN_TOOLS.complete,
@@ -1182,6 +1184,9 @@ function planGraphNotes(ctx: RuntimeContext, plan: RunPlan, caller: HarnessToolC
     out.push(...overlaps.slice(0, 3).map((o) => `${o.first} and ${o.second} both change ${o.path}; ${o.second} waits for ${o.first}.`), 'Give them separate paths to run them together.')
   }
   if (shape) out.push(shape)
+  // The existing tool round trip carries only actionable work. The full
+  // specialist roster remains available through status and compaction.
+  if (ctx.sessionLoop && !ctx.sessionLoop.context()) out.push('Use specialist prepare for independent checks and delegated pieces. One call creates and starts each worker.')
   // Plan first 'approve': an unapproved plan has nothing "ready" (drivablePlan), so no start lines for it.
   if (plan.status === 'active' && drivablePlan(ctx.run.planning, plan)) {
     const roleId = callerRoleId(ctx, caller)
@@ -1476,6 +1481,21 @@ const watchCi = defineTool({
   }
 })
 
+export const specialistTool = defineTool({
+  name: 'specialist',
+  audience: 'root',
+  description: 'Prepare a temporary agent with name, role (access slug), objective, method or reuse (source id), check, optional after step IDs, step, tier or model, effort. Starts automatically. Set when for a conditional draft. Use versioned id to release with evidence and final staffing, revise, guide with handoff, accept with evidence, retry with evidence and new method, or retire with evidence. Optional summary is public. status lists versions. models with role lists eligible IDs.',
+  inputSchema: specialistInput,
+  async handler(ctx, args, _hooks, caller) {
+    if (!ctx.sessionLoop || ctx.bridgedChild || caller.agentId !== ROOT_AGENT_ID ||
+        (caller.roleId && !ctx.roles.some(r => r.reportsTo === null && r.id === caller.roleId))) {
+      return 'REFUSED: only the identified team lead can manage specialists.'
+    }
+    if (args.action === 'guide') return await ctx.sessionLoop.guide?.(args) ?? 'REFUSED: this worker cannot receive a correction.'
+    return ctx.sessionLoop.command(args)
+  }
+})
+
 export const completePlan = defineTool({
   name: PLAN_TOOLS.complete,
   description: 'End auto-continue when all steps are done and verified (build and tests pass).',
@@ -1483,6 +1503,8 @@ export const completePlan = defineTool({
   async handler(ctx, { summary }, hooks) {
     const current = ctx.getPlan()
     if (!current) return 'There is no plan to complete. Give the user your final report.'
+    const openSpecialists = ctx.sessionLoop?.completionRefusal()
+    if (openSpecialists) return 'REFUSED: ' + openSpecialists
     // Required delegation (spec 5.6): a provisional root check; finalizeDelegation records the verdict at the end of the run.
     let delegationNote = ''
     if (ctx.delegation) {
@@ -3475,6 +3497,7 @@ export function harnessToolsFor(ctx: RuntimeContext, hooks: HarnessToolHooks = {
   if (ctx.run.kind === 'work' && ctx.run.team === 'single') return bind([...singleToolDefs(engagement), ...(engagement ? [knowledgeRecallTool] : []), ...skillTools, ...selfKnowledgeDefsFor('single'), ...todoDefs(ctx)], ctx, hooks)
   // Engagement work runs: the context notes and the knowledge graph (every role); never single, quick or setup-like runs.
   const defs = [...WORK_TOOL_DEFS, ...(engagement ? [engagementContextTool, knowledgeRecallTool, knowledgeTool] : []), ...skillTools, ...selfKnowledgeDefsFor('work'), ...todoDefs(ctx)]
+  if (ctx.sessionLoop && !ctx.bridgedChild) defs.push(specialistTool)
   // Bridged reports: delegate_agent only when the run has bridged roles and the adapter does not route them through its own spawn tool.
   if (ctx.bridge && !ctx.bridgedChild && !options.bridgeThroughSpawn && ctx.bridge.roles().length) defs.push(delegateAgentTool)
   // A bridged child session's root is a report: no 'root'-audience tools (plan, proposals, org change, messaging, ask_user).
@@ -3503,7 +3526,7 @@ export interface HarnessToolCatalogEntry {
  */
 export function harnessToolCatalog(): HarnessToolCatalogEntry[] {
   const kinds: [HarnessToolRunKind, HarnessToolDef[]][] = [
-    ['work', [...WORK_TOOL_DEFS, ...skillToolDefs(), ...selfKnowledgeDefsFor('work'), todoListTool]],
+    ['work', [...WORK_TOOL_DEFS, ...skillToolDefs(), ...selfKnowledgeDefsFor('work'), todoListTool, specialistTool]],
     ['engagement-work', [engagementContextTool, knowledgeRecallTool, knowledgeTool]],
     ['single', [...SINGLE_TOOL_DEFS, knowledgeRecallTool, ...skillToolDefs(), ...selfKnowledgeDefsFor('single'), todoListTool]],
     ['quick', [...QUICK_TOOL_DEFS, ...selfKnowledgeDefsFor('quick'), todoListTool]],

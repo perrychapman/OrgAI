@@ -180,6 +180,11 @@
   color: var(--text-tertiary);
   font-weight: var(--weight-regular);
 }
+.nr-who-specialists {
+  margin-block-start: var(--space-2);
+  padding: var(--space-2) 0 0 calc(24px + var(--space-2));
+  border-block-start: 1px solid var(--border-subtle);
+}
 
 /* Narrow (760 px): the end of the line takes its own row, Start last; controls grow to 44 px. */
 @media (max-width: 760px) {

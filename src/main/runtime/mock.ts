@@ -867,6 +867,37 @@ export const DEEP_TREE_TOKEN = '[mock:deep-tree]'
 
 /** Trigger token (work runs, default script): a plan whose steps carry `staff`, then one scripted spawn per step. */
 export const STAFFING_TOKEN = '[mock:staffing]'
+
+/** Token-free walkthrough of preparation, handoff, correction and transfer. */
+export function specialistSteps(role: string): MockStep[] {
+  const command = (args: Record<string, unknown>): MockStep => ({ type: 'harness', name: 'specialist', args })
+  const update = (id: string): MockStep => ({ type: 'planUpdate', steps: [{ id, status: 'done' }] })
+  const check = 'Each total must match its source, including corrections.'
+  return [
+    { type: 'harness', name: 'set_plan', args: { goal: 'Reconcile both regional summaries', steps: [
+      { title: 'Locate the source tables', staff: { role, tier: 'fast', effort: 'low' } },
+      { title: 'Check the first region', after: ['p1'], staff: { role, tier: 'everyday', effort: 'medium' } },
+      { title: 'Confirm the combined totals', after: ['p2'] }
+    ] } },
+    { type: 'spawn', id: 'source', role, description: 'Find the regional tables' },
+    command({ action: 'prepare', name: 'Regional reconciliation', role, objective: 'Check the northern summary.', step: 'p2',
+      method: 'Compare the source and summary totals.', check }),
+    { type: 'wait', ms: 1600 },
+    { type: 'finish', id: 'source', result: 'Two regions found. One has a correction.' },
+    update('p1'),
+    { type: 'finish', id: 'mock-s1.1', result: 'The source total is 218. The summary says 215.' },
+    command({ action: 'retry', id: 's1.1', evidence: 'The first total omitted a correction.', summary: 'The second check included adjustments omitted from the original total.', method: 'Apply corrections before comparing the source and summary totals.', effort: 'high' }),
+    { type: 'finish', id: 'mock-s1.2', result: 'Including the correction of -3, both totals are 215.' },
+    command({ action: 'accept', id: 's1.2', evidence: 'Checked 218 minus 3 against the summary of 215.' }),
+    update('p2'),
+    command({ action: 'prepare', role, name: 'Southern totals', objective: 'Check the southern summary.', after: ['p2'], check, reuse: 's1', tier: 'fast', effort: 'low' }),
+    { type: 'finish', id: 'mock-s2.1', result: 'Both southern totals are 164 after corrections.' },
+    command({ action: 'accept', id: 's2.1', evidence: 'Checked the corrected southern total against 164.' }),
+    update('p3'),
+    { type: 'planComplete', summary: 'Both regions reconcile to 379.' },
+    { type: 'text', text: 'Both summaries match. The corrected total is 379.' }
+  ]
+}
 /** The agent ids the [mock:staffing] script spawns. */
 export const MOCK_STAFFING_REPORTS = ['mock-staffed-1', 'mock-staffed-2'] as const
 
@@ -1994,6 +2025,7 @@ export class MockSession implements RuntimeSession {
     // A child or fake context without it reads as zero live reports.
     ctx.liveReports = live
     this.continuation = new ContinuationDriver({
+      sessionLoop: ctx.sessionLoop,
       kind: ctx.run.kind,
       projectKind: projectKindOf(ctx.project),
       // Getters: RunManager's setLive re-clamp of ctx reaches the live driver.
@@ -2044,11 +2076,27 @@ export class MockSession implements RuntimeSession {
       }
     })
     this.stopSignal = new Promise((resolve) => (this.signalStop = () => resolve(STOPPED)))
+    ctx.sessionLoop?.connect?.(async launch => {
+      if (this.held || this.stopped || this.interrupted || !this.root.spawnable.includes(launch.roleId))
+        throw new Error('Mock worker launch refused.')
+      const id = 'mock-' + launch.marker.split(' ')[1].split('/')[0]
+      const start = this.spawnStep({ type: 'spawn', id, name: launch.handle, role: launch.role, description: launch.name, brief: launch.marker })
+      this.specialistStarts.set(id, start)
+      try {
+        await start
+        if (!this.agents.has(id)) throw new Error('Mock worker did not start.')
+      } finally { this.specialistStarts.delete(id) }
+    }, async (id, text, current) => {
+      if (!current() || this.interrupted || this.stopped || this.held) throw new Error('The worker is unavailable.')
+      this.deliveredMessages.push({ agentId: id, text })
+    })
     if (loadError) this.log('warn', loadError)
     this.finished = this.run()
   }
 
   // ---------- public API ----------
+
+  private specialistStarts = new Map<string, Promise<void>>()
 
   async send(text: string, images?: ImageAttachment[], beforeDispatch?: () => void): Promise<void> {
     beforeDispatch?.()
@@ -2557,6 +2605,7 @@ export class MockSession implements RuntimeSession {
     )
     const sessionId = this.ctx.resumeSessionId ?? `mock-${runId}`
     try {
+      this.ctx.beginAssignment?.(this.root.model)
       this.emit({ type: 'run.status', runId, status: 'running', sessionId })
       this.promptKnowledgeBriefs.push({ agentId: ROOT_AGENT_ID, brief: this.ctx.knowledgeBrief?.() })
       const first = composeFirstMessage(this.ctx.prompt, firstMessageHiddenContext(withRootStaffingBrief(this.ctx), (m) => this.log('warn', m)))
@@ -2704,6 +2753,9 @@ export class MockSession implements RuntimeSession {
       const ref = Array.isArray(list) ? list[0] : undefined
       if (!ref) this.log('info', 'Mock [mock:reference-shell]: this run has no reference folder, so the command step is skipped.')
       return referenceShellSteps(ref)
+    }
+    if (this.ctx.sessionLoop && this.script.work === DEFAULT_WORK && this.ctx.prompt.includes('[mock:specialists]')) {
+      return specialistSteps(this.firstSpawnableSlug(this.root))
     }
     if (!this.isSetup && this.ctx.run.kind === 'work' && !this.ctx.run.quick && this.script.work === DEFAULT_WORK && this.ctx.prompt.includes(STAFFING_TOKEN)) {
       const spawnable = (this.root.spawnable ?? []).map((id) => this.ctx.roles.find((r) => r.id === id)?.slug).filter((x): x is string => !!x)
@@ -2978,6 +3030,7 @@ export class MockSession implements RuntimeSession {
       case 'spawn':
         return this.spawnStep(step)
       case 'finish':
+        if (this.specialistStarts.has(step.id)) await this.specialistStarts.get(step.id)
         return this.finishStep(step)
       case 'harness': {
         const result = await this.harnessStep(step)
@@ -3667,13 +3720,34 @@ export class MockSession implements RuntimeSession {
 
   private async spawnStep(step: Extract<MockStep, { type: 'spawn' }>): Promise<void> {
     const parentId = step.parent ?? ROOT_AGENT_ID
+    const role = this.roleBySlug(step.role ?? this.firstSpawnableSlug(this.roleOf(parentId)))
+    let ticket: import('./sessionLoopApi').SpecialistReservation | undefined
+    try {
+      ticket = role && this.ctx.sessionLoop?.reserve({ roleId: role.id, parentId, brief: step.brief ?? step.description })
+    } catch (e) {
+      this.deniedSpawns.add(step.id)
+      this.log('warn', String(e))
+      return
+    }
+    if (!ticket) return this.runSpawn(step)
+    try {
+      await this.runSpawn({ ...step, brief: ticket.brief, name: ticket.handle, description: ticket.name,
+        tier: ticket.tier, effort: ticket.effort }, ticket)
+    } finally {
+      ticket.cancel()
+    }
+  }
+
+  private async runSpawn(step: Extract<MockStep, { type: 'spawn' }>, specialist?: import('./sessionLoopApi').SpecialistReservation): Promise<void> {
+    const parentId = step.parent ?? ROOT_AGENT_ID
     const parent = this.ensureAgent(parentId)
     const slug = step.role ?? this.firstSpawnableSlug(this.roleOf(parentId))
     const { handle } = spawnHandle(this.handles, slug, step.name)
     const brief = step.brief ?? step.description
     const input = { subagent_type: slug, description: step.description, prompt: brief, name: handle }
     const toolUseId = newId('tu')
-    this.transcript(parentId, { kind: 'tool_use', id: toolUseId, name: SPAWN_TOOL, input })
+    this.transcript(parentId, { kind: 'tool_use', id: toolUseId, name: SPAWN_TOOL,
+      input: specialist ? { ...input, prompt: specialist.name } : input })
     countUsage(parent, 'toolCalls')
     // Like Claude's spawn gate: the role must be in the live roster (ctx.roles, read now). A role an approved org change
     // removed, or one the run never had, is refused at once; agents already running on a removed role are untouched.
@@ -3713,7 +3787,7 @@ export class MockSession implements RuntimeSession {
     }
     const role = capRole
     if (!role || this.agents.has(step.id) || !this.ctx.prepareAssignment) {
-      await this.startScriptedReport(step, parentId, toolUseId, input, role)
+      await this.startScriptedReport(step, parentId, toolUseId, input, role, undefined, undefined, undefined, specialist)
       if (role) await this.skillStep(step.id, role)
       return
     }
@@ -3745,7 +3819,7 @@ export class MockSession implements RuntimeSession {
         refuse('OrgAI could not check this report assignment.')
         return
       }
-      const accepted = await this.startScriptedReport(step, parentId, toolUseId, input, role, guidance, cancelled, () => { started = true })
+      const accepted = await this.startScriptedReport(step, parentId, toolUseId, input, role, guidance, cancelled, () => { started = true }, specialist)
       if (!accepted) {
         refuse(cancelledReason)
         return
@@ -3764,7 +3838,8 @@ export class MockSession implements RuntimeSession {
     role: Role | undefined,
     guidance?: string,
     cancelled?: () => boolean,
-    onStarted?: () => void
+    onStarted?: () => void,
+    specialist?: import('./sessionLoopApi').SpecialistReservation
   ): Promise<boolean> {
     const { subagent_type: slug, prompt: brief, name: handle } = input
     this.setState(parentId, 'delegating', describeTool(SPAWN_TOOL, input))
@@ -3780,14 +3855,14 @@ export class MockSession implements RuntimeSession {
           ...(parentTier ? { parentTier } : {}),
           decide: (keepTier) => {
             const call = keepTier ? { ...onCall, tier: keepTier } : onCall
-            return this.staffing.decide({ key: step.id, role, ...(parentId !== ROOT_AGENT_ID ? { parentAgentId: parentId } : {}), ...(call ? { onCall: call } : {}) })
+            return this.staffing.decide({ key: step.id, role, ...(parentId !== ROOT_AGENT_ID ? { parentAgentId: parentId } : {}), ...(call ? { onCall: call } : {}), ...(specialist ? { specialistStep: specialist.stepId ?? null } : {}) })
           },
           cancel: () => this.staffing.cancel(step.id),
           ask: (card, signal) => this.ctx.requestQuestion({ agentId: ROOT_AGENT_ID, ...card }, { signal }),
           log: (level, text) => this.log(level, text)
         })
       : undefined
-    if (cancelled?.()) {
+    if (cancelled?.() || (specialist && !specialist.current())) {
       this.staffing.cancel(step.id)
       return false
     }
@@ -3796,14 +3871,14 @@ export class MockSession implements RuntimeSession {
     else this.staffed.delete(step.id)
     const agentParent = resolveParent(this.agents, step.id, parentId, ROOT_AGENT_ID)
     // AgentInstance.brief: set once, when the agent is first created.
-    const agentBrief = this.agents.get(step.id)?.brief ?? agentBriefOf(brief)
+    const agentBrief = this.agents.get(step.id)?.brief ?? agentBriefOf(specialist?.publicBrief ?? brief)
     this.upsert({
       // The brief goes into the creation too, so the agent.upsert that first creates the agent already carries it.
       ...this.ensureAgent(step.id, { roleSlug: slug, parentId: agentParent, ...(agentBrief ? { brief: agentBrief } : {}) }),
       ...(agentBrief ? { brief: agentBrief } : {}),
       roleId: role?.id ?? null,
       roleSlug: slug,
-      name: role?.name ?? slug,
+      name: specialist?.name ?? role?.name ?? slug,
       parentId: agentParent,
       spawnToolUseId: toolUseId,
       handle,
@@ -3811,12 +3886,13 @@ export class MockSession implements RuntimeSession {
       activity: step.description.slice(0, 90) || 'Reading the brief…',
       ...(staffedModel ? { model: staffedModel } : {})
     })
+    specialist?.started(step.id)
     if (decision) {
       const row = this.staffing.started(step.id, step.id, Date.now())
       if (row) recordStaffing(this.ctx, row).catch((e: Error) => this.log('warn', `Could not record the staffing of ${handle}: ${e.message}`))
     }
     if (role) this.ctx.delegation?.noteSpawn(step.id, agentParent ?? parentId, role.id)
-    this.transcript(step.id, { kind: 'user', text: brief })
+    this.transcript(step.id, { kind: 'user', text: specialist?.publicBrief ?? brief })
     // After the upsert, so the row lands on the report (like Codex); the block stays out of its transcript entry.
     this.promptKnowledgeBriefs.push({ agentId: step.id, brief: this.ctx.knowledgeBrief?.() })
     // Context pack (split-execution 3.2), as on Codex: the same read checks, the block appended to the first message.

@@ -60,6 +60,7 @@ import type {
   RunUsageSeries,
   RunRosterRole,
   RunSummary,
+  SessionLoopSnapshot,
   SetupKind,
   TranscriptEntry,
   UsageStatus,
@@ -242,6 +243,7 @@ export interface RunState {
   messages: AgentMessage[]
   /** Work runs: the orchestrator's plan, once it set one. */
   plan?: RunPlan
+  sessionLoop?: SessionLoopSnapshot
   ciWatch?: CiWatchStatus
   /** The run's usage over time (F5 A10): from the run record, then every run.usageSeries event (the whole series each time). */
   usageSeries?: RunUsageSeries
@@ -587,7 +589,7 @@ interface AppState {
   applyTemplate(projectId: string, template: Pick<OrgTemplateInfo, 'id' | 'name'>): Promise<void>
 
   /** `team: 'single'` starts an Ask run (one assistant, conversation layout). */
-  startRun(prompt: string, opts?: { voiceConversation?: boolean; scaffold?: boolean; images?: ImageAttachment[]; team?: RunTeam; goal?: StaffingGoal; extraVerification?: boolean } & Pick<StartRunInput, 'recommendedModel' | 'useModelApproval' | 'expectedPermissionMode' | 'expectedProjectUpdatedAt' | 'expectedRunProvider' | 'expectedProjectConnection' | 'modelSelection' | 'effort' | 'permissionMode' | 'excludeRoleIds' | 'maxBudgetUsd' | 'planning'>, onCreated?: (runId: string) => void): Promise<void>
+  startRun(prompt: string, opts?: { voiceConversation?: boolean; scaffold?: boolean; images?: ImageAttachment[]; team?: RunTeam; goal?: StaffingGoal; extraVerification?: boolean; proactive?: false } & Pick<StartRunInput, 'recommendedModel' | 'useModelApproval' | 'expectedPermissionMode' | 'expectedProjectUpdatedAt' | 'expectedRunProvider' | 'expectedProjectConnection' | 'modelSelection' | 'effort' | 'permissionMode' | 'excludeRoleIds' | 'maxBudgetUsd' | 'planning'>, onCreated?: (runId: string) => void): Promise<void>
   /**
    * One-shot: the Team / Ask mode the next New run page opens in (set by a caller such as Home's Start, read once by
    * NewRunPage on open via takeNewRunMode, then cleared). Never persisted; the page's sticky mode is left alone.
@@ -2038,9 +2040,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       expectedProjectConnection: opts?.expectedProjectConnection,
       images: opts?.images,
       ...(opts?.team === 'single' ? { team: 'single' as const } : {}),
-      ...(opts?.goal || opts?.extraVerification !== undefined ? { overrides: {
+      ...(opts?.goal || opts?.extraVerification !== undefined || opts?.proactive === false ? { overrides: {
         ...(opts.goal ? { goal: opts.goal } : {}),
         ...(opts.extraVerification !== undefined ? { extraVerification: opts.extraVerification } : {}),
+        ...(opts.proactive === false ? { proactive: false } : {}),
       } } : {}),
       // Start-time choices (run settings row): main refuses a bad one before a run exists, the page keeps the draft.
       ...(opts?.modelSelection ? { modelSelection: opts.modelSelection } : {}),
@@ -2560,6 +2563,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         case 'plan.updated':
           run.plan = e.plan
           break
+        case 'run.loop':
+          run.sessionLoop = e.loop
+          break
         case 'run.hold': {
           const { hold: _old, ...rest } = run.summary
           run.summary = e.hold ? { ...rest, hold: e.hold } : rest
@@ -2735,7 +2741,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         // A newer member of the viewed chain (auto-resume, a continue from another window) takes the tab: the tab shows the chain's newest member.
         const follow = !!resumedFrom && viewed === resumedFrom
         return {
-          runs: { ...s.runs, [runId]: { ...run, summary: withStatus, agents, transcript } },
+          runs: { ...s.runs, [runId]: { ...run, summary: withStatus, agents, transcript, sessionLoop: run.sessionLoop ?? record.sessionLoop } },
           ...(follow ? { activeRunByProject: { ...s.activeRunByProject, [projectId]: runId }, selectedAgentId: 'root' } : {})
         }
       })

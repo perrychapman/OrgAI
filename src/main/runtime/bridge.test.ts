@@ -135,6 +135,18 @@ afterEach(() => {
 // ---------- tests ----------
 
 describe('BridgedSessions.spawn', () => {
+  it('does not treat a stale or unknown specialist marker as ordinary work', async () => {
+    const r = rig()
+    await expect(r.b.spawn({ role: ' oa ', brief: ' @specialist s1.1' })).rejects.toThrow(/unavailable/)
+    expect(r.codex.sessions).toHaveLength(0)
+  })
+
+  it('accounts for the native pending slot before launching on a second connection', async () => {
+    const r = rig({ project: { maxConcurrentSubagents: 1 } })
+    r.b.registerRootPending(() => ['r-eng'])
+    await expect(r.b.spawn({ role: 'oa', brief: 'A parallel assignment' })).rejects.toThrow(/slots/)
+    expect(r.codex.sessions).toHaveLength(0)
+  })
   it('refuses the child if its caller stopped while approval was open',async()=>{
     const r=rig()
     const caller=agentOf({id:'rep',roleId:'r-oa',roleSlug:'oa',parentId:ROOT_AGENT_ID,state:'thinking'})

@@ -338,6 +338,12 @@ export interface PeerMessage {
  * The adapter turns vendor-specific output into normalized RunEvents.
  */
 export interface RuntimeContext {
+  /** Run-scoped specialist definitions and feedback, accessible to the team lead only. */
+  sessionLoop?: import('./sessionLoopApi').SessionLoopPort
+  /** Claude can start a separate, scoped query for a specialist without
+   * restarting the lead. The same bridge also handles other connections. */
+  dispatchSpecialist?(input: BridgeSpawnInput, planGuard?: () => boolean): Promise<BridgeSpawnResult>
+  guideSpecialist?: import('./sessionLoopApi').SpecialistGuide
   /** GitHub origin pinned by main before the root adapter starts. */
   ciOrigin?: Promise<string | undefined>
   publishCi?(watch: import('@shared/types').CiWatchStatus): void
@@ -653,6 +659,8 @@ export interface RuntimeContext {
   retryEscalation?(agentId:string): boolean
   staffingProfile?(): StaffingProfile | undefined
   assignmentCurrent?(): boolean
+  /** Bridged specialist only. Commit its reservation at the first provider dispatch, after startup awaits. */
+  beginAssignment?(effectiveModel?: string): void
   callerCurrent?(agentId:string):boolean
   prepareAssignment?(input: import('./recoveryPolicy').AssignmentInput): Promise<import('./recoveryPolicy').Reservation>
   learnedStaffing?(roleId:string, title:string | undefined, models:Partial<Record<ModelTier,string>>): { tier: ModelTier; effort: Effort } | undefined

@@ -153,6 +153,7 @@ interface Member {
 }
 
 const HANDLE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/
+const reservedHandles = new Set(['main', 'orchestrator', 'user'])
 
 export class CodexAgentNetwork {
   private members = new Map<string, Member>()
@@ -210,6 +211,13 @@ export class CodexAgentNetwork {
     )
   }
 
+  private handleInUse(name: string, existing: Iterable<AgentInstance>, exceptId?: string): boolean {
+    const lower = name.toLowerCase()
+    return reservedHandles.has(lower) ||
+      [...this.members.values()].some((m) => m.id !== exceptId && m.handle.toLowerCase() === lower) ||
+      [...existing].some((a) => a.id !== exceptId && a.handle?.toLowerCase() === lower)
+  }
+
   /**
    * Validate a spawn and, when allowed, reserve the agent id and handle. Enforces Role.canSpawn, the parent's
    * `spawnable` list (by role id), maxSubagentDepth and maxConcurrentSubagents. Refusals are texts for the model.
@@ -250,8 +258,7 @@ export class CodexAgentNetwork {
     const name = args.name?.trim()
     if (name) {
       if (!HANDLE_PATTERN.test(name)) return { ok: false, message: `The name "${name}" is not a valid handle. Use letters, digits, - _ . (at most 41 characters).` }
-      const lower = name.toLowerCase()
-      if (lower === 'main' || lower === 'orchestrator' || lower === 'user' || [...existing].some((a) => a.handle?.toLowerCase() === lower)) {
+      if (this.handleInUse(name, existing)) {
         return { ok: false, message: `The handle "${name}" is already in use or reserved. Choose another name.` }
       }
     }
@@ -260,6 +267,16 @@ export class CodexAgentNetwork {
     this.members.set(id, { id, role: target, parentId, depth, handle, live: true })
     this.lastListKey.delete(parentId)
     return { ok: true, id, role: target, parentId, depth, handle }
+  }
+
+  /** Prefer the specialist's handle while keeping an already valid reservation on collision. */
+  preferHandle(plan: SpawnPlan, name: string, existing: Iterable<AgentInstance>): string {
+    const member = this.members.get(plan.id)
+    if (!member || member.handle === name) return plan.handle
+    if (!HANDLE_PATTERN.test(name) || this.handleInUse(name, existing, plan.id)) return member.handle
+    this.handles.reserve(name)
+    member.handle = name
+    return name
   }
 
   /**
@@ -348,11 +365,18 @@ export interface SpawnRequest extends SpawnPlan {
   isolated?: boolean
 }
 
+export interface SpawnedReport {
+  handle?: string
+  staffing?: string
+  note?: string
+  pack?: string
+}
+
 /** What the session provides to the network's tool handlers. */
 export interface NetworkHost {
   agents(): Iterable<AgentInstance>
   /** Create the thread (and worktree), register the agent and start its first turn. Throws an Error with a model-readable message. */
-  spawn(req: SpawnRequest): Promise<{ staffing?: string; note?: string; pack?: string } | void>
+  spawn(req: SpawnRequest): Promise<SpawnedReport | void>
   /**
    * After a successful spawn by `callerId` of `roleId`: one more line for the result (the one-report-and-waiting note,
    * waitingNote.ts), or undefined. Never a refusal.
@@ -550,23 +574,19 @@ export async function callNetworkTool(
       const onCall: { tier?: ModelTier; effort?: Effort } = {}
       if (parsed.data.tier) onCall.tier = parsed.data.tier
       if (parsed.data.effort) onCall.effort = parsed.data.effort
-      let staffing: string | undefined
-      let note: string | undefined
-      let pack: string | undefined
+      let started: SpawnedReport | void
       try {
         const files = parsed.data.files
-        const started = await host.spawn({ ...check, brief: parsed.data.brief, description: parsed.data.description, callId, ...(onCall.tier || onCall.effort ? { onCall } : {}), ...(files?.length ? { files } : {}), ...(isolated ? { isolated } : {}) })
-        staffing = started?.staffing
-        note = started?.note
-        pack = started?.pack
+        started = await host.spawn({ ...check, brief: parsed.data.brief, description: parsed.data.description, callId, ...(onCall.tier || onCall.effort ? { onCall } : {}), ...(files?.length ? { files } : {}), ...(isolated ? { isolated } : {}) })
       } catch (e) {
         net.abort(check.id)
         return fail(`Could not start ${check.role.slug}: ${(e as Error).message}`)
       }
+      const { handle = check.handle, staffing, note, pack } = started ?? {}
       return {
         text: withReceipt(
-          `Spawned ${check.handle} (${check.role.slug})${staffing ? ` on ${staffing}` : ''}. It works in the background; its final report arrives as a message from the harness. Message it with message_agent({to: "${check.handle}"}) while it runs. If you have no independent work left, end your turn now with no further tool calls; do not poll list_team or git.${note ? ` ${note}` : ''}${pack ? ` ${pack}` : ''}${afterSpawnLine(host, callerId, check.role.id)}`,
-          { kind: 'spawn_report', status: 'spawned', agentId: check.id, handle: check.handle, isolated, bridged: false }
+          `Spawned ${handle} (${check.role.slug})${staffing ? ` on ${staffing}` : ''}. It works in the background; its final report arrives as a message from the harness. Message it with message_agent({to: "${handle}"}) while it runs. If you have no independent work left, end your turn now with no further tool calls; do not poll list_team or git.${note ? ` ${note}` : ''}${pack ? ` ${pack}` : ''}${afterSpawnLine(host, callerId, check.role.id)}`,
+          { kind: 'spawn_report', status: 'spawned', agentId: check.id, handle, isolated, bridged: false }
         ),
         success: true
       }

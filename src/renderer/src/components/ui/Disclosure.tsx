@@ -16,7 +16,7 @@ export function Disclosure({
   testId,
   headTestId
 }: {
-  label: string
+  label: ReactNode
   open: boolean
   onToggle: (next: boolean) => void
   children: ReactNode

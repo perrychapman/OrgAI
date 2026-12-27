@@ -10,6 +10,7 @@ import { storeSyncFor, type StoreSync } from './shared/storeSync'
 // read-only CLI reader, which imports this file, does not load it.
 import type { RunDigest, RunDigester } from './runDigest'
 import { mapTranscriptImages, validClip } from '../runtime/transcriptMedia'
+import { readSessionLoop } from './runSessionLoop'
 import { sanitizeImages } from '../runtime/attachments'
 import { MAX_AUTO_CONTINUES_LIMIT, isConnectionId, isSafeId } from '@shared/defaults'
 import { DEFAULT_HEADLESS_DECISION_POLICY, EXEC_OUTCOMES, OUTPUT_COLOR_RE, QUICK_PROJECT_ID, isEffort, isPermissionMode, isStaffingGoal, isVirtualProjectId } from '@shared/types'
@@ -99,6 +100,7 @@ export function cleanRunOverrides(v: unknown): RunOverrides | undefined {
   if (v.strictDelegation === true) out.strictDelegation = true
   if (isStaffingGoal(v.goal)) out.goal = v.goal
   if (typeof v.extraVerification === 'boolean') out.extraVerification = v.extraVerification
+  if (v.proactive === false) out.proactive = false
   const mac = v.maxAutoContinues
   if (typeof mac === 'number' && Number.isInteger(mac) && mac >= 0 && mac <= MAX_AUTO_CONTINUES_LIMIT) out.maxAutoContinues = mac
   if (isNonNegative(v.maxBudgetUsd)) out.maxBudgetUsd = v.maxBudgetUsd
@@ -787,6 +789,11 @@ export class RunStore {
     try {
       const parsed = JSON.parse(readFileSync(file, 'utf8')) as RunRecord
       const record: RunRecord = { ...parsed, transcript: this.rehydrateImages(runId, parsed.transcript) }
+      if (record.sessionLoop !== undefined) {
+        const display = readSessionLoop(record.sessionLoop)
+        if (display) record.sessionLoop = display
+        else delete record.sessionLoop
+      }
       // A mid-run roster (run.roster) is rebuilt field by field; nothing valid left drops the field (review L1).
       if (record.roster !== undefined) {
         const roster = cleanRunRoster(record.roster)

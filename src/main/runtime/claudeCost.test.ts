@@ -1,8 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { ModelPrice } from '@shared/types'
 import { ClaudeSession } from './claude'
 import { fakeCtx, orgChart, project } from './testHelpers'
 import type { RunConnection } from './types'
+
+// Constructing a session starts its SDK query even when we inject all usage.
+vi.mock('@anthropic-ai/claude-agent-sdk', async (original) => ({
+  ...await original<typeof import('@anthropic-ai/claude-agent-sdk')>(),
+  query: async function* () {}
+}))
 
 const pricing: Record<string, ModelPrice> = { 'gpt-x': { inputPerToken: 0.000001, outputPerToken: 0.000005 } }
 

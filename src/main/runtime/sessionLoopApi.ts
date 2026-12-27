@@ -1,0 +1,58 @@
+import type { Effort, ModelTier } from '@shared/types'
+
+/**
+ * A specialist's identity and instructions live for one assignment version.
+ * Its backing role remains authoritative for tools, credentials and review.
+ * An adapter must settle a reservation exactly once, including abort paths.
+ */
+export interface SpecialistReservation {
+  readonly brief: string
+  readonly publicBrief?: string
+  readonly name: string
+  readonly handle: string
+  readonly tier?: ModelTier
+  /** Catalog-backed, never taken directly from a worker's tool call. */
+  readonly exactModel?: string
+  readonly effort?: Effort
+  readonly stepId?: string
+  /** Recheck after any asynchronous approval, before starting the worker. */
+  current(): boolean
+  /** Last check against the adapter's effective model, after staffing and approvals. */
+  modelRefusal?(model: string | undefined): string | undefined
+  started(agentId: string): void
+  cancel(): void
+}
+
+export interface SpecialistSpawn {
+  roleId: string
+  parentId: string
+  brief: string
+}
+
+/** Private dispatch channel. The lead describes work once. Only the
+ * controller may generate the marker for the authorized adapter launch. */
+export interface SpecialistLaunch {
+  roleId: string
+  role: string
+  name: string
+  handle: string
+  marker: string
+}
+
+export type SpecialistGuide = (agentId: string, text: string, current: () => boolean) => Promise<void>
+
+export interface SessionLoopPort {
+  /** Register once at adapter startup. Resolve once the report is registered.
+   * Reject a refused start so the controller can surface it to the lead. */
+  connect?(dispatch: (launch: SpecialistLaunch) => Promise<void>, guide?: SpecialistGuide): void
+  guide?(input: unknown): Promise<string>
+  /** Ordinary assignments return undefined. A refused specialist throws. */
+  reserve(spawn: SpecialistSpawn): SpecialistReservation | undefined
+  command(input: unknown): string
+  completionRefusal(): string | undefined
+  /** Compact status, including any work ready for the next lead turn. */
+  context(): string
+  /** An event-driven next action. The driver commits it only on delivery. */
+  next(): { key: string; text: string; summary: string; activity: string } | undefined
+  delivered(key: string): void
+}

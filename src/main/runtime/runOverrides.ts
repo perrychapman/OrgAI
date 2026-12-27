@@ -194,6 +194,10 @@ export function runOverridesArgs(raw: unknown, opts: { partialPolicy?: boolean }
     if (!isStaffingGoal(raw.goal)) throw badRequest(`overrides.goal must be one of ${STAFFING_GOALS.join(', ')}.`)
     out.goal = raw.goal
   }
+  if (raw.proactive !== undefined) {
+    if (raw.proactive !== false) throw badRequest('The proactive override can only turn specialists off.')
+    out.proactive = false
+  }
   if (raw.extraVerification !== undefined) {
     if (typeof raw.extraVerification !== 'boolean') throw badRequest('Extra verification must be true or false.')
     out.extraVerification = raw.extraVerification

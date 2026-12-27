@@ -78,6 +78,7 @@ import { ClaudeSession, MCP_RESTART_DELAY_MS, buildAgents, buildEnv, bridgedRole
 import type { ConfigChange, ConfigChangeResult } from './harnessTools'
 import { harnessToolsFor } from './harnessTools'
 import { buildRolePrompt } from './prompts'
+import type { SessionLoopPort, SpecialistLaunch } from './sessionLoopApi'
 import { fakeCtx, mcpSpec, project, role } from './testHelpers'
 import { ROOT_AGENT_ID, type BridgeSpawnInput, type BridgeSpawnResult, type BridgedRole, type RuntimeContext } from './types'
 
@@ -248,6 +249,94 @@ describe('Claude bridged reports: delegate_agent through the harness server', ()
     await delegate(q)({ role: 'analyst', brief: 'Check.' }, 'tu-d2')
     expect(bridge.spawn.mock.calls[0]![0]).toMatchObject({ role: 'r-ext', brief: 'Check.', parentAgentId: 'a1', parentRoleId: 'r-eng' })
   })
+
+  it('passes an identified root for bridged specialist markers and rejects unknown or report callers', async () => {
+    const bridge = fakeBridge()
+    const { ctx } = start({ bridge })
+    const q = await firstQuery()
+    q.emit({ type: 'system', subtype: 'task_started', task_id: 'a1', task_type: 'local_agent', subagent_type: 'engineer', tool_use_id: 'tu-spawn', description: 'work', session_id: 's', uuid: 'u1' })
+    await vi.waitFor(() => expect(ctx.events.some((e) => e.type === 'agent.upsert' && e.agent.id === 'a1')).toBe(true))
+    const args = { role: 'analyst', brief: '@specialist s1.1' }
+    await preToolUse(q)(hookCall('mcp__orgai__delegate_agent', args, 'tu-report', { id: 'a1', type: 'engineer' }), 'x', {})
+    expect((await delegate(q)(args, 'tu-report')).content[0]!.text).toContain('REFUSED')
+    expect((await delegate(q)(args, 'tu-unseen')).content[0]!.text).toContain('REFUSED')
+    await preToolUse(q)(hookCall('mcp__orgai__delegate_agent', args, 'tu-root'), 'x', {})
+    expect((await delegate(q)(args, 'tu-root')).content[0]!.text).toContain('Analysis done.')
+    expect(bridge.spawn).toHaveBeenCalledTimes(1)
+    expect(bridge.spawn.mock.calls[0]![0]).toMatchObject({ role: 'r-ext', brief: args.brief, parentAgentId: ROOT_AGENT_ID })
+  })
+})
+
+describe('Claude automatically dispatches a ready specialist', () => {
+  const launch: SpecialistLaunch = { roleId: 'r-eng', role: 'engineer', name: 'Event investigator', handle: 'event-s1-1', marker: '@specialist s1.1' }
+  const inputText = (q: Fake) => q.inputs.map((m) => (m as { message: { content: unknown } }).message.content).filter((c): c is string => typeof c === 'string')
+
+  async function automatic(dispatchSpecialist: NonNullable<RuntimeContext['dispatchSpecialist']>, over: Partial<RuntimeContext> = {}) {
+    const connect = vi.fn<NonNullable<SessionLoopPort['connect']>>()
+    const sessionLoop: SessionLoopPort = {
+      connect, reserve: () => undefined, command: () => '', completionRefusal: () => undefined,
+      context: () => '', next: () => undefined, delivered: () => {}
+    }
+    const { session, ctx } = start({ sessionLoop, dispatchSpecialist, autoContinue: true, ...over })
+    await ctx.updatePlan({ goal: 'Verify events', status: 'active', autoContinues: 0, updatedAt: 0, steps: [] })
+    const q = await firstQuery()
+    q.emit(init)
+    expect(connect).toHaveBeenCalledTimes(1)
+    return { session, ctx, q, dispatch: connect.mock.calls[0]![0] }
+  }
+
+  it('registers the background report immediately and delivers the result once without a lead tool call', async () => {
+    let finish!: (result: BridgeSpawnResult) => void
+    const dispatchSpecialist = vi.fn((input: BridgeSpawnInput) => {
+      input.onStarted?.({ agentId: 'specialist-a', handle: launch.handle })
+      input.onStarted?.({ agentId: 'specialist-a', handle: launch.handle })
+      return new Promise<BridgeSpawnResult>((resolve) => { finish = resolve })
+    })
+    const { ctx, q, dispatch } = await automatic(dispatchSpecialist, { bridge: fakeBridge() })
+    const hook = preToolUse(q)
+    const manualAgent = await hook(hookCall('Agent', { subagent_type: 'engineer', prompt: launch.marker }, 'manual-agent'), 'x', {})
+    const manualDelegate = await hook(hookCall('mcp__orgai__delegate_agent', { role: 'analyst', brief: launch.marker }, 'manual-delegate'), 'x', {})
+    expect(manualAgent.hookSpecificOutput?.permissionDecisionReason).toContain('launches ready specialists automatically')
+    expect(manualDelegate.hookSpecificOutput?.permissionDecisionReason).toContain('launches ready specialists automatically')
+    await dispatch(launch)
+    expect(dispatchSpecialist).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      role: 'r-eng', brief: launch.marker, name: launch.handle, description: launch.name, parentAgentId: ROOT_AGENT_ID, parentRoleId: 'r-lead'
+    }), expect.any(Function))
+    expect(ctx.liveReports?.()).toBe(1)
+    finish({ agentId: 'specialist-a', handle: launch.handle, text: 'Checked events.', ok: true })
+    await vi.waitFor(() => expect(inputText(q).filter((text) => text.includes('Checked events.'))).toHaveLength(1))
+    expect(ctx.liveReports?.()).toBe(0)
+  })
+
+  it('returns a startup refusal without announcing a result and rejects stale, gated, or held launches', async () => {
+    const dispatchSpecialist = vi.fn(async () => { throw new Error('No capacity') })
+    let refused: string | undefined
+    const { session, q, dispatch } = await automatic(dispatchSpecialist, { planSpawnRefusal: () => refused })
+    await expect(dispatch(launch)).rejects.toThrow('No capacity')
+    expect(inputText(q).some((text) => text.includes('No capacity'))).toBe(false)
+    await expect(dispatch({ ...launch, role: 'stale-engineer' })).rejects.toThrow('no longer has access')
+    refused = 'The user has not approved the plan.'
+    await expect(dispatch(launch)).rejects.toThrow(refused)
+    refused = undefined
+    await session.interrupt()
+    await expect(dispatch(launch)).rejects.toThrow('held or stopping')
+    expect(dispatchSpecialist).toHaveBeenCalledTimes(1)
+  })
+
+  it('holds an in-flight handback until the user resumes', async () => {
+    let finish!: (result: BridgeSpawnResult) => void
+    const { ctx, session, q, dispatch } = await automatic((input) => {
+      input.onStarted?.({ agentId: 'specialist-a', handle: launch.handle })
+      return new Promise<BridgeSpawnResult>((resolve) => { finish = resolve })
+    })
+    await dispatch(launch)
+    await session.interrupt()
+    finish({ agentId: 'specialist-a', handle: launch.handle, text: 'Held evidence.', ok: true })
+    await vi.waitFor(() => expect(ctx.liveReports?.()).toBe(0))
+    expect(inputText(q).some((text) => text.includes('Held evidence.'))).toBe(false)
+    await session.send('Continue.')
+    await vi.waitFor(() => expect(inputText(q).some((text) => text.includes('Held evidence.') && text.endsWith('Continue.'))).toBe(true))
+  })
 })
 
 describe('Claude bridged reports: delegate_agent background: true', () => {
@@ -319,6 +408,22 @@ describe('Claude bridged child session (ctx.bridgedChild)', () => {
     const tools = orgaiTools(q.options.agents.analyst.tools)
     for (const t of ['set_plan', 'update_plan', 'complete_plan', 'ask_user', 'propose_org_change', 'message_run', 'delegate_agent']) expect(tools).not.toContain(t)
     expect(q.options.agents.analyst.prompt).toContain('You were delegated this work by another agent of the team')
+  })
+
+  it('enforces the specialist report’s native and MCP grants on its query root', async () => {
+    const allowed = mcpSpec({ id: 'mcp-read', name: 'read-source', roles: ['analyst'] })
+    const denied = mcpSpec({ id: 'mcp-admin', name: 'admin-source', roles: ['lead'] })
+    start({
+      roles: childRoles(), bridgedChild: child, beginAssignment: vi.fn(),
+      mcpServers: () => [allowed, denied],
+      resolvedMcpServers: async () => [allowed, denied].map((spec) => ({ spec, env: {}, headers: {} }))
+    })
+    const q = await firstQuery()
+    expect(Object.keys(q.options.mcpServers)).toEqual(expect.arrayContaining(['orgai', 'read-source']))
+    expect(Object.keys(q.options.mcpServers)).not.toContain('admin-source')
+    const hook = preToolUse(q)
+    expect((await hook(hookCall('Edit', { file_path: '/repo/file' }, 'unauthorized-edit'), 'x', {})).hookSpecificOutput?.permissionDecision).toBe('deny')
+    expect((await hook(hookCall('Read', { file_path: '/repo/file' }, 'authorized-read'), 'x', {})).hookSpecificOutput?.permissionDecision).not.toBe('deny')
   })
 
   it('never nudges: a finished turn leaves the input as it was', async () => {

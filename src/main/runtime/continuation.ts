@@ -568,6 +568,7 @@ export const PROVIDER_RECOVERY_ACTIVITY = 'Retrying after a provider error…'
  * at every check (adapters pass getters over ctx), so RunManager's setLive re-clamp reaches a live driver.
  */
 export interface ContinuationHost {
+  sessionLoop?: Pick<import('./sessionLoopApi').SessionLoopPort, 'next' | 'delivered' | 'completionRefusal'>
   kind: RunKind
   readonly autoContinue?: boolean
   readonly maxAutoContinues?: number
@@ -974,7 +975,7 @@ export class ContinuationDriver {
       ...(this.host.planning ? { planning: this.host.planning } : {})
     }
     if (!plan && !nudgeBlocked(input)) input.turnsWithoutPlan = ++this.turnsWithoutPlan
-    const decision = nextNudge(input)
+    let decision = nextNudge(input)
     const watch = this.watch
     if (watch) {
       const temporary = input.liveReports > 0 || input.pendingInteractions > 0 || input.orchestratorBusy || input.rateLimited
@@ -999,6 +1000,29 @@ export class ContinuationDriver {
         this.stopWatch()
         return this.decide('GitHub Actions run ' + watch.runId + ': ' + watch.result)
       }
+    }
+    // A lead can use the time between handoffs to prepare work it did not
+    // know about when it wrote the plan. Share the existing nudge budget and
+    // every interrupt/CI/user gate. No polling timer or side model is needed.
+    const opportunity = !watch && !ciResult && plan?.status === 'active' &&
+      plan.autoContinues < input.maxAutoContinues && !nudgeBlocked({ ...input, liveReports: 0 })
+      ? this.host.sessionLoop?.next() : undefined
+    // A previous handoff already asked the lead to decide what to do. A
+    // second "finish" request cannot pass complete_plan until that decision
+    // changes. Still service CI and independent work in the ordinary way.
+    if (!ciResult && !opportunity && decision.kind === 'continue' && plan && !remainingSteps(plan).length &&
+        this.host.sessionLoop?.completionRefusal()) return { decision: { kind: 'none' }, sent: false }
+    if (opportunity && plan && (decision.kind !== 'ready' || !opportunity.key.startsWith('ahead-'))) {
+      const gen = this.currentTurnGen
+      const updated: RunPlan = { ...plan, autoContinues: plan.autoContinues + 1, updatedAt: Date.now() }
+      await this.host.updatePlan(updated)
+      if (this.disposed || this.held || gen !== this.currentTurnGen || this.host.stopping() ||
+          this.host.pendingInteractions() || this.host.rateLimited() || this.host.orchestratorBusy() ||
+          this.host.sessionLoop?.next()?.key !== opportunity.key) return { decision: { kind: 'none' }, sent: false }
+      decision = { kind: 'continue', text: opportunity.text, summary: opportunity.summary }
+      this.host.sessionLoop.delivered(opportunity.key)
+      this.host.nudge(opportunity.text, opportunity.activity, opportunity.summary)
+      return { decision, sent: true }
     }
     if (!plan && input.directAnswerOnly && decision.kind === 'none' && input.turnsWithoutPlan === 1) {
       // A direct answer is not a plan-less work turn: the next plan-less turn (the user asking for work after a question)

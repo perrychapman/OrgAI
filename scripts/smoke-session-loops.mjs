@@ -1,0 +1,548 @@
+// Opt-in, interactive-provider smoke for the session specialist loop (#116).
+// Each live invocation requires explicit account-owner consent. Add --objective
+// to test a plain task request instead of the guided protocol check.
+//   node scripts/smoke-session-loops.mjs --mock
+//   node scripts/smoke-session-loops.mjs --yes --provider claude --model claude-haiku-4-5 --budget 0.25
+//   node scripts/smoke-session-loops.mjs --yes --provider codex --model gpt-6-luna --budget 0.25
+// Codex's dollar estimate is based on reported usage. It can lag the current turn and is not a provider-side cap.
+
+import { spawn, spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+
+const root = fileURLToPath(new URL('../', import.meta.url))
+const maxBudget = 1.25
+const planTools = new Set(['set_plan', 'update_plan', 'orgai_update_plan', 'complete_plan', 'specialist'])
+
+class Refusal extends Error {}
+
+function check(condition, code) {
+  if (!condition) throw new Refusal(code)
+}
+
+function parse(args) {
+  if (args[0] === '--mock' && (args.length === 1 || (args.length === 2 && args[1] === '--engagement')))
+    return { provider: 'mock', model: 'mock', kind: args[1] ? 'engagement' : 'code' }
+  const values = new Map()
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i]
+    check(!values.has(flag), 'invalid-arguments')
+    if (flag === '--yes' || flag === '--objective' || flag === '--engagement') values.set(flag, true)
+    else {
+      check(['--provider', '--model', '--budget'].includes(flag) && args[i + 1] && !args[i + 1].startsWith('--'), 'invalid-arguments')
+      values.set(flag, args[++i])
+    }
+  }
+  const provider = values.get('--provider')
+  const model = values.get('--model')
+  const rawBudget = values.get('--budget') ?? ''
+  const budget = Number(rawBudget)
+  check(values.get('--yes') === true && ['claude', 'codex'].includes(provider) &&
+    typeof model === 'string' && /^[a-z0-9][a-z0-9.-]{1,80}$/.test(model) &&
+    /^[0-9]+(?:\.[0-9]{1,3})?$/.test(rawBudget) && budget > 0 && budget <= maxBudget, 'consent-and-explicit-priced-budget-required')
+  check(process.env.CI !== 'true' && process.env.GITHUB_ACTIONS !== 'true', 'live-smoke-refused-in-ci')
+  return { provider, model, budget, objective: values.has('--objective'), kind: values.has('--engagement') ? 'engagement' : 'code' }
+}
+
+const task = {
+  goal: 'Check two arithmetic totals',
+  first: { name: 'First total', objective: 'Check 8 + 9 against 17.', result: 'CHECK 17' },
+  second: { name: 'Second total', objective: 'Check 12 + 14 against 26.', result: 'CHECK 26' },
+  method: 'Add the two numbers independently and compare with the supplied total.',
+  check: 'Return CHECK followed by the computed total only if it matches.'
+}
+
+function mockWork() {
+  const call = (name, args) => ({ type: 'harness', name, args })
+  const specialist = (args) => call('specialist', args)
+  const steps = [
+    { title: task.first.name },
+    { title: task.second.name, after: ['p1'] }
+  ]
+  const assignment = (index, item) => {
+    const version = 's' + index + '.1'
+    const step = 'p' + index
+    return [
+      specialist({
+        action: 'prepare', name: item.name, role: 'checker', objective: item.objective, check: task.check,
+        step, ...(index === 1 ? { method: task.method } : { reuse: 's1' })
+      }),
+      { type: 'finish', id: 'mock-' + version, result: item.result },
+      specialist({ action: 'accept', id: version, evidence: item.result }),
+      { type: 'planUpdate', steps: [{ id: step, status: 'done' }] }
+    ]
+  }
+  return [
+    call('set_plan', { goal: task.goal, steps }),
+    ...assignment(1, task.first),
+    ...assignment(2, task.second),
+    { type: 'planComplete', summary: 'Both totals match.' },
+    { type: 'text', text: 'Both totals match.' }
+  ]
+}
+
+function livePrompt({ objective, kind }) {
+  if (objective && kind === 'code') return [
+    'Review two regression cases for this JavaScript function, using two independent reviewers, one per case.',
+    'function adjusted(n, changes) { return changes.reduce((sum, x) => sum + x, n) }',
+    'First case: adjusted(10,[9,-2]). Second case: adjusted(23,[7,-4]).',
+    'Have the first reviewer finish first and reuse the checked method for the second review. Return a short test note in chat with the two expected outputs and their sum. No files or external services.'
+  ].join(' ')
+  if (objective) return [
+    'Reconcile the northern and southern summaries for me. I need two independent reviewers, one per region, using the same proven method.',
+    'North has 8 original entries and 9 additions. The summary says 17. South has 12 originals and 14 additions. Its summary says 26.',
+    'Have the northern reviewer finish first. Have the southern reviewer reuse the checked method. Report both verified totals and their combined total in chat only. No files or external services.'
+  ].join(' ')
+  return [
+    'Run this two-step harness check using only planning and specialist tools. Do not use commands, files, search, external tools, or native Codex agents.',
+    'Set an active plan with two steps: First total (p1) and Second total (p2, after p1).',
+    'For p1, use specialist prepare with name First total, role checker, step p1, objective "' + task.first.objective +
+      '", method "' + task.method + '", and check "' + task.check + '".',
+    'The harness launches each prepared worker automatically. End your turn while it runs. Do not spawn or poll.',
+    'Read the returned report, verify it says CHECK 17 and accept that current specialist version with observed evidence. Mark p1 done.',
+    'For p2, prepare a different specialist named Second total with role checker, step p2, objective "' +
+      task.second.objective + '", the same check, and reuse set to the first specialist ID. Omit the method to use the accepted method.',
+    'End your turn while it runs. Verify CHECK 26, accept with evidence, mark p2 done, and call complete_plan.',
+    'Leave model, tier and effort unset in every call. Keep tool calls and text short.'
+  ].join('\n')
+}
+
+function projectFor(cwd, { provider, model, budget, kind }) {
+  const role = (id, slug, name, prompt, reportsTo) => ({
+    id, slug, name, prompt, description: name, responsibilities: [],
+    tools: [], model, effort: 'low', reportsTo, canSpawn: false, spawnable: [],
+    position: { x: 0, y: 0 }, color: '#555555'
+  })
+  const lead = role('lead', 'lead', 'Lead', 'Own the result and use only the supplied data. No files or external actions.', null)
+  lead.canSpawn = true
+  lead.spawnable.push('checker')
+  const checker = role('checker', 'checker', 'Checker',
+    'Use only the inline information and method in your brief. Do not call any tools. Return the requested check result in one line.', lead.id)
+  const createdAt = new Date().toISOString()
+  return {
+    id: 'session-loop-smoke', name: 'Session loop smoke', path: cwd, brief: '', kind: kind ?? 'code',
+    provider: { id: provider, label: provider, auth: { kind: 'subscription' } },
+    permissionMode: 'dontAsk', roles: [lead, checker], maxBudgetUsd: budget, maxAgentsPerRun: 3,
+    staffing: 'fixed',
+    isolateWriters: false, maxSubagentDepth: 1, maxConcurrentSubagents: 1, maxAutoContinues: 5,
+    autoContinue: true, createdAt, updatedAt: createdAt
+  }
+}
+
+function validTool(name) {
+  if (typeof name !== 'string') return false
+  const tool = name.replace(/^mcp__orgai__/, '')
+  return planTools.has(tool)
+}
+
+function guardClaude({ ClaudeAdapter, ClaudeSession }, fail, trackChildProcess) {
+  // The production adapter builds these options. Wrap its narrow SDK boundary for this standalone process.
+  const build = ClaudeSession.prototype.buildOptions
+  check(typeof build === 'function', 'claude-sdk-guard-unavailable')
+  ClaudeSession.prototype.buildOptions = async function (...args) {
+    const options = await build.apply(this, args)
+    check(options.mcpServers && Object.keys(options.mcpServers).join() === 'orgai' &&
+      !options.plugins?.length && !options.additionalDirectories?.length &&
+      Array.isArray(options.hooks?.PreToolUse) && options.hooks.PreToolUse.length === 1, 'claude-sdk-guard-unavailable')
+    options.settingSources = []
+    options.persistSession = false
+    options.maxTurns = 20
+    options.allowedTools = [...planTools].map(name => 'mcp__orgai__' + name)
+    options.tools = []
+    // The test allows only the in-process plan and specialist tools. Reduce
+    // discovery as well as enforcing the restriction in PreToolUse.
+    const server = options.mcpServers.orgai.instance
+    for (const [name, entry] of Object.entries(server._registeredTools ?? {})) {
+      if (!planTools.has(name)) entry.disable()
+    }
+    for (const a of Object.values(options.agents)) {
+      a.tools = a.tools.filter(name => options.allowedTools.includes(name))
+    }
+    options.spawnClaudeCodeProcess = ({ command, args, cwd, env, signal }) => {
+      const child = spawn(command, args, { cwd, env, signal, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+      trackChildProcess(child, 'claude smoke')
+      return child
+    }
+    options.hooks.PreToolUse = options.hooks.PreToolUse.map((row) => ({
+      ...row,
+      hooks: row.hooks.map((hook) => async (input, ...rest) => {
+        if (validTool(input.tool_name)) return hook(input, ...rest)
+        fail('unexpected-tool-refused')
+        return { hookSpecificOutput: {
+          hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Tool outside smoke scope.'
+        } }
+      })
+    }))
+    return options
+  }
+  return new ClaudeAdapter()
+}
+
+function guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry) {
+  const config = [
+    'model_provider="openai"',
+    'forced_login_method="chatgpt"',
+    'features.plugins=false',
+    'features.multi_agent=false',
+    'project_doc_max_bytes=0',
+    'features.apps=false',
+    'web_search="disabled"'
+  ]
+  let turns = 0
+  class SmokeServer extends CodexAppServer {
+    async start(...args) {
+      telemetry.stage = 'start'
+      const result = await super.start(...args)
+      telemetry.stage = 'check-tools'
+      // An empty TOML table merges with saved entries. Scope every named
+      // server out of each thread and require the server's isolation echo.
+      const { config: effective } = await super.request('config/read', { includeLayers: false })
+      if (!effective || effective.model_provider !== 'openai' || effective.features?.plugins !== false ||
+          effective.openai_base_url || (effective.chatgpt_base_url &&
+            !/^https:\/\/chatgpt\.com\/backend-api\/?$/.test(effective.chatgpt_base_url))) {
+        fail('codex-config-guard-refused')
+        throw new Refusal('codex-config-guard-refused')
+      }
+      this.scope = Object.create(null)
+      for (const [name, spec] of Object.entries(effective.mcp_servers ?? {})) {
+        const base = 'mcp_servers.' + JSON.stringify(name)
+        if (spec.url) this.scope[base + '.url'] = spec.url
+        else if (spec.command) this.scope[base + '.command'] = spec.command
+        else throw new Refusal('codex-config-guard-refused')
+        this.scope[base + '.enabled'] = false
+      }
+      return result
+    }
+
+    async request(method, params, timeoutMs) {
+      if (['config/read','thread/start','turn/start','account/read','model/list'].includes(method)) telemetry.stage = method
+      // Isolated threads have no native skills. The adapter must never write skill settings to the signed-in home.
+      if (method === 'skills/list') return { data: [] }
+      check(!method.startsWith('skills/') && !method.startsWith('config/write') &&
+        method !== 'thread/resume', 'codex-request-refused')
+      if (method === 'thread/start') {
+        const isolated = {
+          ...params, ephemeral: true, isolatedDynamicTools: true, environments: [],
+          config: this.scope, baseInstructions: 'Follow the task using the supplied text and OrgAI tools only.',
+          approvalPolicy: 'never', sandbox: 'read-only', approvalsReviewer: 'user',
+          dynamicTools: params.dynamicTools.filter(({ name }) => planTools.has(name))
+        }
+        const result = await super.request(method, isolated, timeoutMs)
+        const confirmed = result?.isolatedDynamicTools === true && result.thread?.ephemeral === true &&
+          result.thread.path === null && result.approvalPolicy === 'never' &&
+          result.sandbox?.type === 'readOnly' && result.sandbox.networkAccess === false &&
+          Array.isArray(result.instructionSources) && result.instructionSources.length === 0
+        if (!confirmed) {
+          fail('codex-isolation-unconfirmed')
+          throw new Refusal('codex-isolation-unconfirmed')
+        }
+        return result
+      }
+      if (method === 'turn/start') check(++turns <= 10, 'turn-limit')
+      return super.request(method, params, timeoutMs)
+    }
+
+    onServerRequest(handler) {
+      super.onServerRequest(async (method, params) => {
+        if (method === 'item/tool/call' && !params?.namespace && validTool(params?.tool)) {
+          return handler(method, params)
+        }
+        fail('unexpected-tool-or-approval-refused')
+        throw new Refusal('unexpected-tool-or-approval-refused')
+      })
+    }
+  }
+  return new CodexAdapter({
+    nativeCatalog: async () => ({ status: 'skipped', config: [], reason: 'isolated smoke threads', ms: 0 }),
+    createServer: (options) => new SmokeServer({
+      ...options, requestTimeoutMs: 65_000, config: [...options.config, ...config],
+      env: { ...options.env, CODEX_SQLITE_HOME: scratch }
+    })
+  })
+}
+
+function emitResult(value) {
+  process.stdout.write(JSON.stringify(value) + '\n')
+}
+
+async function runSmoke(options, telemetry) {
+  // Keep the CLIs' standard sign-in directories and strip alternate auth and routing.
+  for (const key of Object.keys(process.env)) {
+    if (/^(?:ORGAI_(?:CLAUDE|CODEX)_PATH|(?:ANTHROPIC|OPENAI)_(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|BASE_URL)|CODEX_(?:API_KEY|AUTHAPI_BASE_URL|APP_SERVER_LOGIN_ISSUER)|CLAUDE_CODE_(?:USE_.*|OAUTH_(?:REFRESH_)?TOKEN))$/i.test(key)) {
+      delete process.env[key]
+    }
+  }
+  process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1'
+  process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1'
+  // The host logger and provider diagnostics can carry arbitrary, untrusted text.
+  console.log = console.warn = console.error = console.info = console.debug = () => {}
+
+  const { createJiti } = await import('jiti')
+  const jiti = createJiti(import.meta.url, { alias: { '@shared': join(root, 'src/shared') } })
+  const load = (path) => jiti.import(join(root, 'src/main', path))
+  const { builtinPrice, normalizeModelId } = await load('runtime/pricing.ts')
+  // Standard reference estimate for short prompts only. Never writes user
+  // prices. https://developers.openai.com/api/docs/models/gpt-6-luna
+  const sessionPrices = options.model === 'gpt-6-luna' ? [{ model: options.model, price: {
+    inputPerToken: 0.10 / 1e6, cacheReadPerToken: 0.01 / 1e6, cacheCreationPerToken: 0.125 / 1e6, outputPerToken: 0.50 / 1e6
+  } }] : []
+  if (options.provider !== 'mock') {
+    check((options.provider === 'claude' ? /^claude-haiku-/ : /^gpt-(?:[\d.]+-(?:mini|nano)|5\.3-codex|6-luna)$/).test(options.model) &&
+      (builtinPrice(options.model) !== null || sessionPrices.length), 'model-must-be-low-cost-with-known-price')
+  }
+
+  const scratch = mkdtempSync(join(tmpdir(), 'orgai-loop-smoke-'))
+  let manager
+  let stopTask
+  let killTrackedChildren = () => {}
+  let activePlan = false
+  let charged = 0
+  let sawPositiveUsage = false
+  let failure
+  let rejectFailure
+  const aborted = new Promise((_, reject) => { rejectFailure = reject })
+  void aborted.catch(() => {})
+  const fail = (code) => {
+    if (failure) return
+    failure = new Refusal(code)
+    rejectFailure(failure)
+  }
+  const signal = () => fail('interrupted')
+  const stop = () => {
+    if (!manager) return Promise.resolve()
+    stopTask ??= (async () => {
+      const timer = new AbortController()
+      try {
+        await Promise.race([
+          manager.stopAll({ reason: 'quit' }),
+          sleep(4000, undefined, { signal: timer.signal }).then(() => { throw new Refusal('cleanup-required-forced-stop') })
+        ])
+      } catch {
+        killTrackedChildren()
+        throw new Refusal('cleanup-required-forced-stop')
+      } finally {
+        timer.abort()
+      }
+    })()
+    return stopTask
+  }
+  const clock = setTimeout(() => fail('timeout'), options.provider === 'mock' ? 15_000 : 150_000)
+  process.once('SIGINT', signal)
+  process.once('SIGTERM', signal)
+  try {
+    const cwd = join(scratch, 'repo')
+    const data = join(scratch, 'data')
+    const gitConfig = join(scratch, 'empty.gitconfig')
+    mkdirSync(cwd)
+    writeFileSync(gitConfig, '')
+    const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+      /^(?:PATH|SYSTEMROOT|WINDIR|TEMP|TMP|TMPDIR|USERPROFILE|HOME|SYSTEMDRIVE|COMSPEC|PATHEXT)$/i.test(name)
+    ))
+    const git = spawnSync('git', ['init', '--quiet', '--template='], {
+      cwd, stdio: 'ignore', windowsHide: true, timeout: 5000,
+      env: { ...gitEnv, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: gitConfig }
+    })
+    check(git.status === 0, 'scratch-git-init-failed')
+    const { installLogging } = await load('log.ts')
+    installLogging({ userDataDir: scratch, logsDir: join(scratch, 'logs'), appVersion: 'smoke', isPackaged: false })
+    const { RunManager } = await load('runtime/runManager.ts')
+    const { RunStore } = await load('store/runs.ts')
+    const shutdown = await load('host/shutdown.ts')
+    killTrackedChildren = shutdown.killTrackedChildren
+    const store = new RunStore(data)
+    if (options.kind === 'engagement') {
+      const { engagementDocumentFile } = await load('store/projectData.ts')
+      const { dirname } = await import('node:path')
+      const agreement = engagementDocumentFile(data, 'session-loop-smoke')
+      mkdirSync(dirname(agreement), { recursive: true })
+      writeFileSync(agreement, 'Check the regional summaries independently. Report the two regional totals and combined total in a short note. Use only supplied data.')
+    }
+
+    let adapter
+    if (options.provider === 'mock') {
+      const { MockAdapter } = await load('runtime/mock.ts')
+      adapter = new MockAdapter({ script: { delayMs: 0, work: mockWork() } })
+    } else if (options.provider === 'claude') {
+      adapter = guardClaude(await load('runtime/claude.ts'), fail, shutdown.trackChildProcess)
+    } else {
+      const { CodexAdapter } = await load('runtime/codex.ts')
+      const { CodexAppServer } = await load('runtime/codexAppServer.ts')
+      adapter = guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry)
+    }
+
+    const account = (usage) => {
+      if (!usage || !Object.values(usage.tokens).some((value) => value > 0)) return
+      if (!Number.isFinite(usage.costUsd) || usage.costPartial || usage.costUsd <= 0) fail('usage-price-unknown')
+      else {
+        sawPositiveUsage = true
+        charged = Math.max(charged, usage.costUsd)
+        telemetry.estimatedCostUsd = Number(charged.toFixed(6))
+      }
+      if (charged >= options.budget) fail('budget-reached')
+    }
+    const observe = (event) => {
+      if (event.type.endsWith('.request')) fail('unexpected-approval-refused')
+      if (event.type === 'plan.updated' && event.plan.status === 'active') activePlan = true
+      if (event.type === 'run.loop') {
+        telemetry.phases = event.loop.specialists.map(s => s.phase)
+        telemetry.transfers = event.loop.reuses
+      }
+      if ((event.type === 'run.status' && event.error) || (event.type === 'log' && event.level === 'error')) {
+        const why = String(event.type === 'log' ? event.message : event.error)
+        const tags = ['failed to start', 'turn/start', 'thread/start', 'not a function', 'cannot read', 'sandbox', 'approval',
+          'unable to', 'must', 'invalid', 'unknown', 'not found', 'spawn', 'access', 'ENOENT', 'EPERM', 'denied', 'unavailable',
+          'timeout', 'home', 'cli', 'model', 'request', 'exit', 'closed', 'refused', 'connection', 'error', 'required', 'binary',
+          'unsupported', 'experimental', 'instructions', 'isolated', 'expected', 'invalid params', 'account', 'auth', 'tool', 'missing',
+          '400', '401','403','404','409','422','429','500','502','504','-32602']
+        telemetry.diagnostic = tags.filter(k => why.toLowerCase().includes(k.toLowerCase()))
+        telemetry.category = /auth|log ?in|sign.in|unauthori[sz]ed/i.test(why) ? 'login'
+          : /unknown model|model.*(support|access|available)/i.test(why) ? 'model'
+          : /usage|limit|quota|budget/i.test(why) ? 'limit'
+          : /isolat|config|plugin|native|skill/i.test(why) ? 'isolation'
+          : /connection|timeout|offline|network/i.test(why) ? 'connectivity' : 'unclassified'
+        if (/401|403|unauthorized|not supported|unknown model/i.test(why)) fail('provider-refused')
+      }
+      if (event.type === 'run.status' && ['error', 'paused'].includes(event.status)) fail('provider-session-unavailable')
+      if (options.provider === 'mock') return
+      if (event.type === 'transcript' && event.entry.block.kind === 'tool_use') {
+        const name = event.entry.block.name.replace(/^mcp__orgai__/, '')
+        if (!planTools.has(name)) {
+          telemetry.blockedTool = ['Agent','spawn_report','Bash','Read','Task','list_team','ListAgents','ToolSearch','TodoWrite','SendMessage','ask_user','mark_blocked','produce_output','register_output','list_runs','knowledge_recall','engagement_context','complete_setup','SubagentHandback','Write','Edit','propose_org_change','list_mcp_servers'].includes(name) ? name : 'other'
+          fail('unexpected-tool-refused')
+        }
+        else {
+          telemetry.toolCalls = (telemetry.toolCalls ?? 0) + 1
+          const action = event.entry.block.input?.action
+          if (name === 'specialist' && ['prepare','release','revise','guide','retry','accept','retire','status','models'].includes(action)) {
+            const counts = telemetry.actions ??= {}
+            counts[action] = (counts[action] ?? 0) + 1
+          }
+        }
+      }
+      if (event.type === 'agent.upsert' && event.agent.outputTokens > 0 && event.agent.model &&
+        normalizeModelId(event.agent.model) !== normalizeModelId(options.model)) fail('unexpected-model-usage')
+      if (event.type === 'run.usage') account(event.usage)
+      else if (event.type === 'run.cost') {
+        if (!Number.isFinite(event.totalCostUsd) || event.totalCostUsd < 0) fail('usage-price-unknown')
+        else charged = Math.max(charged, event.totalCostUsd)
+        if (charged > 0) telemetry.estimatedCostUsd = Number(charged.toFixed(6))
+        if (charged >= options.budget) fail('budget-reached')
+      }
+    }
+
+    manager = new RunManager({
+      [options.provider]: {
+        id: adapter.id,
+        complete: async () => { throw new Refusal('helper-completion-refused') },
+        start: (ctx) => {
+          if (failure) throw failure
+          const worker = ctx.bridgedChild && ctx.beginAssignment && ctx.roles.length === 1 && ctx.roles[0].id === 'checker' && !ctx.roles[0].canSpawn
+          check((worker || (ctx.sessionLoop && ctx.project.roles.length === 2)) &&
+            ctx.project.staffing === 'fixed' && ctx.roles.every(r => r.model === options.model && r.tools.length === 0) &&
+            ctx.mcpServers().length === 0, 'invalid-smoke-context')
+          const cap = worker ? ctx.project.maxBudgetUsd : ctx.budgetUsd
+          check(options.provider === 'mock' || (cap > 0 && cap <= options.budget), 'budget-guard-unavailable')
+          ctx.requestPermission = async () => {
+            fail('unexpected-approval-refused')
+            return { behavior: 'deny', message: 'Smoke run denies permissions.' }
+          }
+          return adapter.start(ctx)
+        }
+      }
+    }, observe, store, {}, () => 5, { dataDir: data, noWaitPolicy: true, appSettings: () => ({ modelPrices: sessionPrices }) })
+    const prompt = options.provider === 'mock' ? 'Smoke check two arithmetic totals.' : livePrompt(options)
+    const run = await Promise.race([manager.start({
+      project: projectFor(cwd, options), prompt, title: 'Session loop smoke',
+      ...(options.budget !== undefined ? { conversationBudgetUsd: options.budget } : {})
+    }), aborted])
+
+    let live
+    while (!failure) {
+      live = manager.get(run.id)
+      if (live?.plan?.status === 'done' && ['idle', 'finished'].includes(live.summary.status)) break
+      if (live?.summary.status === 'finished' || live?.plan?.status === 'blocked') throw new Refusal('loop-ended-before-completion')
+      await Promise.race([sleep(100), aborted])
+    }
+    if (failure) throw failure
+    check(activePlan && (options.objective ? live.plan.steps.length > 0 : live.plan.steps.length === 2) &&
+      live.plan.steps.every((step) => step.status === 'done'), 'plan-check-failed')
+    const loop = live.sessionLoop
+    // A draft can become unnecessary while its inputs arrive. It is not an
+    // accepted result, and it must not displace one of the two real checks.
+    const accepted = loop?.specialists.filter(s => s.phase === 'accepted') ?? []
+    telemetry.retired = loop?.specialists.filter(s => s.phase === 'retired').length ?? 0
+    telemetry.launches = loop?.specialists.reduce((n, s) => n + s.attempts, 0) ?? 0
+    check(loop?.methods >= 1 && loop.reuses >= 1 && accepted.length === 2 &&
+      accepted.length + telemetry.retired === loop.specialists.length, 'specialist-reuse-not-observed')
+    const first = accepted.find(s => !s.reusedFrom)
+    const second = accepted.find(s => s.reusedFrom === first?.id)
+    check(first && second, 'reuse-link-not-observed')
+    check(second.reusedFrom === first.id && first.agentId !== second.agentId, 'reuse-link-not-observed')
+    for (const [specialist, result] of [[first, task.first.result], [second, task.second.result]]) {
+      const agent = live.agents[specialist.agentId]
+      const expected = options.objective ? result.split(' ')[1] : result
+      check(specialist.phase === 'accepted' && agent?.state === 'done' &&
+        new RegExp('\\b' + expected + '\\b').test(agent.result ?? ''), 'accepted-report-check-failed')
+    }
+    if (options.objective) {
+      const report = live.transcript.filter(x => x.agentId === 'root' && x.block.kind === 'text').map(x => x.block.text).join(' ')
+      check([17, 26, 43].every(x => new RegExp('\\b' + x + '\\b').test(report)), 'integrated-answer-check-failed')
+    }
+    await stop()
+    const saved = store.getRecord(run.id)
+    check(saved?.sessionLoop?.reuses === loop.reuses, 'stored-loop-check-failed')
+    if (options.provider !== 'mock') {
+      account(saved.summary.usage)
+      check(sawPositiveUsage, 'usage-price-unknown')
+      telemetry.tokens = saved.summary.usage.tokens
+      telemetry.wallMs = saved.summary.usage.wallMs
+    }
+    if (failure) throw failure
+    return {
+      provider: options.provider, kind: options.kind, result: 'passed', steps: live.plan.steps.length, accepted: 2, reuses: loop.reuses,
+      ...telemetry
+    }
+  } finally {
+    clearTimeout(clock)
+    process.removeListener('SIGINT', signal)
+    process.removeListener('SIGTERM', signal)
+    try {
+      await stop()
+    } finally {
+      // Leave the event loop clear while native processes release Windows
+      // directory handles and the final debounced run-record write settles.
+      await sleep(300)
+      try {
+        await rm(scratch, { recursive: true, force: true, maxRetries: 12, retryDelay: 150 })
+      } catch {
+        throw new Refusal('temporary-folder-cleanup-failed')
+      }
+    }
+  }
+}
+
+let options
+const telemetry = {}
+try {
+  options = parse(process.argv.slice(2))
+  if (options.objective) telemetry.objective = true
+  if (options.budget !== undefined) Object.assign(telemetry, { budgetUsd: options.budget, estimatedCostUsd: null })
+  emitResult(await runSmoke(options, telemetry))
+} catch (error) {
+  const result = {
+    ...(options ? { provider: options.provider } : {}), ...telemetry,
+    result: 'refused-or-failed', code: error instanceof Refusal ? error.message : 'runtime-failed'
+  }
+  if (result.code === 'runtime-failed') {
+    result.location = Number(error?.stack?.match(/smoke-session-loops\.mjs:(\d+)/)?.[1] ?? 0)
+    if (['TypeError', 'RangeError', 'ReferenceError'].includes(error?.name)) result.category = error.name
+  }
+  process.exitCode = options ? 1 : 2
+  if (result.code === 'cleanup-required-forced-stop') {
+    process.stdout.write(JSON.stringify(result) + '\n', () => process.exit(1))
+  } else emitResult(result)
+}

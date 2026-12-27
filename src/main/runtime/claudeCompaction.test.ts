@@ -211,12 +211,20 @@ describe('Claude: after a compaction of the orchestrator', () => {
   })
 
   it('re-attaches the plan once per root compaction through SessionStart; never for a subagent compaction', async () => {
-    const { ctx, q } = await start()
+    const { ctx, q } = await start({
+      sessionLoop: {
+        reserve: () => undefined, command: () => '', completionRefusal: () => undefined,
+        context: () => `Prepared specialist s1.1\n${'x'.repeat(3_000)}truncated-tail`,
+        next: () => undefined, delivered: () => {}
+      }
+    })
     init(q, 1)
     await ctx.updatePlan(plan())
     const out = await compaction(q, { root: true })
     expect(out?.hookSpecificOutput?.hookEventName).toBe('SessionStart')
     expect(out?.hookSpecificOutput?.additionalContext).toContain('- p2 [in progress] Change')
+    expect(out?.hookSpecificOutput?.additionalContext).toContain('Prepared specialist s1.1')
+    expect(out?.hookSpecificOutput?.additionalContext).not.toContain('truncated-tail')
     // A second SessionStart for the same compaction adds nothing.
     expect(await hooksOf(q, 'SessionStart')!({ ...base, hook_event_name: 'SessionStart', source: 'compact' }, 'x', {})).toEqual({})
     // A subagent's compaction: no 'compacting' on the stream, so nothing goes to it.

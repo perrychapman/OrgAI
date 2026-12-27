@@ -86,7 +86,8 @@ vi.mock('./continuation', async (importOriginal) => {
 })
 import { ClaudeSession } from './claude'
 import { fakeCtx, project, role, runSummary } from './testHelpers'
-import type { RuntimeContext } from './types'
+import type { SessionLoopPort, SpecialistReservation } from './sessionLoopApi'
+import { ROOT_AGENT_ID, type RuntimeContext } from './types'
 
 type Fake = InstanceType<typeof sdk.FakeQuery>
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -111,10 +112,10 @@ const call = {
   helper: (name: string) => ({ subagent_type: 'helper', name, model: 'opus', effort: 'high', description: 'Module' })
 }
 
-async function start(rs: Role[], projectOver: Record<string, unknown> = {}) {
+async function start(rs: Role[], projectOver: Record<string, unknown> = {}, contextOver: Partial<RuntimeContext> = {}) {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'orgai-claude-caps-')))
   dirs.push(dir)
-  const ctx: RuntimeContext & { events: unknown[] } = fakeCtx({ project: project({ path: dir, roles: rs, isolateWriters: false, ...projectOver }), roles: rs, run: runSummary(), autoContinue: false })
+  const ctx: RuntimeContext & { events: unknown[] } = fakeCtx({ project: project({ path: dir, roles: rs, isolateWriters: false, ...projectOver }), roles: rs, run: runSummary(), autoContinue: false, ...contextOver })
   const before = sdk.queries.length
   const session = new ClaudeSession(ctx)
   sessions.push(session)
@@ -142,6 +143,165 @@ const started = async (ctx: { events: unknown[] }, q: Fake, agentId: string, tu:
   await vi.waitFor(() => expect(lastAgent(ctx, agentId)?.spawnToolUseId).toBe(tu))
 }
 const denial = (out: HookOut): string | undefined => (out.hookSpecificOutput?.permissionDecision === 'deny' ? out.hookSpecificOutput.permissionDecisionReason : undefined)
+
+const specialistBrief = 'Compare the existing run event with the current task revision. Cite the implementing test.'
+const specialistMarker = '@specialist s1.1'
+
+function specialistFixture() {
+  const reservation = {
+    name: 'Run Event Investigator', handle: 'specialist-s1-1', brief: specialistBrief,
+    tier: 'fast', effort: 'low', stepId: 'p2', current: vi.fn(() => true), started: vi.fn(), cancel: vi.fn()
+  } satisfies SpecialistReservation
+  const port = {
+    reserve: vi.fn<SessionLoopPort['reserve']>(({ brief, parentId }) => {
+      if (!brief.startsWith('@specialist')) return undefined
+      if (parentId !== ROOT_AGENT_ID || brief !== specialistMarker) throw new Error('This specialist marker is unavailable.')
+      return reservation
+    }),
+    command: vi.fn(() => 'Recorded'),
+    completionRefusal: () => undefined,
+    context: () => 'One specialist is prepared.',
+    next: () => undefined,
+    delivered: () => {}
+  } satisfies SessionLoopPort
+  return { port, reservation }
+}
+
+describe('Claude session specialists', () => {
+  it('counts live workers on another route before the native SDK admits another report', async () => {
+    const { port } = specialistFixture()
+    const { q } = await start(chart(), { maxConcurrentSubagents: 1 }, {
+      sessionLoop: port, spawnCapAgents: () => [{ id: 'other-query', roleId: 'r-eng', state: 'thinking' }]
+    })
+    expect(denial(await spawn(q, 'cross-route', call.engineer('next')))).toContain('slots')
+    expect(port.reserve).not.toHaveBeenCalled()
+  })
+  it('launches through the backing definition and applies the reserved proxy tier and effort', async () => {
+    const { port, reservation } = specialistFixture()
+    const release = vi.fn()
+    const prepareAssignment = vi.fn(async () => ({ release }))
+    const { q, ctx } = await start(chart({ model: 'proxy-large-1' }), { staffing: 'auto' }, {
+      sessionLoop: port, prepareAssignment,
+      connection: {
+        connection: 'proxy-1234abcd', adapter: 'claude',
+        tierModels: { deep: 'proxy-large-1', everyday: 'proxy-medium-1', fast: 'proxy-small-1' },
+        env: { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'proxy-small-1' }
+      }
+    })
+    await ctx.updatePlan({
+      goal: 'Check run events', status: 'active', autoContinues: 0, updatedAt: 0,
+      steps: [
+        { id: 'p1', title: 'Check the tracker', status: 'pending', staff: { role: 'engineer' } },
+        { id: 'p2', title: 'Check run records', status: 'pending', staff: { role: 'engineer' } }
+      ]
+    })
+    const input = { ...call.engineer('untrusted-name'), prompt: specialistMarker }
+    const result = await spawn(q, 'prepared', input)
+    expect(result.hookSpecificOutput.updatedInput).toMatchObject({
+      subagent_type: 'engineer', name: reservation.handle, prompt: specialistBrief, model: 'haiku', effort: 'low'
+    })
+    expect(port.reserve).toHaveBeenCalledWith({ roleId: 'r-eng', parentId: ROOT_AGENT_ID, brief: specialistMarker })
+    expect(prepareAssignment).toHaveBeenCalledWith({ roleId: 'r-eng', brief: specialistBrief })
+    expect(reservation.started).not.toHaveBeenCalled()
+    await started(ctx, q, 'event-agent', 'prepared', 'engineer')
+    await hooksOf(q, 'SubagentStart')({ ...base, hook_event_name: 'SubagentStart', agent_id: 'event-agent', agent_type: 'engineer' }, 'x', {})
+    expect(lastAgent(ctx, 'event-agent')).toMatchObject({ roleId: 'r-eng', name: reservation.name, handle: reservation.handle, brief: specialistBrief })
+    expect(reservation.started).toHaveBeenCalledExactlyOnceWith('event-agent')
+    expect(release).toHaveBeenCalledExactlyOnceWith('event-agent')
+    expect(reservation.cancel).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(ctx.getStaffing()?.assignments[0]).toMatchObject({ agentId: 'event-agent', stepId: 'p2', model: 'proxy-small-1', effort: 'low' }))
+    const ordinary = await spawn(q, 'ordinary', call.engineer(reservation.handle))
+    expect(ordinary.hookSpecificOutput.updatedInput.name).not.toBe(reservation.handle)
+  })
+
+  it('does not reach the reservation on denied scope and passes SDK caller identity for a report', async () => {
+    const { port, reservation } = specialistFixture()
+    const { q, ctx } = await start(chart(), {}, { sessionLoop: port })
+    expect(denial(await spawn(q, 'unknown', { subagent_type: 'unlisted', prompt: specialistMarker }))).toContain('does not let')
+    expect(port.reserve).not.toHaveBeenCalled()
+    await spawn(q, 'lead-spawn', call.engineer('eng'))
+    await started(ctx, q, 'report-lead', 'lead-spawn', 'engineer')
+    const refused = await spawn(q, 'wrong-caller', { ...call.helper('help'), prompt: specialistMarker }, { agentId: 'report-lead', type: 'engineer' })
+    expect(denial(refused)).toContain('specialist marker is unavailable')
+    expect(port.reserve).toHaveBeenLastCalledWith({ roleId: 'r-help', parentId: 'report-lead', brief: specialistMarker })
+    expect(reservation.started).not.toHaveBeenCalled()
+  })
+
+  it('denies the SDK spawn when normal preflight fails before a specialist can reserve', async () => {
+    const { port } = specialistFixture()
+    const { q } = await start(chart(), {}, { sessionLoop: port, planSpawnRefusal: () => { throw new Error('unavailable') } })
+    const result = await spawn(q, 'preflight-error', { ...call.engineer('eng'), prompt: specialistMarker })
+    expect(denial(result)).toBe('Assignment preparation failed.')
+    expect(port.reserve).not.toHaveBeenCalled()
+  })
+
+  it('accepts only the identified lead through the registered specialist MCP tool while a report is live', async () => {
+    const { port } = specialistFixture()
+    const { q, ctx } = await start(chart(), {}, { sessionLoop: port })
+    await spawn(q, 'normal-spawn', call.engineer('engineer'))
+    await started(ctx, q, 'report', 'normal-spawn', 'engineer')
+    const status = { action: 'status' }
+    const preflight = (toolUseId: string, agentId?: string) => hooksOf(q, 'PreToolUse')({
+      ...base, hook_event_name: 'PreToolUse', tool_name: 'mcp__orgai__specialist', tool_input: status,
+      tool_use_id: toolUseId, ...(agentId ? { agent_id: agentId, agent_type: 'engineer' } : { agent_type: 'lead' })
+    }, 'x', {})
+    const handler = q.options.mcpServers.orgai.instance._registeredTools.specialist.handler
+    const callStatus = (toolUseId?: string) => handler(status, toolUseId ? { _meta: { 'claudecode/toolUseId': toolUseId } } : {})
+    expect(denial(await preflight('report-specialist', 'report'))).toContain('Only the run lead')
+    expect((await callStatus('report-specialist')).content[0].text).toContain('REFUSED')
+    expect(port.command).not.toHaveBeenCalled()
+    expect(denial(await preflight('root-specialist'))).toBeUndefined()
+    expect((await callStatus('root-specialist')).content[0].text).toBe('Recorded')
+    expect(port.command).toHaveBeenCalledExactlyOnceWith(status)
+  })
+
+  it('releases both reservations when authorization expires while the assignment awaits approval', async () => {
+    const { port, reservation } = specialistFixture()
+    const release = vi.fn()
+    let answer!: (value: { release: () => void }) => void
+    const approval = new Promise<{ release: () => void }>((resolve) => { answer = resolve })
+    const prepareAssignment = vi.fn(() => approval)
+    const { q } = await start(chart(), {}, { sessionLoop: port, prepareAssignment })
+    const pending = spawn(q, 'race', { ...call.engineer('eng'), prompt: specialistMarker })
+    await vi.waitFor(() => expect(prepareAssignment).toHaveBeenCalled())
+    reservation.current.mockReturnValue(false)
+    answer({ release })
+    expect(denial(await pending)).toContain('cancelled')
+    expect(reservation.cancel).toHaveBeenCalledOnce()
+    expect(release).toHaveBeenCalledOnce()
+    expect(reservation.started).not.toHaveBeenCalled()
+  })
+
+  it('releases an interrupt-cut reservation before the outstanding approval resolves', async () => {
+    const { port, reservation } = specialistFixture()
+    const release = vi.fn()
+    let answer!: (value: { release: () => void }) => void
+    const approval = new Promise<{ release: () => void }>((resolve) => { answer = resolve })
+    const prepareAssignment = vi.fn(() => approval)
+    const { q, session } = await start(chart(), {}, { sessionLoop: port, prepareAssignment })
+    const pending = spawn(q, 'interrupt', { ...call.engineer('eng'), prompt: specialistMarker })
+    await vi.waitFor(() => expect(prepareAssignment).toHaveBeenCalled())
+    await session.interrupt()
+    expect(reservation.cancel).toHaveBeenCalledOnce()
+    answer({ release })
+    expect(denial(await pending)).toContain('cancelled')
+    expect(reservation.cancel).toHaveBeenCalledOnce()
+    expect(release).toHaveBeenCalledOnce()
+    expect(reservation.started).not.toHaveBeenCalled()
+  })
+
+  it('cancels a specialist on SDK execution failure or session stop without starting it', async () => {
+    const { port, reservation } = specialistFixture()
+    const { q, session } = await start(chart(), {}, { sessionLoop: port })
+    expect(denial(await spawn(q, 'failed', { ...call.engineer('eng'), prompt: specialistMarker }))).toBeUndefined()
+    await hooksOf(q, 'PostToolUseFailure')({ ...base, hook_event_name: 'PostToolUseFailure', tool_name: 'Agent', tool_use_id: 'failed' }, 'x', {})
+    expect(reservation.cancel).toHaveBeenCalledOnce()
+    expect(denial(await spawn(q, 'teardown', { ...call.engineer('eng'), prompt: specialistMarker }))).toBeUndefined()
+    await session.stop()
+    expect(reservation.cancel).toHaveBeenCalledTimes(2)
+    expect(reservation.started).not.toHaveBeenCalled()
+  })
+})
 
 describe('Claude: spawn caps (Role.maxConcurrent, Project.maxAgentsPerRun)', () => {
   it('a role cap refuses the N+1th live spawn of the role, counting an approved spawn that has not started, and allows again once one ended', async () => {
