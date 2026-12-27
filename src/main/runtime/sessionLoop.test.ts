@@ -63,6 +63,21 @@ function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
 }
 
 describe('session-owned specialists', () => {
+  it('carries an uncovered-sequence hint on the existing acceptance, with no additional closing turn',async()=>{
+    const {ctx,record,loop,finish,plan}=fixture(true,'Trace the state transitions\nnorth 82 12, east 42 10')
+    ctx.roles[0].effort='low'
+    loop.connect(async launch=>{
+      loop.reserve({...spawn,brief:launch.marker})!.started('agent')
+    })
+    loop.command(draft)
+    await vi.waitFor(()=>expect(record.sessionLoop?.specialists[0]?.phase ?? loop.context()).toContain('running'))
+    finish()
+    const result=loop.command(check)
+    expect(result).toContain('user lines 1–2 locally')
+    expect(result).toContain('No extra worker')
+    for (const step of plan.steps) step.status='done'
+    expect(loop.completionRefusal(true)).toBeUndefined()
+  })
   it('does not let a tool from a previous request suppress the next independent check',()=>{
     const {ctx,record,loop}=fixture(false,'Review the build')
     ctx.roles[0].effort='low'

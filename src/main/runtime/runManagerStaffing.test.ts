@@ -171,6 +171,20 @@ describe('RunManager staffing profile (spec 4.5)', () => {
     return run
   }
 
+  it('keeps the current staffing snapshot on unrelated project feedback and invalidates it on a local reset',async()=>{
+    const h=harness({id:'local-project'},true)
+    await finishedRun(h,0)
+    await h.m.start({project:h.p,prompt:'Another task'})
+    const profile=h.ctxs[1]!.staffingProfile!
+    expect(profile()?.entries).toHaveLength(1)
+    h.m.learning({action:'reset',projectId:'another-project'})
+    expect(profile()?.entries).toHaveLength(1)
+    h.m.learning({action:'reset',projectId:h.p.id})
+    expect(profile()).toBeUndefined()
+    await h.end(1)
+    expect(readStaffingProfile(data(),h.p.id).entries).toHaveLength(0)
+  })
+
   it('a finished work run writes its assignments to the project profile, and the next run reads them', async () => {
     const h = harness({}, true)
     const run = await finishedRun(h, 0)

@@ -288,6 +288,7 @@ export const WRITE_SITES: Record<string, string> = {
   'src/main/runtime/codexNativeCatalog.ts:rename:renameSync': 'single owner',
   'src/main/runtime/codexNativeCatalog.ts:write:writeFileSync': 'single owner',
   'src/main/runtime/contextPack.ts:openGuardedFile:openSync': 'single owner',
+  'src/main/runtime/documentAccess.ts:readSettingsText:openSync': 'read only: both paths use O_RDONLY, with the map path checking the physical file and handle before reading',
   'src/main/runtime/folderConfigTrust.ts:openPlain:openSync': 'single owner',
   // F5 A3 / A5 review M2: <data>/draft-spend.json; drafts are desktop-only, so only the desktop host (owner) writes it.
   'src/main/runtime/helperSpendLedger.ts:HelperSpendLedger.persist:writeFileDurable': DATA_FOLDER_OWNER,

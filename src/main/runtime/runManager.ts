@@ -1601,12 +1601,21 @@ const EVOLVE_PASSES_KEPT = 50
 
 export class RunManager {
   private projectMaps = new ProjectMapPool()
-  private learningRevision = 0
+  private learningVersions = new Map<string,{results:number;feedback:number}>()
+  private learningVersion(id:string) {
+    const version=this.learningVersions.get(id) ?? {results:0,feedback:0}
+    this.learningVersions.set(id,version)
+    return version
+  }
   learning(request:LearningRequest):LearningSnapshot {
     if (!this.options.dataDir) throw new Error('Local learning is unavailable.')
     const snapshot = learningRequest(this.options.dataDir, request)
-    if (request.action !== 'read') this.learningRevision++
-    if (request.action !== 'read') this.projectMaps.clear(request.projectId)
+    if (request.action !== 'read') {
+      const version=this.learningVersion(request.projectId)
+      version.results++
+      version.feedback++
+      this.projectMaps.clear(request.projectId)
+    }
     return snapshot
   }
   private runs = new Map<string, ActiveRun>()
@@ -1668,6 +1677,7 @@ export class RunManager {
    */
   async removeProject(projectId: string, { removeRuns = true }: { removeRuns?: boolean } = {}): Promise<number> {
     this.projectMaps.clear(projectId)
+    this.learningVersions.delete(projectId)
     // Pending titles of the project's runs, live or already ended, are cancelled.
     for (const [a, pid] of this.titleAborts) if (pid === projectId) a.abort()
     for (const r of this.runs.values()) {
@@ -3315,19 +3325,22 @@ export class RunManager {
       active.bridge = bridge
       const gate = kind === 'work' && !summary.quick && summary.team !== 'single' ? this.createDelegation(active, project, choice.adapter, bridging.bridged.map((b) => b.roleId)) : undefined
       // The project's staffing profile, read once: a snapshot for the life of the run (spec 4.5).
-      let latest = learning, revision = this.learningRevision
+      const version=this.learningVersion(summary.projectId)
+      let latest = learning, revision = version.results
       // Invalidate recommendations on every review, opt-out or run end.
       // Re-read at a dispatch boundary, never on each streamed token.
       const history = () => {
         if (!learning) return
-        if (revision !== this.learningRevision) {
+        if (revision !== version.results) {
           try { latest = this.learning({projectId:summary.projectId,action:'read'}) }
           catch { latest = undefined }
-          revision = this.learningRevision
+          revision = version.results
         }
         return latest
       }
-      const profileRevision = this.learningRevision
+      // Other runs may add observations while this run is active. Keep
+      // its original staffing snapshot until direct feedback invalidates it.
+      const profileRevision = version.feedback
       const staffingProfile = this.options.dataDir && learning?.policy.mode === 'adaptive' && staffingProfileApplies(summary, runProject) ? readStaffingProfile(this.options.dataDir, summary.projectId) : undefined
       let lastWatchAt = 0
       const callerCurrent = (id:string=ROOT_AGENT_ID) => id===ROOT_AGENT_ID ||
@@ -3374,7 +3387,7 @@ export class RunManager {
           this.recordEvent(active, event)
           this.broadcast(event)
         },
-        ...(staffingProfile ? { staffingProfile: () => profileRevision === this.learningRevision ? staffingProfile : undefined } : {}),
+        ...(staffingProfile ? { staffingProfile: () => profileRevision === version.feedback ? staffingProfile : undefined } : {}),
         callerCurrent,
         pendingWorkerPrice:(on,model,tokens,providerCostUsd) => {
           const price = priceAgentUsage({...emptyAgentUsage(),models:[{
@@ -5637,7 +5650,7 @@ export class RunManager {
             if (!canRecordLearning(dir,summary.projectId,summary.startedAt,summary.id)) return
             recordLearning(dir,summary.projectId,rows,summary.startedAt)
             recordRunInStaffingProfile(dir, active.record, ctx.project, (m) => log.warn(m))
-            this.learningRevision++
+            this.learningVersion(summary.projectId).results++
           })
         }
       } catch { log.warn('Local learning could not be updated.') }

@@ -818,7 +818,12 @@ export class SessionLoop implements SessionLoopPort {
             this.change(item, { phase: 'accepted', change: args.summary ?? item.view.change, note: item.view.attempts > 1
               ? 'The lead accepted the revised method.' : 'The lead accepted the result.' })
             this.changed()
-            return `Lead accepted ${version(item.view)}. Reuse with reuse="${item.view.id}". Mark the step done.`
+            // Use the existing handoff to flag any missing cross-check.
+            // Do not reopen completed work or request another paid worker.
+            const review = [...this.items.values()].every(i=>CLOSED.has(i.view.phase)) && this.outstandingChecks()
+            if (review) this.askedForEvidence=true
+            return `Lead accepted ${version(item.view)}. Reuse with reuse="${item.view.id}". Mark the step done.` +
+              (review ? ' '+review : '')
           }
           guard(args.method || args.reuse || args.handoff || args.inputLines || args.procedure || args.sources?.length,
             'Give corrected inputs or a changed method before retrying.')
@@ -1227,8 +1232,7 @@ export class SessionLoop implements SessionLoopPort {
     // already have verified the work. Never poll or require another run.
     if (this.host.record.transcript.slice(this.turnStart).some(({block})=>block.kind==='tool_use' &&
         /^(?:bash|powershell|shell|exec_command|run_command|agent|spawn_report|delegate_agent)$/i.test(block.name))) return
-    return `Recheck ordered records on user lines ${lines.join(', ')}. Replay each sequence independently. Apply scope and cutoff rules before resolving revisions. Verify state, counts and rounding against the original input. ` +
-      'If delegating, use specialist prepare with the original inputLines, a specific method and check, and omit step for completed work. Otherwise verify locally. Then complete the plan.'
+    return `Recheck ordered records on user lines ${lines.join(', ')} locally. Apply scope and cutoffs before revisions. Verify final state, counts and rounding. No extra worker is needed for this check.`
   }
 
   completionRefusal(closingPlan = false): string | undefined {
@@ -1237,13 +1241,10 @@ export class SessionLoop implements SessionLoopPort {
     if (!open.length) {
       if (this.items.size && this.plan?.steps.some(s => s.status !== 'done' && s.status !== 'skipped'))
         return 'Resolve the remaining plan steps before completing specialist work.'
-      const outstanding = closingPlan && this.outstandingChecks()
-      if (outstanding) {
-        this.askedForEvidence=true
-        return outstanding
-      }
       if (closingPlan && this.unverifiedPlan()) {
+        const outstanding = this.outstandingChecks()
         this.askedForEvidence = true
+        if (outstanding) return outstanding+' Then complete the plan.'
         return 'This plan has no recorded check. Use specialist with action prepare for an independent check of the calculations or conclusions before closing. Omit step, include original facts in handoff, check the report and correct errors. A deterministic verification tool also works. If this is a simple answer or the user requires solo work, check it locally and finish.'
       }
       return

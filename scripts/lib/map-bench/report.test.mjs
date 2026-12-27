@@ -12,14 +12,17 @@ function trial(arm, extra = {}) {
     tokens:{ input:1, output:2, cacheRead:3, cacheWrite:4 }, observedCostUsd:0.08, estimatedCostUsd:0.09, wallMs:100, ...extra }
 }
 function fixture(fn) { const dir=mkdtempSync(join(tmpdir(),'map-report-')); try { fn(dir, (name, value) => writeFileSync(join(dir,name), typeof value === 'string' ? value : JSON.stringify(value))) } finally { rmSync(dir,{recursive:true,force:true}) } }
-test('planned denominator, complete matched metrics, and level allocation', () => fixture((dir,write) => {
-  write('field-l.json', trial('lexical')); write('field-m.json', trial('mapped'))
+test('planned denominator, complete matched metrics, and measured result sizes for each level', () => fixture((dir,write) => {
+  const navigation=Array.from({length:8},(_,i)=>({question:i+1,status:'ok',resultChars:10+i}))
+  write('field-l.json', trial('lexical',{navigation})); write('field-m.json', trial('mapped',{navigation}))
   write('pilot.json', trial('mapped'))
   const r=summarize(dir,'field-'); assert.equal(r.overall.quality.lexical.plannedQuestions,64)
   assert.equal(r.overall.quality.lexical.primaryCorrect,6); assert.equal(r.overall.matched.plannedPairs,8)
   assert.equal(r.overall.matched.completePairs,1); assert.equal(r.overall.matched.metrics.calibratedTokens.lexical.total,10)
   assert.equal(r.overall.matched.metrics.costUsd.lexical.costPerAccurateAnswer,0.08/6)
-  assert.equal(r.byLevel.simple.matched.metrics.costUsd.lexical.total,0.02)
+  assert.equal(r.byLevel.simple.matched.metrics.costUsd,undefined)
+  assert.equal(r.byLevel.simple.matched.metrics.lookupCharacters.lexical.total,21)
+  assert.equal(r.byLevel.critical.matched.metrics.lookupCharacters.mapped.meanPerLookup,16.5)
   assert.equal(r.spend.knownEstimatedUsd,0.18); assert.match(markdown(r), /Complete pairs/)
 }))
 test('failures and invalid formats are zero for primary, and drop both paired arms', () => fixture((dir,write) => {
