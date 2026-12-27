@@ -135,7 +135,7 @@ function render(data, hasOutput) {
   const scheduling = rows.filter(r => r.impact === 2 && r.mode === 'lookahead' && r.transfer === 'reuse')
   return `# Offline session-loop benchmark
 
-${rows.length} verified comparison runs, ${invalidations.length} invalidation cases and ${contention.length} dispatch-contention cases. Working tree based on ${revision ?? 'an undetected revision'}, ${node} on ${platform}.
+${rows.length} verified comparison runs, ${invalidations.length} invalidation cases, ${contention.length} dispatch-contention cases and ${data.adaptation.length} staffing comparisons. Working tree based on ${revision ?? 'an undetected revision'}, ${node} on ${platform}.
 ${samples}
 The runtime used the production harness tool handlers, SessionLoop, ContinuationDriver, plan graph and staffing resolver/book. The host dispatched workers through actual specialist reservations. Scripted workers created Markdown or JavaScript artifacts, which the separate evaluators read back or executed. The fixture never starts a provider, opens a connection or changes a saved team.
 

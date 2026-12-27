@@ -11,6 +11,18 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const all = loadChain()
 const sel = (...changedFiles) => selectE2e({ changedFiles, allScripts: all })
 
+test('session specialist changes select the offline team and engagement walks', () => {
+  for (const file of ['src/main/runtime/sessionLoop.ts', 'src/main/runtime/sessionLoopTranscript.ts', 'src/main/store/runSessionLoop.ts',
+    'src/renderer/src/components/live/SessionSpecialists.tsx', 'src/renderer/src/lib/sessionSpecialists.ts',
+    'scripts/bench-session-loops.mjs', 'scripts/lib/loop-bench/scenarios.mjs']) {
+    const chosen = sel(file)
+    assert.equal(chosen.mode, 'selected')
+    assert.ok(chosen.scripts.includes('session-loops'), file)
+    assert.ok(chosen.scripts.includes('engagement'), file)
+  }
+  assert.equal(sel('scripts/smoke-session-loops.mjs').scripts.length, 0)
+})
+
 test('a voice canvas change exercises both hands-free and dictation walks', () => {
   const result = sel('src/renderer/src/styles/voice-canvas.css')
   assert.ok(result.scripts.includes('voice'))
