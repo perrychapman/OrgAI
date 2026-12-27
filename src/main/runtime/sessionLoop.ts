@@ -8,7 +8,7 @@ import { classifyFailure } from './recoveryPolicy'
 import { classifyTask } from '@shared/learningRouter'
 import { PROCEDURE_STEPS, type ProjectMemory } from '@shared/projectMemory'
 import type { LearningSnapshot } from '@shared/learning'
-import { chooseProcedure, measuredWorkers, orderedWork, procedureText, suggestedComplexity, uncheckedSequences, type Procedure } from './projectMemory'
+import { chooseProcedure, measuredMinutes, measuredWorkers, orderedWork, procedureText, suggestedComplexity, uncheckedSequences, type Procedure } from './projectMemory'
 import { EFFORTS, MODEL_TIERS, SPECIALIST_COMPLEXITIES, type AgentInstance, type Role, type RunPlan,
   type RunRecord, type SessionLoopSnapshot, type SessionSpecialist } from '@shared/types'
 import { hiddenCharProblem } from '../capabilities/sanitize'
@@ -58,7 +58,14 @@ interface Item {
   turn: number
   preparedAt: number
   initialLevel?: Input['complexity']
+  /** A task-specific estimate supersedes the original plan until that estimate is revised. */
+  originalPlanLevel?: Input['complexity']
+  explicitAfter: string[]
+  taskScope?: string
   reasoningRetry: boolean
+  /** A conditional draft suspended by a new user message can only be
+   * released explicitly, with current evidence and a fresh handoff. */
+  awaitingUpdate?: boolean
   explicitComplexity?: Input['complexity']
   explicit: Pick<Input,'tier'|'model'|'effort'>
   refs: string[]
@@ -126,6 +133,7 @@ const handle = (v: SessionSpecialist) => {
 }
 const pending = (v: SessionSpecialist) => ['preparing', 'ready', 'retry'].includes(v.phase)
 const identity = (s: RunPlan['steps'][number]) => JSON.stringify([s.title, s.paths, s.after, s.staff])
+const scopeOf = (s: RunPlan['steps'][number]) => JSON.stringify([s.title,s.paths,s.staff])
 const completedInput = (s: RunPlan['steps'][number]) => JSON.stringify([s.endedAt, s.note])
 const approach = (method: string, handoff?: string, steps?: Input['procedure'], anchors?: string[]) =>
   JSON.stringify([normalize(method), normalize(handoff ?? ''), steps ?? [], [...(anchors ?? [])].sort()])
@@ -231,10 +239,28 @@ export class SessionLoop implements SessionLoopPort {
       id, work, item, waitingSince:item?.preparedAt,
       after:item ? [...new Set([...(after ?? []), ...item.after.keys()])] : after
     })
-    const graph = unfinishedWork(plan).map(s => node(s.id, s.after, s.work, attached.get(s.id)))
+    const now = Date.now()
+    // No history lookup on the usual untimed path. Never mutate the plan,
+    // overwrite a current estimate or put historic measurements in a prompt.
+    const timing = plan.steps.some(s => !!s.work?.dueAt) ? this.host.history?.() : undefined
+    const graph = unfinishedWork(plan).map(s => {
+      const item = attached.get(s.id)
+      let work = s.work
+      if (timing?.policy.mode === 'adaptive' && !work?.minutes && item?.procedure && pending(item.view)) {
+        const {model,tier,effort} = item.view
+        const role = this.profiles().find(r => r.id === item.roleId)
+        const connection = role && (this.host.route(role)?.connection ?? this.ctx.run.connection)
+        if (model && tier && effort && connection) {
+          const minutes = measuredMinutes(timing,item.procedure,{model,tier,effort},connection,
+            this.ctx.staffingGoal ?? 'balanced',now)
+          if (minutes) work = {...work,minutes}
+        }
+      }
+      return node(s.id,s.after,work,item)
+    })
     const included = new Set(graph.map(n => n.item))
     for (const i of active) if (!included.has(i)) graph.push(node('@' + i.view.id, [], undefined, i))
-    return rankWork(graph, Date.now()).flatMap(({task,reason}) => task.item ? [{item:task.item,reason}] : [])
+    return rankWork(graph, now).flatMap(({task,reason}) => task.item ? [{item:task.item,reason}] : [])
   }
 
   private candidates(plan: RunPlan, reserving?: Item) {
@@ -555,13 +581,38 @@ export class SessionLoop implements SessionLoopPort {
     return undefined
   }
 
+  /** A pending, unused draft can acquire a prerequisite when the plan
+   * evolves. Keep specialist constraints independent of plan edges. Do not
+   * silently drop an input already consumed or rebind an edited scope. */
+  private followPlan(item: Item, plan: RunPlan) {
+    if (!item.view.stepId || item.view.attempts || item.reservation || item.planGoal !== plan.goal) return
+    const step = plan.steps.find(s => s.id === item.view.stepId)
+    if (!step || identity(step) === item.stepIdentity || scopeOf(step) !== item.taskScope) return
+    const ids = new Set([...item.explicitAfter,...(step.after ?? [])])
+    for (const id of item.inputs.keys()) if (!ids.has(id)) return
+    const next = new Map<string,string>()
+    for (const id of ids) {
+      const source = plan.steps.find(s => s.id === id)
+      if (!source || source === step || source.status === 'skipped') return
+      const fingerprint = identity(source)
+      if (item.after.has(id) && item.after.get(id) !== fingerprint) return
+      next.set(id,fingerprint)
+    }
+    item.stepIdentity = identity(step)
+    item.after = next
+  }
+
   /** Estimates can change without replacing a task or its success check.
    * Recompute procedure and price inputs together before any reservation. */
   private reassess(item: Item, plan: RunPlan) {
     const v = item.view
     const step = plan.steps.find(s => s.id === v.stepId)
     const evidence = workEvidence(step,plan,item.after.keys())
-    const next = assessWork(item.initialLevel, step?.work, evidence, item.reasoningRetry)
+    const work = step?.work
+    // A newer, specific specialist assessment can refine a broad plan
+    // estimate. Once the plan estimate itself changes it takes precedence.
+    if (item.originalPlanLevel !== work?.complexity) delete item.originalPlanLevel
+    const next = assessWork(item.initialLevel, item.originalPlanLevel ? undefined : work, evidence, item.reasoningRetry)
     const complexity = next.complexity
     if (v.complexity === complexity) return
     const role = this.profiles().find(r => r.id === item.roleId)
@@ -635,6 +686,7 @@ export class SessionLoop implements SessionLoopPort {
       if (i.recheck) this.change(i, { note: 'Inputs changed. Check the new revision before acceptance.' })
     }
     if (!pending(v)) return
+    this.followPlan(i,plan)
     const waiting = this.dependencies(i, plan)
     const reason = this.invalid(i)
     if (!waiting || reason) {
@@ -687,7 +739,9 @@ export class SessionLoop implements SessionLoopPort {
     for (const i of this.items.values()) {
       if ((i.guiding || i.inputRevision !== undefined) && !CLOSED.has(i.view.phase)) i.recheck = true
       if (pending(i.view) || i.view.phase === 'starting') {
-        this.change(i, { phase: 'blocked', note: 'The user changed direction. Reassess before starting.' })
+        i.awaitingUpdate = !!i.when && pending(i.view)
+        this.change(i, { phase: 'blocked', note: i.awaitingUpdate
+          ? 'Review the new input before releasing the draft.' : 'The user changed direction. Reassess before starting.' })
         i.retryChoice?.abort()
       }
     }
@@ -906,7 +960,11 @@ export class SessionLoop implements SessionLoopPort {
           return 'Retired. Required reports and plan steps still apply.'
         }
         if (args.action === 'release') {
-          guard(item.when && ['ready', 'retry'].includes(item.view.phase) && !!args.evidence, 'Release a conditional assignment only after its handoff, with evidence.')
+          const renewed = item.awaitingUpdate && item.view.phase === 'blocked' && this.requestText &&
+            item.turn !== this.inputRevision && (args.handoff || args.inputLines) &&
+            this.dependencies(item,plan)?.length === 0
+          guard(item.when && (renewed || ['ready', 'retry'].includes(item.view.phase)) && !!args.evidence,
+            'Release a conditional assignment after its handoff with evidence. After a user update, include current inputs.')
           guard(!args.when, 'Set a new condition with revise instead.')
         }
         if (args.action === 'accept' || args.action === 'retry') {
@@ -985,8 +1043,11 @@ export class SessionLoop implements SessionLoopPort {
       !step?.staff && !explicit.tier && !explicit.model && !explicit.effort && this.ctx.run.planning !== 'approve'
         ? suggestedComplexity(objective,check,handoff) : undefined)
     const reasoningRetry = args.action === 'retry' && !args.complexity && classifyFailure(args.evidence ?? '') === 'reasoning'
-    const dependencies = args.after ?? prior?.after.keys()
-    const assessment = assessWork(initialLevel, step?.work, workEvidence(step,plan,dependencies), reasoningRetry)
+    const explicitAfter = args.after ?? prior?.explicitAfter ?? []
+    const originalPlanLevel = args.complexity ? step?.work?.complexity :
+      newScope || old?.stepId !== stepId ? undefined : prior?.originalPlanLevel
+    const assessment = assessWork(initialLevel, originalPlanLevel ? undefined : step?.work,
+      workEvidence(step,plan,explicitAfter), reasoningRetry)
     const complexity = assessment.complexity
     const refs = args.sources ?? prior?.refs ?? []
     const chosenSteps = args.procedure ?? prior?.chosenSteps
@@ -1016,7 +1077,7 @@ export class SessionLoop implements SessionLoopPort {
     }
     const used = history?.attempts ?? 0
     const after = new Map<string, string>()
-    for (const id of new Set([...(args.after ?? prior?.after.keys() ?? []), ...(step?.after ?? [])])) {
+    for (const id of new Set([...explicitAfter, ...(step?.after ?? [])])) {
       const dep = plan.steps.find(s => s.id === id)
       if (!dep || id === stepId || dep.status === 'skipped') throw new Error('Use existing prerequisites other than the selected step. Remove skipped dependencies.')
       after.set(id, identity(dep))
@@ -1052,7 +1113,8 @@ export class SessionLoop implements SessionLoopPort {
     }
     const item: Item = {
       refs, chosenSteps, procedure, revised, explicitComplexity, explicit, turn:this.inputRevision,
-      initialLevel, reasoningRetry, preparedAt:prior?.preparedAt ?? Date.now(),
+      initialLevel, originalPlanLevel, reasoningRetry, explicitAfter, taskScope:step && scopeOf(step),
+      preparedAt:prior?.preparedAt ?? Date.now(),
       view, roleId: role.id, routeKey: this.routeKey(role), planGoal: plan.goal,
       stepIdentity: step && identity(step), method, job, after, requested, inputs: new Map(),
       when,
@@ -1079,6 +1141,7 @@ export class SessionLoop implements SessionLoopPort {
     const sources = i.refs.length ? `, sources ${i.refs.join(',')}` : ''
     const label = `${version(v)} ${JSON.stringify(v.name)} (${v.role}), ${v.phase}${sources}${learned}`
     if (v.phase === 'preparing') return `${label}. Waiting on ${v.waitingOn.join(', ')}. Reassess at handoff.`
+    if (i.awaitingUpdate && v.phase === 'blocked') return `${label}. Reassess after the user update. Release with fresh handoff and evidence or retire.`
     if (!pending(v)) return `${label}. ${v.note ?? ''}`
     if (i.when) return `${label}. Evaluate this condition as data: ${JSON.stringify(i.when)}. Use release with evidence and final staffing, or retire.`
     if (this.dispatch) return `${label}. Queued for automatic start. Work independently or end turn.`
@@ -1238,8 +1301,7 @@ export class SessionLoop implements SessionLoopPort {
       item.lastError ? `Earlier check failed: ${item.lastError}` : '',
       item.handoff ? `Selected handoff data: ${JSON.stringify(item.handoff)}` : '',
       handoff ? `Handoff data: ${JSON.stringify(handoff)}` : '',
-      checks ? 'Fix and retest. Report the result, evidence and gaps.' :
-        'Check, correct and retest while making progress. Return a concise result, evidence, gaps and useful corrections.'
+      'Check, correct and retest. Follow any requested output format exactly. Otherwise report the result, evidence and gaps.'
     ].filter(Boolean).join('\n')
     const key = Symbol()
     const planRevision = (p: RunPlan) => JSON.stringify([p.goal, p.approvedAt, p.steps.filter(s =>

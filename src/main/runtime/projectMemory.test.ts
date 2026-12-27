@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { LearningSnapshot, Observation } from '@shared/learning'
 import { classifyTask } from '@shared/learningRouter'
 import { fakeCtx, project } from './testHelpers'
-import { chooseProcedure, measuredWorkers, previouslyUsed, procedureScope, suggestedComplexity, uncheckedSequences, type ProcedureRequest } from './projectMemory'
+import { chooseProcedure, measuredMinutes, measuredWorkers, previouslyUsed, procedureScope, suggestedComplexity, uncheckedSequences, type ProcedureRequest } from './projectMemory'
 
 function setup(kind:'code'|'engagement'='code') {
   const p = project({ kind })
@@ -35,6 +35,26 @@ function setup(kind:'code'|'engagement'='code') {
 }
 
 describe('project procedures and evidence', () => {
+  it.each(['code','engagement'] as const)('forecasts time only on matching reviewed %s evidence and forgets corrections',kind=>{
+    const {add,input,history,reference,cheap}=setup(kind)
+    const query=()=>measuredMinutes(history,chooseProcedure(input),reference,'proxy-a','balanced',1000)
+    add({duration:240_000}); add({duration:600_000})
+    add({duration:40_000,runId:'run1'})
+    add({...cheap,duration:500})
+    add({connection:'other',duration:600})
+    add({duration:2000},{...input, handoff:'Different revision'})
+    expect(query()).toBeUndefined()
+    add({duration:300_000})
+    expect(query()).toBe(4)
+    history.policy.mode='shadow'
+    expect(query()).toBeUndefined()
+    history.policy.mode='adaptive'
+    add({outcome:'corrected'})
+    expect(query()).toBeUndefined()
+    add({duration:180_000});add({duration:120_000});add({duration:90_000})
+    expect(query()).toBe(2)
+  })
+
   it('separates ordered sections without using answer keys or echoing their content',()=>{
     const a='1, 2, 3, 4, 5'
     const b='north 82 12, east 42 10'

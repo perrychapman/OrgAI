@@ -469,7 +469,7 @@ export const SESSION_LOOP_GUIDANCE =
   'Workers see only their own assignment. For inline data send inputLines, the relevant 1-based user message line numbers counting blanks, or handoff with the exact records. Keep separate problems in separate assignments. ' +
   'Reassess on each handoff or user change. Bind specialists to their step. Update step work alongside progress: focus for the current user priority, evidence for conflicting, missing, confirmed or narrowed inputs, impact high for extra verification. Retain useful work, revise or retire stale drafts. ' +
   'Choose complexity for remaining work: simple lookup, standard procedure, complex interacting conditions or revisions, critical judgment with major consequences. Urgency and impact alone do not imply difficulty. Pin model, tier or effort only for a concrete reason. ' +
-  'Prepare follow-ups with after (prerequisite step ids). For uncertain work set when. On handoff, release with evidence, selected facts and final staffing, or retire. ' +
+  'Use after for required steps. If a decision is pending, work on independent parts and prepare dependent work with when. Wait for actual evidence, then release with current facts or retire. Never verify against a superseded draft. ' +
   'Guide a worker with corrected facts or a revised method. End your turn to wait, never poll. Check the result. Use its versioned id to accept with evidence or retry. Fix inputs before raising effort. ' +
   'For related work, set reuse to the first specialist id (e.g. s1) and omit method. You can queue that reuse ahead of time with after set to its plan step. Only an accepted method transfers. Verify the combined result before complete_plan. Required delegations, approvals and limits still apply.'
 
@@ -849,7 +849,7 @@ export function buildRolePrompt(role: Role, roles: Role[], project: Project, fla
       if (staffingModeOf(project) === 'auto') {
         const goal = flags.staffingGoal ?? staffingGoalOf(project)
         if (isRoot && flags.sessionLoop) {
-          parts.push('Record roles and true dependencies. Start the most useful ready work first. Let complexity size each specialist. ' +
+          parts.push('Use staff.role alone unless staffing is fixed. Prioritize blockers and the current user goal. Pass required result fields to workers. ' +
             (goal === 'cost' ? 'Keep total cost down, including context and retries.' :
              goal === 'speed' ? 'Prioritize the longest dependency chain.' : 'Balance cost, quality and time.'))
         } else parts.push(staffingText(goal, !isRoot))

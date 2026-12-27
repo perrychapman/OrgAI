@@ -1,4 +1,4 @@
-import { gradeDeliverable, liveCase, readDeliverable, sections, wireFormat } from './live-cases.mjs'
+import { fieldChecks, gradeDeliverable, liveCase, readDeliverable, sections, wireFormat } from './live-cases.mjs'
 
 const efforts = ['low', 'medium', 'high']
 const routes = {
@@ -94,6 +94,9 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
   let leadThreadStarted = false
   let metadataChanges = 0
   const planMetadata = new Map()
+  const conditional = new Set()
+  const focused = new Set()
+  const estimates = new Set()
   const rankedSpecialists = new Map()
   const adjustedSpecialists = new Map()
   const workerDecisions = new Map()
@@ -130,6 +133,7 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
     const waiting = new Set()
     const starting = []
     for (const s of loop.specialists) {
+      if (s.conditional) conditional.add(s.id)
       if (knownRankReasons.includes(s.priorityReason)) rankedSpecialists.set(s.id, s.priorityReason)
       if (knownAdjustments.includes(s.adjustment)) adjustedSpecialists.set(s.id, s.adjustment)
       const ids = s.workers ?? (s.agentId ? [s.agentId] : [])
@@ -243,7 +247,8 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
         staffingSource: oneOf(row?.source, knownSources),
         staffingMatches: !worker.usageMismatch && typeof row?.model === 'string' &&
           normalize(row.model) === normalize(worker.effectiveModel) && row.effort === worker.effectiveEffort,
-        answerSource: answer.source, answerFormat: answer.format, checks, accepted: isAccepted, superseded
+        answerSource: answer.source, answerFormat: answer.format, checks, accepted: isAccepted, superseded,
+        fieldChecks: fieldChecks(answer.value,fixture.gold,fixture.draft)
       })
     }
     const beforeUpdate = updateBoundary?.count ?? transcript.length
@@ -281,6 +286,8 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
         comparable: ranked.length === 2 && firstTarget !== null,
         activeWhenUpdated: updateBoundary?.activeWorkers ?? null, waitingMs },
       grades, answerChecks, independentChecks, planCompleted, deliverableVerified, verifiedCompletion, usageMismatches,
+      fields:fieldChecks(reply,fixture.gold,fixture.draft),
+      scheduling: { conditions:conditional.size, focused:focused.size, estimates:[...estimates].sort() },
       workerStarts: attempts.length, workerTurns: provider === 'codex' ? workerTurns : null,
       leadTurns: provider === 'codex' ? leadTurns : null,
       specialistAttempts: specialists.reduce((n, s) => n + s.attempts, 0),
@@ -400,6 +407,8 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
       const present = event.plan.steps.filter(step => step.work)
       planWorkSeen = Math.max(planWorkSeen, present.length)
       for (const step of present) {
+        if (step.work.focus) focused.add(step.id)
+        for(const field of ['focus','minutes','dueAt','complexity','impact','evidence']) if(step.work[field]!==undefined) estimates.add(field)
         const current = JSON.stringify(step.work)
         if (planMetadata.has(step.id) && current !== planMetadata.get(step.id)) metadataChanges++
         planMetadata.set(step.id, current)

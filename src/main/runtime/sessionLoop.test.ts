@@ -63,6 +63,78 @@ function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
 }
 
 describe('session-owned specialists', () => {
+  it('releases a conditional draft on a new decision only with fresh authorized inputs',()=>{
+    const {loop,last}=fixture(true,'Original decision')
+    loop.command({...draft,when:'After the decision',inputLines:[1]})
+    expect(last().conditional).toBe(true)
+    loop.steer()
+    const release={action:'release',id:'s1.1',evidence:'The decision arrived'}
+    expect(loop.command({...release,handoff:'Not delivered'})).toMatch(/^REFUSED/)
+    loop.bindInput('Updated decision')
+    expect(loop.command(release)).toMatch(/^REFUSED/)
+    expect(()=>loop.reserve(spawn)).toThrow()
+    expect(loop.command({...release,inputLines:[1]})).toContain('s1.2')
+    const ticket=loop.reserve({...spawn,brief:'@specialist s1.2'})!
+    expect(ticket.brief).toContain('Updated decision')
+    expect(ticket.brief).not.toContain('Original decision')
+  })
+
+  it('cannot release a steered draft around an outstanding or replaced dependency',()=>{
+    const {loop,plan}=fixture(true,'Initial data')
+    loop.command({...draft,when:'On decision',after:['p1']})
+    loop.steer()
+    loop.bindInput('New target')
+    const release={action:'release',id:'s1.1',evidence:'Decision received',handoff:'Use new target'}
+    expect(loop.command(release)).toMatch(/^REFUSED/)
+    plan.steps[0].status='done'
+    plan.steps[0].title='Changed source'
+    expect(loop.command(release)).toMatch(/^REFUSED/)
+    expect(()=>loop.reserve(spawn)).toThrow()
+  })
+
+  it('follows dependency-only changes before starting while retaining explicit prerequisites',()=>{
+    const {loop,plan,last}=fixture(true)
+    plan.steps=[{id:'p1',title:'Source',status:'pending'},{id:'p2',title:'Check',status:'pending'},
+      {id:'p3',title:'Review',status:'pending'}]
+    loop.command({...draft,step:'p3',after:['p1']})
+    plan.steps[2].after=['p2']
+    loop.changed()
+    expect(last()).toMatchObject({phase:'preparing',waitingOn:['p2','p1'],revision:1,attempts:0})
+    plan.steps[2].after=[]
+    loop.changed()
+    expect(last()).toMatchObject({phase:'preparing',waitingOn:['p1']})
+    plan.steps[0].status='done'
+    loop.changed()
+    expect(last().phase).toBe('ready')
+    plan.steps[2].title='An unrelated scope'
+    loop.changed()
+    expect(last().phase).toBe('blocked')
+  })
+
+  it('a plan edit cannot discard already-consumed evidence without review',()=>{
+    const {loop,plan,last}=fixture()
+    plan.steps[0].status='done'
+    loop.command({...draft,step:'p2'})
+    plan.steps[1].after=[]
+    loop.changed()
+    expect(last().phase).toBe('blocked')
+  })
+
+  it('uses a newer specialist estimate until the plan supplies a new assessment',()=>{
+    const {loop,plan,last}=fixture(true)
+    plan.steps[0].status='done'
+    delete plan.steps[1].staff
+    plan.steps[1].work={complexity:'simple'}
+    loop.command({...draft,step:'p2',complexity:'complex',tier:undefined,effort:undefined})
+    expect(last()).toMatchObject({complexity:'complex',tier:'everyday',effort:'high'})
+    plan.steps[1].work.focus=true
+    loop.changed()
+    expect(last().effort).toBe('high')
+    plan.steps[1].work.complexity='standard'
+    loop.changed()
+    expect(last()).toMatchObject({complexity:'standard',tier:'everyday',effort:'medium'})
+  })
+
   it.each(['focus','deadline'] as const)('returns a reserved slot to a new %s winner before provider start', async signal=>{
     const {loop,plan,ctx,record,limits,snapshots}=fixture(true)
     ctx.project.maxConcurrentSubagents=1

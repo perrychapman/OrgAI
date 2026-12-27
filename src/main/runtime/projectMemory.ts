@@ -206,6 +206,42 @@ export function procedureText(steps: readonly ProcedureStep[]) {
 
 interface Worker { model: string; tier: ModelTier; effort: Effort }
 
+function matchesTask(e: Observation, target: ProjectMemory, connection: string, goal: StaffingGoal, now: number) {
+  const m = e.memory
+  return !!m && e.connection === connection && e.goal === goal && m.scope === target.scope &&
+    m.kind === target.kind && m.complexity === target.complexity &&
+    m.topics[0] === target.topics[0] && m.topics[1] === target.topics[1] &&
+    !!m.topics[3] && m.topics[3] === target.topics[3] &&
+    sorted(m.anchors).join() === target.anchors.join() &&
+    Number.isFinite(e.at) && e.at <= now && now - e.at <= 90*86400000
+}
+
+/** Forecast remaining time only for a repeated, independently verified
+ * method with identical inputs on the same deployment. Never learn a
+ * deadline or a priority. One correction or rejection resets the sample. */
+export function measuredMinutes(history: LearningSnapshot | undefined, procedure: Procedure,
+  worker: Worker, connection: string, goal: StaffingGoal, now: number): number | undefined {
+  if (history?.policy.mode !== 'adaptive') return
+  const target = procedure.record
+  const examples = new Map<string,number>()
+  const rows = history.entries.filter(e => e.model === worker.model && e.tier === worker.tier &&
+    e.effort === worker.effort && matchesTask(e,target,connection,goal,now))
+    .sort((a,b) => b.at - a.at)
+  for (const row of rows) {
+    if (row.outcome === 'corrected' || row.outcome === 'failed' || row.memory?.result !== 'accepted') break
+    if (row.outcome !== 'passed' || row.interventions || row.retries || row.failure || row.recovered ||
+        row.memory.steps.join() !== target.steps.join() || !row.duration || row.duration <= 0 ||
+        !Number.isFinite(row.duration) || examples.has(row.runId)) continue
+    examples.set(row.runId,row.duration)
+    if (examples.size >= 7) break
+  }
+  if (examples.size < 3) return
+  const times = [...examples.values()].sort((a,b) => a-b)
+  const midpoint = Math.floor(times.length/2)
+  const median = (times[midpoint] + times[Math.floor((times.length-1)/2)]) / 2
+  return Math.min(1440, Math.max(1/60,median/60_000))
+}
+
 /** Look for a cheaper, independently confirmed configuration for the
  * identical task. Never run a paid exploration or pool comparable-looking
  * roles across projects. The caller still checks current unit prices,
@@ -220,12 +256,7 @@ export function measuredWorkers(history: LearningSnapshot | undefined, procedure
   const key = (e:Worker) => JSON.stringify([e.model,e.tier,e.effort])
   for (const e of history.entries) {
     const m = e.memory
-    if (!m || e.connection !== connection || e.goal !== goal || m.scope !== target.scope ||
-        m.kind !== target.kind || m.complexity !== target.complexity ||
-        m.topics[0] !== target.topics[0] || m.topics[1] !== target.topics[1] ||
-        !m.topics[3] || m.topics[3] !== target.topics[3] ||
-        sorted(m.anchors).join() !== target.anchors.join() ||
-        !e.tier || !e.effort || !e.model || e.at > now || now-e.at > 90*86400000) continue
+    if (!m || !e.tier || !e.effort || !e.model || !matchesTask(e,target,connection,goal,now)) continue
     const id = key({ model:e.model,tier:e.tier,effort:e.effort })
     if (e.outcome === 'corrected' || m.result !== 'accepted' || e.outcome === 'failed') veto.add(id)
     if (e.outcome !== 'passed' || e.interventions || e.recovered || e.retries || e.failure ||

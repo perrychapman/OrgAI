@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { gradeDeliverable, liveCase, readDeliverable } from './live-cases.mjs'
+import { gradeDeliverable, fieldChecks, liveCase, readDeliverable } from './live-cases.mjs'
 import { createLiveAdaptiveTrial, validateAdaptiveOptions } from './live-trial.mjs'
 
 const check = (condition, code) => assert.ok(condition, code)
@@ -34,6 +34,16 @@ test('both outcome pairs reuse the same first user prompt and grade different au
   }
   assert.deepEqual(liveCase('code', 'change').gold.balances, { A: 2, B: 3, denied: 2 })
   assert.deepEqual(liveCase('engagement', 'stable').gold.balances, { A: 2, B: 1, denied: 2 })
+})
+
+test('bounded diagnostics distinguish rejected values without making the criterion looser',()=>{
+  const f=liveCase('code','change')
+  const x={policy:{name:'Private name Indigo',minimum:'12'},balances:f.draft.balances}
+  const info=fieldChecks(x,f.gold,f.draft)
+  assert.deepEqual(info.policy,{name:'extra-text',minimum:'number-as-string'})
+  assert.equal(info.balances.A,'previous')
+  assert.doesNotMatch(JSON.stringify(info),/Indigo|Private name|12/)
+  assert.equal(gradeDeliverable(x,f.gold).policy,'incorrect')
 })
 
 test('structured verification permits prose and key ordering without credit for old or missing values', () => {

@@ -112,6 +112,26 @@ function sameValue(actual, expected) {
   return actual === expected
 }
 
+// Analysis only. Keep the original grades exact and never write provider
+// text, IDs, user inputs or arbitrary object keys to the results.
+export function fieldChecks(actual, expected, draft) {
+  function status(value, key, old) {
+    if (value === undefined) return 'missing'
+    if (value === key) return 'verified'
+    if (value === old) return 'previous'
+    if (typeof value === 'string' && typeof key === 'number' && value.trim() === String(key)) return 'number-as-string'
+    if (typeof value !== typeof key) return 'type'
+    if (typeof value === 'string') {
+      if (value.trim().toLowerCase() === key.toLowerCase()) return 'case-or-space'
+      if (value.toLowerCase().includes(key.toLowerCase())) return 'extra-text'
+    }
+    return 'incorrect'
+  }
+  const fields = (section, keys) => Object.fromEntries(keys.map(k =>
+    [k,status(actual?.[section]?.[k], expected[section][k],draft?.[section]?.[k])]))
+  return { policy:fields('policy',['name','minimum']), balances:fields('balances',['A','B','denied']) }
+}
+
 export function gradeDeliverable(actual, expected) {
   return Object.fromEntries(sections.map(key => [key,
     Object.hasOwn(expected, key) && actual && Object.hasOwn(actual, key) && sameValue(actual[key], expected[key]) ? 'verified' :
