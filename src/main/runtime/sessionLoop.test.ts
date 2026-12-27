@@ -5,6 +5,7 @@ import { SessionLoop } from './sessionLoop'
 import { harnessToolsFor } from './harnessTools'
 import { ContinuationDriver } from './continuation'
 import { StaffingBook } from './staffingBook'
+import { emptyAgentUsage } from './runUsage'
 import type { RunConnection } from './types'
 
 const route: RunConnection = {
@@ -21,7 +22,7 @@ const worker = (over: Partial<AgentInstance> = {}): AgentInstance => ({
   costUsd: 0, startedAt: 1234, ...over
 })
 
-function fixture() {
+function fixture(priced = false) {
   const p = project({ maxConcurrentSubagents: 3 })
   p.roles[1].model = 'service/expert'
   p.roles[1].tier = 'deep'
@@ -36,7 +37,10 @@ function fixture() {
   const limits = { available: true, cards: 0 }
   ctx.pendingInteractions = () => limits.cards
   const loop = new SessionLoop({ ctx, record, route: r => r.connection ? { ...route, connection: r.connection } : route, available: () => limits.available,
-    models: () => [{ tier: 'fast', id: 'service/lookup-1' }, { tier: 'everyday', id: 'service/alternative', inputPerMillion: 2 }, { tier: 'top', id: 'service/highest' }],
+    models: () => priced ? [
+      { tier: 'fast', id: 'service/lookup-1', inputPerMillion: 1, outputPerMillion: 3 },
+      { tier: 'deep', id: 'service/expert', inputPerMillion: 4, outputPerMillion: 18 }
+    ] : [{ tier: 'fast', id: 'service/lookup-1' }, { tier: 'everyday', id: 'service/alternative', inputPerMillion: 2 }, { tier: 'top', id: 'service/highest' }],
     publish: snap => snapshots.push(snap), redact: raw => raw.replaceAll('private-key', '[redacted]') })
   ctx.sessionLoop = loop
   const tools = harnessToolsFor(ctx)
@@ -275,6 +279,49 @@ describe('session-owned specialists', () => {
     expect(loop.command({ action: 'release', id: 's1.2', evidence: 'Both discrepancies confirmed' })).toContain('s1.3')
     expect(loop.reserve({ ...spawn, brief: '@specialist s1.3' })?.current()).toBe(true)
   })
+
+  it.each(['eligible', 'same cost', 'partial', 'speed', 'explicit', 'fixed', 'different check', 'other route'] as const)(
+    'reuses a verified lower-cost configuration only on matching work and backs off on regression (%s)', scenario => {
+      const { loop, set, ctx, snapshots, finish } = fixture(true)
+      for (const [id, tier, effort, model, cost] of [
+        ['s1', 'deep', 'high', 'service/expert', 0.03],
+        ['s2', 'fast', 'low', 'service/lookup-1', scenario === 'same cost' ? 0.03 : 0.01]
+      ] as const) {
+        expect(loop.command({ ...draft, objective: 'Compare ' + id, tier, effort })).toContain(id + '.1')
+        const ticket = loop.reserve({ ...spawn, brief: '@specialist ' + id + '.1' })!
+        ticket.started(id)
+        set({ id, state: 'done', model, result: 'No discrepancy.', usage: { ...emptyAgentUsage(),
+          costUsd: cost, costSource: 'computed', ...(scenario === 'partial' && id === 's2' ? { costPartial: true } : {}) } })
+        expect(loop.command({ ...check, id: id + '.1' })).toContain('accepted')
+      }
+      const next = { ...draft, objective: 'Compare additional records', method: undefined, reuse: 's2', tier: undefined, effort: undefined }
+      if (scenario === 'fixed') ctx.project.staffing = 'fixed'
+      if (scenario === 'speed') ctx.staffingGoal = 'speed'
+      if (scenario === 'other route') ctx.roles[1].connection = 'new-route'
+      if (scenario === 'different check') next.check = 'Resolve payroll disputes.'
+      const prepared = loop.command({ ...next, ...(scenario === 'explicit' ? { tier: 'deep', effort: 'high' } : {}) })
+      if (scenario === 'other route') {
+        expect(prepared).toContain('REFUSED')
+        return
+      }
+      expect(prepared).toContain('s3.1')
+      const selected = loop.reserve({ ...spawn, brief: '@specialist s3.1' })!
+      if (scenario !== 'eligible') {
+        expect(selected.exactModel).toBeUndefined()
+        expect(snapshots.at(-1)?.specialists[2].staffedFrom).toBeUndefined()
+        return
+      }
+      expect(selected).toMatchObject({ tier: 'fast', effort: 'low', exactModel: 'service/lookup-1' })
+      expect(selected.modelRefusal?.('service/lookup-1')).toBeUndefined()
+      expect(selected.modelRefusal?.('service/expert')).toBeTruthy()
+      expect(snapshots.at(-1)?.specialists[2].staffedFrom).toBe('s2')
+      selected.started('s3')
+      finish('s3')
+      expect(loop.command({ action: 'retry', id: 's3.1', evidence: 'One row missing.', handoff: 'Corrected row 7.' })).toContain('s3.2')
+      expect(loop.reserve({ ...spawn, brief: '@specialist s3.2' })?.exactModel).toBeUndefined()
+      expect(loop.command({ ...next, objective: 'Another comparable batch' })).toContain('s4.1')
+      expect(loop.reserve({ ...spawn, brief: '@specialist s4.1' })?.exactModel).toBeUndefined()
+    })
 
   it.each(['input', 'evidence', 'step', 'result'] as const)('revokes an accepted result and its dependent method when its %s changes', change => {
     const { plan, loop, finish, set, snapshots, last } = fixture()

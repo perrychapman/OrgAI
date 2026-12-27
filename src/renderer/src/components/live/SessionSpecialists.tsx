@@ -34,6 +34,7 @@ export function PlanSpecialists({ runId, specialists, roles, steps, related, onV
           role={roles.get(item.role) ?? item.role}
           prerequisites={item.waitingOn.map((id) => steps.get(id) ?? 'A step no longer in the plan')}
           methodSource={item.reusedFrom ? related.get(item.reusedFrom) : undefined}
+          staffingSource={item.staffedFrom ? related.get(item.staffedFrom) : undefined}
           onViewAgent={onViewAgent}
         />
       ))}
@@ -41,12 +42,13 @@ export function PlanSpecialists({ runId, specialists, roles, steps, related, onV
   )
 }
 
-function PlanSpecialist({ runId, item, role, prerequisites, methodSource, onViewAgent }: {
+function PlanSpecialist({ runId, item, role, prerequisites, methodSource, staffingSource, onViewAgent }: {
   runId: string
   item: SessionSpecialist
   role: string
   prerequisites: readonly string[]
   methodSource?: string
+  staffingSource?: string
   onViewAgent: (agentId: string) => void
 }): ReactElement {
   const [open, setOpen] = useState(false)
@@ -87,6 +89,7 @@ function PlanSpecialist({ runId, item, role, prerequisites, methodSource, onView
             {item.change && <><dt>What changed</dt><dd>{item.change}</dd></>}
             {asked && asked !== staffing && <><dt>Requested</dt><dd title={item.requested?.model}>{asked}</dd></>}
             {staffing && <><dt>{item.agentId ? 'Used' : 'Planned'}</dt><dd title={model}>{staffing}</dd></>}
+            {staffingSource && <><dt>Why this model</dt><dd>{staffingSource} passed the same check at a lower cost.</dd></>}
             {methodSource && <><dt>Method from</dt><dd>{methodSource}</dd></>}
           </dl>
           {attempts.length > 1 ? (

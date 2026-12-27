@@ -15,6 +15,7 @@ const { recordStaffing } = source('main/runtime/staffing.ts')
 const { ContinuationDriver } = source('main/runtime/continuation.ts')
 const { harnessToolsFor } = source('main/runtime/harnessTools.ts')
 const { isLiveAgent } = source('main/runtime/activity.ts')
+const { emptyAgentUsage } = source('main/runtime/runUsage.ts')
 const { ROOT_AGENT_ID } = source('main/runtime/types.ts')
 const { readySteps, stepViews } = source('shared/planGraph.ts')
 const { effortOptionsFor, newProject } = source('shared/defaults.ts')
@@ -63,6 +64,9 @@ export function makeRuntime(kind, fixture, dir, capacity) {
     updateStaffing: async staffing => { record.staffing = staffing; loop.changed() }
   }
   const loop = new SessionLoop({ ctx, record, route: () => connection,
+    models: () => Object.entries(connection.tierModels).map(([tier, id], i) => ({
+      tier, id, inputPerMillion: i + 1, outputPerMillion: (i + 1) * 3
+    })),
     publish(next) { snapshot = next; publications++ }, available: () => true, redact: text => text })
   ctx.sessionLoop = loop
   const tools = new Map(harnessToolsFor(ctx).map(tool => [tool.name, tool]))
@@ -136,11 +140,12 @@ export function makeRuntime(kind, fixture, dir, capacity) {
       const profile = index === 1 ? collector : analyst
       return start(profile, `report-${index}`, step)
     },
-    finish(id, result) {
+    finish(id, result, costUsd) {
       const agent = record.agents[id]
       assert.ok(agent && isLiveAgent(agent), `${id} is live before its handback`)
       emit('handback', result)
-      record.agents[id] = { ...agent, state: 'done', result, endedAt: now }
+      record.agents[id] = { ...agent, state: 'done', result, endedAt: now,
+        ...(costUsd ? { usage: { ...emptyAgentUsage(), costUsd, costSource: 'computed' } } : {}) }
       book.ended(id)
       loop.changed(id)
     },

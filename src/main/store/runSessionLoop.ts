@@ -32,6 +32,7 @@ export function readSessionLoop(raw: unknown): SessionLoopSnapshot | undefined {
     if (isModelTier(candidate.tier)) row.tier = candidate.tier
     if (isEffort(candidate.effort)) row.effort = candidate.effort
     if (candidate.conditional === true) row.conditional = true
+    if (typeof candidate.staffedFrom === 'string' && /^s[1-9]\d{0,2}$/.test(candidate.staffedFrom)) row.staffedFrom = candidate.staffedFrom
     const pick = candidate.requested
     if (pick && typeof pick === 'object') {
       const model = one(pick.model, 200)

@@ -109,6 +109,7 @@ function returned(agent?: AgentInstance) {
 export class SessionLoop implements SessionLoopPort {
   private items = new Map<string, Item>()
   private jobs = new Map<string, Job>()
+  private regressed = new Set<string>()
   private dispatch?: (launch: SpecialistLaunch) => Promise<void>
   private guideWorker?: import('./sessionLoopApi').SpecialistGuide
   private queued = false
@@ -465,6 +466,7 @@ export class SessionLoop implements SessionLoopPort {
     this.items.clear()
     this.sent.clear()
     this.jobs.clear()
+    this.regressed.clear()
   }
 
   /** A correction uses the existing worker and never revives a completed
@@ -570,6 +572,7 @@ export class SessionLoop implements SessionLoopPort {
         guard(!CLOSED.has(item.view.phase), 'This assignment has ended. Prepare a new one for new work.')
         if (args.action === 'retire') {
           guard(args.evidence, 'Explain why the work is no longer needed.')
+          if (item.view.staffedFrom && item.view.attempts) this.regressed.add(this.comparisonKey(item))
           this.change(item, { phase: 'retired', note: 'The lead retired this assignment.', waitingOn: [] })
           this.changed()
           return 'Retired. Required reports and plan steps still apply.'
@@ -678,6 +681,7 @@ export class SessionLoop implements SessionLoopPort {
     }
     const invalid = this.invalid(item)
     if (invalid) throw new Error(invalid)
+    if (prior?.view.staffedFrom && args.action === 'retry') this.regressed.add(this.comparisonKey(prior))
     if (!prior) this.sequence++
     this.items.set(view.id, item)
     this.dirty = true
@@ -703,6 +707,61 @@ export class SessionLoop implements SessionLoopPort {
     return `${label}. ${v.model ?? v.tier ?? 'Configured model'}${v.effort ? ' / ' + v.effort : ''}. Launch via ${tool} ${JSON.stringify(fields)}. Append new handoff facts on the next line if needed.${v.note ? ' ' + v.note : ''}`
   }
 
+  private comparisonKey(item: Item): string {
+    return JSON.stringify([item.roleId, item.routeKey, item.view.check.trim(), item.method.instruction.trim()])
+  }
+
+  /** A cheaper worker becomes a possible default only after the lead has
+   * checked the same procedure on both configurations in this session.
+   * Never spend on a trial here. Never infer equivalent work from a role
+   * name, or substitute a different deployment on a proxy. */
+  private learnedStaffing(item: Item, role: Role) {
+    if (!item.method.source || item.view.attempts || item.view.requested || this.ctx.run.planning === 'approve' ||
+        this.ctx.staffingGoal === 'speed' || !this.host.models) return
+    const key = this.comparisonKey(item)
+    if (this.regressed.has(key)) return
+    const baseline = this.choice(role, {})
+    if (baseline.mode !== 'auto' || !baseline.tier || !baseline.effort || !baseline.model) return
+    const route = this.host.route(role)
+    const eligible = this.host.models(role)
+    const price = eligible.find(m => m.id === baseline.model)
+    if (price?.inputPerMillion == null || price.outputPerMillion == null) return
+    const samples = []
+    for (const prior of this.items.values()) {
+      const v = prior.view
+      if (item === prior || this.comparisonKey(prior) !== key) continue
+      if (v.staffedFrom && !CLOSED.has(v.phase)) return
+      if (v.phase !== 'accepted' || !prior.assessment || prior.guided?.size || v.attempts !== 1 ||
+          !v.model || !v.tier || !v.effort || this.invalid(prior)) continue
+      const agent = this.host.record.agents[prior.assessment.agentId]
+      const usage = agent?.usage
+      if (!returned(agent) || agent.model !== v.model || !usage || usage.costPartial || usage.retries ||
+          !['computed', 'provider'].includes(usage.costSource) || !usage.costUsd || usage.costUsd <= 0 || !Number.isFinite(usage.costUsd)) continue
+      samples.push({ model: v.model, tier: v.tier, effort: v.effort, cost: usage.costUsd, id: v.id })
+    }
+    const reference = samples.filter(s => s.model === baseline.model && s.effort === baseline.effort)
+    if (!reference.length) return
+    const limit = Math.min(...reference.map(s => s.cost))
+    for (const sample of samples.sort((a, b) => a.cost - b.cost)) {
+      const { model, tier, effort } = sample
+      if (model === baseline.model || route?.tierModels?.[tier] !== model ||
+          MODEL_TIERS.indexOf(tier) <= MODEL_TIERS.indexOf(baseline.tier) ||
+          EFFORTS.indexOf(effort) > EFFORTS.indexOf(baseline.effort)) continue
+      // Even the most expensive accepted example must beat the cheapest
+      // baseline example. Neither unit price may increase.
+      const trial = eligible.find(m => m.id === model && m.tier === tier)
+      if (trial?.inputPerMillion == null || trial.outputPerMillion == null ||
+          !(trial.inputPerMillion <= price.inputPerMillion && trial.outputPerMillion <= price.outputPerMillion) ||
+          samples.some(s => s.model === model && s.effort === effort && s.cost >= limit)) continue
+      try {
+        const request = { model, tier, effort }
+        const pick = this.choice(role, request)
+        if (pick.mode === 'auto' && pick.model === model && pick.effort === effort &&
+            !this.host.modelRefusal?.(role, model)) return { request, source: sample.id }
+      } catch { /* A changed role or route falls back to ordinary staffing. */ }
+    }
+  }
+
   reserve({ roleId, parentId, brief }: SpecialistSpawn): SpecialistReservation | undefined {
     if (!/^@specialist\b/i.test(brief.trim())) return undefined
     const parsed = brief.trim().match(briefMarker)
@@ -718,7 +777,9 @@ export class SessionLoop implements SessionLoopPort {
     guard(v.phase === 'ready' || v.phase === 'retry', 'This version is not ready. Check specialist status.')
     guard(!item.reservation && !this.ctx.pendingInteractions(), 'Wait for the pending decision or assignment.')
     const role = this.profiles().find(r => r.id === item.roleId)!
-    const pick = this.choice(role, item.requested)
+    const learned = this.learnedStaffing(item, role)
+    const request = learned?.request ?? item.requested
+    const pick = this.choice(role, request)
     const handoff = parsed[3]?.trim()
     guard(!handoff || (handoff.length <= 2400 && this.host.redact(handoff) === handoff), 'Shorten the handoff and omit credentials.')
     const packet = [
@@ -735,7 +796,7 @@ export class SessionLoop implements SessionLoopPort {
     const revision = planRevision(plan)
     const profileRevision = JSON.stringify(role)
     item.reservation = key
-    this.change(item, { phase: 'starting' })
+    this.change(item, { phase: 'starting', ...(learned ? { staffedFrom: learned.source, model: pick.model, tier: pick.tier, effort: pick.effort } : {}) })
     this.publish()
     const current = () => {
       const p = this.plan
@@ -747,14 +808,15 @@ export class SessionLoop implements SessionLoopPort {
     }
     return {
       name: v.name, handle: handle(v), stepId: v.stepId, publicBrief: v.objective,
-      tier: item.requested.model ? pick.tier : item.requested.tier,
-      exactModel: item.requested.model,
-      effort: item.requested.effort, brief: packet, current,
+      tier: request.model ? pick.tier : request.tier,
+      exactModel: request.model,
+      effort: request.effort, brief: packet, current,
       modelRefusal: effective => {
         if (!current()) return 'The specialist is no longer ready.'
-        if (item.requested.model && effective !== item.requested.model) return 'The adapter cannot honor this exact model. Revise the staffing.'
-        if (item.requested.model) {
-          try { this.choice(role, item.requested) }
+        if (request.model && effective !== request.model) return 'The adapter cannot honor this exact model. Revise the staffing.'
+        if (learned && this.learnedStaffing(item, role)?.source !== learned.source) return 'The earlier staffing result changed. Reassess the assignment.'
+        if (request.model) {
+          try { this.choice(role, request) }
           catch { return 'This model is no longer eligible.' }
         }
         return this.host.modelRefusal?.(role, effective)

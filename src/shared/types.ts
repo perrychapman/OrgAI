@@ -4140,6 +4140,8 @@ export interface SessionSpecialist {
   conditional?: true
   /** Original staffing request, separate from the effective tier, model and effort. */
   requested?: { tier?: ModelTier; model?: string; effort?: Effort }
+  /** A prior checked assignment whose lower-cost staffing was applied at dispatch. */
+  staffedFrom?: string
   /** Attempts already launched. */
   attempts: number
   revision: number

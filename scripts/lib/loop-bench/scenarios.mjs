@@ -259,6 +259,53 @@ export async function runInvalidation(kind, dir) {
   }
 }
 
+/** Costs are controlled inputs. The tested decision is whether to use and
+ * then withdraw the cheaper configuration, never a forecast of real spend. */
+export async function runAdaptiveStaffing(kind, dir) {
+  const fixture = fixtures[kind]
+  const rt = makeRuntime(kind, fixture, dir, 2)
+  try {
+    await rt.plan()
+    const base = { action: 'prepare', role: 'specialist', check: fixture.check }
+    const batches = [
+      { name: 'Reference case', tier: 'deep', effort: 'high', method: fixture.revised },
+      { name: 'Lower-cost comparison', tier: 'fast', effort: 'low', reuse: 's1' },
+      { name: 'First unstaffed case', reuse: 's1' },
+      { name: 'Changed input', reuse: 's1' },
+      { name: 'After recovery', reuse: 's1' }
+    ]
+    const observed = []
+    const specialist = args => rt.call('specialist', args)
+    const supply = async (index, incorrect = false) => {
+      const worker = rt.launches.at(-1)
+      const item = rt.snapshot().specialists[index]
+      const artifact = fixture.fixture(index % 2 ? 'beta' : 'alpha', index % 2 + 1)
+      const content = fixture.produce(worker.brief, artifact)
+      const check = fixture.verify(dir, incorrect ? fixture.produce('Method: ' + fixture.initial, artifact) : content, artifact)
+      assert.equal(check.ok, !incorrect, 'the artifact evaluator must observe the injected regression')
+      observed.push({ model: worker.model, effort: worker.effort, accepted: check.ok, staffedFrom: item.staffedFrom })
+      rt.finish(worker.agentId, 'Review the produced artifact.', worker.tier === 'fast' ? 0.01 : 0.03)
+      await rt.flush()
+      if (incorrect) {
+        assert.match(await specialist({ action: 'retry', id: rt.version(item), handoff: 'Use the corrected source records.', evidence: check.evidence }), /automatic start/)
+      } else {
+        assert.match(await specialist({ action: 'accept', id: rt.version(item), evidence: check.evidence }), /^Lead accepted/)
+      }
+    }
+    for (const [index, input] of batches.entries()) {
+      assert.match(await specialist({ ...base, ...input, objective: `${fixture.objective} for ${input.name}` }), /automatic start/)
+      if (index === 3) await supply(index, true)
+      await supply(index)
+    }
+    assert.deepEqual(observed.map(s => s.model), ['fixture/expert', 'fixture/lookup', 'fixture/lookup', 'fixture/lookup', 'fixture/expert', 'fixture/expert'])
+    assert.deepEqual(observed.map(s => s.effort), ['high', 'low', 'low', 'low', 'high', 'high'])
+    assert.equal(observed[2].staffedFrom, 's2')
+    await rt.call('update_plan', { steps: [status('p1', 'done'), status('p2', 'done')] })
+    assert.match(await rt.call('complete_plan', { summary: 'Five checked outputs with one corrected regression.' }), /^Plan marked complete/)
+    return { kind, simulatedCosts: true, observed }
+  } finally { rt.dispose() }
+}
+
 export async function runDispatchContention(kind, dir) {
   const fixture = fixtures[kind]
   const rt = makeRuntime(kind, fixture, dir, 2)

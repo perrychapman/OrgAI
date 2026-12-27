@@ -19,7 +19,7 @@ if (flags.help) {
 }
 
 async function main() {
-  const { runDispatchContention, runInvalidation, runScenario } = await import('./lib/loop-bench/scenarios.mjs')
+  const { runAdaptiveStaffing, runDispatchContention, runInvalidation, runScenario } = await import('./lib/loop-bench/scenarios.mjs')
   const tokenizer = flags['tokenizer-path']
   const encode = tokenizer ? loadEncoder(tokenizer) : null
   const temporaryRoot = resolve(tmpdir())
@@ -28,6 +28,7 @@ async function main() {
   const rows = []
   const invalidations = []
   const contention = []
+  const adaptation = []
   const samples = []
   try {
     for (const kind of ['engagement', 'code']) {
@@ -54,10 +55,11 @@ async function main() {
       await run({ compaction: true })
       invalidations.push(await runInvalidation(kind, temp))
       contention.push(await runDispatchContention(kind, temp))
+      adaptation.push(await runAdaptiveStaffing(kind, temp))
     }
     verifyComparisons(rows)
     const revision = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, encoding: 'utf8', timeout: 5000 }).stdout?.trim() || null
-    const data = { revision, platform: process.platform, node: process.version, tokenizer: encode && 'o200k_base', rows, invalidations, contention }
+    const data = { revision, platform: process.platform, node: process.version, tokenizer: encode && 'o200k_base', rows, invalidations, contention, adaptation }
     const report = render(data, !!flags.output)
     if (flags.output) {
       const out = resolve(flags.output)
@@ -162,6 +164,14 @@ These counts include the follow-up prepare tool call and reply plus the dispatch
 ${scheduling.map(r => `| ${r.kind} | ${r.capacity} | ${r.payload.byType.compaction?.messages ?? 0} | ${r.peakReports} | ${r.firstLaunch} | ${r.completionTick} | ${r.payload.bytes} |`).join('\n')}
 
 For each project, the contention check fills both slots with independent reports, then verifies that each freed slot starts exactly one queued specialist and both artifacts pass. ${contention.reduce((sum, run) => sum + run.unchangedEvents, 0)} unchanged worker events republish zero snapshots and launch zero extra specialists. Changing the prerequisite graph and later steering in-session invalidates separate drafts. All ${invalidations.reduce((sum, run) => sum + run.retiredWithoutLaunch, 0)} invalidated drafts retire with zero launch attempts despite late report completions. The compaction arm triggers the continuation driver's compaction event, recovers the accepted method's ID from the status notice, then uses it in the same live controller. This checks session-owned state across a simulated context reset. It does not exercise a provider creating or relying on a real compacted summary.
+
+## Staffing learned during the session
+
+Each project runs the same method and check on two configurations. The fixture supplies simulated prices and costs. On the third assignment the lead leaves staffing open. The controller uses the previously checked lower-cost configuration. The evaluator rejects a deliberately faulty fourth output. The retry and next assignment use the original configuration. Every accepted output passes the artifact check.
+
+| Project | Configuration by attempt, in order |
+| --- | --- |
+${data.adaptation.map(r => `| ${r.kind} | ${r.observed.map(s => s.model.split('/').pop() + '/' + s.effort + (s.accepted ? '' : ' (failed)')).join(' → ')} |`).join('\n')}
 
 ## What the metrics cover
 
