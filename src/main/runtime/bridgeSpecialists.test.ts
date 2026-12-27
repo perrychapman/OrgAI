@@ -125,6 +125,7 @@ class FakeProxy implements RuntimeAdapter {
   async start(ctx: RuntimeContext): Promise<RuntimeSession> {
     this.opening.resolve(ctx)
     await this.gate
+    if (ctx.verifyAssignmentEvidence && !await ctx.verifyAssignmentEvidence()) throw new Error('Evidence changed')
     ctx.beginAssignment?.(ctx.roles[0].model)
     this.providerTurn()
     const session = new FakeSession(ctx)
@@ -243,6 +244,26 @@ function agentWorktree(agent: AgentInstance | undefined) {
 }
 
 describe('automatic specialist workers through the bridge', () => {
+  it('rechecks evidence after a worktree and adapter startup before the worker can spend',async()=>{
+    const {path}=repo()
+    const r=rig(path)
+    const opening=deferred<void>()
+    r.proxy.gate=opening.promise
+    cleanup.push(()=>opening.resolve())
+    let current=true
+    r.ctx.projectMap={lookup:async()=>'',check:async()=>current,clear:()=>{},
+      signatures:()=>['a'.repeat(32)+':'+'f'.repeat(32)],modes:()=>['impact']}
+    expect(await r.loop.checkedCommand({...draft,sources:['m1']})).toContain('Queued for automatic start')
+    const child=await r.proxy.opening.promise
+    expect(child.assignmentCurrent?.()).toBe(true)
+    current=false
+    opening.resolve()
+    await vi.waitFor(()=>expect(r.results).toHaveLength(1))
+    expect(r.results[0].ok).toBe(false)
+    expect(r.proxy.providerTurn).not.toHaveBeenCalled()
+    expect(r.snapshot()?.attempts).toBe(0)
+  },20000)
+
   it.each(['auto', 'fixed'] as const)('pins the actual lead model for a fresh, inherited %s worker', async mode => {
     const { path } = repo()
     const r = rig(path, false)

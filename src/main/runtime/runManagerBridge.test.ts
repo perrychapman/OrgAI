@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,6 +7,7 @@ import { builtinModels, defaultConnections, modelFamily, roleConnection } from '
 import { ROOT_AGENT_ID, type RunConnection, type RuntimeAdapter, type RuntimeContext, type RuntimeSession, type SessionSettlement } from './types'
 import { RunManager, type RunManagerOptions } from './runManager'
 import { RunStore } from '../store/runs'
+import { engagementDocumentFile } from '../store/projectData'
 import type { SetupService } from '../setup/service'
 import { project as makeProject, role, runSummary } from './testHelpers'
 import { setModelTokens } from './runUsage'
@@ -148,6 +149,71 @@ const projectedOptions: RunManagerOptions = {
 }
 
 describe('project run provider continuation and caps', () => {
+  it('prices an unresolved report immediately, then replaces its subtotal when the report is attributed',async()=>{
+    const model='claude-sonnet-4-5'
+    const p=proxyLead(model)
+    const claude=fake('claude',model)
+    const {m}=setup(p,claude,fake('codex','gpt-5'),{
+      ...projectedOptions,
+      resolveConnection:(_p,c)=>({...c,pricing:{[model]:{inputPerToken:0.000001,outputPerToken:0.000002}}})
+    })
+    const run=await m.start({project:p,prompt:'Check the result',projectRunProvider:proxy.id})
+    const ctx=claude.ctxs[0]
+    const pending=(usd:number,partial=false)=>ctx.emit({type:'run.cost',runId:run.id,totalCostUsd:999,
+      unattributedCostUsd:usd,unattributedCostPartial:partial})
+    const billed=()=>m.summary(run.id)!.usage!
+    const base=billed().costUsd!
+    pending(0.1)
+    pending(0.1)
+    expect(billed().costUsd).toBeCloseTo(base+0.1,9)
+    pending(0.1,true)
+    expect(billed().costPartial).toBe(true)
+    pending(0)
+    const worker=agent({id:'report',parentId:ROOT_AGENT_ID,model})
+    setModelTokens(worker,model,{input:100000,output:0,cacheWrite:0,cacheRead:0})
+    ctx.emit({type:'agent.upsert',runId:run.id,agent:worker})
+    expect(billed().costUsd).toBeCloseTo(base+0.1,9)
+    expect(billed().costPartial).toBeFalsy()
+    await m.stop(run.id)
+  })
+
+  it('enforces a proxy cap even when only an unassigned report has crossed it',async()=>{
+    const model='claude-sonnet-4-5'
+    const p=proxyLead(model,{maxBudgetUsd:1})
+    const claude=fake('claude',model)
+    const {m}=setup(p,claude,fake('codex','gpt-5'),{
+      ...projectedOptions,resolveConnection:(_p,c)=>({...c,pricing:{[model]:{inputPerToken:0.000001,outputPerToken:0.000002}}})
+    })
+    const run=await m.start({project:p,prompt:'Check totals',projectRunProvider:proxy.id})
+    claude.ctxs[0].emit({type:'run.cost',runId:run.id,totalCostUsd:1.2,unattributedCostUsd:1.1})
+    await vi.waitFor(()=>expect(m.summary(run.id)?.hold?.kind).toBe('budget'))
+    await m.stop(run.id)
+  })
+
+  it('authorizes a single assistant from the saved grants and notices edits after the prompt excerpt',async()=>{
+    const data=join(dir,'data')
+    const p=makeProject({path:dir,kind:'engagement',provider:{id:'claude',label:'Claude',auth:{kind:'subscription'}},
+      roles:[role({id:'lead',slug:'lead',tools:['Read','Glob']}),role({id:'worker',slug:'worker',reportsTo:'lead',tools:['Grep']})]})
+    const target=engagementDocumentFile(data,p.id)
+    mkdirSync(join(target,'..'),{recursive:true})
+    const update=(tail:string)=>writeFileSync(target,'Project charter\n'.repeat(1200)+tail)
+    update('The review owner is Mira.')
+    const claude=fake('claude','claude-sonnet-4-5')
+    const {m}=setup(p,claude,fake('codex','gpt-5'),{dataDir:data,resolveProject:()=>p})
+    const run=await m.start({project:p,prompt:'Find the review owner',team:'single'})
+    const map=claude.ctxs[0].projectMap!
+    const packet=await map.lookup({query:'owner',file:'engagement.md'})
+    expect(packet).toContain('Mira')
+    const {ref}=JSON.parse(packet).results[0]
+    expect(await map.check([ref])).toBe(true)
+    update('The review owner is Ren.')
+    expect(await map.check([ref])).toBe(false)
+    expect(await map.lookup({query:'owner'})).toContain('Ren')
+    p.roles[1].tools=[]
+    expect(await map.lookup({query:'owner'})).toMatch(/^REFUSED/)
+    await m.stop(run.id)
+  })
+
   it('does not transfer an older conversation when only the saved project provider changed', async () => {
     const p = proxyLead('claude-sonnet-4-5')
     const claude = fake('claude', 'claude-sonnet-4-5')
@@ -347,6 +413,30 @@ describe('RunManager bridged reports', () => {
     expect(resolveRoleConnection).not.toHaveBeenCalled()
     expect(p).toEqual(original)
     await m.stop(continued.id)
+  })
+
+  it('keeps pending usage on its originating bridge without overwriting native provider spend',async()=>{
+    const claude=fake('claude','claude-sonnet-4-5')
+    const codex=fake('codex','gpt-5')
+    const p=bridgedProject()
+    const {m}=setup(p,claude,codex)
+    const run=await m.start({project:p,prompt:'go'})
+    const lead=claude.ctxs[0]
+    const spawn=lead.bridge!.spawn({role:'engineer',brief:'Compute the totals'})
+    await vi.waitFor(()=>expect(codex.ctxs).toHaveLength(1))
+    const c=codex.ctxs[0]
+    const usage=()=>m.summary(run.id)!.usage!
+    const base=usage().costUsd!
+    const charge=(value:number)=>c.emit({type:'run.cost',runId:c.run.id,totalCostUsd:90,unattributedCostUsd:value})
+    charge(0.2)
+    charge(0.2)
+    expect(usage().costUsd).toBeCloseTo(base+0.2,9)
+    expect(usage().connections?.openai.costUsd).toBeCloseTo(0.202,9)
+    charge(0)
+    expect(usage().costUsd).toBeCloseTo(base,9)
+    c.emit({type:'run.status',runId:c.run.id,status:'idle'})
+    await spawn
+    await m.stop(run.id)
   })
 
   it('runs a bridged role in a child session: agents carry their connection, priced per connection', async () => {

@@ -135,6 +135,24 @@ afterEach(() => {
 // ---------- tests ----------
 
 describe('BridgedSessions.spawn', () => {
+  it('takes the final capacity snapshot after source verification completes', async()=>{
+    const r=rig({project:{maxConcurrentSubagents:1}})
+    let signal!:(ok:boolean)=>void
+    const gate=new Promise<boolean>(resolve=>signal=resolve)
+    const cancel=vi.fn()
+    r.parent.sessionLoop={
+      reserve:()=>({handle:'review',name:'Review',brief:'Check',current:()=>true,verifyEvidence:()=>gate,
+        started:vi.fn(),cancel}),
+      command:()=>'',completionRefusal:()=>undefined,context:()=>'',next:()=>undefined,delivered:()=>{}
+    }
+    const pending=r.b.spawn({role:'oa',brief:'@specialist s1.1',parentAgentId:ROOT_AGENT_ID})
+    r.b.registerRootPending(()=>['r-eng'])
+    signal(true)
+    await expect(pending).rejects.toThrow(/slots/)
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(r.codex.sessions).toHaveLength(0)
+  })
+
   it('does not treat a stale or unknown specialist marker as ordinary work', async () => {
     const r = rig()
     await expect(r.b.spawn({ role: ' oa ', brief: ' @specialist s1.1' })).rejects.toThrow(/unavailable/)

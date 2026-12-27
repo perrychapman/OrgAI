@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { LearningSnapshot, Observation } from '@shared/learning'
 import { classifyTask } from '@shared/learningRouter'
 import { fakeCtx, project } from './testHelpers'
-import { chooseProcedure, measuredWorkers, previouslyUsed, procedureScope, type ProcedureRequest } from './projectMemory'
+import { chooseProcedure, measuredWorkers, previouslyUsed, procedureScope, suggestedComplexity, type ProcedureRequest } from './projectMemory'
 
 function setup(kind:'code'|'engagement'='code') {
   const p = project({ kind })
@@ -35,6 +35,14 @@ function setup(kind:'code'|'engagement'='code') {
 }
 
 describe('project procedures and evidence', () => {
+  it('separates single lookups, routine filtering, ordered changes and consequential decisions',()=>{
+    expect(suggestedComplexity('Look up the default timeout','Report milliseconds')).toBe('simple')
+    expect(suggestedComplexity('Rank unresolved issues by severity','Exclude waived items')).toBe('standard')
+    expect(suggestedComplexity('Reconcile daily adjustments','Check the running balance')).toBe('complex')
+    expect(suggestedComplexity('Review the access policy','Confirm permissions before a migration')).toBe('critical')
+    expect(suggestedComplexity('Find the total','Compare all relevant inputs')).toBeUndefined()
+    expect(suggestedComplexity('Reconcile invoices','Report cents','Apply the latest revision of each transaction')).toBe('complex')
+  })
   it.each(['code','engagement'] as const)('adapts %s to an evolving source without keeping the old body, facts or raw instructions',kind=>{
     const {input,add,history,source}=setup(kind)
     const row=add({outcome:'unknown'})
@@ -95,7 +103,7 @@ describe('project procedures and evidence', () => {
 
 describe('measured project staffing',()=>{
   it('requires two baseline and three cheaper independent runs and rechecks corrections and known prices',()=>{
-    const {possible,add,cheap,history}=setup()
+    const {possible,add,cheap,history,input}=setup()
     add()
     add()
     add({...cheap,cost:0.02})
@@ -104,6 +112,10 @@ describe('measured project staffing',()=>{
     expect(possible()).toEqual([])
     const last=add({...cheap,cost:0.019})
     expect(possible()).toMatchObject([{request:cheap,examples:5}])
+    input.handoff='New records for this invoice'
+    expect(possible()).toEqual([])
+    expect(chooseProcedure(input).practice.examples).toBe(5)
+    delete input.handoff
     last.cost=0.04
     expect(possible()).toEqual([])
     delete last.cost

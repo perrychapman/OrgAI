@@ -4,6 +4,7 @@ import { isVirtualProjectId, type Role } from '@shared/types'
 import { isTrustRestrictedRun } from '../quick/scratch'
 import { maskKeyLike } from '../runtime/codexAppServer'
 import { hiddenCharIn } from '../capabilities/sanitize'
+import { isUnsafeMapText } from './privacy'
 import type { RuntimeContext } from '../runtime/types'
 import type { MapAnchor, MapPort, MapRequest, MapSources, MapMode } from './contracts'
 import type { ProjectIndex } from './index'
@@ -132,6 +133,11 @@ export function createProjectMap(ctx: RuntimeContext, options: Options): MapPort
       }
     })
     if (!current()) return 'REFUSED: the project or user turn changed during lookup.'
+    if (remembered.size) {
+      const retained = new Set(options.remembered?.() ?? [])
+      if ([...remembered].some(key=>!retained.has(key)))
+        return 'REFUSED: project feedback changed. Repeat the lookup with current evidence.'
+    }
     for (const a of result.anchors) {
       const id = issued.get(a)!
       anchors.delete(id)
@@ -170,7 +176,7 @@ export function createProjectMap(ctx: RuntimeContext, options: Options): MapPort
     async lookup(request) {
       if (!enabled() || pending >= 6) return 'REFUSED: the project map is unavailable or busy.'
       for (const value of [request.query,request.file]) {
-        if (value && (hiddenCharIn(value) || options.redact(value) !== value || maskKeyLike(value) !== value))
+        if (value && (hiddenCharIn(value) || isUnsafeMapText(value) || options.redact(value) !== value || maskKeyLike(value) !== value))
           return 'REFUSED: leave credentials and hidden characters out of map requests.'
       }
       const current = lease()

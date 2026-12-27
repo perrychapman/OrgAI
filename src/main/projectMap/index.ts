@@ -1,9 +1,8 @@
 import { createHash } from 'node:crypto'
 import { setImmediate as yieldTurn } from 'node:timers/promises'
-import { hiddenCharIn, isKeyLikeValue } from '../capabilities/sanitize'
-import { maskKeyLike } from '../runtime/codexAppServer'
 import { makePage, rankPages, words, type Page, type Ranked } from './rank'
 import { catalogBuilder, selectCandidates, type Entry } from './catalog'
+import { hasPrivateMapKey, isUnsafeMapText } from './privacy'
 import type { MapSource, MapSources, MapAnchor, MapAnswer, MapRequest, MapMode } from './contracts'
 
 export type OpenMap = () => Promise<MapSources | undefined>
@@ -22,17 +21,28 @@ export const revisionOf = (body: string) => createHash('sha256').update(body).di
 const MAX_FILES = 4000
 const MAX_BYTES = 48 * 1024 * 1024
 const MAX_PARSED = 128
-const unsafe = (s: string) => hiddenCharIn(s, { multiline: true }) || isKeyLikeValue(s) ||
-  /(?:-----BEGIN [^-\n]*PRIVATE KEY|(?:^|\s)(?:gh[pousr]_|github_pat_|AKIA|ASIA|glpat-|xox[baprs]-)[\w-]{8,})/i.test(s)
-const clean = (s: string, options: MapOptions) => !unsafe(s) && maskKeyLike(s) === s && (!options.redact || s === options.redact(s))
+const clean = (s: string, options: MapOptions) => !isUnsafeMapText(s) && (!options.redact || s === options.redact(s))
 const json = (result: unknown) => JSON.stringify(result).replace(/</g,'\\u003c').replace(/>/g,'\\u003e')
 const safeLine = (raw: string, opts: MapOptions) => {
   const text = raw.trim()
-  if (!text || text.length > 1400 || !clean(text, opts)) return ''
+  if (!text || raw.length > 1400 || !clean(raw, opts)) return ''
   return text.length > 320 ? text.slice(0, 319) + '…' : text
 }
 
-function snippets(row: Ranked, body: string, query: string, mode: MapMode, opts: MapOptions, adjacent: ReadonlySet<string>,
+function snippetLines(body: string, opts: MapOptions, limit?: number): string[] {
+  // A PEM header taints the block payload as well. Apply exact redaction to the original text so a
+  // secret spanning several lines cannot survive as individual fragments.
+  if (hasPrivateMapKey(body)) return []
+  const redacted = opts.redact?.(body)
+  if (redacted === undefined || redacted === body) return body.split(/\r\n?|\n/, limit)
+  const lines = body.split(/\r\n?|\n/)
+  const kept = redacted.split(/\r\n?|\n/)
+  if (kept.length !== lines.length) return []
+  if (limit !== undefined && lines.length > limit) lines.length = limit
+  return lines.map((line, i) => line === kept[i] ? line : '')
+}
+
+function snippets(row: Ranked, lines: string[], query: string, mode: MapMode, opts: MapOptions, adjacent: ReadonlySet<string>,
   weights?: Map<string,number>) {
   const terms = new Set(words(query))
   const exact = (query.match(/[$_\p{L}][\p{L}\p{N}_$]*/gu) ?? []).filter(w => w.length > 2 && words(w, 1).length).slice(0, 24)
@@ -57,7 +67,6 @@ function snippets(row: Ranked, body: string, query: string, mode: MapMode, opts:
     }
   }
   const matches: {line:number; score:number; text:string}[] = []
-  const lines = body.split(/\r\n?|\n/, 24000)
   for (let i=0; i<lines.length; i++) {
     const text = lines[i].trim()
     if (!text || text.length > 1400 || /^[{}();,[\]\s]+$/.test(text)) continue
@@ -79,7 +88,7 @@ function snippets(row: Ranked, body: string, query: string, mode: MapMode, opts:
       if (row.page.kind !== 'code' && /^(?:#|[A-Z][^:]{1,44}:)/.test(text)) score += 0.5
     }
     if (row.page.kind === 'code' && /^(?:[/][/*]|\*)/.test(text)) score = score > 6 ? 1 : 0
-    if (score > 0) matches.push({ line: n, score, text })
+    if (score > 0) matches.push({ line: n, score, text: lines[i] })
   }
   matches.sort((a,b) => b.score - a.score || a.line-b.line)
   const chosen = matches.slice(0, 18)
@@ -100,8 +109,7 @@ function snippets(row: Ranked, body: string, query: string, mode: MapMode, opts:
 const safeInfo = (s: MapSource | undefined, opts: MapOptions): s is MapSource =>
   !!s && s.title.length <= 1024 && clean(s.title, opts)
 
-function around(body: string, line: number, opts: MapOptions) {
-  const lines = body.split(/\r\n?|\n/)
+function around(lines: string[], line: number, opts: MapOptions) {
   if (line > lines.length) return []
   const found = []
   for (let d = 0; d <= 24; d++) {
@@ -145,6 +153,8 @@ export class ProjectIndex {
     const current = () => !opts.current || opts.current()
     const check = () => { if (!current()) throw new Error('Map request superseded.') }
     check()
+    if ([request.query, request.file].some(value => value && !clean(value, opts)))
+      throw new Error('Leave credentials and hidden characters out of map requests.')
     const source = await open()
     if (!source) throw new Error('Project sources are unavailable.')
     const query = request.query?.trim().slice(0, 500) ?? ''
@@ -283,8 +293,9 @@ export class ProjectIndex {
           for (const name of imp.names) if (page.structure.symbols.some(s => s.name === name)) adjacent.add(name)
         }
       }
-      const lines = request.line ? around(bodies.get(page.id)!,request.line,opts) :
-        snippets(row,bodies.get(page.id)!,query,mode,opts,adjacent,selection.weights)
+      const bodyLines = snippetLines(bodies.get(page.id)!,opts,request.line ? undefined : 24000)
+      const lines = request.line ? around(bodyLines,request.line,opts) :
+        snippets(row,bodyLines,query,mode,opts,adjacent,selection.weights)
       const first = lines[0]?.line ?? 1
       const symbols = page.structure.symbols.filter(s => s.exported && clean(s.name,opts)).slice(0,8)
       if (mode !== 'outline' && !lines.length && !symbols.length) continue

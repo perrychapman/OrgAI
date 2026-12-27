@@ -48,6 +48,8 @@ export const BRIDGE_STOP_TIMEOUT_MS = 5000
 export const BRIDGE_POLL_MS = 500
 
 export interface BridgedSessionsDeps {
+  /** Proxy cost whose provider report ID has not been resolved yet. */
+  pendingCost?(id:string, connection:RunConnection['connection'], event:Extract<RunEvent,{type:'run.cost'}>):void
   adapters: Partial<Record<ProviderId, RuntimeAdapter>>
   /** The run's own RuntimeContext, read at call time (roles, project and hooks may change during the run). */
   parent: () => RuntimeContext
@@ -434,6 +436,11 @@ export class BridgedSessions {
   }
 
   private async spawnChecked(input: BridgeSpawnInput, approved?: {roleId:string;parentId:string;guidance?:string;current?:()=>boolean}, specialist?: SpecialistReservation, local?: LocalDispatch): Promise<BridgeSpawnResult> {
+    // Do I/O before taking any agent, budget, role or capacity snapshot.
+    // The final authorization through children.set must stay synchronous.
+    if (specialist?.verifyEvidence && (approved || !this.deps.parent().prepareAssignment) &&
+        !await specialist.verifyEvidence()) throw new Error('Project evidence changed before dispatch. Reassess the assignment.')
+    if (approved?.current?.() === false) throw new Error('This assignment ended before dispatch.')
     const parent = this.deps.parent()
     if (specialist && !specialist.current()) throw new Error('This specialist is no longer ready for delegation.')
     const want = String(input.role ?? '').trim()
@@ -559,8 +566,6 @@ export class BridgedSessions {
     const liveModel = () => parent.specialistRootModel?.() ?? parent.run.modelSelection?.model ?? rootRole?.model
     const effective = inherited ? liveModel() : staffed.model
     if (inherited && (!effective || effective === 'inherit')) throw new Error('Could not determine the live model to inherit.')
-    if (specialist?.verifyEvidence && !await specialist.verifyEvidence())
-      throw new Error('Project evidence changed before dispatch. Reassess the assignment.')
     const denied = specialist?.modelRefusal?.(effective)
     if (denied) throw new Error(denied)
     const childRoles = this.childRoles(staffed, choice, parent.roles, !!specialist || childDepthBudget <= 0 || allowance.agentsLeft === 0)
@@ -593,8 +598,15 @@ export class BridgedSessions {
       (!specialist || child.began === true || (specialist.current() && (!inherited || liveModel() === effective) &&
         (!!foreign || guard || !local?.planGuard?.())))
     if (specialist) {
+      let evidenceReady = !specialist.verifyEvidence
+      if (specialist.verifyEvidence) ctx.verifyAssignmentEvidence = async () => {
+        if (child.began) return true
+        evidenceReady = !!await specialist.verifyEvidence?.() && !!ctx.assignmentCurrent?.()
+        return evidenceReady
+      }
       ctx.beginAssignment = model => {
         if (child.began) return
+        if (!evidenceReady) throw new Error('Recheck project evidence before starting this worker.')
         if (!ctx.assignmentCurrent?.()) throw new Error('The specialist assignment changed before dispatch.')
         const refusal = specialist.modelRefusal?.(model ?? effective)
         if (refusal) throw new Error(refusal)
@@ -916,6 +928,11 @@ export class BridgedSessions {
   // ---------- the child's events ----------
 
   private childEvent(child: Child, e: RunEvent): void {
+    if (e.type === 'run.cost') {
+      if ((!child.done || child.afterStop) && e.unattributedCostUsd !== undefined)
+        this.deps.pendingCost?.(child.agentId,child.choice.connection,e)
+      return
+    }
     if (child.done) {
       // The provider may flush final counters while closing. Do not let
       // late text, status or results revive the worker or authorize a merge.

@@ -5,7 +5,7 @@ import { stepViews } from '@shared/planGraph'
 import { classifyTask } from '@shared/learningRouter'
 import { PROCEDURE_STEPS, type ProjectMemory } from '@shared/projectMemory'
 import type { LearningSnapshot } from '@shared/learning'
-import { chooseProcedure, measuredWorkers, procedureText, type Procedure } from './projectMemory'
+import { chooseProcedure, measuredWorkers, orderedWork, procedureText, suggestedComplexity, type Procedure } from './projectMemory'
 import { EFFORTS, MODEL_TIERS, SPECIALIST_COMPLEXITIES, type AgentInstance, type Role, type RunPlan,
   type RunRecord, type SessionLoopSnapshot, type SessionSpecialist } from '@shared/types'
 import { hiddenCharProblem } from '../capabilities/sanitize'
@@ -590,6 +590,7 @@ export class SessionLoop implements SessionLoopPort {
       if (i.view.phase === 'accepted' && !i.recheck && i.assessment &&
           i.assessment.version === version(i.view) && returned(this.host.record.agents[i.assessment.agentId]))
         this.remember(i, i.view.attempts > 1 || i.guided?.size ? 'revised' : 'accepted')
+      else if (i.view.phase === 'checking' && i.failed) this.rememberFailure(i)
       if (!CLOSED.has(i.view.phase)) this.change(i, { phase: 'retired', note: 'Session ended before acceptance.' })
     }
     this.publish()
@@ -601,6 +602,15 @@ export class SessionLoop implements SessionLoopPort {
 
   private remember(item:Item, result:ProjectMemory['result']) {
     if (item.procedure && item.view.agentId) this.reviews.set(item.view.agentId, { ...item.procedure.record, result })
+  }
+
+  private rememberFailure(item:Item, rejected = false) {
+    const id = item.view.agentId
+    const agent = id && this.host.record.agents[id]
+    if (!agent || isLiveAgent(agent) || !item.view.attempts ||
+        /^(?:stopped|interrupted|cancelled|canceled|skipped)\b/i.test(agent.activity)) return
+    if (rejected || item.failed || agent.state === 'error' || agent.delegation?.verdict === 'failed')
+      this.remember(item,'rejected')
   }
 
   /** The only information carried into the project history at teardown.
@@ -696,11 +706,20 @@ export class SessionLoop implements SessionLoopPort {
     if (!refs.length && !prior?.refs.length) return this.command(args)
     const revision = this.inputRevision
     const plan = this.plan && JSON.stringify(this.plan)
+    const review = () => {
+      if (!prior || !['accept','retry'].includes(args.action)) return
+      const v=prior.view
+      const agent=v.agentId ? this.host.record.agents[v.agentId] : undefined
+      return JSON.stringify([v.phase,v.revision,v.agentId,prior.reviewRound,prior.recheck,
+        agent?.state,agent?.result,agent?.endedAt,agent?.delegation?.verdict,agent?.worktree?.status])
+    }
+    const before = review()
     const map = this.ctx.projectMap
     if (!map || new Set(refs).size !== refs.length ||
         (refs.length && !await map.check(refs))) return `REFUSED: refresh ${refs.join(', ')} with project_map. Review the new lines, then supply current sources and evidence.`
     if (this.ended || this.inputRevision !== revision || !this.plan || JSON.stringify(this.plan) !== plan ||
         prior && this.items.get(prior.view.id) !== prior) return 'REFUSED: reassess the current plan and user request.'
+    if (before !== review()) return 'REFUSED: the report changed. Review the latest result first.'
     const signatures = map.signatures(refs)
     if (!signatures || signatures.length !== refs.length) return 'REFUSED: choose distinct current project sources.'
     if (args.action === 'accept') {
@@ -760,6 +779,7 @@ export class SessionLoop implements SessionLoopPort {
         guard(!CLOSED.has(item.view.phase), 'This assignment has ended. Prepare a new one for new work.')
         if (args.action === 'retire') {
           guard(args.evidence, 'Explain why the work is no longer needed.')
+          this.rememberFailure(item)
           if ((item.view.staffedFrom || item.view.projectSamples) && item.view.attempts) this.regressed.add(this.comparisonKey(item))
           this.change(item, { phase: 'retired', note: 'The lead retired this assignment.', waitingOn: [] })
           this.changed()
@@ -826,20 +846,22 @@ export class SessionLoop implements SessionLoopPort {
     const check = args.check ?? old?.check
     const name = args.name ?? old?.name
     if (!objective || !check || !name) throw new Error('Prepare requires name, objective, method or reuse, and check.')
-    const complexity = args.complexity ?? old?.complexity
+    const handoff = this.selectedInput(args, role) ?? prior?.handoff
+    const complexity = args.complexity ?? old?.complexity ?? (
+      !step?.staff && !args.tier && !args.model && !args.effort && this.ctx.run.planning !== 'approve'
+        ? suggestedComplexity(objective,check,handoff) : undefined)
     const refs = args.sources ?? prior?.refs ?? []
     const chosenSteps = args.procedure ?? prior?.chosenSteps
     const revised = args.action === 'retry' || !!prior?.revised
     const learning = this.host.history?.()
-    const procedure = refs.length || chosenSteps || learning ?
-      chooseProcedure({ ctx:this.ctx,role,route:this.host.route(role),history:learning,objective,check,complexity,
+    const procedure = refs.length || chosenSteps || learning || orderedWork(objective+' '+check+' '+(handoff??'')) ?
+      chooseProcedure({ ctx:this.ctx,role,route:this.host.route(role),history:learning,objective,check,complexity,handoff,
         steps:chosenSteps, anchors:signatures,modes:this.ctx.projectMap?.modes(refs) ?? [],revised }) : undefined
     const fromSteps = (!prior || prior.method.derived) && !args.method && !args.reuse && procedure &&
       (chosenSteps || procedure.practice.examples) ? procedureText(procedure.practice.steps) : undefined
     if (prior?.method.derived && !fromSteps && !args.method && !args.reuse)
       throw new Error('Prior feedback changed. Supply a fresh method.')
     const method: Method = fromSteps ? { instruction:fromSteps,derived:!chosenSteps } : this.method(args,role,prior)
-    const handoff = this.selectedInput(args, role) ?? prior?.handoff
     const inputRevision = args.inputLines ? this.inputRevision : args.handoff ? undefined : prior?.inputRevision
     const attempted = !!old?.attempts
     const job = normalize(objective)
@@ -900,7 +922,7 @@ export class SessionLoop implements SessionLoopPort {
     }
     const invalid = this.invalid(item)
     if (invalid) throw new Error(invalid)
-    if (prior && args.action === 'retry' && !prior.failed) this.remember(prior,'rejected')
+    if (prior && args.action === 'retry') this.rememberFailure(prior,true)
     if ((prior?.view.staffedFrom || prior?.view.projectSamples) && args.action === 'retry')
       this.regressed.add(this.comparisonKey(prior))
     if (!prior) this.sequence++
@@ -940,7 +962,7 @@ export class SessionLoop implements SessionLoopPort {
     if (!selected?.record.applied) return true
     const v = item.view
     return selected.version === chooseProcedure({ ctx:this.ctx, role, route:this.host.route(role),
-      history:this.host.history?.(), objective:v.objective, check:v.check, complexity:v.complexity,
+      history:this.host.history?.(), objective:v.objective, check:v.check, complexity:v.complexity, handoff:item.handoff,
       anchors:selected.record.anchors, modes:this.ctx.projectMap?.modes(item.refs) ?? [],
       steps:item.chosenSteps, revised:item.revised }).version
   }
@@ -1209,6 +1231,8 @@ export class SessionLoop implements SessionLoopPort {
         key, summary: 'Reviewing specialist results and ready assignments.', activity: 'Checking specialist work…',
         text: [
           'Harness: reassess the latest handoffs. Use specialist accept with observed evidence, retry with a new method, revise a blocked draft, or retire obsolete work.',
+          ...(waiting.some(i=>i.view.phase==='checking' && i.procedure?.record.steps.includes('replay'))
+            ? ['For ordered work, independently replay the original sequence before accepting. Reconcile counts and final state, including rejected updates.'] : []),
           ...waiting.map(i => this.describe(i)), ...ready.map(i => this.describe(i))
         ].join('\n').slice(0, 2800)
       }

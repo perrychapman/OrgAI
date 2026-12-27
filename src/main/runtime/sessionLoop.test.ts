@@ -10,6 +10,7 @@ import type { RunConnection } from './types'
 import type { LearningSnapshot, Observation } from '@shared/learning'
 import { classifyTask } from '@shared/learningRouter'
 import { chooseProcedure } from './projectMemory'
+import { runObservations } from './learningObservations'
 
 const route: RunConnection = {
   connection: 'proxy-a', adapter: 'codex',
@@ -62,6 +63,59 @@ function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
 }
 
 describe('session-owned specialists', () => {
+  it('replays ordered changes with an independent lead check, retaining explicit choices',()=>{
+    const {loop,last,finish}=fixture(true)
+    const assignment={...draft,tier:undefined,effort:undefined,objective:'Trace state transitions in arrival order',
+      check:'Reconcile the final counts'}
+    expect(loop.command(assignment)).toContain('s1.1')
+    expect(last()).toMatchObject({complexity:'complex',tier:'everyday',effort:'high'})
+    const ticket=loop.reserve(spawn)!
+    expect(ticket.brief).toContain('Replay in order')
+    ticket.started('agent')
+    finish()
+    expect(loop.next()?.text).toContain('independently replay')
+    const pinned=fixture(true)
+    pinned.loop.command({...assignment,tier:'fast',effort:'low'})
+    expect(pinned.last()).toMatchObject({tier:'fast',effort:'low'})
+  })
+  it.each(['accept','retry'])('refuses %s when a report changes during asynchronous source verification',async action=>{
+    const {ctx,call,loop,last,finish,set}=fixture()
+    let release!: (ok:boolean)=>void
+    const gate=new Promise<boolean>(resolve=>{release=resolve})
+    ctx.projectMap={lookup:async()=>'',modes:()=>[],clear:()=>{},
+      check:async()=>true,signatures:()=>['a'.repeat(32)+':'+'c'.repeat(32)]}
+    await call('specialist',{...draft,sources:['m1']})
+    loop.reserve(spawn)!.started('agent')
+    finish()
+    ctx.projectMap.check=vi.fn(()=>gate)
+    const pending=loop.checkedCommand({...check,action,...(action==='retry'?{method:'new approach'}:{})})
+    expect(ctx.projectMap.check).toHaveBeenCalled()
+    set({state:'done',result:'The original number was wrong.',endedAt:2001})
+    release(true)
+    expect(await pending).toMatch(/REFUSED.*report changed/)
+    expect(last().phase).toBe('checking')
+  })
+
+  it.each(['retire','retry'])('records a failed attempted worker when the lead chooses %s',action=>{
+    const history:LearningSnapshot={entries:[],policy:{mode:'adaptive',autonomy:'guided',shareStats:false},shared:0,lessons:[]}
+    const {loop,record,set,ctx}=fixture(true,'Check invoices',history)
+    loop.command({...draft,complexity:'standard'})
+    loop.reserve(spawn)!.started('agent')
+    set({state:'error',activity:'Failed to validate totals',model:'service/lookup-1',endedAt:2000})
+    expect(loop.command({action,id:'s1.1',evidence:'The report had no usable result.',
+      ...(action==='retry'?{method:'Use a fresh ledger and compare balances.'}:{})})).not.toMatch(/^REFUSED/)
+    record.staffing={goal:'balanced',assignments:[{agentId:'agent',roleId:'r-eng',model:'service/lookup-1',
+      effort:'low',tier:'fast',source:'role',at:1000}]} as RunRecord['staffing']
+    record.summary.connection=route.connection
+    loop.dispose()
+    const rows=runObservations(record,Date.now(),id=>loop.experience(id))
+    expect(rows[1]).toMatchObject({outcome:'failed',memory:{result:'rejected'}})
+    history.entries=rows.map(r=>({...r,runId:'other-run'}))
+    const next=chooseProcedure({ctx,role:ctx.roles[1],route,history,objective:draft.objective,check:draft.check,
+      complexity:'standard',anchors:[],modes:[],revised:false})
+    expect(next.practice.reason).toBe('feedback')
+    expect(next.practice.steps[0]).toBe('isolate')
+  })
   it('binds a relevant lookup without forwarding source contents, then checks the same identity again on review',async()=>{
     const {ctx,call,loop,last,finish}=fixture()
     const id='a'.repeat(32), other='c'.repeat(32)

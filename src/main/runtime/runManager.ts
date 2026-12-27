@@ -230,7 +230,7 @@ import { DecisionIndex } from './decisionIndex'
 import { cancelPending, cleanProposalDecision, emptyPending, listPending, proposalEffect, proposalOutcome, type PendingCardMaps } from './pendingCards'
 import { addRules, addRulesReport, allowRuleRefusal, isBlanketAllowRule, isOfferableDirectory, isUnsafeAllowRule, isWithinDir, listRules, permissionTargetOf, setKnownDocumentsDirs, suggestionLabels, tooBroadRuleRefusal, type SuggestOptions } from './permissionRules'
 import { newFolderOfferState, recordAndOffer, recordDecline, type FolderOfferState } from './folderOffer'
-import { projectRulesFile, readEngagementDocument } from '../store/projectData'
+import { projectRulesFile, readEngagementDocument, readEngagementDocumentInfo } from '../store/projectData'
 import { allowCountKey, allowCountOf, bumpAllowCount } from './allowCounter'
 import { readStaffingProfile, recordRunInStaffingProfile, staffingProfileApplies } from '../store/staffingProfile'
 import { canRecordLearning, learningRequest, recordLearning, sharedLearning } from '../store/learningStore'
@@ -615,6 +615,8 @@ interface ActiveRun {
   emit: (e: RunEvent) => void
   /** The adapter's last run.cost total (the provider's own figure; resume base already subtracted). */
   providerTotalUsd?: number
+  /** Only the unallocated part, keyed by adapter session (root or bridge). */
+  pendingProxyCost?: Map<string,{connection:ConnectionId;usd:number;partial:boolean}>
   /** The run's skills, read once at start (RuntimeContext.skills). skill.used events for any other id are dropped. */
   skills: RunSkill[]
   /** Counted skill loads by skill id (RunUsage.skills) and their total (capped at RUN_SKILL_LOAD_LIMIT). */
@@ -2664,6 +2666,7 @@ export class RunManager {
         // The provider's own total feeds RunUsage; summary.totalCostUsd follows usage.costUsd.
         // On a priced (proxy) connection the adapter's total is a proxy estimate, not the provider's own figure.
         if (!connection?.pricing) active.providerTotalUsd = e.totalCostUsd
+        else this.pendingCost(active,ROOT_AGENT_ID,connection.connection,e)
       }
       this.recordEvent(active, e)
       logRunEvent(summary, e)
@@ -3297,6 +3300,13 @@ export class RunManager {
             agents: () => Object.values(active.record.agents),
             specialistEnding: id => this.cancelSpecialistCards(active, id),
             budget: () => this.runBudgetView(active),
+            pendingCost: (id,conn,event)=>{
+              if (active.tornDown || this.runs.get(summary.id) !== active) return
+              this.pendingCost(active,id,conn,event)
+              this.refreshUsage(active,false)
+              this.checkSpend(active)
+              if (active.execBudget !== undefined) this.checkExecBudget(active)
+            },
             connectionName: (id) => connectionName(id, this.options.appSettings?.()),
             log: { info: (m) => log.info(m), warn: (m) => log.warn(m) }
           })
@@ -3692,13 +3702,14 @@ export class RunManager {
             queueMicrotask(()=>{ permissionCurrent=undefined })
             return permissionCurrent = !!latest && latest.path === initialPath &&
                 projectKindOf(latest) === projectKindOf(project) && latest.folderConfigTrust?.state !== 'untrusted' &&
-                mapRole(latest.roles.find(r => r.reportsTo === null && r.id === root?.id))
+                mapRole(team === 'single' ? singleRunProject(latest).roles[0] :
+                  latest.roles.find(r => r.reportsTo === null && r.id === root?.id))
           },
           generation: () => (active.userTurn ?? 0) + active.holdRevision,
           remembered: () => previouslyUsed(history(), new Set(ctx.roles
             .filter(role => root?.spawnable.includes(role.id))
             .map(role => procedureScope(ctx,role,routeFor(role))))),
-          readCharter: () => this.options.dataDir ? readEngagementDocument(this.options.dataDir, project.id) : ctx.engagementDocument?.(),
+          readCharter: () => this.options.dataDir ? readEngagementDocumentInfo(this.options.dataDir, project.id).text : ctx.engagementDocument?.(),
           redact: text => redactText(text, secrets)
         })
       }
@@ -4880,10 +4891,19 @@ export class RunManager {
     if (open) a.trailing = open
   }
 
+  private pendingCost(a:ActiveRun,id:string,connection:ConnectionId,e:Extract<RunEvent,{type:'run.cost'}>) {
+    if (e.unattributedCostUsd === undefined) return
+    const priced=Number.isFinite(e.unattributedCostUsd) && e.unattributedCostUsd>=0
+    const usd=priced ? e.unattributedCostUsd : 0
+    const partial=!priced || !!e.unattributedCostPartial
+    if (!usd && !partial) a.pendingProxyCost?.delete(id)
+    else (a.pendingProxyCost ??= new Map()).set(id,{connection,usd,partial})
+  }
+
   /** The run's current RunUsage from its (priced) agents and RunManager's own timers. */
   private currentUsage(a: ActiveRun, now: number): RunUsage {
     const trailing = this.openTrailing(a, now) ?? a.trailing
-    return computeRunUsage(a.summary, Object.values(a.record.agents), {
+    const usage = computeRunUsage(a.summary, Object.values(a.record.agents), {
       providerTotalUsd: a.providerTotalUsd,
       ...(a.bridgedAgents?.size ? { bridgedAgentIds: new Set(a.bridgedAgents.keys()) } : {}),
       nudges: a.record.plan?.autoContinues ?? 0,
@@ -4897,6 +4917,22 @@ export class RunManager {
       knowledge: a.knowledgeUsage,
       transcript: a.record.transcript
     })
+    // An early worker message can arrive before its tool ID maps to an
+    // agent. The adapter replaces this subtotal before publishing assigned
+    // cost. Never use a gateway's CLI list price as an extra charge.
+    for (const p of a.pendingProxyCost?.values() ?? []) {
+      if (usage.costSource === 'unknown' || p.partial && (usage.costUsd || p.usd)) usage.costPartial=true
+      if (p.usd) {
+        usage.costUsd=(usage.costUsd ?? 0)+p.usd
+        usage.costSource='computed'
+      } else if (p.partial && !usage.costUsd) usage.costSource='unknown'
+      const slice=usage.connections && Object.hasOwn(usage.connections,p.connection) && usage.connections[p.connection]
+      if (slice) {
+        if (p.partial || slice.costUsd===null) slice.costPartial=true
+        if (p.usd) slice.costUsd=(slice.costUsd ?? 0)+p.usd
+      }
+    }
+    return usage
   }
 
   /**
@@ -7635,17 +7671,22 @@ export class RunManager {
   private spendOf(a: ActiveRun): { usd: number; bridgedUsd: number; unknown: boolean } {
     const base = this.runCostUsd(a.summary)
     const ids = a.bridgedAgents
-    if (!ids?.size) return { usd: base, bridgedUsd: 0, unknown: false }
+    if (!ids?.size && !a.pendingProxyCost?.size) return { usd: base, bridgedUsd: 0, unknown: false }
     let bridgedUsd = 0
     let nativeUsd = 0
     let unknown = false
     for (const agent of Object.values(a.record.agents)) {
       const u = agent.usage
       const c = typeof u?.costUsd === 'number' && Number.isFinite(u.costUsd) && u.costUsd > 0 ? u.costUsd : 0
-      if (ids.has(agent.id)) {
+      if (ids?.has(agent.id)) {
         bridgedUsd += c
         if (u && (u.costSource === 'unknown' || u.costPartial)) unknown = true
       } else nativeUsd += c
+    }
+    for (const [id,p] of a.pendingProxyCost ?? []) {
+      if (id===ROOT_AGENT_ID) nativeUsd+=p.usd
+      else bridgedUsd+=p.usd
+      if (p.partial) unknown=true
     }
     const root = typeof a.providerTotalUsd === 'number' && Number.isFinite(a.providerTotalUsd) && a.providerTotalUsd > 0 ? a.providerTotalUsd : 0
     return { usd: Math.max(base, Math.max(root, nativeUsd) + bridgedUsd), bridgedUsd, unknown }

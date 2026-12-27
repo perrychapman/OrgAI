@@ -299,7 +299,7 @@ function executableOption(): { pathToClaudeCodeExecutable: string } {
 const ROOT_ID = ROOT_AGENT_ID
 
 type ClaudeTokenFields = Partial<Record<'input_tokens' | 'output_tokens' | 'cache_read_input_tokens' | 'cache_creation_input_tokens', number | null>>
-type ClaudeTokenSample = { model?: string; mix: TokenMix }
+type ClaudeTokenSample = { model?: string; mix: TokenMix; assistant?: boolean }
 
 function claudeTokenMix(usage: ClaudeTokenFields, earlier?: TokenMix): TokenMix {
   const cumulative = (tokens: number | null | undefined, previous = 0): number =>
@@ -310,6 +310,27 @@ function claudeTokenMix(usage: ClaudeTokenFields, earlier?: TokenMix): TokenMix 
     cacheRead: cumulative(usage.cache_read_input_tokens, earlier?.cacheRead),
     cacheCreation: cumulative(usage.cache_creation_input_tokens, earlier?.cacheCreation)
   }
+}
+
+function mergeClaudeTokenSample(samples: Map<string, ClaudeTokenSample>, id: string, next: ClaudeTokenSample): boolean {
+  const previous = samples.get(id)
+  if (!previous) {
+    samples.set(id, next)
+    return true
+  }
+  const mix = {
+    input: Math.max(next.mix.input, previous.mix.input),
+    output: Math.max(next.mix.output, previous.mix.output),
+    cacheRead: Math.max(next.mix.cacheRead, previous.mix.cacheRead),
+    cacheCreation: Math.max(next.mix.cacheCreation, previous.mix.cacheCreation)
+  }
+  const model = next.model || previous.model
+  const assistant = next.assistant || previous.assistant
+  if (model === previous.model && assistant === previous.assistant &&
+    mix.input === previous.mix.input && mix.output === previous.mix.output &&
+    mix.cacheRead === previous.mix.cacheRead && mix.cacheCreation === previous.mix.cacheCreation) return false
+  samples.set(id, { model, mix, assistant })
+  return true
 }
 /** MCP server name for the harness's own tools; tool names surface as mcp__orgai__<name>. */
 const ORGAI_MCP = 'orgai'
@@ -1780,6 +1801,10 @@ export class ClaudeSession implements RuntimeSession {
   private spawnStats = { spawns: 0, rewritten: 0, reasons: new Map<SpawnRewriteReason, number>(), summarized: false }
   /** Agent id -> distinct SDK message id (or root result adjustment) -> observed usage. */
   private usageByMessage = new Map<string, Map<string, ClaudeTokenSample>>()
+  /** Usage can arrive before task_started, or from a worker that never declares its task id. */
+  private pendingWorkerUsage = new Map<string, Map<string, ClaudeTokenSample>>()
+  /** A tagged assistant frame can identify its parent tool's worker before task_started does. */
+  private workerUsageOwners = new Map<string, string>()
   /** Root response ids since the last result. Sealed root samples ignore replay after reconciliation. */
   private rootUsageMessages = new Set<string>()
   private usageResults = new Set<string>()
@@ -1788,6 +1813,7 @@ export class ClaudeSession implements RuntimeSession {
   /** Per-model USD rates from the latest result message; applied to new tokens until the next result. */
   private costRates: CostRates | null = null
   private lastPricedTotal = -1
+  private lastUnattributedCost = { usd: 0, partial: false }
   /** Streamed text per agent, throttled into agent.partial events. */
   private partial = new PartialText((agentId, text) => this.emit({ type: 'agent.partial', runId: this.ctx.run.id, agentId, text }))
   private seenBlocks = new Set<string>()
@@ -3452,19 +3478,29 @@ export class ClaudeSession implements RuntimeSession {
     this.upsert(a)
   }
 
-  private recordMessageUsage(a: AgentInstance, id: string, model: string | undefined, usage: ClaudeTokenFields): boolean {
+  private countAssistantTurn(a: AgentInstance, id: string): void {
+    const turnId = `${a.id}:${id}`
+    if (this.turnIds.has(turnId)) return
+    this.turnIds.add(turnId)
+    countUsage(a, 'turns')
+  }
+
+  private recordMessageUsage(a: AgentInstance | undefined, parentToolId: string | null, id: string, sample: ClaudeTokenSample): boolean {
+    if (!a) {
+      if (!parentToolId) return false
+      const pending = this.pendingWorkerUsage.get(parentToolId) ?? new Map<string, ClaudeTokenSample>()
+      if (mergeClaudeTokenSample(pending, id, sample)) {
+        this.pendingWorkerUsage.set(parentToolId, pending)
+        if (this.litellmPricing()) this.emitPricedTotal()
+      }
+      return false
+    }
     const samples = this.usageByMessage.get(a.id) ?? new Map<string, ClaudeTokenSample>()
-    const previous = samples.get(id)
     if (a.id === ROOT_ID) {
-      if (previous && !this.rootUsageMessages.has(id)) return false
+      if (samples.has(id) && !this.rootUsageMessages.has(id)) return false
       this.rootUsageMessages.add(id)
     }
-    const mix = claudeTokenMix(usage, previous?.mix)
-    const sampleModel = model || previous?.model || a.model
-    if (previous && sampleModel === previous.model &&
-      mix.input === previous.mix.input && mix.output === previous.mix.output &&
-      mix.cacheRead === previous.mix.cacheRead && mix.cacheCreation === previous.mix.cacheCreation) return false
-    samples.set(id, { model: sampleModel, mix })
+    if (!mergeClaudeTokenSample(samples, id, sample)) return false
     this.usageByMessage.set(a.id, samples)
     this.syncModelUsage(a, samples)
     if (this.costRates || this.litellmPricing()) a.costUsd = this.agentCost(samples.values())
@@ -3472,25 +3508,39 @@ export class ClaudeSession implements RuntimeSession {
     return true
   }
 
+  private attachPendingWorkerUsage(parentToolId: string, agent: AgentInstance): void {
+    this.workerUsageOwners.set(parentToolId, agent.id)
+    const pending = this.pendingWorkerUsage.get(parentToolId)
+    if (!pending) return
+    this.pendingWorkerUsage.delete(parentToolId)
+    const samples = this.usageByMessage.get(agent.id) ?? new Map<string, ClaudeTokenSample>()
+    for (const [id, sample] of pending) {
+      mergeClaudeTokenSample(samples, id, sample)
+      if (sample.assistant) this.countAssistantTurn(agent, id)
+    }
+    this.usageByMessage.set(agent.id, samples)
+    this.syncModelUsage(agent, samples)
+    if (this.costRates || this.litellmPricing()) agent.costUsd = this.agentCost(samples.values())
+    // Publish the pending subtotal's removal before the caller publishes the worker's updated usage.
+    if (this.litellmPricing()) this.emitPricedTotal()
+  }
+
   private recordStreamUsage(msg: SDKPartialAssistantMessage, agentId: string | undefined): void {
     const event = msg.event
     const lane = msg.parent_tool_use_id ?? agentId ?? ROOT_ID
+    const a = agentId ? this.agents.get(agentId) : undefined
     if (event.type === 'message_start') {
-      this.usageStreams.set(lane, { messageId: event.message.id, model: event.message.model, mix: claudeTokenMix(event.message.usage ?? {}) })
+      const mix = claudeTokenMix(event.message.usage ?? {})
+      const { id, model } = event.message
+      this.usageStreams.set(lane, { messageId: id, model, mix })
+      // A cut response may never emit a delta. The start still reports the worker's input spend.
+      if (lane !== ROOT_ID && this.recordMessageUsage(a, msg.parent_tool_use_id, id, { model, mix }) && a) this.upsert(a)
     } else if (event.type === 'message_delta') {
       const current = this.usageStreams.get(lane)
       if (!current) return
       current.mix = claudeTokenMix(event.usage, current.mix)
-      if (!agentId) return
-      const a = this.agents.get(agentId)
-      if (!a) return
-      const changed = this.recordMessageUsage(a, current.messageId, current.model, {
-        input_tokens: current.mix.input,
-        output_tokens: current.mix.output,
-        cache_read_input_tokens: current.mix.cacheRead,
-        cache_creation_input_tokens: current.mix.cacheCreation
-      })
-      if (changed) this.upsert(a)
+      const changed = this.recordMessageUsage(a, msg.parent_tool_use_id, current.messageId, { model: current.model, mix: current.mix })
+      if (changed && a) this.upsert(a)
     } else if (event.type === 'message_stop') {
       this.usageStreams.delete(lane)
     }
@@ -3522,7 +3572,12 @@ export class ClaudeSession implements RuntimeSession {
   /** Refresh token totals and split SDK cost using the cumulative result's per-model effective rates. */
   private apportionCost(modelUsage: Record<string, ModelUsage> | undefined): void {
     const rates = ratesFromModelUsage(modelUsage)
-    if (rates) this.costRates = rates
+    if (rates) {
+      // After a reset the SDK lists only the new conversation's models. Earlier usage is still part of this run.
+      this.costRates = this.costRates
+        ? { byModel: new Map([...this.costRates.byModel, ...rates.byModel]), blended: rates.blended }
+        : rates
+    }
     for (const [agentId, perAgent] of this.usageByMessage) {
       const a = this.agents.get(agentId)
       if (!a) continue
@@ -3569,15 +3624,32 @@ export class ClaudeSession implements RuntimeSession {
     return usd
   }
 
-  /** LiteLLM with pricing: the run total is the sum of this run's agent costs. Emits run.cost when it moves. */
-  private emitPricedTotal(): number {
+  /** Unmapped worker spend is priced only from its actual model; a blended SDK rate cannot identify the cost. */
+  private emitPricedTotal(cliFallback = 0): void {
     let total = 0
     for (const perAgent of this.usageByMessage.values()) total += this.agentCost(perAgent.values())
-    if (total > this.lastPricedTotal + 1e-12) {
-      this.lastPricedTotal = total
-      this.emit({ type: 'run.cost', runId: this.ctx.run.id, totalCostUsd: total })
+    const pricing = this.litellmPricing()
+    let pendingUsd = 0
+    let pendingPartial = false
+    for (const samples of this.pendingWorkerUsage.values()) {
+      for (const { model, mix } of samples.values()) {
+        const tokens = weighted(mix)
+        if (!(tokens > 0)) continue
+        const price = priceFor(pricing, model)
+        const rate = model ? this.costRates?.byModel.get(model) : undefined
+        if (price) pendingUsd += costFromPrice(mix, price)
+        else if (rate !== undefined) pendingUsd += tokens * rate
+        else pendingPartial = true
+      }
     }
-    return total
+    total += pendingUsd
+    if (!(total > 0)) total = cliFallback
+    if (total <= this.lastPricedTotal + 1e-12 && pendingUsd === this.lastUnattributedCost.usd &&
+      pendingPartial === this.lastUnattributedCost.partial) return
+    this.lastPricedTotal = Math.max(this.lastPricedTotal, total)
+    this.lastUnattributedCost = { usd: pendingUsd, partial: pendingPartial }
+    this.emit({ type: 'run.cost', runId: this.ctx.run.id, totalCostUsd: this.lastPricedTotal,
+      unattributedCostUsd: pendingUsd, unattributedCostPartial: pendingPartial })
   }
 
   /** Required delegation: `target` is an obligation of `caller`, or has obligations itself (run-start roles, strict mode). */
@@ -3833,10 +3905,14 @@ export class ClaudeSession implements RuntimeSession {
     return issuer
   }
 
-  private resolveAgentId(msg: { agent_id?: string; parent_tool_use_id: string | null }): string {
+  private reportedAgentId(msg: { agent_id?: string; parent_tool_use_id: string | null }): string | undefined {
     if (msg.agent_id) return msg.agent_id
-    if (msg.parent_tool_use_id) return this.taskByToolUse.get(msg.parent_tool_use_id) ?? ROOT_ID
+    if (msg.parent_tool_use_id) return this.taskByToolUse.get(msg.parent_tool_use_id) ?? this.workerUsageOwners.get(msg.parent_tool_use_id)
     return ROOT_ID
+  }
+
+  private resolveAgentId(msg: { agent_id?: string; parent_tool_use_id: string | null }): string {
+    return this.reportedAgentId(msg) ?? ROOT_ID
   }
 
   // ---------- subscription usage ----------
@@ -6969,6 +7045,8 @@ export class ClaudeSession implements RuntimeSession {
       this.rosterQueryStarted(first)
       this.queryBypass = first.allowDangerouslySkipPermissions === true
       this.queryMode = first.permissionMode ?? this.ctx.project.permissionMode
+      if (this.ctx.verifyAssignmentEvidence && !await this.ctx.verifyAssignmentEvidence())
+        throw new Error('Project evidence changed before the report could start.')
       if (this.ctx.assignmentCurrent?.() === false) throw new Error('The assignment was cancelled before the report could start.')
       this.ctx.beginAssignment?.(first.model)
       this.q = query({ prompt: this.input, options: first })
@@ -7248,7 +7326,7 @@ export class ClaudeSession implements RuntimeSession {
           // AgentInstance.brief: what the parent wrote on the Agent call, set once on the call's own task_started.
           const spawn = msg.tool_use_id ? this.spawnModes.get(msg.tool_use_id) : undefined
           const spawnBrief = spawn?.brief
-          this.upsert({
+          const worker: AgentInstance = {
             // The brief goes into the creation too, so the agent.upsert that first creates the agent already carries it.
             ...(existing ?? this.ensureAgent(msg.task_id, { roleSlug: slug, parentId, ...(spawnBrief ? { brief: spawnBrief } : {}) })),
             ...(spawnBrief && !existing?.brief ? { brief: spawnBrief } : {}),
@@ -7260,7 +7338,9 @@ export class ClaudeSession implements RuntimeSession {
             activity: msg.description?.slice(0, 90) || existing?.activity || 'Starting…',
             ...(worktree ? { worktree } : {}),
             ...(handle ? { handle } : {})
-          })
+          }
+          if (msg.tool_use_id) this.attachPendingWorkerUsage(msg.tool_use_id, worker)
+          this.upsert(worker)
           // The modes fixed when the hook approved the spawn and the parent's (review M1a/b) join the report's.
           const spawnSnapshot = spawn?.modes
           if (msg.tool_use_id) this.finishPendingSpawn(msg.tool_use_id, msg.task_id)
@@ -7393,19 +7473,21 @@ export class ClaudeSession implements RuntimeSession {
           this.providerRetryAttempt = 0
           this.emit({ type: 'provider.retry', runId, attempt, ok: true })
         }
-        const agentId = this.resolveAgentId(msg)
+        const usageAgentId = this.reportedAgentId(msg)
+        const agentId = usageAgentId ?? ROOT_ID
         if (agentId === ROOT_ID) this.lastRootAssistantError = msg.error ?? undefined
         const a = this.ensureAgent(agentId)
         const messageId = msg.message.id || msg.uuid
-        if (!this.turnIds.has(`${agentId}:${messageId}`)) {
-          this.turnIds.add(`${agentId}:${messageId}`)
-          countUsage(a, 'turns')
+        if (msg.agent_id && msg.parent_tool_use_id) this.attachPendingWorkerUsage(msg.parent_tool_use_id, a)
+        if (usageAgentId) this.countAssistantTurn(a, messageId)
+        if (msg.message.usage || !usageAgentId) {
+          this.recordMessageUsage(usageAgentId ? a : undefined, msg.parent_tool_use_id, messageId, {
+            model: msg.message.model || (usageAgentId ? a.model : undefined),
+            mix: claudeTokenMix(msg.message.usage ?? {}),
+            assistant: true
+          })
         }
-        // A subagent stream can arrive before its task mapping. Its usage cannot yet be assigned to an agent.
-        if (msg.message.usage && (agentId !== ROOT_ID || !msg.parent_tool_use_id)) {
-          this.recordMessageUsage(a, messageId, msg.message.model, msg.message.usage)
-        }
-        if (msg.message.model) a.model = msg.message.model
+        if (usageAgentId && msg.message.model) a.model = msg.message.model
         // A background report can wake an idle orchestrator into a new turn. A report that stopped stays shown as stopped:
         // its new activation starts at task_started or a hook (noteResumed), and a message reaching the session after its
         // SubagentStop is one of the activation that just ended (stream messages lag hooks).
@@ -7468,9 +7550,9 @@ export class ClaudeSession implements RuntimeSession {
         break
       }
       case 'stream_event': {
-        const agentId = this.resolveAgentId(msg)
-        this.partial.onEvent(agentId, msg.event)
-        this.recordStreamUsage(msg, agentId === ROOT_ID && msg.parent_tool_use_id ? undefined : agentId)
+        const agentId = this.reportedAgentId(msg)
+        this.partial.onEvent(agentId ?? ROOT_ID, msg.event)
+        this.recordStreamUsage(msg, agentId)
         break
       }
       case 'user': {
@@ -7510,14 +7592,8 @@ export class ClaudeSession implements RuntimeSession {
         this.reconcileRootUsage(msg.usage, msg.uuid ?? `${this.rootTurnGen}`)
         // modelUsage includes sidechains and previous turns. Use it for rates after reconciling attributed tokens.
         this.apportionCost(msg.modelUsage)
-        if (proxyPricing) {
-          // Pricing-derived total; the CLI total only stands in when pricing priced nothing.
-          const priced = this.emitPricedTotal()
-          if (!(priced > 0) && cliCost > this.lastPricedTotal) {
-            this.lastPricedTotal = cliCost
-            this.emit({ type: 'run.cost', runId, totalCostUsd: cliCost })
-          }
-        }
+        // The CLI estimate stands in only when none of the observed samples can be priced.
+        if (proxyPricing) this.emitPricedTotal(cliCost)
         this.partial.clear(ROOT_ID, true)
         // Read once per result: the next turn starts without the error of this one.
         const lastAssistantError = this.lastRootAssistantError

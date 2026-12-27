@@ -64,6 +64,19 @@ describe('createProjectMap', () => {
 })
 
 describe('persisted project evidence', () => {
+  it('withdraws old rankings when feedback is forgotten during an asynchronous lookup',async()=>{
+    const f=setup()
+    const ref=first(await f.map.lookup({query:'alpha'})).ref
+    let prior=f.map.signatures([ref])!
+    const next=createProjectMap(f.ctx,{...f.options,remembered:()=>{
+      const visible=prior
+      queueMicrotask(()=>{prior=[]})
+      return visible
+    }})
+    expect(await next.lookup({query:'alpha'})).toContain('REFUSED: project feedback changed')
+    expect(await next.check(['m1'])).toBe(false)
+    expect(await next.lookup({query:'alpha'})).not.toContain('previouslyUsed')
+  })
   it('automatically links a close lookup to a new objective until the user changes direction', async()=>{
     const f=setup()
     const ref=first(await f.map.lookup({query:'alpha ledger verification'})).ref

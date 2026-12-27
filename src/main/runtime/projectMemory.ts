@@ -30,7 +30,7 @@ export function procedureScope(ctx: RuntimeContext, role: Role, route?: RunConne
     profile(ctx.roles.find(r => r.reportsTo === null)),profile(role),routeId(ctx.connection,ctx),routeId(route,ctx))
 }
 
-function topics(scope: string, objective: string, check: string) {
+function topics(scope: string, objective: string, check: string, handoff?:string) {
   const keys = (field:string, text:string, max:number) => {
     const terms = new Set<string>()
     for (const word of normalize(text).match(/[\p{L}\p{N}_]+/gu) ?? []) {
@@ -41,10 +41,13 @@ function topics(scope: string, objective: string, check: string) {
     return [...terms]
   }
   const constraints = (s:string) => normalize(s).match(/\b(?:not|no|never|without|only|except|excluding|before|after|above|below|at least|at most|more|less)\b|[<>=]+/g) ?? []
-  const work = keys('subject',objective,8)
+  const work = keys('subject',objective,7)
   const checks = keys('criterion',check,5)
   const guard = digest(scope,'constraints',constraints(objective),constraints(check),check.match(/\d+(?:\.\d+)?%?/g))
-  return { ids:[digest(scope,'job',normalize(objective)),digest(scope,'check',normalize(check)),guard,...work,...checks],
+  // Procedures may outlive the data. Cost comparisons require the same
+  // selected input, including exact quantities, case and ordering.
+  return { ids:[digest(scope,'job',normalize(objective)),digest(scope,'check',normalize(check)),guard,
+      digest(scope,'input',handoff ?? ''),...work,...checks],
     work,checks }
 }
 
@@ -61,6 +64,7 @@ export interface ProcedureRequest {
   history?: LearningSnapshot
   objective: string
   check: string
+  handoff?: string
   complexity?: SpecialistComplexity
   steps?: ProcedureStep[]
   anchors: string[]
@@ -90,17 +94,36 @@ const matching = (entry: Observation, target: Omit<ProjectMemory,'steps'|'result
   if (entry.outcome === 'passed' || sameJob && sameCheck) return 'reviewed'
 }
 
+export function orderedWork(text:string) {
+  return /\b(?:stateful|reducer|state transitions?|event log|chronolog(?:y|ical(?:ly)?)|arrival order|in sequence|in order|each revision|revision history|running (?:balance|total)|posted by|latest (?:entry|revision|version|record))\b/i.test(text) &&
+    /\b(?:apply|trace|process|reconcile|replay|calculate|evaluate|changes?|revisions?|entries|events?|transactions?|updates?|states?|deltas?|records?|balance|total)\b/i.test(text)
+}
+
+/** Only fills an omitted preference on an unstaffed step. The existing
+ * role ceiling and model approval path still have the final say. */
+export function suggestedComplexity(objective:string, check:string, handoff?:string):SpecialistComplexity|undefined {
+  const work = objective+' '+check
+  const task = classifyTask(work)
+  if (task.risky || /\b(?:high impact|irreversible|compliance decision|contractual liability)\b/i.test(work)) return 'critical'
+  if (orderedWork(work+' '+(handoff??'')) || task.complexity==='complex') return 'complex'
+  if (task.kind==='lookup' && !task.parallel && work.length<240 && (handoff?.length ?? 0)<400 &&
+      !/\b(?:rank|compare|reconcile|aggregate|filter|trace|exception|calculate|sum|explain)\b/i.test(work)) return 'simple'
+  if (task.kind === 'implementation' || /\b(?:rank|sort|filter|classify)\b/i.test(work)) return 'standard'
+}
+
 function defaults(input: ProcedureRequest, kind: ProjectMemory['kind'], complexity: SpecialistComplexity) {
   const steps: ProcedureStep[] = []
   const objective = input.objective + ' ' + input.check
   if (input.anchors.length) steps.push('locate')
+  const ordered = orderedWork(objective+' '+(input.handoff ?? ''))
+  if (ordered) steps.push('replay')
   if (kind === 'engagement') {
     if (/\b(?:reconcile|totals?|invoice|budget|variance|balance|amount|revenue|sum|ratio|quota)\b/i.test(objective)) steps.push('reconcile')
     if (complexity === 'complex' || complexity === 'critical') steps.push('exceptions')
     steps.push('verify','cite')
   } else {
     if (classifyTask(objective).kind === 'debugging') steps.push('reproduce')
-    if (input.modes.includes('impact') || complexity === 'complex' || complexity === 'critical') steps.push('trace')
+    if (input.modes.includes('impact') || !ordered && (complexity === 'complex' || complexity === 'critical')) steps.push('trace')
     if (complexity === 'critical') steps.push('exceptions')
     steps.push('verify')
   }
@@ -115,7 +138,7 @@ export function chooseProcedure(input: ProcedureRequest): Procedure {
   const kind = projectKindOf(ctx.project)
   const complexity = input.complexity ?? 'standard'
   const scope = procedureScope(ctx,role,route)
-  const fields = topics(scope,input.objective,input.check)
+  const fields = topics(scope,input.objective,input.check,input.handoff)
   const target = { kind, complexity, scope, topics:fields.ids, anchors:sorted(input.anchors) }
   const rows = history?.policy.mode === 'adaptive' && !input.steps ? history.entries
     .filter(e => e.roleId === role.id && e.runId !== ctx.run.id && e.memory)
@@ -149,7 +172,9 @@ export function chooseProcedure(input: ProcedureRequest): Procedure {
 }
 
 export function procedureText(steps: readonly ProcedureStep[]) {
-  return steps.map(s => STEP_LABEL[s]).join(' → ') + '.'
+  return steps.map(s => s === 'replay' ?
+    'Replay in order. Track state per key, including side effects of rejected updates. Cross-check the counts independently' :
+    STEP_LABEL[s]).join(' → ') + '.'
 }
 
 interface Worker { model: string; tier: ModelTier; effort: Effort }
@@ -171,6 +196,7 @@ export function measuredWorkers(history: LearningSnapshot | undefined, procedure
     if (!m || e.connection !== connection || e.goal !== goal || m.scope !== target.scope ||
         m.kind !== target.kind || m.complexity !== target.complexity ||
         m.topics[0] !== target.topics[0] || m.topics[1] !== target.topics[1] ||
+        !m.topics[3] || m.topics[3] !== target.topics[3] ||
         sorted(m.anchors).join() !== target.anchors.join() ||
         !e.tier || !e.effort || !e.model || e.at > now || now-e.at > 90*86400000) continue
     const id = key({ model:e.model,tier:e.tier,effort:e.effort })

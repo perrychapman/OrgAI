@@ -2605,6 +2605,8 @@ export class MockSession implements RuntimeSession {
     )
     const sessionId = this.ctx.resumeSessionId ?? `mock-${runId}`
     try {
+      if (this.ctx.verifyAssignmentEvidence && !await this.ctx.verifyAssignmentEvidence())
+        throw new Error('Project evidence changed before the report could start.')
       this.ctx.beginAssignment?.(this.root.model)
       this.emit({ type: 'run.status', runId, status: 'running', sessionId })
       this.promptKnowledgeBriefs.push({ agentId: ROOT_AGENT_ID, brief: this.ctx.knowledgeBrief?.() })

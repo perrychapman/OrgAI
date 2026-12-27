@@ -116,6 +116,80 @@ describe('Claude SDK streaming usage and tool calls', () => {
 })
 
 describe('LiteLLM cost estimates', () => {
+  it('charges out-of-order worker stream usage immediately and transfers it to task_started once', () => {
+    const { s, ctx } = session({ connection: 'litellm', adapter: 'claude', env: {}, pricing })
+    const parent = 'agent-call'
+    const stream = (event: unknown) => s.handle({ type: 'stream_event', parent_tool_use_id: parent, event })
+    const worker = { ...assistant('worker-message', 'gpt-x', 200, 3), parent_tool_use_id: parent }
+    const latestCost = () => ctx.events.findLast((e) => e.type === 'run.cost')
+    s.handle(assistant('root-message', 'gpt-x', 1000, 0))
+    stream({ type: 'message_start', message: { id: 'worker-message', model: 'gpt-x', usage: tokenFields(200, 1, 0, 0) } })
+    expect(latestCost()).toMatchObject({ totalCostUsd: expect.closeTo(0.001205, 9), unattributedCostUsd: expect.closeTo(0.000205, 9) })
+    stream({ type: 'message_delta', usage: { output_tokens: 14 } })
+    s.handle(worker)
+    stream({ type: 'message_stop' })
+    expect(latestCost()).toMatchObject({ totalCostUsd: expect.closeTo(0.00127, 9), unattributedCostUsd: expect.closeTo(0.00027, 9) })
+    const beforeTask = ctx.events.length
+    s.handle({ type: 'system', subtype: 'task_started', task_type: 'local_agent', task_id: 'worker', tool_use_id: parent })
+    const transfer = ctx.events.slice(beforeTask)
+    const pendingCleared = transfer.findIndex((e) => e.type === 'run.cost' && e.unattributedCostUsd === 0)
+    const workerCharged = transfer.findIndex((e) => e.type === 'agent.upsert' && e.agent.id === 'worker' && e.agent.outputTokens === 14)
+    expect(pendingCleared).toBeGreaterThanOrEqual(0)
+    expect(workerCharged).toBeGreaterThan(pendingCleared)
+    s.handle(worker)
+    s.handle({ ...worker, agent_id: 'worker' })
+    expect(latestCost()).toMatchObject({ totalCostUsd: expect.closeTo(0.00127, 9), unattributedCostUsd: 0, unattributedCostPartial: false })
+    expect(ctx.events.findLast((e) => e.type === 'agent.upsert' && e.agent.id === 'worker')).toMatchObject({
+      agent: { usage: { turns: 1, tokens: { input: 200, output: 14 } } }
+    })
+    expect(ctx.events.findLast((e) => e.type === 'agent.upsert' && e.agent.id === ROOT_AGENT_ID)).toMatchObject({
+      agent: { model: 'gpt-x', usage: { turns: 1, tokens: { input: 1000, output: 0 } } }
+    })
+  })
+
+  it('merges pending usage when an assistant frame identifies its worker before task_started', () => {
+    const { s, ctx } = session({ connection: 'litellm', adapter: 'claude', env: {}, pricing })
+    const worker = { ...assistant('worker-msg', 'gpt-x', 100, 8), parent_tool_use_id: 'call' }
+    s.handle(worker)
+    s.handle({ ...worker, agent_id: 'worker', message: { ...worker.message, usage: tokenFields(100, 6, 0, 0) } })
+    s.handle({ ...assistant('worker-next', 'gpt-x', 100, 3), parent_tool_use_id: 'call' })
+    expect(ctx.events.findLast((e) => e.type === 'run.cost')).toMatchObject({ totalCostUsd: expect.closeTo(0.000255, 9), unattributedCostUsd: 0 })
+    expect(ctx.events.findLast((e) => e.type === 'agent.upsert' && e.agent.id === 'worker')).toMatchObject({
+      agent: { usage: { turns: 2, tokens: { input: 200, output: 11 } } }
+    })
+  })
+
+  it('preserves unassigned start tokens when reset cuts the stream and no worker is mapped', () => {
+    const { s, ctx } = session({ connection: 'litellm', adapter: 'claude', env: {}, pricing })
+    s.handle({ type: 'stream_event', parent_tool_use_id: 'unmapped', event: { type: 'message_start',
+      message: { id: 'worker-cut', model: 'gpt-x', usage: tokenFields(400, 0, 0, 0) } } })
+    s.handle({ type: 'conversation_reset', trigger: 'clear' })
+    s.handle({ type: 'stream_event', parent_tool_use_id: 'unmapped', event: { type: 'message_delta', usage: { output_tokens: 100 } } })
+    s.handle(assistant('new-root', 'gpt-x', 1000, 10))
+    s.handle(result(0))
+    expect(ctx.events.findLast((e) => e.type === 'run.cost')).toMatchObject({ totalCostUsd: expect.closeTo(0.00145, 9),
+      unattributedCostUsd: expect.closeTo(0.0004, 9), unattributedCostPartial: false })
+    expect(ctx.events.filter((e) => e.type === 'agent.upsert' && e.agent.id !== ROOT_AGENT_ID)).toEqual([])
+  })
+
+  it('reports an unpriced worker beside a priced root until the SDK provides that worker model’s rate', () => {
+    const { s, ctx } = session({ connection: 'litellm', adapter: 'claude', env: {}, pricing })
+    s.handle(assistant('root-message', 'gpt-x', 1000, 0))
+    s.handle({ ...assistant('worker-message', 'other', 100, 0), parent_tool_use_id: 'unmapped' })
+    s.handle({ ...result(0.8, { 'gpt-x': modelUsage(1000, 0, 0, 0, 0.8) }), uuid: 'partial' })
+    expect(ctx.events.findLast((e) => e.type === 'run.cost')).toMatchObject({ totalCostUsd: expect.closeTo(0.001, 9),
+      unattributedCostUsd: 0, unattributedCostPartial: true })
+    s.handle({ ...result(0.9, { 'gpt-x': modelUsage(1000, 0, 0, 0, 0.8), other: modelUsage(100, 0, 0, 0, 0.1) }), uuid: 'resolved' })
+    expect(ctx.events.findLast((e) => e.type === 'run.cost')).toMatchObject({ totalCostUsd: expect.closeTo(0.101, 9),
+      unattributedCostUsd: expect.closeTo(0.1, 9), unattributedCostPartial: false })
+    expect(ctx.events.findLast((e) => e.type === 'agent.upsert' && e.agent.id === ROOT_AGENT_ID)).toMatchObject({ agent: { model: 'gpt-x' } })
+    s.handle({ type: 'conversation_reset', trigger: 'clear' })
+    s.handle(assistant('after-reset', 'gpt-x', 1000, 0))
+    s.handle({ ...result(0.8, { 'gpt-x': modelUsage(1000, 0, 0, 0, 0.8) }), uuid: 'after-reset' })
+    expect(ctx.events.findLast((e) => e.type === 'run.cost')).toMatchObject({ totalCostUsd: expect.closeTo(0.102, 9),
+      unattributedCostUsd: expect.closeTo(0.1, 9), unattributedCostPartial: false })
+  })
+
   it('prices agents and the run total live from the pricing map, ignoring a zero CLI total', () => {
     const { s, events } = session({ connection: 'litellm', adapter: 'claude', env: {}, pricing })
     s.handle(assistant('m1', 'gpt-x', 1000, 200))

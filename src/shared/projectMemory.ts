@@ -3,7 +3,7 @@ import type { ProjectKind, SpecialistComplexity } from './types'
 /** Cross-run methods use a finite vocabulary. Model-authored prose, example
  * records, paths and source contents never become future instructions. */
 export const PROCEDURE_STEPS = [
-  'locate', 'trace', 'compare', 'reproduce', 'isolate', 'reconcile', 'exceptions', 'verify', 'cite'
+  'locate', 'trace', 'compare', 'reproduce', 'isolate', 'reconcile', 'exceptions', 'replay', 'verify', 'cite'
 ] as const
 export type ProcedureStep = typeof PROCEDURE_STEPS[number]
 export const STEP_LABEL: Record<ProcedureStep, string> = {
@@ -13,6 +13,7 @@ export const STEP_LABEL: Record<ProcedureStep, string> = {
   reproduce: 'Reproduce the problem',
   isolate: 'Isolate the discrepancy',
   reconcile: 'Reconcile totals',
+  replay: 'Replay transitions in order',
   exceptions: 'Check exceptions',
   verify: 'Verify the result',
   cite: 'Cite sources'

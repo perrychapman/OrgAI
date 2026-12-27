@@ -455,6 +455,7 @@ const SEND_ENDED = new Error('The Codex session has ended.')
 type ParkedSend = { dispatch: (threadId: string) => void; cancel: (held: boolean) => void; restartPriority?: boolean }
 type HeldDelivery = { parentId: string; text: string; onDelivered?: () => void }
 type ThreadSendOptions = {
+  verifyEvidence?: () => Promise<boolean>
   agentMessage?: boolean
   firstTurn?: ReportFirstTurn
   beforeRestart?: boolean
@@ -1580,6 +1581,12 @@ class CodexSession implements RuntimeSession {
       if (info?.server !== this.server || (isolated && this.restarting)) throw new Error('The Codex thread is no longer available.')
       const turnId = this.activeTurn.get(threadId)
       if (turnId) {
+        if (opts.verifyEvidence) {
+          if (!await opts.verifyEvidence()) throw new Error('Project evidence changed before the report could start.')
+          check()
+          if (defer()) return
+          if (info?.server !== this.server) throw new Error('The Codex thread is no longer available.')
+        }
         firstTurn?.authorize()
         // Check at dispatch, before consuming host notes and outside the RPC's fallback handler.
         opts.checkDelivery?.()
@@ -1600,6 +1607,8 @@ class CodexSession implements RuntimeSession {
       const rootEffort = threadId === this.rootThreadId && this.rootEffortOverride ? { effort: this.rootEffortOverride } : {}
       // A live permission mode switch reaches Codex's side here: turn/start's policy fields hold "for this turn and subsequent turns".
       const temp = this.policyPending.has(threadId) ? await this.readWorkspaceTemp() : TEMP_EXCLUDED
+      if (opts.verifyEvidence && !await opts.verifyEvidence())
+        throw new Error('Project evidence changed before the report could start.')
       // A steer may have missed the ending turn. Release the FIFO before waiting for a restart, since in-flight requests block it.
       check()
       if (defer()) return
@@ -2281,6 +2290,7 @@ class CodexSession implements RuntimeSession {
       try {
         await this.sendToThread(started.threadId, firstMessage, ctx.images, effort, {
           beforeRestart: true,
+          verifyEvidence:ctx.verifyAssignmentEvidence,
           checkDelivery: () => {
             if (ctx.assignmentCurrent?.() === false) throw new Error('The assignment was cancelled before the report could start.')
             ctx.beginAssignment?.(started.model)
@@ -3872,7 +3882,8 @@ class CodexSession implements RuntimeSession {
       const pack = this.contextPackFor(req.files, parentWt?.path ?? this.ctx.project.path, cwd)
       const firstTurn: ReportFirstTurn = { authorize, accepted: false, ...(req.specialist ? { onAccepted: noteStarted } : {}) }
       try {
-        await this.sendToThread(started.threadId, withContextPack(childFirstMessage(parentLabel, brief), pack), undefined, effort, { firstTurn, beforeRestart: true })
+        await this.sendToThread(started.threadId, withContextPack(childFirstMessage(parentLabel, brief), pack), undefined, effort,
+          { firstTurn, beforeRestart: true, verifyEvidence:req.specialist?.verifyEvidence })
       } catch (e) {
         if (this.retiredReportThreads.has(started.threadId) && !req.specialist) return pack
         if (!firstTurn.accepted) throw e

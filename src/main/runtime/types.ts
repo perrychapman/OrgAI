@@ -669,6 +669,8 @@ export interface RuntimeContext {
   assignmentCurrent?(): boolean
   /** Bridged specialist only. Commit its reservation at the first provider dispatch, after startup awaits. */
   beginAssignment?(effectiveModel?: string): void
+  /** Last asynchronous check before the synchronous assignment commit. */
+  verifyAssignmentEvidence?(): Promise<boolean>
   callerCurrent?(agentId:string):boolean
   prepareAssignment?(input: import('./recoveryPolicy').AssignmentInput): Promise<import('./recoveryPolicy').Reservation>
   learnedStaffing?(roleId:string, title:string | undefined, models:Partial<Record<ModelTier,string>>): { tier: ModelTier; effort: Effort } | undefined

@@ -652,10 +652,13 @@ async function runSmoke(options, telemetry) {
     }
     if (trial) {
       check(trial.assess(live), 'missing-worker-results')
+      telemetry.replayChecks = live.sessionLoop?.specialists.filter(s=>s.practice?.steps.includes('replay')).length ?? 0
       await stop()
       const saved = store.getRecord(run.id)
       account(saved?.summary.usage)
       check(sawPositiveUsage && !failure, 'missing-trial-usage')
+      telemetry.tokens = saved?.summary.usage?.tokens
+      telemetry.wallMs = saved?.summary.usage?.wallMs
       check(telemetry.grades.every(v => v.matched), 'trial-staffing-mismatch')
       return { provider: options.provider, result: options.trial === 'goal' ? 'goal-measured' : 'measured', ...telemetry }
     }
