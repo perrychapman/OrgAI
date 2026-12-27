@@ -150,6 +150,9 @@ export function tierTrial({ kind, provider, model, trial, leadEffort = 'low' }, 
         try { fields = JSON.parse(reply.slice(reply.indexOf('{'), reply.lastIndexOf('}') + 1)) } catch { /* no structured reply */ }
         if (!fields && record.plan?.status !== 'done') return false
         telemetry.answerChecks = cases.map((c, i) => c.verify(JSON.stringify(fields?.[String.fromCharCode(65 + i)])))
+        // Distinguish a missing case from a wrong answer without saving any
+        // free-text provider content, records or user account identifiers.
+        telemetry.present = cases.map((_, i) => Object.hasOwn(fields ?? {}, String.fromCharCode(65 + i)))
         telemetry.planCompleted = record.plan?.status === 'done'
         telemetry.accepted = specialists.filter(s => s.phase === 'accepted').length
         telemetry.attempts = specialists.reduce((n, s) => n + s.attempts, 0)
@@ -158,9 +161,9 @@ export function tierTrial({ kind, provider, model, trial, leadEffort = 'low' }, 
           const agent = record.agents[item.agentId]
           const row = record.staffing?.assignments.find(a => a.agentId === item.agentId)
           const observed = agent?.usage?.models?.find(m => m.tokens?.output > 0)?.model ?? agent?.model
-          const fields = agent?.result?.match(/\{[^{}]*\}/)?.[0]
+          const values = agent?.result?.match(/\{[^{}]*\}/g) ?? []
           return { complexity: item.complexity, tier: row?.tier, effort: row?.effort, model: allowed.has(observed) ? observed : 'unknown',
-            checkMatches: cases.filter(c => c.verify(fields)).map(c => c.level),
+            checkMatches: cases.filter(c => values.some(c.verify)).map(c => c.level),
             matched: !!row && row.model === observed && wires.some(w => w.model === observed && w.effort === row.effort) }
         })
         return !!fields
