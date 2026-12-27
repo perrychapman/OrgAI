@@ -173,6 +173,12 @@ IPC-safe types (Project, Role, RunEvent, UsageStatus, connections, models, remap
 - `src/main/runtime/prompts.ts`
 - `src/main/runtime/activity.ts`
 - `src/main/runtime/continuation.ts`
+- `src/main/runtime/sessionLoop.ts` owns temporary assignments, dependency versions, checks, reuse and bounded
+  automatic dispatch. `sessionLoopApi.ts` defines the private adapter reservation. `runManager.ts` supplies
+  live roles, account-local models, gates and pricing. Native Codex threads and Claude or cross-connection
+  queries in `bridge.ts` revalidate before dispatch. The shared continuation driver coalesces lead wake-ups.
+  `sessionLoopTranscript.ts` restricts the tool transcript and provider-switch context. `store/runSessionLoop.ts`
+  restores display history only. See [the session specialist design](../docs/design/session-loops.md).
 - `src/main/runtime/ciWatch.ts` backs the root work tool `watch_ci`. Main pins the project folder’s local GitHub.com origin before the adapter starts. Only that repository is eligible for automatic local gh reads with a pinned Actions run ID and SHA, without a permission card. Claude and Codex register a session-only poll with ContinuationDriver. Each 30-second check continues across chat turns without spending a model turn. Main-owned `run.ci` updates `RunRecord.ciWatch` and the Live composer notice only when status changes. Completion, three consecutive read failures or a two-hour timeout use the normal continuation gate once after the current turn and temporary blockers clear. Interrupt and disposal cancel the watch. Mock has no network hook.
 - `src/main/runtime/delegation.ts` (pure required-delegation decisions, preflight and texts) and `delegationLedger.ts` (the per-run ledger RunManager owns)
 - `src/main/runtime/integration.ts`

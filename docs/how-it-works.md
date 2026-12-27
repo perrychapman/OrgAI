@@ -141,6 +141,30 @@ scripts/            SDK smoke tests (cost well under a cent each)
   characters) and a line on the sender's transcript (`→ implementer-2: …`). The live view draws it as a dashed,
   animated pink edge labelled *msg* for 12 seconds; a message to or from a folded report attaches to its *done* group.
 
+## Specialists during a team run
+
+On a code project or engagement, start a **Team** run with automatic continuation enabled and at least one role
+the lead can delegate to. The lead can create temporary specialists as it learns more about the task. To turn
+this off for one run, open **Who works on it** and clear **Let the lead add specialists**. Ordinary team
+delegation still works. Choosing **Ask one assistant** keeps the run with one assistant.
+
+The lead can research a likely next step while a worker is busy. It can prepare a specialist with its own
+objective, method and check. A prepared assignment takes no worker slot. Once the prerequisites are met, the
+harness starts the worker automatically within the run's existing limits. If new evidence is needed to decide
+whether the work makes sense, the lead must resolve that condition first. It can also abandon the assignment.
+
+The lead chooses a permitted role, model or tier, and reasoning effort. The role controls access to tools and
+connections. A role with fixed staffing keeps its settings. An approved plan still controls its scope. The lead
+can correct a worker, check the returned result, and pass a successful method to another specialist in this same
+session. Approval, usage and budget limits still apply. Preparation and review by the lead can use tokens.
+
+Open **Live → Plan** to see waiting work, retries and the source of a reused method. Expand an assignment to see
+its check and staffing. **View agent** or **View attempt** opens the corresponding worker. **Accepted by lead**
+means the lead reviewed the result. Separate required reviews and tests still have to pass. Ending a session
+keeps display history and discards the temporary definitions. The saved team stays unchanged.
+
+See [How a session chooses and checks specialists](design/session-loops.md) for limits and examples.
+
 ## Unattended execution
 
 Work runs keep going until the job is done instead of stopping after each turn to ask "shall I continue?".

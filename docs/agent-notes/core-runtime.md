@@ -808,6 +808,20 @@ Application menu, run end and decision cards, settings, run titles, projects, us
   persistence across sessions). Unit-tested; live: Claude SDK facts (sdk-facts.md) and the Codex native-agent probe
   (connections-mcp.md).
 
+## Session specialists (issue #116)
+
+The active team run owns `SessionLoop`. Use [session-loops.md](../design/session-loops.md) for the runtime
+contract and measurements. A prepared assignment and a worker attempt have separate lifetimes. The command
+does not own a slot. The controller schedules once, the adapter takes a reservation, and the first provider
+turn commits an attempt. The main process keeps pending approval, spend, role, cancellation and integration
+checks authoritative. `run.loop` is a host event. Never reconstruct live instructions from a history snapshot.
+
+Core coverage lives in `sessionLoop.test.ts`, `sessionLoopHost.test.ts`, `bridgeSpecialists.test.ts`,
+`runManagerBridge.test.ts`, `codexStaffing.test.ts` and `claudeSpawnCaps.test.ts`. Use
+`node scripts/bench-session-loops.mjs` for token-free code and engagement comparisons. After a build, run
+`node e2e/session-loops.mjs` for code and add `--engagement` for the engagement walkthrough. The separate
+live provider script spends tokens and requires explicit consent, a named model, provider and budget.
+
 ## Parallel-first runs and Plan first (2026-11-30)
 
 Spec: `docs/design/orchestration-efficiency.md` 4.2 "Parallel-first additions" and 4.2a "Plan first".

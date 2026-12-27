@@ -1,0 +1,49 @@
+# How a session chooses and checks specialists
+
+A lead can discover a new task while its team is working. It gives the task a name, an objective, a method and a check. The assignment lasts for the current team session. An included role supplies the permissions, tools, connection, staffing limits and review requirements. A specialist cannot grant itself more access or satisfy a required chain of reports by claiming it ran.
+
+For an engagement, the lead might find that one regional total is unreliable. While a worker locates the current ledger, the lead can prepare a reconciliation specialist, specify which records would require a follow-up, and decide how to check the result. It starts no extra worker when the evidence shows there is no discrepancy. In a code project the same pattern applies when an interface change may require a migration.
+
+## Following a run
+
+In **New run → Team → Who works on it**, **Let the lead add specialists** starts on when the project allows automatic continuation and the lead can delegate to an included role. Turn it off for a single run to keep ordinary team delegation. Setup, quick work, restricted sessions and one-assistant runs do not activate this controller.
+
+The **Plan** strip gives a short status. Open **Plan** for the work attached to each step, or **Related work** for an assignment without a current step. Expand the specialist to see its objective, check, prerequisites, task type, staffing and any public correction. The plan distinguishes a role, a temporary specialist and the attempts that specialist made. **View attempt** opens the corresponding worker in **Agents**. A draft takes no agent slot or checkout.
+
+**Accepted by lead** records the lead's judgment about a particular completed result. The lead should inspect the underlying source, run the relevant test or obtain an independent report. An acceptance statement alone does not prove a fact. Existing delegation requirements, user approval and integration checks continue to apply.
+
+## Decisions in the running session
+
+1. **Look ahead.** A lead can investigate follow-ups on its existing turn. If it ends a turn while reports are live, the continuation driver can offer a single lookahead for that wave. It shares the run's automatic continuation allowance. Spend less skips that extra speculative turn. A card, hold, interrupt, usage limit or exhausted budget prevents new work.
+2. **Prepare.** The lead calls `specialist` with `action: prepare` and an authorized role slug. `step` binds the assignment to an existing plan step. `after` identifies prerequisites. The lead can prepare work before it has a step, then attach it when it becomes concrete. `when` keeps uncertain work conditional. After the handoff the lead must release it with evidence, revise it or retire it.
+3. **Start once.** The controller reconciles plan, staffing and worker changes, coalescing repeated signals. It checks live capacity, approvals, path dependencies and the role's route. The adapter reserves the assignment version and checks it again at the provider boundary. An aborted start releases its slot. Real work counts toward the run's limits. A pending provider shutdown retains its slot and final usage.
+4. **Correct.** A short `guide` can steer the active worker. `handoff` carries case-specific facts. `method` supplies a revised reusable procedure. A fresh attempt uses `retry` with the failed check and corrected inputs or a changed method. Retrying cannot change the success criterion. Reopening a prerequisite, changing completed evidence or replacing a checked result invalidates stale acceptance.
+5. **Reuse.** A lead can send a previously accepted method to a current worker, refer to its ID on another assignment, or queue that reference while its source is still running. Deferred reuse waits for the verified result, including through retries. On the same route and role, the controller also recognizes a repeated method or a matching check when a method is omitted. It does not copy the earlier case's private inputs or failure notes.
+6. **Finish.** Open assignments must be resolved before the specialist plan completes. The controller keeps at most eight open assignments, 32 total definitions, three started attempts per objective and three distinct guidance sends per attempt. Project caps can be lower. The user can interrupt work and stop workers. The run retains bounded display history. Executable definitions and private method state are discarded on session end. Separate project learning settings continue to govern ordinary staffing history.
+
+## Model and reasoning effort
+
+The lead can request a supported tier or an exact catalog model, request effort separately, or classify the assignment. Classification uses the work involved. A short answer can still require following many state transitions.
+
+| Work the lead identifies | Balanced starting point | Example |
+| --- | --- | --- |
+| Simple | Fast, low | Read one value from a supplied table |
+| Standard | Everyday, medium | Apply a known rule and rank eligible records |
+| Complex | Everyday, high | Trace dependent changes or reconcile revisions |
+| Critical | Deep, high | Resolve an ambiguous contract across systems |
+
+**Spend less** can use Fast at high effort on a first standard or complex assignment when both unit prices are lower, the exact model is eligible and the role can supply that effort. The choice is rechecked before dispatch. A retry can return to the ordinary configuration. **Speed** starts complex work at Everyday with medium effort and skips opportunistic staffing reuse. The lead can supply a specific model or effort when the evidence warrants it. Actual capability, the project's fixed settings, approved plan, role bounds, stronger-model confirmation, price availability and budget remain authoritative.
+
+When two comparable configurations have already passed the same check with the same method in this session, a later unpinned, eligible assignment can reuse the cheaper configuration. The comparison requires complete positive cost data, matching role, route and task class, a clean first pass, and lower observed cost without raising either unit price. It starts no extra trial. A regression withdraws this preference. Neither a lower unit price nor a lower effort guarantees a lower bill.
+
+Claude uses separate SDK queries for new specialists. Codex can start native threads. Other authorized connections use the bridge. Provider-specific deployment IDs stay on their connection. The model and requested effort reach the provider boundary. A provider may change how it implements effort internally.
+
+## Reproducing the checks
+
+Run `node scripts/bench-session-loops.mjs --output <directory>` for the offline comparison. Optional `--tokenizer-path <absolute-path-to-js-tiktoken>` measures the fixture's text with `o200k_base`. The script verifies generated engagement briefs and executes generated code fixtures. It compares preparation timing, no-impact work, slots, retries, corrections, compaction, transfer payloads and a simulated staffing regression. Scripted ticks measure scheduling opportunities. They do not measure provider latency.
+
+Run `node scripts/smoke-loop-proxy.mjs` and `node scripts/smoke-loop-codex-proxy.mjs` for isolated local protocol checks with the installed provider binaries. Add `--capped` to the Codex check for a lower role ceiling. These exercises use synthetic responses and local deployment IDs.
+
+After a build, use `node e2e/session-loops.mjs` or add `--engagement`. The latter also checks that a run-specific opt-out reached the host. Set `ORGAI_LOOP_SHOTS=1` for desktop captures at multiple widths and in both themes.
+
+`scripts/smoke-session-loops.mjs` runs offline with `--mock`. Live invocations spend tokens and require the account owner's permission. Each needs `--yes`, an explicit provider, lead model and budget. `--objective` checks two real reviews and method transfer. The separate `--tier-trial` mode runs one three-case comparison with fixed worker inputs and an independent local answer check. Its controls are `fast`, `fast-medium`, `fast-high`, `everyday`, `everyday-high` and `deep`. `auto`, `cost` and `speed` let the lead classify the cases. Add `--engagement` for the engagement set. It reports model and effort sent, observed model, correctness, usage and timing. No provider bills or internal reasoning traces are available to this check.
