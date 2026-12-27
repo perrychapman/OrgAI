@@ -80,6 +80,32 @@ it('persists a per-run opt-out and does not register the tool for excluded runs'
   expect(harnessToolsFor(contexts[0]).some(t => t.name === 'specialist')).toBe(false)
 })
 
+it('drops the old message before send, ignores a late acknowledgement and never restores input after interrupt', async () => {
+  const { manager, contexts, p, mock } = fixture('code')
+  const run = await manager.start({ project: p, prompt: 'First request\nStale data', title: 'Lines' })
+  const ctx = contexts[0]
+  await vi.waitFor(() => expect(ctx.getPlan()?.status).toBe('done'), { timeout: 5000 })
+  await ctx.updatePlan({ ...ctx.getPlan()!, status: 'active' })
+  const waiting: (() => void)[] = []
+  vi.spyOn(mock.sessions[0], 'send').mockImplementation(() => new Promise<void>(resolve => waiting.push(resolve)))
+  const prepare = { action: 'prepare', name: 'Line checker', role: 'engineer', inputLines: [2],
+    objective: 'Check current text', method: 'Check the supplied line', check: 'Match its source', when: 'If relevant' }
+  const older = manager.send(run.id, 'Older delivery, one line')
+  expect(ctx.sessionLoop!.command(prepare)).toContain('REFUSED')
+  const newer = manager.send(run.id, 'Latest message\nCurrent data')
+  waiting[1]()
+  await newer
+  waiting[0]()
+  await older
+  expect(ctx.sessionLoop!.command(prepare)).toContain('s3.1')
+  const pending = manager.send(run.id, 'Interrupted message\nDiscard me')
+  await manager.interrupt(run.id)
+  waiting[2]()
+  await pending
+  expect(ctx.sessionLoop!.command({ ...prepare, objective: 'Interrupted lines' })).toContain('REFUSED')
+  await manager.stop(run.id)
+})
+
 it('discards executable and malformed fields if a stored display snapshot is edited', () => {
   const row = { id: 's1', name: 'Comparison', role: 'reader', objective: 'Compare', check: 'Review', phase: 'accepted',
     waitingOn: ['p1',null,42], methods: 5, method: 'extra', instructions: 'data', launchToken: 'never replay',

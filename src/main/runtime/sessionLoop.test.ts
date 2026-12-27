@@ -520,7 +520,8 @@ describe('session-owned specialists', () => {
     expect(loop.command({ ...draft, inputLines: [1] })).toContain('REFUSED')
     delete ctx.roles[1].connection
     loop.command({ ...draft, inputLines: [1] })
-    loop.steer('Next request\nCurrent row')
+    loop.steer()
+    loop.bindInput('Next request\nCurrent row')
     expect(loop.command({ action: 'revise', id: 's1.1' })).toContain('REFUSED')
     expect(loop.command({ action: 'revise', id: 's1.1', inputLines: [2] })).toContain('s1.2')
     const worker = loop.reserve({ ...spawn, brief: '@specialist s1.2' })!
@@ -528,6 +529,63 @@ describe('session-owned specialists', () => {
     expect(worker.brief).not.toContain('safe row')
     loop.steer()
     expect(worker.current()).toBe(false)
+  })
+
+  it('rejects credential-like inputs even when they do not match the stored connection secret', async () => {
+    const facts = 'Authorization: Bearer FAKE_DEMO_NOT_A_REAL_TOKEN'
+    const { loop } = fixture(false, facts)
+    expect(loop.command({ ...draft, inputLines: [1] })).toMatch(/^REFUSED/)
+    expect(loop.command({ ...draft, handoff: facts })).toMatch(/^REFUSED/)
+    expect(loop.command({ ...draft, method: 'password=FAKE_VALUE' })).toMatch(/^REFUSED/)
+  })
+
+  it('does not certify a delayed line correction after the user steers', async () => {
+    const { loop, set, finish } = fixture(false, 'Current\nLedger')
+    let acknowledge!: () => void
+    loop.connect(async launch => {
+      loop.reserve({ ...spawn, brief: launch.marker })!.started('agent')
+      set({})
+    }, async (_id, _text, current) => {
+      expect(current()).toBe(true)
+      await new Promise<void>(resolve => { acknowledge = resolve })
+    })
+    loop.command(draft)
+    await vi.waitFor(() => expect(loop.context()).toContain('running'))
+    const guide = loop.guide({ action: 'guide', id: 's1.1', inputLines: [2] })
+    loop.steer()
+    acknowledge()
+    await guide
+    finish()
+    expect(loop.command(check)).toMatch(/^REFUSED/)
+    expect(loop.command({ ...draft, objective: 'Next', method: undefined, reuse: 's1' })).toMatch(/^REFUSED/)
+  })
+
+  it('uses the single plan reminder to recheck an unverified direct answer only for work that warrants it', async () => {
+    const { ctx, loop, limits } = fixture(false, 'Investigate a complex calculation across two ledgers.')
+    ctx.roles[0].effort = 'low'
+    ctx.getPlan = () => undefined
+    loop.connect(vi.fn())
+    const nudge = vi.fn()
+    const driver = new ContinuationDriver({
+      kind: 'work', sessionLoop: loop, getPlan: ctx.getPlan, updatePlan: vi.fn(), directAnswerTurn: () => true,
+      nudge, liveReports: () => 0, pendingInteractions: ctx.pendingInteractions, rateLimited: () => false,
+      stopping: () => false, orchestratorBusy: () => false, log: vi.fn(), tellUser: vi.fn(), maxAutoContinues: 2
+    })
+    limits.cards = 1
+    await driver.evaluate()
+    expect(nudge).not.toHaveBeenCalled()
+    limits.cards = 0
+    await driver.evaluate()
+    await driver.evaluate()
+    expect(nudge).toHaveBeenCalledOnce()
+    expect(nudge.mock.calls[0][0]).toContain('independently check')
+    expect(loop.directReview()).toBeUndefined()
+    const simple = fixture(false, 'What is the timeout?')
+    simple.ctx.getPlan = () => undefined
+    simple.ctx.roles[0].effort = 'low'
+    simple.loop.connect(vi.fn())
+    expect(simple.loop.directReview()).toBeUndefined()
+    driver.dispose()
   })
 
   it('shares only the delivered and accepted revision of a live method, never the worker’s private handoff', async () => {

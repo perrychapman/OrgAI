@@ -128,7 +128,8 @@ export function tierTrial({ kind, provider, model, trial }, telemetry, check) {
       if (goalOnly) {
         telemetry.planSteps = record?.plan?.steps?.length ?? 0
         telemetry.checkPrompted = record?.transcript?.some(e =>
-          e.block.kind === 'tool_result' && e.block.content.includes('This plan has no recorded check')) ?? false
+          (e.block.kind === 'tool_result' && e.block.content.includes('This plan has no recorded check')) ||
+          (e.block.kind === 'system' && e.block.text.includes('Checking an unverified answer'))) ?? false
         if (specialists.some(s => s.waitingOn.length && specialists.some(a => a.phase === 'running'))) telemetry.waitingDraft = true
         if (!record || !['idle', 'finished'].includes(record.summary.status) ||
             specialists.some(s => !['accepted', 'retired'].includes(s.phase))) return false

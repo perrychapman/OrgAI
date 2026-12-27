@@ -8079,7 +8079,10 @@ export class RunManager {
     if (active.spendStopped || active.finalizing || active.userStopped || active.summary.status === 'stopping') throw new Error(this.notActiveText(runId, false))
     const images = sanitizeImages(rawImages, (m) => log.warn(m))
     if (!hasContent(text, images)) throw new Error('Nothing to send')
-    active.userTurn = (active.userTurn ?? 0) + 1
+    const turn = active.userTurn = (active.userTurn ?? 0) + 1
+    // Provider notifications can arrive before send resolves. Drop the
+    // prior message lease before any event or RPC for this user turn.
+    active.sessionLoop?.steer()
     active.emit({ type: 'run.status', runId, status: 'running' })
     // The user's message lifts an interrupt's hold (as ContinuationDriver.userMessage does in the adapter); peer
     // messages held meanwhile follow it, so the orchestrator reads the user first. A usage-limit hold lifts too.
@@ -8108,11 +8111,12 @@ export class RunManager {
         throw error
       }
     } else await active.session.send(text, images.length ? images : undefined)
-    if (revision !== active.holdRevision || this.runs.get(runId) !== active || active.userStopped || active.finalizing) return
-    active.sessionLoop?.steer(text)
+    if (turn !== active.userTurn || revision !== active.holdRevision || this.runs.get(runId) !== active || active.userStopped || active.finalizing) return
+    active.sessionLoop?.bindInput(text)
     active.held = false
     active.limitHold = false
     active.limitTimer.set(false, Date.now())
+    active.sessionLoop?.changed()
     void this.flushInbox(active)
   }
 

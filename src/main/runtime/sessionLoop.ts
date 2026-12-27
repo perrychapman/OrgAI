@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { compareTier, effectiveRoleStaffing, effectiveSubagentLimits, effortOptionsFor } from '@shared/defaults'
 import { stepViews } from '@shared/planGraph'
+import { classifyTask } from '@shared/learningRouter'
 import { EFFORTS, MODEL_TIERS, SPECIALIST_COMPLEXITIES, type AgentInstance, type Role, type RunPlan,
   type RunRecord, type SessionLoopSnapshot, type SessionSpecialist } from '@shared/types'
 import { hiddenCharProblem } from '../capabilities/sanitize'
 import { profileDefaultsFor } from '../store/staffingProfile'
+import { maskKeyLike } from './codexAppServer'
 import { isLiveAgent } from './activity'
 import { decideWithStrongerGate, resolveStaffing, roleModelTier } from './staffing'
 import { ROOT_AGENT_ID, type RunConnection, type RuntimeContext } from './types'
@@ -130,6 +132,10 @@ export class SessionLoop implements SessionLoopPort {
 
   constructor(private host: LoopHost) { this.requestText = host.ctx.prompt }
 
+  private safeText(text: string) {
+    return this.host.redact(text) === text && maskKeyLike(text) === text
+  }
+
   /** Resolve only explicitly selected lines of the current user message.
    * No hidden context, transcript, file or other connection is a source. */
   private selectedInput(args: Input, role: Role) {
@@ -143,7 +149,7 @@ export class SessionLoop implements SessionLoopPort {
     const facts = selected.map(n => lines[n - 1]).join('\n')
     const packet = [facts, args.handoff].filter(Boolean).join('\n')
     guard(facts.trim() && packet.length <= 2400 && !hiddenCharProblem('selected facts', packet, { multiline: true }) &&
-      this.host.redact(packet) === packet, 'Choose a shorter, nonempty excerpt without credentials or hidden characters.')
+      this.safeText(packet), 'Choose a shorter, nonempty excerpt without credentials or hidden characters.')
     return packet
   }
 
@@ -532,18 +538,23 @@ export class SessionLoop implements SessionLoopPort {
   }
 
   /** A user steering the session invalidates prepared work. Never replay it on a late handoff. */
-  steer(text?: string): void {
+  steer(): void {
     if (this.ended) return
-    this.requestText = text
+    delete this.requestText
     this.inputRevision++
     for (const i of this.items.values()) {
-      if (i.inputRevision !== undefined && !CLOSED.has(i.view.phase)) i.recheck = true
+      if ((i.guiding || i.inputRevision !== undefined) && !CLOSED.has(i.view.phase)) i.recheck = true
       if (pending(i.view) || i.view.phase === 'starting') {
         this.change(i, { phase: 'blocked', note: 'The user changed direction. Reassess before starting.' })
         i.retryChoice?.abort()
       }
     }
     this.publish()
+  }
+
+  /** RunManager acknowledges the newest delivery only. */
+  bindInput(text: string) {
+    if (!this.ended) this.requestText = text
   }
 
   dispose(): void {
@@ -576,7 +587,7 @@ export class SessionLoop implements SessionLoopPort {
       guard(!i.guiding && !args.complexity && !args.objective && !args.check && !args.role && !args.step && !args.after &&
         !args.model && !args.tier && !args.effort && !args.when, 'Keep the original scope and staffing.')
       if (args.summary) guard(!hiddenCharProblem('summary', args.summary) &&
-        this.host.redact(args.summary) === args.summary, 'Keep the summary safe for display.')
+        this.safeText(args.summary), 'Keep the summary safe for display.')
       const source = args.reuse ? this.item(args.reuse) : undefined
       if (source) guard(source.view.phase === 'accepted' && source.routeKey === i.routeKey &&
         !!source.assessment && !this.invalid(source), 'Reuse requires an accepted method on this connection.')
@@ -587,7 +598,7 @@ export class SessionLoop implements SessionLoopPort {
       const inputRevision = this.inputRevision
       const change = [handoff, revised?.instruction].filter(Boolean).join('\n')
       if (!change || !id || !this.guideWorker || change.length > 2600 ||
-          hiddenCharProblem('handoff', change, { multiline: true }) || this.host.redact(change) !== change)
+          hiddenCharProblem('handoff', change, { multiline: true }) || !this.safeText(change))
         return 'REFUSED: send a short correction or an accepted method to a live worker.'
       const guardKey = normalize(change)
       const sent = i.guided ??= new Set()
@@ -637,7 +648,7 @@ export class SessionLoop implements SessionLoopPort {
       for (const [key, value] of Object.entries(args)) {
         if (typeof value !== 'string') continue
         guard(!hiddenCharProblem(key, value, { multiline: true }), 'Remove invisible characters from the request.')
-        guard(this.host.redact(value) === value, 'Leave credentials out of specialist instructions and evidence.')
+        guard(this.safeText(value), 'Leave credentials out of specialist instructions and evidence.')
       }
       this.changed()
       if (args.action === 'models') {
@@ -913,7 +924,7 @@ export class SessionLoop implements SessionLoopPort {
         item.approvedRetry === JSON.stringify([pick.tier, pick.model, role])))
     guard(retryAllowed(), 'Confirm the stronger model before retrying this assignment.')
     const handoff = parsed[3]?.trim()
-    guard(!handoff || (handoff.length <= 2400 && this.host.redact(handoff) === handoff), 'Shorten the handoff and omit credentials.')
+    guard(!handoff || (handoff.length <= 2400 && this.safeText(handoff)), 'Shorten the handoff and omit credentials.')
     const packet = [
       `Assignment: ${v.name}. Keep all role restrictions and reviews.`,
       `Objective: ${v.objective}`, `Method: ${item.method.instruction}`, `Success check: ${v.check}`,
@@ -979,21 +990,38 @@ export class SessionLoop implements SessionLoopPort {
     }
   }
 
+  private canCheck(): boolean {
+    return !this.askedForEvidence && !this.items.size && !!this.dispatch && !this.ended &&
+      this.ctx.autoContinue !== false && this.ctx.run.planning !== 'approve' &&
+      this.ctx.project.reviewPolicy !== 'never' && this.host.available() && !!this.profiles().length &&
+      !this.ctx.pendingInteractions() && !this.ctx.planSpawnRefusal?.() &&
+      (!this.ctx.project.maxAgentsPerRun || this.ctx.project.maxAgentsPerRun >= 2) &&
+      !Object.keys(this.host.record.agents).some(id => id !== ROOT_AGENT_ID)
+  }
+
+  private lightLead() {
+    const lead = this.root()
+    return lead && (lead.effort === 'low' || roleModelTier(lead, true) === 'fast' ||
+      this.host.route(lead)?.tierModels?.fast === lead.model)
+  }
+
+  directReview(): string | undefined {
+    if (!this.requestText || this.plan || !this.canCheck()) return
+    const task = classifyTask(this.requestText)
+    if (!this.ctx.run.overrides?.extraVerification && !(this.lightLead() &&
+        (task.risky || task.parallel || task.complexity === 'complex'))) return
+    return 'The first response has no verification. Call set_plan and independently check the error-prone parts before finishing. ' +
+      'Use specialist prepare with complexity, method, check and original facts in inputLines or handoff. ' +
+      'Honor limits on delegation. Check the findings and give the final answer, correcting earlier errors.'
+  }
+
   /** Plan bookkeeping alone is a weak signal of verification. Use the
    * existing completion call for one bounded challenge. Never dispatch
    * solely because a plan is long, and never spend a user approval here. */
   private unverifiedPlan(): boolean {
-    if (this.askedForEvidence || this.items.size || !this.dispatch || this.ended ||
-        this.ctx.autoContinue === false || this.ctx.run.planning === 'approve' ||
-        this.ctx.project.reviewPolicy === 'never' || !this.host.available() || !this.profiles().length ||
-        this.ctx.pendingInteractions() || this.ctx.planSpawnRefusal?.() || this.plan?.status !== 'active' ||
-        (this.ctx.project.maxAgentsPerRun && this.ctx.project.maxAgentsPerRun < 2) ||
-        Object.keys(this.host.record.agents).some(id => id !== ROOT_AGENT_ID)) return false
-    const lead = this.root()
-    const economical = lead && (lead.effort === 'low' || roleModelTier(lead, true) === 'fast' ||
-      this.host.route(lead)?.tierModels?.fast === lead.model)
+    if (!this.canCheck() || this.plan?.status !== 'active') return false
     const steps = this.plan.steps.filter(s => s.status !== 'skipped').length
-    if (steps < (economical ? 2 : 3) && !this.ctx.run.overrides?.extraVerification) return false
+    if (steps < (this.lightLead() ? 2 : 3) && !this.ctx.run.overrides?.extraVerification) return false
     return !this.host.record.transcript.some(({ block, agentId }) => agentId === ROOT_AGENT_ID &&
       block.kind === 'tool_use' && !/^(?:mcp__orgai__|orgai_)?(?:set_plan|update_plan|complete_plan|specialist|list_team|list_agents)$/.test(block.name))
   }
@@ -1059,6 +1087,7 @@ export class SessionLoop implements SessionLoopPort {
   }
 
   delivered(key: string) {
+    if (key === 'direct-check') this.askedForEvidence = true
     if (this.sent.size < 128) this.sent.add(key)
   }
 }

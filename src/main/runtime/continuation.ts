@@ -568,7 +568,7 @@ export const PROVIDER_RECOVERY_ACTIVITY = 'Retrying after a provider error…'
  * at every check (adapters pass getters over ctx), so RunManager's setLive re-clamp reaches a live driver.
  */
 export interface ContinuationHost {
-  sessionLoop?: Pick<import('./sessionLoopApi').SessionLoopPort, 'next' | 'delivered' | 'completionRefusal'>
+  sessionLoop?: Pick<import('./sessionLoopApi').SessionLoopPort, 'next' | 'delivered' | 'completionRefusal' | 'directReview'>
   kind: RunKind
   readonly autoContinue?: boolean
   readonly maxAutoContinues?: number
@@ -1025,10 +1025,17 @@ export class ContinuationDriver {
       return { decision, sent: true }
     }
     if (!plan && input.directAnswerOnly && decision.kind === 'none' && input.turnsWithoutPlan === 1) {
-      // A direct answer is not a plan-less work turn: the next plan-less turn (the user asking for work after a question)
-      // is still the first one, so it gets the set-plan nudge.
-      this.turnsWithoutPlan = 0
-      this.directAnswerSettled = true
+      const review = !watch && !ciResult && !stored && input.maxAutoContinues > 0 && !nudgeBlocked(input) &&
+        this.host.sessionLoop?.directReview?.()
+      if (review) {
+        decision = { kind: 'set-plan', text: review, summary: 'Checking an unverified answer before finishing.' }
+        this.host.sessionLoop?.delivered('direct-check')
+      } else {
+        // Ordinary direct answers settle immediately. The next plan-less
+        // work turn still receives its usual first reminder.
+        this.turnsWithoutPlan = 0
+        this.directAnswerSettled = true
+      }
     }
     if (decision.limitReached && !this.limitWarned) {
       this.limitWarned = true

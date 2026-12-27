@@ -302,6 +302,7 @@ async function runSmoke(options, telemetry) {
 
   const scratch = mkdtempSync(join(tmpdir(), 'orgai-loop-smoke-'))
   let manager
+  let leadSession
   let stopTask
   let killTrackedChildren = () => {}
   let activePlan = false
@@ -449,7 +450,7 @@ async function runSmoke(options, telemetry) {
       [options.provider]: {
         id: adapter.id,
         complete: async () => { throw new Refusal('helper-completion-refused') },
-        start: (ctx) => {
+        start: async (ctx) => {
           if (failure) throw failure
           const worker = ctx.bridgedChild && ctx.beginAssignment && ctx.roles.length === 1 && ctx.roles[0].id === 'checker' && !ctx.roles[0].canSpawn
           check((worker || (ctx.sessionLoop && ctx.project.roles.length === 2)) &&
@@ -463,7 +464,9 @@ async function runSmoke(options, telemetry) {
             fail('unexpected-approval-refused')
             return { behavior: 'deny', message: 'Smoke run denies permissions.' }
           }
-          return adapter.start(ctx)
+          const session = await adapter.start(ctx)
+          if (!worker) leadSession = session
+          return session
         }
       }
     }, observe, store, {}, () => 5, { dataDir: data, noWaitPolicy: true,
@@ -478,6 +481,13 @@ async function runSmoke(options, telemetry) {
     let live
     while (!failure) {
       live = manager.get(run.id)
+      if (options.trial === 'goal' && live?.summary.status === 'idle') {
+        const state = leadSession?.settlement?.()
+        if (state && (!state.rootIdle || !state.continuationSettled || !state.quiescent)) {
+          await Promise.race([sleep(100), aborted])
+          continue
+        }
+      }
       if (trial?.assess(live)) break
       if (trial && live?.summary.status === 'idle' && live?.plan?.autoContinues >= 5 &&
           !live.sessionLoop?.specialists.some(s => ['starting', 'running'].includes(s.phase))) throw new Refusal('trial-stalled')

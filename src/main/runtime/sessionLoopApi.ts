@@ -50,6 +50,8 @@ export interface SessionLoopPort {
   reserve(spawn: SpecialistSpawn): SpecialistReservation | undefined
   command(input: unknown): string
   completionRefusal(closingPlan?: boolean): string | undefined
+  /** A limited, tool-free first reply may warrant the existing plan reminder. */
+  directReview?(): string | undefined
   /** Compact status, including any work ready for the next lead turn. */
   context(): string
   /** An event-driven next action. The driver commits it only on delivery. */
