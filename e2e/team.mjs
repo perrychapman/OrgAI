@@ -96,6 +96,10 @@ async function sectionBlock(page) {
   check((await block.locator('[data-testid=role-ask-assistant]').count()) === 0, 'no "Ask the Team assistant" links in phase 2')
   // Spec 1.10: a new role's empty Connections and Skills each take one line.
   for (const id of ['role-add-connection', 'role-add-skill']) {
+    // Add also appears in the loading state. Measure the settled group,
+    // and keep both the content and height checks independent of timing.
+    const group = block.locator(id === 'role-add-connection' ? '[data-testid=role-services]' : '[data-testid=role-skills]')
+    await group.locator('[role=status]').filter({ hasText: /loading/i }).waitFor({ state: 'hidden', timeout: 15_000 })
     const add = block.locator(`[data-testid=${id}]`)
     const lineH = await add.evaluate((el) => (el.closest('[data-testid=role-services], [data-testid=role-skills]') ?? el.parentElement).getBoundingClientRect().height)
     check(lineH <= 64, `the empty group of ${id} is about one line high`, String(lineH))
@@ -770,7 +774,13 @@ async function sectionFirstConnection(page, shot) {
   check(again.project.mcpServers.filter((s) => s.id === gh.id).length === 1, 'still one GitHub server in the project')
 
   // Leave the later sections a project without GitHub.
-  if (gh) await page.evaluate(([pid, id]) => window.orgai.mcp.remove({ projectId: pid, serverId: id }).catch(() => {}), [project.id, gh.id])
+  if (gh) {
+    const removed = await page.evaluate(async ([pid, id]) => {
+      const result = await window.orgai.mcp.remove({ projectId: pid, serverId: id })
+      return !result.project.mcpServers?.some(s => s.id === id)
+    }, [project.id, gh.id])
+    check(removed, 'the fixture unlinks GitHub before measuring the empty connections group')
+  }
 }
 
 /** Walk 3 N2 + N7: the skill chooser lands focus on the selected tab, arrows move it, and "On this computer" grants code-review. */
