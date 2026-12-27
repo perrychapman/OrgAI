@@ -1,4 +1,4 @@
-// Zero-inference HTTP smoke for Claude session specialists (#116).
+// Zero-inference HTTP smoke for Claude session specialists and adaptive staffing.
 // Run with: node scripts/smoke-loop-proxy.mjs
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
@@ -21,8 +21,8 @@ const models = [leadModel, ...cases.map(item => item.model)]
 const fixture = 'orgai-local-specialist-probe-'
 const leadMarker = 'OrgAI local proxy fixture lead.'
 const workerMarker = 'OrgAI local proxy fixture specialist.'
-const [planTool, mapTool, specialistTool] = ['set_plan', 'project_map', 'specialist'].map(name => 'mcp__orgai__' + name)
-const allowTools = [planTool, mapTool, specialistTool]
+const [planTool, updateTool, mapTool, specialistTool] = ['set_plan', 'update_plan', 'project_map', 'specialist'].map(name => 'mcp__orgai__' + name)
+const allowTools = [planTool, updateTool, mapTool, specialistTool]
 const mapRoleTools = ['Read', 'Glob', 'Grep']
 const sourceFile = 'loop-total.ts'
 const sourceLine = 'export const LOOPBACK_TOTAL = 17'
@@ -124,21 +124,27 @@ function verifyTranscript(record) {
   check(refusals === 1 && !saved.includes(token) && !saved.includes(sourceLine) && !saved.includes(sourceFile), 'private-source-persisted')
 }
 
-function fixtureServer(fail) {
+function fixtureServer(fail, record) {
   const specialist = (item, ref) => ({ name: specialistTool, input: {
-    action: 'prepare', role: 'checker', name: item.complexity, step: item.step, complexity: item.complexity,
+    action: 'prepare', role: 'checker', name: `Check ${item.step}`, step: item.step, complexity: 'simple',
     objective: `${fixture}${item.step}: Review the supplied synthetic fixture.`,
     method: 'Use only the fixture result.', check: 'Return the fixture result verbatim.', sources: [ref], procedure
   } })
   const lookup = { name: mapTool, input: { file: sourceFile, line: 2 } }
   const invalidRef = specialist(cases[0], 'm99')
+  const revise = { name: updateTool, input: { steps: [{ id: 'p2', work: { evidence: 'conflicting' } }] } }
+  const release = { name: updateTool, input: { steps: [{ id: 'p3', status: 'done' }] } }
   const calls = [
     lookup,
-    { name: planTool, input: { goal: 'Check two fixture tasks', steps: cases.map(item => ({ title: item.complexity })) } },
+    { name: planTool, input: { goal: 'Check two fixture tasks', steps: [
+      { title: 'Check the first fixture' }, { title: 'Check the second fixture', after: ['p3'] }, { title: 'Review the fixture evidence' }
+    ] } },
     invalidRef,
-    ...cases.map(item => specialist(item, 'm1'))
+    ...cases.map(item => specialist(item, 'm1')),
+    revise,
+    release
   ]
-  let lookupId, invalidRefId
+  let lookupId, invalidRefId, baseline
   const server = createServer(async (req, res) => {
     try {
       const route = /^\/fixture\/v1\/messages(\/count_tokens)?(?:\?beta=true)?$/.exec(req.url)
@@ -166,6 +172,10 @@ function fixtureServer(fail) {
         const user = JSON.stringify(body.messages.filter(message => message.role === 'user'))
         const item = cases.find(candidate => user.includes(fixture + candidate.step))
         check(item, 'unidentified-specialist-request')
+        if (item.step === 'p2') {
+          check(observed.reassessment && record()?.plan?.steps.find(step => step.id === 'p3')?.status === 'done',
+            'dependent-specialist-launched-before-release')
+        }
         check(observed.invalidRefRejected && user.includes(procedureText) && !wire.includes(sourceLine) && !wire.includes(sourceFile),
           'wrong-specialist-brief')
         check(!body.tools?.some(tool => allowTools.includes(tool.name)), 'lead-tools-on-worker-wire')
@@ -205,6 +215,24 @@ function fixtureServer(fail) {
             check(properties?.sources?.items?.type === 'string' &&
               procedure.every(step => properties?.procedure?.items?.enum?.includes(step)), 'missing-messages-specialist-schema')
             invalidRefId = toolId
+          }
+          if (call === revise || call === release) {
+            const current = record()
+            const item = current?.sessionLoop?.specialists.find(row => row.stepId === 'p2')
+            check(item?.phase === 'preparing' && item.attempts === 0 && item.waitingOn?.join() === 'p3',
+              'dependent-specialist-was-not-waiting')
+            if (call === revise) {
+              check(item.complexity === 'simple' && item.model === cases[0].model && item.tier === 'fast' && item.effort === 'low',
+                'wrong-staffing-before-reassessment')
+              baseline = { id: item.id, revision: item.revision }
+            } else {
+              const expected = cases[1]
+              check(current.plan.steps.find(step => step.id === 'p2')?.work?.evidence === 'conflicting' &&
+                item.id === baseline?.id && item.revision === baseline.revision && item.adjustment === 'conflict' &&
+                item.complexity === expected.complexity && item.model === expected.model && item.tier === expected.tier &&
+                item.effort === expected.effort, 'waiting-draft-was-not-reassessed')
+              observed.reassessment = { from: 'simple', to: item.complexity, adjustment: item.adjustment }
+            }
           }
         }
         sendMessage(res, body, call ? { type: 'tool_use', id: toolId, ...call }
@@ -275,6 +303,7 @@ async function main() {
   const scratch = mkdtempSync(join(tmpdir(), 'orgai-loop-proxy-'))
   let manager
   let store
+  let runId
   let verifiedRunId
   let failure
   let rejectFailure
@@ -289,7 +318,7 @@ async function main() {
   process.once('SIGINT', signal)
   process.once('SIGTERM', signal)
   const timeout = setTimeout(() => fail('timeout'), 40_000)
-  const server = fixtureServer(fail)
+  const server = fixtureServer(fail, () => runId && manager.get(runId))
   try {
     await new Promise((resolve, reject) => {
       server.once('error', reject)
@@ -331,6 +360,7 @@ async function main() {
         (ctx.bridgedChild ? ctx.beginAssignment && ctx.roles.length === 1 && ctx.roles[0].id === 'checker' :
           ctx.sessionLoop && ctx.projectMap),
       'unexpected-run-context')
+      if (!ctx.bridgedChild) runId = ctx.run.id
       return adapter.start(ctx)
     }
     stage = 'manager-construction'
@@ -353,9 +383,10 @@ async function main() {
       check(!specialists.some(item => item.phase === 'blocked' || item.phase === 'failed'), 'specialist-did-not-finish')
       if (specialists.length === cases.length && specialists.every(item => item.phase === 'checking')) {
         for (const expected of cases) {
-          const item = specialists.find(specialist => specialist.complexity === expected.complexity)
+          const item = specialists.find(specialist => specialist.stepId === expected.step)
           const row = record.staffing?.assignments.find(assignment => assignment.agentId === item?.agentId)
-          check(row?.model === expected.model && row.effort === expected.effort && row.tier === expected.tier &&
+          check(item?.complexity === expected.complexity && item.attempts === 1 && row?.model === expected.model &&
+            row.effort === expected.effort && row.tier === expected.tier &&
             record.agents[item.agentId]?.result === expected.result, 'unexpected-specialist-assignment')
           check(item.practice?.sources === 1 && JSON.stringify(item.practice.steps) === JSON.stringify(procedure), 'unbound-specialist-practice')
         }
@@ -369,6 +400,7 @@ async function main() {
       check(requests.length && requests.every(row => row.model === item.model), 'proxy-model-mismatch')
       check(requests.every(row => row.effort === item.effort), 'proxy-effort-mismatch')
     }
+    check(observed.reassessment, 'missing-adaptive-reassessment')
     check(observed.mapLookup && observed.invalidRefRejected, 'incomplete-project-map-fixture')
     verifiedRunId = run.id
   } finally {

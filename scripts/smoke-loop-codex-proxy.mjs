@@ -1,5 +1,5 @@
-// Offline SessionLoop staffing check. Run with node scripts/smoke-loop-codex-proxy.mjs.
-// Add --capped to verify that an everyday/medium worker ceiling constrains critical work.
+// Offline SessionLoop adaptive staffing check. Run with node scripts/smoke-loop-codex-proxy.mjs.
+// Add --capped to verify that an everyday/medium worker ceiling constrains reassessed critical work.
 // The bundled app-server sends real Responses requests through OrgAI's proxy relay to a finite local fixture.
 import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
@@ -103,7 +103,7 @@ function toolResult(body, id) {
 function prepare(body, item, ref) {
   return call(body, 'specialist', {
     action: 'prepare', name: item.name, role: 'checker', step: item.step,
-    objective: `Check the total marked ${item.marker}.`, complexity: item.complexity,
+    objective: `Check the total marked ${item.marker}.`, complexity: 'simple',
     method: 'Compute the supplied arithmetic total.', check: `Return ${item.result}.`, sources: [ref], procedure
   })
 }
@@ -143,6 +143,11 @@ function fixtureOutput(body, wire, record, state) {
   check(candidates.length < 2, 'responses-worker-identity-ambiguous')
   if (candidates.length === 1) {
     const item = candidates[0]
+    if (item.step === 'p2') {
+      check(observations.reassessment && record?.plan?.steps.find(step => step.id === 'p1')?.status === 'done' &&
+        record.sessionLoop?.specialists.find(row => row.stepId === 'p1')?.phase === 'accepted',
+        'dependent-specialist-launched-before-release')
+    }
     const model = Object.values(models).includes(body.model) ? body.model : 'unexpected'
     const effort = ['low', 'medium', 'high', 'xhigh'].includes(body.reasoning?.effort) ? body.reasoning.effort : 'unexpected'
     observations.workers.push({ complexity: item.complexity, model, effort })
@@ -173,7 +178,9 @@ function fixtureOutput(body, wire, record, state) {
     check(results?.length === 1 && results[0].ref === 'm1' && results[0].file === sourceFile &&
       results[0].lines?.some(line => line.includes(sourceLine)), 'wrong-responses-map-result')
     observations.mapLookup = true
-    return call(body, 'set_plan', { goal: 'Check two fixture totals', steps: assignments.map(item => ({ title: item.name })) })
+    return call(body, 'set_plan', { goal: 'Check two fixture totals', steps: [
+      { title: assignments[0].name }, { title: assignments[1].name, after: ['p1'] }
+    ] })
   }
   if (!state.invalidRefId) {
     const properties = body.tools.find(tool => tool.name === 'specialist')?.parameters?.properties
@@ -191,6 +198,23 @@ function fixtureOutput(body, wire, record, state) {
   }
   const item = assignments.find(item => !record?.sessionLoop?.specialists.some(row => row.stepId === item.step))
   if (item) return prepare(body, item, 'm1')
+  if (!observations.reassessment) {
+    const pending = record.sessionLoop.specialists.find(row => row.stepId === 'p2')
+    check(pending?.phase === 'preparing' && pending.attempts === 0 && pending.waitingOn?.join() === 'p1',
+      'dependent-specialist-was-not-waiting')
+    if (!state.baseline) {
+      check(pending.complexity === 'simple' && pending.model === models.fast && pending.tier === 'fast' && pending.effort === 'low',
+        'wrong-staffing-before-reassessment')
+      state.baseline = { id: pending.id, revision: pending.revision }
+      return call(body, 'orgai_update_plan', { steps: [{ id: 'p2', work: { complexity: 'critical' } }] })
+    }
+    const expected = assignments[1]
+    check(record.plan.steps.find(step => step.id === 'p2')?.work?.complexity === 'critical' &&
+      pending.id === state.baseline.id && pending.revision === state.baseline.revision && pending.adjustment === 'revised' &&
+      pending.complexity === expected.complexity && pending.model === models[expected.tier] && pending.tier === expected.tier &&
+      pending.effort === expected.effort, 'waiting-draft-was-not-reassessed')
+    observations.reassessment = { from: 'simple', to: pending.complexity, adjustment: pending.adjustment }
+  }
   const checking = record.sessionLoop.specialists.find(item => item.phase === 'checking')
   if (checking) {
     const item = assignments.find(item => item.step === checking.stepId)
@@ -198,6 +222,9 @@ function fixtureOutput(body, wire, record, state) {
     return call(body, 'specialist', { action: 'accept', id: checking.id + '.' + checking.revision, evidence: item.result })
   }
   const plan = record.plan
+  if (plan.steps[0].status !== 'done' && record.sessionLoop.specialists.find(row => row.stepId === 'p1')?.phase === 'accepted') {
+    return call(body, 'orgai_update_plan', { steps: [{ id: 'p1', status: 'done' }] })
+  }
   if (record.sessionLoop.specialists.every(item => item.phase === 'accepted')) {
     if (plan.steps.some(step => step.status !== 'done')) {
       return call(body, 'orgai_update_plan', { steps: plan.steps.map(step => ({ id: step.id, status: 'done' })) })
@@ -412,6 +439,7 @@ async function run() {
       check(item.practice?.sources === 1 && JSON.stringify(item.practice.steps) === JSON.stringify(procedure), 'unbound-specialist-practice')
     }
     check(observations.workers.length === assignments.length && saved.plan.steps.every(step => step.status === 'done'), 'incomplete-fixture')
+    check(observations.reassessment, 'missing-adaptive-reassessment')
     check(observations.mapLookup && observations.invalidRefRejected, 'incomplete-project-map-fixture')
     verifiedRunId = run.id
   } finally {
