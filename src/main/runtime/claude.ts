@@ -3660,11 +3660,15 @@ export class ClaudeSession implements RuntimeSession {
     }
     total += pendingUsd
     if (!(total > 0)) total = cliFallback
-    if (total <= this.lastPricedTotal + 1e-12 && pendingUsd === this.lastUnattributedCost.usd &&
+    // When the host has already priced outstanding samples, that price
+    // wins over a CLI estimate including the same samples.
+    const proxyResultUsd = !pricing && !pendingUsd && cliFallback > 0 ? cliFallback : undefined
+    if (proxyResultUsd === undefined && total <= this.lastPricedTotal + 1e-12 && pendingUsd === this.lastUnattributedCost.usd &&
       pendingPartial === this.lastUnattributedCost.partial) return
     this.lastPricedTotal = Math.max(this.lastPricedTotal, total)
     this.lastUnattributedCost = { usd: pendingUsd, partial: pendingPartial }
     this.emit({ type: 'run.cost', runId: this.ctx.run.id, totalCostUsd: this.lastPricedTotal,
+      ...(proxyResultUsd ? {proxyResultUsd} : {}),
       unattributedCostUsd: pendingUsd, unattributedCostPartial: pendingPartial })
   }
 

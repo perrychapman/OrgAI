@@ -222,6 +222,18 @@ describe('LiteLLM cost estimates', () => {
     expect(rootCost(events)).toBeCloseTo(0.5, 9)
   })
 
+  it('preserves a total-only SDK result on a catalog-less proxy with the production host callback',()=>{
+    const {s,ctx}=session({connection:'litellm',adapter:'claude'},{pendingWorkerPrice:()=>0.1})
+    s.handle(result(1.2))
+    expect(ctx.events.findLast(e=>e.type==='run.cost')).toMatchObject({
+      proxyResultUsd:1.2,unattributedCostUsd:0,unattributedCostPartial:false
+    })
+    s.handle({...assistant('worker','small',2000,0),parent_tool_use_id:'missing'})
+    s.handle({...result(55),uuid:'later'})
+    expect(ctx.events.findLast(e=>e.type==='run.cost')).toMatchObject({unattributedCostUsd:0.1})
+    expect(ctx.events.findLast(e=>e.type==='run.cost')).not.toHaveProperty('proxyResultUsd')
+  })
+
   it('leaves anthropic and unpriced LiteLLM on the CLI total', () => {
     const conns: RunConnection[] = [
       { connection: 'anthropic', adapter: 'claude', env: {}, pricing },

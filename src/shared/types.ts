@@ -4646,7 +4646,10 @@ export type RunEvent =
   /** Adapters report the provider's run total here; RunManager stores the priced total on the summary. Kept for older readers. */
   | { type: 'run.cost'; runId: string; totalCostUsd: number
       /** Current proxy usage waiting for a report ID. A snapshot, never an increment. */
-      unattributedCostUsd?: number; unattributedCostPartial?: boolean }
+      unattributedCostUsd?: number; unattributedCostPartial?: boolean
+      /** Cumulative SDK fallback for a gateway without catalog pricing,
+       * already inclusive of any outstanding worker reports. */
+      proxyResultUsd?: number }
   /**
    * The run's usage metrics changed (RunSummary.usage). Emitted by RunManager only (adapters never send it), at most
    * about once per second while live, and once more when the run ends. Agent-level usage rides agent.upsert.

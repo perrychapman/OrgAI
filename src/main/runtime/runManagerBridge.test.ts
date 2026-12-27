@@ -43,7 +43,7 @@ interface Fake {
   onStart?: (ctx: RuntimeContext) => void
 }
 
-function fake(id: 'claude' | 'codex', model: string, onStart?: Fake['onStart']): Fake {
+function fake(id: 'claude' | 'codex', model: string, onStart?: Fake['onStart'], noInitialUsage=false): Fake {
   const f: Fake = {
     ctxs: [],
     stops: 0,
@@ -60,7 +60,7 @@ function fake(id: 'claude' | 'codex', model: string, onStart?: Fake['onStart']):
       const finished = new Promise<void>((r) => (end = r))
       ctx.emit({ type: 'run.status', runId: ctx.run.id, status: 'running' })
       const root = agent({ id: ROOT_AGENT_ID, roleId: ctx.roles.find((r) => r.reportsTo === null)?.id ?? null, roleSlug: 'root', name: 'Root', model })
-      setModelTokens(root, model, { input: 1000, output: 500, cacheRead: 0, cacheWrite: 0 })
+      if (!noInitialUsage) setModelTokens(root, model, { input: 1000, output: 500, cacheRead: 0, cacheWrite: 0 })
       ctx.emit({ type: 'agent.upsert', runId: ctx.run.id, agent: root })
       f.onStart?.(ctx)
       return {
@@ -149,6 +149,38 @@ const projectedOptions: RunManagerOptions = {
 }
 
 describe('project run provider continuation and caps', () => {
+  it('holds a catalog-less session on an SDK result without agent counters',async()=>{
+    const model='claude-sonnet-4-5'
+    const p=proxyLead(model,{maxBudgetUsd:1})
+    const claude=fake('claude',model,undefined,true)
+    const {m}=setup(p,claude,fake('codex','gpt-5'),projectedOptions)
+    const run=await m.start({project:p,prompt:'Check totals',projectRunProvider:proxy.id})
+    const ctx=claude.ctxs[0]
+    expect(ctx.pendingWorkerPrice).toBeTypeOf('function')
+    ctx.emit({type:'run.cost',runId:run.id,totalCostUsd:1.2,proxyResultUsd:1.2,unattributedCostUsd:0})
+    await vi.waitFor(()=>expect(m.summary(run.id)?.hold).toMatchObject({kind:'budget',budget:{spentUsd:1.2}}))
+    await m.stop(run.id)
+  })
+
+  it('keeps an SDK result floor without duplicating later mapped provider charges',async()=>{
+    const model='claude-sonnet-4-5', p=proxyLead(model)
+    const claude=fake('claude',model,undefined,true)
+    const {m}=setup(p,claude,fake('codex','gpt-5'),projectedOptions)
+    const run=await m.start({project:p,prompt:'Reconcile',projectRunProvider:proxy.id})
+    const ctx=claude.ctxs[0]
+    const cost=()=>m.summary(run.id)!.usage!.costUsd
+    ctx.emit({type:'run.cost',runId:run.id,totalCostUsd:1.2,proxyResultUsd:1.2,unattributedCostUsd:0})
+    expect(cost()).toBeCloseTo(1.2)
+    ctx.emit({type:'run.cost',runId:run.id,totalCostUsd:1.2,unattributedCostUsd:0.3})
+    expect(cost()).toBeCloseTo(1.2)
+    ctx.emit({type:'run.cost',runId:run.id,totalCostUsd:1.2,unattributedCostUsd:0})
+    const report=agent({id:'worker',parentId:ROOT_AGENT_ID,model})
+    setModelTokens(report,model,{input:1000,output:0,cacheRead:0,cacheWrite:0},0.3)
+    ctx.emit({type:'agent.upsert',runId:run.id,agent:report})
+    expect(cost()).toBeCloseTo(1.2)
+    await m.stop(run.id)
+  })
+
   it.each([true,false])('resolves live aliases and overrides for pending reports, catalog=%s',async hasCatalog=>{
     const model='claude-sonnet-4-5'
     const p=proxyLead(model)

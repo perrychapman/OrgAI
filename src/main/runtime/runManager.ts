@@ -616,7 +616,7 @@ interface ActiveRun {
   /** The adapter's last run.cost total (the provider's own figure; resume base already subtracted). */
   providerTotalUsd?: number
   /** Only the unallocated part, keyed by adapter session (root or bridge). */
-  pendingProxyCost?: Map<string,{connection:ConnectionId;usd:number;partial:boolean}>
+  pendingProxyCost?: Map<string,{connection:ConnectionId;usd:number;partial:boolean;reported?:number}>
   /** The run's skills, read once at start (RuntimeContext.skills). skill.used events for any other id are dropped. */
   skills: RunSkill[]
   /** Counted skill loads by skill id (RunUsage.skills) and their total (capped at RUN_SKILL_LOAD_LIMIT). */
@@ -4908,8 +4908,41 @@ export class RunManager {
     const priced=Number.isFinite(e.unattributedCostUsd) && e.unattributedCostUsd>=0
     const usd=priced ? e.unattributedCostUsd : 0
     const partial=!priced || !!e.unattributedCostPartial
-    if (!usd && !partial) a.pendingProxyCost?.delete(id)
-    else (a.pendingProxyCost ??= new Map()).set(id,{connection,usd,partial})
+    const reported=Math.max(a.pendingProxyCost?.get(id)?.reported ?? 0,
+      e.proxyResultUsd && Number.isFinite(e.proxyResultUsd) ? e.proxyResultUsd : 0)
+    if (!usd && !partial && !reported) a.pendingProxyCost?.delete(id)
+    else (a.pendingProxyCost ??= new Map()).set(id,{connection,usd,partial,reported})
+  }
+
+  /** A catalog-less SDK may supply only a cumulative result. Compute just
+   * the difference from the priced reports of THAT session. It never
+   * replaces a current host price or includes another bridged session. */
+  private unassigned(a: ActiveRun) {
+    const parts=new Map<string,{connection:ConnectionId;usd:number;partial:boolean}>()
+    if (!a.pendingProxyCost?.size) return parts
+    for (const [id,p] of a.pendingProxyCost) {
+      let usd=p.usd
+      if (p.reported) {
+        let assigned=0, computed=false
+        for (const agent of Object.values(a.record.agents)) {
+          let owner=agent.id
+          const visited=new Set<string>()
+          while (a.bridgedAgents?.has(owner) && !a.pendingProxyCost.has(owner) && !visited.has(owner)) {
+            visited.add(owner)
+            const parent=a.record.agents[owner]?.parentId
+            if (!parent || !a.bridgedAgents.has(parent)) break
+            owner=parent
+          }
+          if ((a.bridgedAgents?.has(agent.id) ? owner : ROOT_AGENT_ID)!==id) continue
+          const usage=agent.usage
+          if (usage?.costSource==='computed') computed=true
+          if (usage?.costUsd && Number.isFinite(usage.costUsd)) assigned+=usage.costUsd
+        }
+        if (!computed) usd=Math.max(usd,p.reported-assigned)
+      }
+      parts.set(id,{connection:p.connection,usd,partial:p.partial})
+    }
+    return parts
   }
 
   /** The run's current RunUsage from its (priced) agents and RunManager's own timers. */
@@ -4932,7 +4965,7 @@ export class RunManager {
     // An early worker message can arrive before its tool ID maps to an
     // agent. The adapter replaces this subtotal before publishing assigned
     // cost. Never use a gateway's CLI list price as an extra charge.
-    for (const p of a.pendingProxyCost?.values() ?? []) {
+    for (const p of this.unassigned(a).values()) {
       if (usage.costSource === 'unknown' || p.partial && (usage.costUsd || p.usd)) usage.costPartial=true
       if (p.usd) {
         usage.costUsd=(usage.costUsd ?? 0)+p.usd
@@ -7695,7 +7728,7 @@ export class RunManager {
         if (u && (u.costSource === 'unknown' || u.costPartial)) unknown = true
       } else nativeUsd += c
     }
-    for (const [id,p] of a.pendingProxyCost ?? []) {
+    for (const [id,p] of this.unassigned(a)) {
       if (id===ROOT_AGENT_ID) nativeUsd+=p.usd
       else bridgedUsd+=p.usd
       if (p.partial) unknown=true
