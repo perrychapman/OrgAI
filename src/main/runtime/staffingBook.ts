@@ -5,10 +5,13 @@
 // then `started` (record the returned row with staffing.ts recordStaffing) or `cancel`, and `ended` when the agent
 // finishes. The tier / effort rules themselves live in staffing.ts resolveStaffing; this module only feeds it.
 //
-// Pure in the sense the runtime modules use: synchronous, in memory, no I/O, no clock (callers pass `now`), no imports
-// from adapters. Memory is bounded by the STAFFING_BOOK_* constants below.
+// Synchronous and in memory, no I/O or adapter imports. The decision clock can be supplied for replay.
+// Memory is bounded by the STAFFING_BOOK_* constants below.
 
 import { compareEffort, compareTier } from '@shared/defaults'
+import { unfinishedWork } from '@shared/planGraph'
+import { rankWork } from '@shared/workOrder'
+import { assessmentRequest, planAssessment } from './workAssessment'
 import type { Effort, ModelTier, PlanStep, Project, Role, RunPlan, StaffingAssignment, StaffingGoal } from '@shared/types'
 import { capNote, resolveStaffing, staffingAssignment, staffingLabel, staffRequestForSpawn, type ResolvedStaffing, type StaffingRequest } from './staffing'
 
@@ -52,6 +55,7 @@ export interface StaffingBookDeps {
 
 /** What `decide` asks for a spawn. */
 export interface StaffingDecideInput {
+  now?: number
   /** Explicit specialist target. null deliberately leaves the assignment unbound.
    * Undefined keeps normal role-based matching, including for ad hoc reports. */
   specialistStep?: string | null
@@ -186,8 +190,14 @@ export class StaffingBook {
     // 1. A step never attempted.
     // A specialist can be prepared for a later step of the same role. Never
     // steal a sibling's step, plan staffing, retry history or starting time.
-    const eligible = input.specialistStep === undefined ? planSteps : planSteps.filter(s => s.id === input.specialistStep)
-      .map(s => !s.staff && slug ? { ...s, staff: { role: slug } } : s)
+    // Rank after resolving path conflicts in plan order. This is a binding
+    // decision for an existing spawn, never authority to launch a worker.
+    const eligible = input.specialistStep === undefined
+      ? rankWork(unfinishedWork({steps:planSteps}),input.now ?? Date.now())
+        .sort((a,b) => Number(b.task.ready || b.task.step.status === 'in_progress') -
+          Number(a.task.ready || a.task.step.status === 'in_progress')).map(row => row.task.step)
+      : planSteps.filter(s => s.id === input.specialistStep)
+        .map(s => !s.staff && slug ? { ...s, staff: { role: slug } } : s)
     const first = staffRequestForSpawn(plan ? { ...plan, steps: eligible } : undefined, slug, new Set(this.steps.keys()), onCall)
     requested = first.requested
     if (first.stepId) {
@@ -242,6 +252,16 @@ export class StaffingBook {
       }
     }
     // 4. No step: `requested` stays onCall (from staffRequestForSpawn).
+
+    // Ordinary, unpinned plan reports share the specialist estimate. An
+    // approved plan, explicit launch, fixed role and retry policy still win.
+    if (step && plan && plan.approvedAt == null && !retry && input.specialistStep === undefined) {
+      const level = planAssessment(step,plan)
+      if (level) {
+        const proposed = assessmentRequest(level,this.deps.goal?.())
+        requested = req(requested?.tier ?? proposed.tier,requested?.effort ?? proposed.effort)
+      }
+    }
 
     const tierModels = this.deps.tierModels()
     let resolved = resolveStaffing({

@@ -63,6 +63,126 @@ function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
 }
 
 describe('session-owned specialists', () => {
+  it('reassesses remaining work and the bound procedure without replacing a draft', () => {
+    const history: LearningSnapshot = {entries:[],policy:{mode:'adaptive',autonomy:'guided',shareStats:false},shared:0,lessons:[]}
+    const { loop, plan, last, finish } = fixture(true, 'Review the findings', history)
+    const target = plan.steps[1]
+    delete target.staff
+    loop.command({...draft, step:'p2', tier:undefined, effort:undefined, complexity:'simple'})
+    expect(last()).toMatchObject({phase:'preparing', tier:'fast', effort:'low'})
+    target.work = {evidence:'conflicting'}
+    loop.changed()
+    expect(last()).toMatchObject({adjustment:'conflict', complexity:'complex', tier:'everyday', effort:'high'})
+    target.work = {evidence:'confirmed', impact:'high'}
+    loop.changed()
+    expect(last()).toMatchObject({adjustment:'verified', complexity:'simple', tier:'fast', effort:'low', revision:1})
+    plan.steps[0].status = 'done'
+    const ticket = loop.reserve(spawn)!
+    expect(ticket.brief).toContain('Cross-check')
+    ticket.started('agent')
+    finish()
+    expect(loop.command(check)).toContain('accepted')
+    loop.dispose()
+    expect(loop.experience('agent')).toMatchObject({complexity:'simple',result:'accepted'})
+  })
+
+  it('keeps a useful worker running but rejects stale acceptance if the inputs start to disagree', () => {
+    const {loop,plan,set,finish,last} = fixture(true)
+    plan.steps[0].status='done'
+    loop.command({...draft,step:'p2'})
+    loop.reserve(spawn)!.started('agent')
+    set({model:'service/lookup-1'})
+    plan.steps[1].work={focus:true,minutes:12}
+    loop.changed()
+    expect(last()).toMatchObject({phase:'running',tier:'fast',attempts:1})
+    finish()
+    expect(loop.command(check)).toContain('accepted')
+    plan.steps[1].work.evidence='conflicting'
+    loop.changed()
+    expect(last()).toMatchObject({phase:'checking',attempts:1})
+    expect(loop.command(check)).toMatch(/REFUSED.*changed/)
+  })
+
+  it('refreshes a reservation before start, without consuming a second attempt or dropping pins', () => {
+    const {loop,plan,last} = fixture(true)
+    plan.steps[0].status='done'
+    delete plan.steps[1].staff
+    loop.command({...draft,step:'p2',tier:undefined,effort:undefined,complexity:'simple'})
+    const first=loop.reserve(spawn)!
+    plan.steps[1].work={evidence:'conflicting'}
+    loop.changed()
+    expect(first.current()).toBe(false)
+    first.cancel()
+    expect(last()).toMatchObject({phase:'ready',tier:'everyday',effort:'high',attempts:0})
+    const second=loop.reserve(spawn)!
+    first.started('stale')
+    expect(second.current()).toBe(true)
+    second.started('agent')
+    expect(last()).toMatchObject({workers:['agent'],attempts:1})
+  })
+
+  it.each([true,false])('yields an asynchronous evidence check to a new blocker, current source %s', async current => {
+    const {loop,plan,record,ctx,limits,snapshots}=fixture(true)
+    ctx.project.maxConcurrentSubagents=1
+    plan.steps=[{id:'p1',title:'First',status:'pending'},{id:'p2',title:'Second',status:'pending'}]
+    ctx.projectMap={lookup:async()=>'',clear:()=>{},modes:()=>['find'],check:async()=>true,
+      signatures:()=>['a'.repeat(32)+':'+'b'.repeat(32)]}
+    limits.cards=1
+    const started:string[]=[]
+    loop.connect(async launch=>{
+      const ticket=loop.reserve({...spawn,brief:launch.marker})!
+      started.push(ticket.stepId!)
+      record.agents.agent=worker()
+      ticket.started('agent')
+    })
+    await loop.checkedCommand({...draft,sources:['m1'],step:'p1'})
+    loop.command({...draft,objective:'Other output',step:'p2'})
+    let resolve!:(ok:boolean)=>void
+    const delayed=new Promise<boolean>(go=>{resolve=go})
+    ctx.projectMap.check=vi.fn(()=>delayed)
+    limits.cards=0
+    loop.changed()
+    await vi.waitFor(()=>expect(ctx.projectMap!.check).toHaveBeenCalledTimes(1))
+    plan.steps[1].work={focus:true}
+    loop.changed()
+    await Promise.resolve()
+    expect(started).toEqual([])
+    resolve(current)
+    await vi.waitFor(()=>expect(started).toEqual(['p2']))
+    const [old,chosen]=snapshots.at(-1)!.specialists
+    expect(old).toMatchObject({phase:current?'ready':'blocked',attempts:0})
+    expect(chosen).toMatchObject({phase:'running',attempts:1})
+    if (current) expect(chosen.priorityReason).toBe('focus')
+    loop.dispose()
+  })
+
+  it('looks ahead again only when a different task matters and keeps the existing budget',()=>{
+    const {loop,plan,set} = fixture()
+    plan.steps.push({id:'p3',title:'Other result',status:'pending',after:['p1']})
+    set({})
+    const first=loop.next()!
+    expect(first.text).toContain('p2')
+    loop.delivered(first.key)
+    plan.steps[1].work={minutes:20}
+    expect(loop.next()).toBeUndefined()
+    plan.steps[2].work={focus:true}
+    const next=loop.next()!
+    expect(next.text).toContain('p3')
+    loop.delivered(next.key)
+    plan.steps[2].work={focus:false}
+    expect(loop.next()).toBeUndefined()
+  })
+
+  it.each([['Incorrect result','complex'],['Missing dependency','simple'],['Timed out','simple']] as const)(
+    'separates failed reasoning from other retry causes (%s)',(evidence,level)=>{
+      const {loop,finish,last}=fixture(true)
+      loop.command({...draft,tier:undefined,effort:undefined,complexity:'simple'})
+      loop.reserve(spawn)!.started('agent')
+      finish()
+      expect(loop.command({action:'retry',id:'s1.1',method:'Use an independent source',evidence})).toContain('s1.2')
+      expect(last().complexity).toBe(level)
+    })
+
   it('carries an uncovered-sequence hint on the existing acceptance, with no additional closing turn',async()=>{
     const {ctx,record,loop,finish,plan}=fixture(true,'Trace the state transitions\nnorth 82 12, east 42 10')
     ctx.roles[0].effort='low'

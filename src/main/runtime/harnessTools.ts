@@ -24,7 +24,8 @@ import { ROOT_AGENT_ID, isSetupLikeRun, type BridgeSpawnInput, type BridgeSpawnR
 import { pendingWorktrees } from './worktrees'
 import { PLAN_TOOLS, agentSlots, drivablePlan, finishedCount, pathOverlaps, readyLine, readyReports, readySteps, remainingSteps } from './continuation'
 import { isChain, planUsesGraph } from '@shared/planGraph'
-import { EFFORTS, MODEL_TIERS, type PlanStepStaff } from '@shared/types'
+import { EFFORTS, MODEL_TIERS, SPECIALIST_COMPLEXITIES, type PlanStepStaff } from '@shared/types'
+import { EVIDENCE_STATES } from '@shared/adaptiveWork'
 import { PERMISSION_HARNESS_TOOLS, type PermissionRuleDecision } from '@shared/types'
 import { isValidRule } from './ruleMatch'
 import { hiddenCharProblem } from '../capabilities/sanitize'
@@ -275,7 +276,7 @@ function defineTool<S extends z.ZodRawShape>(def: HarnessToolDef<S>): HarnessToo
  */
 export const ENGAGEMENT_TOOL_DESCRIPTIONS: Record<string, string> = {
   set_plan:
-    "Create or replace this run's plan: the goal and concrete steps in order (the last step is a review of the deliverables against the brief, then the final report). Step ids are p1..pn; the run keeps going until the plan is complete. Steps may set after (ids), paths, staff {role, tier, effort}.",
+    "Create or replace this run's plan: the goal and concrete steps in order (the last step is a review of the deliverables against the brief, then the final report). Step ids are p1..pn; the run keeps going until the plan is complete. Steps may set after (ids), paths, staff {role, tier, effort} and work estimates.",
   complete_plan: 'Mark the plan complete once every step is done and the deliverables were reviewed. Ends the automatic continuation.',
   propose_architecture:
     'Propose the engagement charter: summary (client, field, phase, goal), stack (platforms and systems involved), modules (workstreams with their folders), conventions (working agreements and deliverable standards), commands (recurring procedures, may be empty) and risks. Blocks until the user approves or asks for changes.'
@@ -1098,23 +1099,35 @@ const staffInput = z.object({
   effort: z.enum(EFFORTS as [Effort, ...Effort[]]).optional()
 })
 
-/** The graph fields a plan tool accepts on a step (after, paths, staff), before cleaning. */
+// Scheduling facts belong to the task. They never edit the role or relax a gate.
+const workInput = z.object({
+  focus: z.boolean().optional(),
+  dueAt: z.number().int().min(1e12).max(8640000000000000).optional(),
+  minutes: z.number().positive().max(525600).optional(),
+  evidence: z.enum(EVIDENCE_STATES).optional(),
+  impact: z.enum(['normal','high']).optional(),
+  complexity: z.enum(SPECIALIST_COMPLEXITIES).optional()
+}).strict()
+
 const graphFields = {
   after: z.array(z.string()).optional(),
   paths: z.array(z.string()).optional(),
+  work: workInput.optional(),
   staff: staffInput.optional()
 }
 interface GraphInput {
   after?: string[]
   paths?: string[]
+  work?: z.infer<typeof workInput>
   staff?: z.infer<typeof staffInput>
 }
 
 /** The graph fields as stored (trimmed; an invalid tier or effort is dropped and reported in `notes`). */
-function graphOf(ctx: RuntimeContext, g: GraphInput, id: string, notes: string[]): Pick<PlanStep, 'after' | 'paths' | 'staff'> {
-  const out: Pick<PlanStep, 'after' | 'paths' | 'staff'> = {}
+function graphOf(ctx: RuntimeContext, g: GraphInput, id: string, notes: string[]): Pick<PlanStep, 'after' | 'paths' | 'staff' | 'work'> {
+  const out: Pick<PlanStep, 'after' | 'paths' | 'staff' | 'work'> = {}
   if (g.after) out.after = g.after.map((x) => x.trim()).filter(Boolean)
   if (g.paths) out.paths = g.paths
+  if (g.work) out.work = g.work
   if (g.staff) {
     // Bind to a real role: the spawn paths compare staff.role with the role's slug exactly, so the slug is what is stored.
     const wanted = g.staff.role.trim().toLowerCase()
@@ -1306,7 +1319,7 @@ const stepInput = z.object({
 export const setPlan = defineTool({
   name: PLAN_TOOLS.set,
   description:
-    'Set steps p1..pn (after, paths, staff). The goal comes first and the last step is verification: build and tests, then the final report.',
+    'Set steps p1..pn (after, paths, staff, work). Use work.focus for the current priority, dueAt only for a real deadline (epoch ms), minutes for remaining work. End with verification and a final report.',
   inputSchema: z.object({
     goal: z.string().min(1),
     steps: z.array(stepInput).min(1).max(40)
@@ -1360,7 +1373,7 @@ export const setPlan = defineTool({
 export const updatePlan = defineTool({
   name: PLAN_TOOLS.update,
   description:
-    'Update steps by id or append with add. Start with in_progress. Note blockers. Reactivates a blocked plan.',
+    'Update steps by id or append with add. Start with in_progress. Revise work estimates as evidence changes. Fields merge, {} clears. Reactivates a blocked plan.',
   inputSchema: z.object({
     steps: z.array(z.object({ id: z.string(), status: z.enum(STEP_STATUSES).optional(), note: z.string().optional(), ...graphFields })).optional(),
     add: z.array(stepInput).optional()
@@ -1374,6 +1387,11 @@ export const updatePlan = defineTool({
     if (gated && typeof current.approvedAt !== 'number') return 'No approved plan: call set_plan with the goal and every step. It asks the user first, and nothing is changed until they approve.'
     const byId = new Map(current.steps.map((s) => [s.id, { ...s }]))
     const byCurrent = new Map(current.steps.map((s) => [s.id, s]))
+    // A new emphasis replaces an older one even when the lead only names
+    // the new step. Preserve explicitly co-focused steps in the same call.
+    if (steps?.some(u => u.work?.focus && byId.has(u.id.trim())) || add?.some(u => u.work?.focus)) {
+      for (const s of byId.values()) if (s.work?.focus) s.work = { ...s.work, focus:false }
+    }
     const unknown: string[] = []
     const changed: string[] = []
     for (const u of steps ?? []) {
@@ -1387,6 +1405,7 @@ export const updatePlan = defineTool({
       if (u.status && !keep) step.status = u.status
       if (u.note?.trim()) step.note = u.note.trim()
       const g = graphOf(ctx, u, step.id, notes)
+      if (g.work) step.work = Object.keys(g.work).length ? { ...step.work, ...g.work } : undefined
       for (const k of ['after', 'paths', 'staff'] as const) {
         if (u[k] === undefined) continue
         if (g[k] === undefined) delete step[k]

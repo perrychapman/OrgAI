@@ -104,6 +104,37 @@ describe('StaffingBook: no plan', () => {
 })
 
 describe('StaffingBook: binding', () => {
+  it('reconsiders the next eligible worker and effort when a goal changes', () => {
+    const {book,patch} = setup([step('p1','dev'),step('p2','dev',{work:{complexity:'simple'}}),
+      step('p3','qa',{after:['p2'],work:{focus:true}})])
+    const lookup = book.decide({key:'x',role:DEV})
+    expect(lookup).toMatchObject({stepId:'p2',resolved:{tier:'fast',effort:'low'}})
+    book.cancel('x')
+    patch('p2',{work:{complexity:'simple',evidence:'conflicting'}})
+    const harder = book.decide({key:'y',role:DEV})
+    expect(harder).toMatchObject({stepId:'p2',resolved:{tier:'everyday',effort:'high'}})
+    book.cancel('y')
+    patch('p3',{work:undefined})
+    expect(book.decide({key:'z',role:DEV}).stepId).toBe('p1')
+  })
+
+  it('keeps plan, launch and role controls authoritative when evidence conflicts', () => {
+    const {book,box,patch} = setup([step('p1','dev',{work:{evidence:'conflicting'},staff:{role:'dev',tier:'fast'}})])
+    expect(book.decide({key:'x',role:DEV,onCall:{effort:'low'}}).resolved).toMatchObject({tier:'fast',effort:'low'})
+    book.cancel('x')
+    patch('p1',{staff:{role:'dev'}})
+    box.plan!.approvedAt=42
+    expect(book.decide({key:'x',role:DEV}).resolved.source).toBe('role')
+    delete box.plan!.approvedAt
+    expect(book.decide({key:'x',role:{...DEV,staffing:{mode:'fixed'}}}).resolved).toMatchObject({tier:'deep',effort:'high'})
+  })
+
+  it('propagates priority through implicit writer conflicts while preserving the original plan',()=>{
+    const {book,box} = setup([step('p1','dev'),step('p2','dev',{paths:['report']}),
+      step('p3','dev',{paths:['report/body'],work:{focus:true}})])
+    expect(book.decide({key:'file',role:DEV}).stepId).toBe('p2')
+    expect(box.plan!.steps.map(s=>s.id)).toEqual(['p1','p2','p3'])
+  })
   it('a. binds the first never-attempted step and applies its staff', () => {
     const { book } = setup([step('p1', 'dev', { staff: { role: 'dev', tier: 'everyday', effort: 'medium' } })])
     const d = book.decide({ key: 'k1', role: DEV })

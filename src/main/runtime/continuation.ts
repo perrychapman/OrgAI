@@ -68,8 +68,12 @@ export type { PathOverlap }
 
 /** Ready steps that name a report (`staff.role` set) other than the caller's own role (`ownRoles`: its slug and name). */
 export function readyReports(plan: RunPlan, ownRoles: readonly string[] = []): PlanStep[] {
+  return readySplit(plan, ownRoles).reports
+}
+
+function reportSteps(ready: PlanStep[], ownRoles: readonly string[]): PlanStep[] {
   const own = ownRoles.map((r) => r.trim().toLowerCase()).filter(Boolean)
-  return readySteps(plan).filter((s) => {
+  return ready.filter((s) => {
     const role = s.staff?.role.trim().toLowerCase()
     return !!role && !own.includes(role)
   })
@@ -120,7 +124,7 @@ export function readySignature(ready: readonly PlanStep[]): string {
 
 /** The step being worked on now, or the next one to start. */
 export function nextStep(plan: RunPlan): PlanStep | undefined {
-  return plan.steps.find((s) => s.status === 'in_progress') ?? plan.steps.find((s) => s.status === 'pending') ?? remainingSteps(plan)[0]
+  return plan.steps.find((s) => s.status === 'in_progress') ?? readySteps(plan)[0] ?? remainingSteps(plan)[0]
 }
 
 /** One-line progress, e.g. "3/7 steps". */
@@ -146,7 +150,7 @@ export function describePlanChange(previous: RunPlan | undefined, next: RunPlan)
     if (next.status === 'blocked') return `Plan blocked: ${next.blockedReason ?? 'no reason given'}`
     return `Plan active again: ${progress}.`
   }
-  const key = (p: RunPlan): string => JSON.stringify([p.goal, p.steps.map((s) => [s.id, s.title, s.status, s.note ?? '', s.owner ?? '', s.after ?? [], s.paths ?? [], s.staff ?? null])])
+  const key = (p: RunPlan): string => JSON.stringify([p.goal, p.steps.map((s) => [s.id, s.title, s.status, s.note ?? '', s.owner ?? '', s.after ?? [], s.paths ?? [], s.staff ?? null, s.work])])
   if (key(previous) === key(next)) return null
   return `Plan updated: ${progress}.`
 }
@@ -166,10 +170,11 @@ function idList(steps: readonly PlanStep[]): string {
  * which says nothing about what may run together. Pure.
  */
 export function readySplit(plan: RunPlan, ownRoles: readonly string[] = []): { reports: PlanStep[]; own: PlanStep[] } {
-  const reports = readyReports(plan, ownRoles)
+  const ready = readySteps(plan)
+  const reports = reportSteps(ready,ownRoles)
   if (!planUsesGraph(plan.steps)) return { reports, own: [] }
   const ids = new Set(reports.map((s) => s.id))
-  return { reports, own: readySteps(plan).filter((s) => !ids.has(s.id)) }
+  return { reports, own: ready.filter((s) => !ids.has(s.id)) }
 }
 
 /**
@@ -436,7 +441,15 @@ function readyNudge(input: NudgeInput): NudgeDecision {
   const own = split.own
   const ready = [...reports, ...own]
   if (!ready.length) return { kind: 'none' }
-  const signature = readySignature(ready)
+  // A different winner with the same ready IDs matters when the jobs
+  // compete for a slot. Don't nudge on a score change or a reshuffled tail.
+  const contested = reports.length > slots.free ? reports.slice(0, slots.free) : []
+  const winners = [...contested, ...(own.length > 1 ? [own[0]] : [])]
+  const ids = readySignature(ready)
+  const set = new Set(winners)
+  const inOrder = (rows: PlanStep[], n: number) => plan.steps.filter(s => rows.includes(s)).slice(0,n)
+  const ordinary = [...inOrder(reports, contested.length), ...inOrder(own, own.length > 1 ? 1 : 0)]
+  const signature = ordinary.every(s => set.has(s)) ? ids : ids + '/' + readySignature(winners)
   if (signature === input.lastReadySignature) return { kind: 'none' }
   if (plan.autoContinues >= Math.max(0, input.maxAutoContinues)) return { kind: 'none', limitReached: true }
   const lines: string[] = []
@@ -1056,7 +1069,7 @@ export class ContinuationDriver {
       const updated: RunPlan = { ...plan, autoContinues: plan.autoContinues + 1, updatedAt: Date.now() }
       await this.host.updatePlan(updated)
       this.lastReadySignature = decision.readySignature
-      activity = `Starting ready steps: ${decision.readySignature}`.slice(0, 90)
+      activity = `Starting ready steps: ${decision.readySignature?.split('/')[0]}`.slice(0, 90)
       this.host.log('info', `Automatic continue ${updated.autoContinues} of ${input.maxAutoContinues}: ready steps ${decision.readySignature}.`)
     } else {
       this.host.log('info', 'The orchestrator ended a turn without a plan; asking it to set one.')

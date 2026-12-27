@@ -1,6 +1,8 @@
 import type { SessionLoopSnapshot, SessionSpecialist } from '@shared/types'
 import { isEffort, isModelTier, SPECIALIST_COMPLEXITIES } from '@shared/types'
 import { PROCEDURE_STEPS, type ProcedureStep } from '@shared/projectMemory'
+import { WORK_ADJUSTMENTS } from '@shared/adaptiveWork'
+import { isRankReason } from '@shared/workOrder'
 
 const phases: readonly SessionSpecialist['phase'][] = [
   'preparing', 'ready', 'starting', 'running', 'checking', 'retry', 'accepted', 'retired', 'blocked'
@@ -42,6 +44,8 @@ export function readSessionLoop(raw: unknown): SessionLoopSnapshot | undefined {
     if (count(candidate.projectSamples,200) >= 5) row.projectSamples = count(candidate.projectSamples,200)
     if (candidate.conditional === true) row.conditional = true
     if (SPECIALIST_COMPLEXITIES.includes(candidate.complexity)) row.complexity = candidate.complexity
+    if (WORK_ADJUSTMENTS.includes(candidate.adjustment)) row.adjustment = candidate.adjustment
+    if (isRankReason(candidate.priorityReason)) row.priorityReason = candidate.priorityReason
     if (typeof candidate.staffedFrom === 'string' && /^s[1-9]\d{0,2}$/.test(candidate.staffedFrom)) row.staffedFrom = candidate.staffedFrom
     const pick = candidate.requested
     if (pick && typeof pick === 'object') {

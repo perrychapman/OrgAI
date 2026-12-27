@@ -1,4 +1,5 @@
 import type { PlanStepStatus } from './types'
+import { rankWork, type WorkSignals } from './workOrder'
 
 /**
  * The plan graph, one definition for the main process, the desktop renderer and the terminal UI. Pure: no Node or DOM.
@@ -10,6 +11,7 @@ import type { PlanStepStatus } from './types'
 
 /** The fields of a plan step the graph reads. `PlanStep` fits. */
 export interface GraphStepLike {
+  work?: WorkSignals
   id: string
   status: PlanStepStatus
   after?: readonly string[]
@@ -42,7 +44,7 @@ const finished = (s: GraphStepLike): boolean => s.status === 'done' || s.status 
 
 /** Whether the plan uses the graph at all (a step with `after`, `paths` or `staff`). Without it nothing graph-related is shown. */
 export function planUsesGraph(steps: readonly GraphStepLike[] | undefined): boolean {
-  return !!steps?.some((s) => (s.after?.length ?? 0) > 0 || (s.paths?.length ?? 0) > 0 || !!s.staff)
+  return !!steps?.some((s) => (s.after?.length ?? 0) > 0 || (s.paths?.length ?? 0) > 0 || !!s.staff || !!s.work)
 }
 
 /** A path as compared for overlap: '/'-separated, no leading './', no repeated or trailing slashes. '.' = the whole project. */
@@ -98,6 +100,7 @@ function ancestorSets(steps: readonly GraphStepLike[]): Set<number>[] {
  */
 export function pathOverlaps(plan: GraphPlanLike): PathOverlap[] {
   const steps = plan.steps
+  if (!steps.some(s => s.paths?.length && !finished(s))) return []
   const explicit = ancestorSets(steps)
   const anc = explicit.map((set) => new Set(set))
   const out: PathOverlap[] = []
@@ -147,10 +150,22 @@ export function stepViews(plan: GraphPlanLike): StepView[] {
   })
 }
 
-/** Steps that can start now: pending with nothing left to wait for. Pure. */
-export function readySteps<S extends GraphStepLike>(plan: { steps: readonly S[] }): S[] {
+/** Build ordering inputs without rearranging the real plan. In particular,
+ * path conflicts must always be resolved in the original plan order. */
+export function unfinishedWork<S extends GraphStepLike>(plan: GraphPlanLike<S>) {
   const views = stepViews(plan)
-  return plan.steps.filter((_, i) => views[i].state === 'ready')
+  return plan.steps.flatMap((step, i) => {
+    const view = views[i]
+    if (view.state === 'finished') return []
+    const after = view.state === 'waiting' ? view.waitingOn : step.after
+    return [{ step, id: step.id, work: step.work, after, ready: view.state === 'ready' }]
+  })
+}
+
+/** Decide eligibility before ranking. A waiting goal can still give its
+ * urgency to its dependencies. Equal choices retain the plan's order. */
+export function readySteps<S extends GraphStepLike>(plan: GraphPlanLike<S>, now = Date.now()): S[] {
+  return rankWork(unfinishedWork(plan), now).filter(row => row.task.ready).map(row => row.task.step)
 }
 
 /** How wide the plan is now: unfinished steps, those that can run (ready or running), and those waiting through an explicit `after`. */

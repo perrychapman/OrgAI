@@ -1118,6 +1118,18 @@ describe('nextNudge: ready', () => {
     mk([step('p1', 'Design', 'done'), step('p2', 'Build API', 'pending', { staff: { role: 'implementer' } }), step('p3', 'Build UI', 'pending', { staff: { role: 'implementer' } }), step('p4', 'Own work', 'pending')], over)
   const ri = (over: Partial<NudgeInput> = {}): NudgeInput => input({ plan: rp(), liveReports: 2, slots: { free: 6, limit: 8 }, ownRoles: ['lead', 'Lead'], ...over })
 
+  it('renudges for a new winner among the same ready steps only if the slot is contested',()=>{
+    const plan=rp()
+    const slots={free:1,limit:2}
+    const before=nextNudge(ri({plan,slots})).readySignature
+    plan.steps[2].work={focus:true}
+    const next=nextNudge(ri({plan,slots,lastReadySignature:before}))
+    expect(next.text).toContain('Ready now: p3 (implementer), p2 (implementer)')
+    plan.steps[2].work.minutes=5
+    expect(nextNudge(ri({plan,slots,lastReadySignature:next.readySignature})).kind).toBe('none')
+    expect(nextNudge(ri({plan,slots:{free:2,limit:3},lastReadySignature:before})).kind).toBe('none')
+  })
+
   it('fires while reports run, naming the ready reports, the free slots and the root\'s own ready step', () => {
     const d = nextNudge(ri())
     expect(d.kind).toBe('ready')

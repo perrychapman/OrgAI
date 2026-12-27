@@ -19,6 +19,34 @@ function setup(live = 0, maxConcurrentSubagents = 8) {
 const impl = { role: 'engineer' }
 
 describe('plan graph tools', () => {
+  it('moves emphasis between steps and merges facts without rewriting the plan or staff', async () => {
+    const {set,update,ctx} = setup(0,1)
+    const dueAt=Date.now()+3_600_000
+    await set({goal:'Two outputs',steps:[
+      {title:'First',staff:impl,work:{focus:true,minutes:3}},
+      {title:'Second',staff:impl,work:{complexity:'simple',dueAt}},
+      {title:'Result',after:['p2']}
+    ]})
+    const text = await update({steps:[{id:'p3',work:{focus:true}},{id:'p2',work:{evidence:'conflicting'}}]})
+    expect(text).toContain('Ready now: p2 (engineer), p1 (engineer)')
+    const plan=ctx.getPlan()!
+    expect(plan.steps.map(s=>s.id)).toEqual(['p1','p2','p3'])
+    expect(plan.steps.map(s=>s.work)).toEqual([{minutes:3},{complexity:'simple',dueAt,evidence:'conflicting'},{focus:true}])
+    expect(plan.steps[1].staff).toEqual(impl)
+    await update({steps:[{id:'p2',work:{}},{id:'nonexistent',work:{focus:true}}]})
+    expect(ctx.getPlan()!.steps[1].work).toBeUndefined()
+    expect(ctx.getPlan()!.steps[2].work).toEqual({focus:true})
+  })
+
+  it('accepts only bounded scheduling facts, never a model, grant or instructions inside work', async () => {
+    const {set,ctx} = setup()
+    for (const work of [{minutes:-1},{minutes:Infinity},{impact:'urgent'},{evidence:'trust me'},
+      {dueAt:1_800_000_000},{focus:'yes'},{model:'deep'},{permissions:['Read']}]) {
+      await expect(set({goal:'G',steps:[{title:'X',work}]})).rejects.toThrow()
+    }
+    expect(ctx.getPlan()).toBeUndefined()
+  })
+
   it('set_plan round-trips after, paths and staff, cleaned, and shows them in the step line', async () => {
     const { ctx, set } = setup()
     const text = await set({

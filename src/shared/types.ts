@@ -3916,6 +3916,8 @@ export type PlanStepStatus = 'pending' | 'in_progress' | 'done' | 'blocked' | 's
 
 /** One step of the orchestrator's plan (set_plan / update_plan). */
 export interface PlanStep {
+  /** Revisable estimates for ordering, routing and checks. Never a grant, a dependency or a staffing pin. */
+  work?: import('./workOrder').WorkSignals
   /** p1, p2, ... in plan order. */
   id: string
   title: string
@@ -4125,6 +4127,10 @@ export type SpecialistPhase = 'preparing' | 'ready' | 'starting' | 'running' | '
 export const SPECIALIST_COMPLEXITIES = ['simple', 'standard', 'complex', 'critical'] as const
 export type SpecialistComplexity = (typeof SPECIALIST_COMPLEXITIES)[number]
 export interface SessionSpecialist {
+  /** Decision on a real contested slot, recorded only when it affected the order. */
+  priorityReason?: import('./workOrder').RankReason
+  /** Why the estimated work changed. Does not replace the worker's actual staffing. */
+  adjustment?: import('./adaptiveWork').WorkAdjustment
   /** The current typed procedure. Examples count only earlier project runs. */
   practice?: import('./projectMemory').Practice
   id: string

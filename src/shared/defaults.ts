@@ -44,6 +44,7 @@ import type {
   ToolName
 } from './types'
 import { SPAWN_TOOL } from './types'
+import { cleanWorkSignals } from './adaptiveWork'
 import { BUILTIN_CONNECTION_IDS, DEFAULT_KEEP_RUNS, DEFAULT_MAX_AUTO_CONTINUES, EFFORTS, MODEL_TIERS, SKILL_DESCRIPTION_MAX, SKILL_NAME_MAX, TEAM_REVIEW_MAX_BUDGET, TEAM_REVIEW_MAX_EVERY_RUNS, TEAM_REVIEW_MIN_BUDGET, isBuiltinConnectionId, isEffort, isModelTier, isProjectKind, isProxyConnectionId, isReviewPolicy, isStaffingGoal, isStaffingMode, isStaffingSource } from './types'
 
 /** Run limits for new projects: enough parallel reports for a real team, and room for leads with their own reports. */
@@ -1616,6 +1617,9 @@ export function cleanPlanStepGraph(steps: readonly PlanStep[]): PlanStep[] {
     const staff = cleanPlanStepStaff(s.staff)
     if (staff) out.staff = staff
     else delete out.staff
+    const work = cleanWorkSignals(s.work)
+    if (work) out.work = work
+    else delete out.work
     return out
   })
 }
