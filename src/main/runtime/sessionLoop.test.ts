@@ -280,7 +280,8 @@ describe('session-owned specialists', () => {
     expect(loop.reserve({ ...spawn, brief: '@specialist s1.3' })?.current()).toBe(true)
   })
 
-  it.each(['eligible', 'same cost', 'partial', 'speed', 'explicit', 'fixed', 'different check', 'other route'] as const)(
+  it.each(['eligible', 'same cost', 'partial', 'speed', 'explicit', 'fixed', 'different check', 'other route',
+    'cheaper pin', 'inherit', 'guard', 'prior preference', 'changed while starting'] as const)(
     'reuses a verified lower-cost configuration only on matching work and backs off on regression (%s)', scenario => {
       const { loop, set, ctx, snapshots, finish } = fixture(true)
       for (const [id, tier, effort, model, cost] of [
@@ -296,6 +297,10 @@ describe('session-owned specialists', () => {
       }
       const next = { ...draft, objective: 'Compare additional records', method: undefined, reuse: 's2', tier: undefined, effort: undefined }
       if (scenario === 'fixed') ctx.project.staffing = 'fixed'
+      if (scenario === 'cheaper pin') ctx.roles[1].model = 'service/discount-deep'
+      if (scenario === 'inherit') ctx.roles[1].model = 'inherit'
+      if (scenario === 'guard') ctx.specialistPlanGuard = () => true
+      if (scenario === 'prior preference') ctx.learnedStaffing = () => ({ tier: 'everyday', effort: 'low' })
       if (scenario === 'speed') ctx.staffingGoal = 'speed'
       if (scenario === 'other route') ctx.roles[1].connection = 'new-route'
       if (scenario === 'different check') next.check = 'Resolve payroll disputes.'
@@ -306,6 +311,12 @@ describe('session-owned specialists', () => {
       }
       expect(prepared).toContain('s3.1')
       const selected = loop.reserve({ ...spawn, brief: '@specialist s3.1' })!
+      if (scenario === 'changed while starting') {
+        expect(selected.exactModel).toBe('service/lookup-1')
+        ctx.specialistPlanGuard = () => true
+        expect(selected.modelRefusal?.('service/lookup-1')).toBeTruthy()
+        return
+      }
       if (scenario !== 'eligible') {
         expect(selected.exactModel).toBeUndefined()
         expect(snapshots.at(-1)?.specialists[2].staffedFrom).toBeUndefined()

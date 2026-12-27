@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync, mkdirSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, it, expect, vi } from 'vitest'
-import type { Project, RunEvent } from '@shared/types'
+import type { Project, RunEvent, TranscriptEntry } from '@shared/types'
+import { modelHandoff } from './modelHandoff'
 import { RunStore } from '../store/runs'
 import { readSessionLoop } from '../store/runSessionLoop'
 import type { SetupService } from '../setup/service'
@@ -91,4 +92,30 @@ it('discards executable and malformed fields if a stored display snapshot is edi
   expect(cleaned?.specialists[0].conditional).toBe(true)
   expect(JSON.stringify(cleaned)).not.toMatch(/never replay|instructions|extra/)
   expect(cleaned).toMatchObject({ methods: 0, reuses: 512 })
+})
+
+it('keeps specialist packets out of broadcasts, run history and handoffs from older records', async () => {
+  const { store, p, manager, contexts, events } = fixture('engagement')
+  const run = await manager.start({ project: p, prompt: 'Audit the two regions', title: 'Scope' })
+  const ctx = contexts[0]
+  await vi.waitFor(() => expect(ctx.getPlan()?.status).toBe('done'), { timeout: 5000 })
+  const raw: TranscriptEntry[] = []
+  for (const name of ['specialist', 'mcp__orgai__specialist', 'orgai_specialist']) {
+    const entry = { agentId: 'root', at: Date.now() }
+    raw.push({ ...entry, id: 'in-' + name, block: { kind: 'tool_use', id: name, name,
+      input: { action: 'guide', id: 's1.2', method: 'PRIVATE_METHOD', handoff: 'PRIVATE_INPUT', evidence: 'PRIVATE_FACT' } } })
+    raw.push({ ...entry, id: 'out-' + name, block: { kind: 'tool_result', toolUseId: name, isError: false,
+      content: 'PRIVATE_CONDITION', parts: [{ type: 'text', text: 'PRIVATE_PART' }] } })
+  }
+  for (const entry of raw) ctx.emit({ type: 'transcript', runId: run.id, entry })
+  await manager.stop(run.id)
+  const record = store.getRecord(run.id)!
+  expect(JSON.stringify(events)).not.toContain('PRIVATE_')
+  expect(JSON.stringify(record)).not.toContain('PRIVATE_')
+  expect(JSON.stringify(record)).not.toContain('Apply corrections before comparing')
+  expect(record.transcript.find(e => e.id === 'in-specialist')?.block).toMatchObject({ input: { action: 'guide', id: 's1.2' } })
+  const transferred = modelHandoff([{ ...record, transcript: raw }])
+  expect(transferred).toContain('guide')
+  expect(transferred).not.toContain('PRIVATE_')
+  expect(JSON.stringify(raw)).toContain('PRIVATE_METHOD')
 })

@@ -1,0 +1,25 @@
+import type { TranscriptEntry } from '@shared/types'
+
+const actions = new Set(['prepare', 'revise', 'guide', 'release', 'retire', 'accept', 'retry', 'status', 'models'])
+
+/** A tool call carries the lead's working method, evidence and selected
+ * handoffs. Its execution receives the full packet. The transcript only
+ * needs the operation and a pointer to the main-owned Plan projection. */
+export function specialistTranscript(entry: TranscriptEntry, calls: Set<string>): TranscriptEntry {
+  const block = entry.block
+  if (block.kind === 'tool_use' && /^(?:mcp__orgai__|orgai[._/])?specialist$/i.test(block.name)) {
+    calls.add(JSON.stringify([entry.agentId, block.id]))
+    const args = block.input as { action?: unknown; id?: unknown } | null
+    const input = {
+      ...(typeof args?.action === 'string' && actions.has(args.action) ? { action: args.action } : {}),
+      ...(typeof args?.id === 'string' && /^s[1-9]\d{0,2}(?:\.[1-9]\d{0,7})?$/.test(args.id) ? { id: args.id } : {})
+    }
+    return { ...entry, block: { kind: 'tool_use', id: block.id, name: block.name, input } }
+  }
+  if (block.kind === 'tool_result' && calls.has(JSON.stringify([entry.agentId, block.toolUseId]))) {
+    const isError = block.isError || /^REFUSED\b/.test(block.content)
+    return { ...entry, block: { kind: 'tool_result', toolUseId: block.toolUseId, isError,
+      content: isError ? 'Specialist request declined.' : 'Specialist request recorded. See Plan for details.' } }
+  }
+  return entry
+}

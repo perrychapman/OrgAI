@@ -345,6 +345,8 @@ export interface RuntimeContext {
   dispatchSpecialist?(input: BridgeSpawnInput, planGuard?: () => boolean): Promise<BridgeSpawnResult>
   /** Current model for an inherited worker that starts in a fresh query. */
   specialistRootModel?(): string
+  /** A subscription usage guard takes priority over learned staffing. */
+  specialistPlanGuard?(): boolean
   guideSpecialist?: import('./sessionLoopApi').SpecialistGuide
   /** A branch owned by a child query is never anonymous pending work. */
   integrateSpecialist?(wt: { branch: string; path: string }): Promise<string> | undefined

@@ -132,6 +132,7 @@ const coarseWhat = (change: HostProjectChange): LiveChangeWhat[] =>
   change.kind === 'mcp' ? ['mcpServers'] : change.kind === 'skills' ? ['skills'] : change.kind === 'orgChart' ? ['orgChart'] : ['orgChart', 'grants']
 import { BridgedSessions, bridgeKey, connectionSecrets, redactText } from './bridge'
 import { SessionLoop } from './sessionLoop'
+import { specialistTranscript } from './sessionLoopTranscript'
 import { TeamGatewayBudget } from './proxyBudget'
 import { MODEL_TIERS } from '@shared/types'
 import { applyRosterChange, liveRosterApplies, liveRosterTakesSave, rosterChanged, rosterOf, runBaselineOf } from './runRoster'
@@ -2501,6 +2502,7 @@ export class RunManager {
         }, message => emit({ type: 'log', runId: summary.id, level: 'warn', message }))
       : undefined
 
+    const specialistCalls = new Set<string>()
     const emit = (raw: RunEvent, from?: { bridged: true }): void => {
       // Settlements and run ownership changes originate only in the host.
       if (raw.type.endsWith('.resolved') || raw.type === 'run.removed' || raw.type === 'run.moved') return
@@ -2527,7 +2529,8 @@ export class RunManager {
         if (known) emit({ type: 'agent.upsert', runId: summary.id, agent: known })
         return
       }
-      let e = raw
+      let e: RunEvent = raw.type === 'transcript'
+        ? { ...raw, entry: specialistTranscript(raw.entry, specialistCalls) } : raw
       // An exec run the finalizer claimed (cli-spec 6.2(2)): it writes the final status itself; later adapter statuses
       // (the abort's 'finished' / 'error', a stray 'idle') never change status, execOutcome or endedBy.
       if (e.type === 'run.status' && active.finalizing && !active.finalEmitting) {

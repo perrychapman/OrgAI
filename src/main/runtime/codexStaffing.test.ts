@@ -334,6 +334,12 @@ describe('Codex run staffing', () => {
     expect(ctx.getStaffing()?.assignments[0]).toMatchObject({ stepId: 'p1', model: 'proxy-fast' })
 
     s.push('turn/started', { threadId: 'th-2', turn: { id: 'tu-2' } })
+    const correction = 'Reconcile private row marker ONLY_THIS_WORKER.'
+    const guided = await command('c1-guide', { action: 'guide', id: 's1.1', handoff: correction })
+    expect(guided.contentItems[0].text).toContain('Sent to the active worker')
+    expect(s.of('turn/steer').some(r => r.params.threadId === 'th-2' && r.params.input[0].text.includes(correction))).toBe(true)
+    expect(JSON.stringify(ctx.events.filter(e => e.type === 'transcript' && e.entry.agentId === latest()?.specialists[0].agentId)))
+      .not.toContain('ONLY_THIS_WORKER')
     s.push('item/completed', agentMessage('th-2', 'm1', 'Each source feed sums to 15.'))
     s.push('turn/completed', turnDone('th-2', 'tu-2'))
     expect(latest()?.specialists[0]?.phase).toBe('checking')
@@ -348,6 +354,7 @@ describe('Codex run staffing', () => {
     await vi.waitFor(() => expect(latest()).toMatchObject({ reuses: 1, specialists: [{ phase: 'accepted' }, { phase: 'running', reusedFrom: 's1' }] }))
     const outputBrief = s.turnStarts('th-3')[0]!.params.input[0].text
     expect(outputBrief.includes(method)).toBe(true)
+    expect(outputBrief).not.toContain('ONLY_THIS_WORKER')
     expect(outputBrief.includes('Independently summed both source feeds')).toBe(false)
     expect(/@specialist\s+s\d+\.\d+\//i.test(JSON.stringify([s.requests, ctx.events, snapshots]))).toBe(false)
   })

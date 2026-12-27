@@ -2195,6 +2195,7 @@ export class ClaudeSession implements RuntimeSession {
     this.finished = this.run()
     if (this.liveRoster && ctx.dispatchSpecialist) {
       ctx.specialistRootModel = () => this.liveRootModel()
+      ctx.specialistPlanGuard = () => this.planGuardSteers()
       ctx.sessionLoop?.connect?.((launch) => this.launchSpecialist(launch), ctx.guideSpecialist)
     }
   }

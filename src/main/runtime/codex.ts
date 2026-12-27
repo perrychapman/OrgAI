@@ -804,7 +804,7 @@ class CodexSession implements RuntimeSession {
           throw SEND_INTERRUPTED
       }
       checkDelivery()
-      await this.deliverTo(id, text, { agentMessage: true, checkDelivery })
+      await this.deliverTo(id, text, { agentMessage: true, transcript: false, checkDelivery })
     })
     this.finished = this.run()
   }

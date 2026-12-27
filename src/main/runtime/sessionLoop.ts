@@ -5,6 +5,7 @@ import { stepViews } from '@shared/planGraph'
 import { EFFORTS, MODEL_TIERS, type AgentInstance, type Role, type RunPlan,
   type RunRecord, type SessionLoopSnapshot, type SessionSpecialist } from '@shared/types'
 import { hiddenCharProblem } from '../capabilities/sanitize'
+import { profileDefaultsFor } from '../store/staffingProfile'
 import { isLiveAgent } from './activity'
 import { resolveStaffing, roleModelTier } from './staffing'
 import { ROOT_AGENT_ID, type RunConnection, type RuntimeContext } from './types'
@@ -717,12 +718,25 @@ export class SessionLoop implements SessionLoopPort {
    * name, or substitute a different deployment on a proxy. */
   private learnedStaffing(item: Item, role: Role) {
     if (!item.method.source || item.view.attempts || item.view.requested || this.ctx.run.planning === 'approve' ||
-        this.ctx.staffingGoal === 'speed' || !this.host.models) return
+        this.ctx.staffingGoal === 'speed' || !this.host.models || role.model === 'inherit' ||
+        this.ctx.specialistPlanGuard?.()) return
+    const step = this.plan?.steps.find(s => s.id === item.view.stepId)
+    if (step && this.ctx.getStaffing()?.assignments.some(a => a.stepId === step.id)) return
     const key = this.comparisonKey(item)
     if (this.regressed.has(key)) return
     const baseline = this.choice(role, {})
     if (baseline.mode !== 'auto' || !baseline.tier || !baseline.effort || !baseline.model) return
     const route = this.host.route(role)
+    // A role can pin a cheaper deployment within the same tier. The
+    // adapters keep its concrete ID unless a tier change was requested.
+    // Yield to an existing project preference, including one that changed
+    // between reservation and the adapter's final authorization.
+    if (!baseline.tierChanged && baseline.model !== role.model) return
+    const preference = this.ctx.learnedStaffing
+      ? this.ctx.learnedStaffing(role.id, step?.title, route?.tierModels ?? {})
+      : profileDefaultsFor(this.ctx)?.(role.id)
+    if (preference && ((preference.tier && preference.tier !== baseline.tier) ||
+        (preference.effort && preference.effort !== baseline.effort))) return
     const eligible = this.host.models(role)
     const price = eligible.find(m => m.id === baseline.model)
     if (price?.inputPerMillion == null || price.outputPerMillion == null) return

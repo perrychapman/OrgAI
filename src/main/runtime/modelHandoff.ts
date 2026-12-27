@@ -1,4 +1,5 @@
 import type { RunRecord } from '../../shared/types'
+import { specialistTranscript } from './sessionLoopTranscript'
 
 /** Maximum characters of earlier conversation delivered to a new provider. */
 export const MODEL_HANDOFF_MAX_CHARS = 48_000
@@ -7,7 +8,10 @@ export const MODEL_HANDOFF_MAX_CHARS = 48_000
 export function modelHandoff(records: RunRecord[]): string {
   const rows: string[] = []
   for (const record of records) {
-    for (const entry of record.transcript) {
+    const calls = new Set<string>()
+    for (const raw of record.transcript) {
+      // Also protect records written before specialist inputs were scoped.
+      const entry = specialistTranscript(raw, calls)
       if (entry.source === 'harness' || entry.block.kind === 'system' || entry.block.kind === 'thinking') continue
       const block = entry.block
       const data = block.kind === 'user'
