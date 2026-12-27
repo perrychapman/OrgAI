@@ -1118,6 +1118,18 @@ describe('nextNudge: ready', () => {
     mk([step('p1', 'Design', 'done'), step('p2', 'Build API', 'pending', { staff: { role: 'implementer' } }), step('p3', 'Build UI', 'pending', { staff: { role: 'implementer' } }), step('p4', 'Own work', 'pending')], over)
   const ri = (over: Partial<NudgeInput> = {}): NudgeInput => input({ plan: rp(), liveReports: 2, slots: { free: 6, limit: 8 }, ownRoles: ['lead', 'Lead'], ...over })
 
+  it('uses no generic continuation for a promised input or its downstream work',()=>{
+    const plan=rp()
+    plan.steps[1].work={evidence:'pending'}
+    plan.steps[2].after=['p2']
+    plan.steps[3].after=['p3']
+    expect(nextNudge(ri({plan,liveReports:0})).kind).toBe('none')
+    plan.steps[3].after=[]
+    expect(nextNudge(ri({plan,liveReports:0})).kind).toBe('continue')
+    plan.steps[1].work.evidence='confirmed'
+    expect(nextNudge(ri({plan,liveReports:0})).kind).toBe('continue')
+  })
+
   it('keeps a promised input out of ready hints but can still seek missing evidence',()=>{
     const plan=rp()
     plan.steps[1].work={focus:true,evidence:'pending'}

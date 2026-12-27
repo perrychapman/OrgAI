@@ -1,7 +1,7 @@
 import type { PlanningMode, PlanStep, Project, ProjectKind, Role, RunKind, RunPlan, RunSummary } from '@shared/types'
 import { DEFAULT_MAX_AUTO_CONTINUES } from '@shared/types'
 import { effectiveSubagentLimits } from '@shared/defaults'
-import { pathOverlaps, planUsesGraph, readySteps, type PathOverlap } from '@shared/planGraph'
+import { pathOverlaps, planUsesGraph, readySteps, unfinishedWork, type PathOverlap } from '@shared/planGraph'
 
 /**
  * Unattended execution, vendor-neutral. The orchestrator keeps a plan with the harness's plan tools
@@ -466,6 +466,26 @@ function readyNudge(input: NudgeInput): NudgeDecision {
   }
 }
 
+/** Empty worker slots cannot supply promised input. Don't call the lead on
+ * a timer to check whether it has arrived. Other work and actual reports
+ * still go through the ordinary readiness and specialist review paths. */
+export function waitsForInput(plan: RunPlan): boolean {
+  if (!plan.steps.some(s => s.status === 'pending' && s.work?.evidence === 'pending')) return false
+  const nodes = unfinishedWork(plan)
+  const waiting = new Set(nodes.filter(n => n.step.status === 'pending' && n.work?.evidence === 'pending').map(n => n.id))
+  const children = new Map<string, string[]>()
+  for (const task of nodes) {
+    if (task.step.status !== 'pending') return false
+    for (const id of task.after ?? []) {
+      const list = children.get(id) ?? []
+      list.push(task.id)
+      children.set(id,list)
+    }
+  }
+  for (const id of waiting) for (const child of children.get(id) ?? []) waiting.add(child)
+  return nodes.length > 0 && nodes.every(n => waiting.has(n.id))
+}
+
 /** What the harness should tell the orchestrator after a turn ended. Pure. */
 export function nextNudge(rawInput: NudgeInput): NudgeDecision {
   // Plan first 'approve': an active plan the user never approved is no plan (at most the set-plan nudge, never a
@@ -480,7 +500,7 @@ export function nextNudge(rawInput: NudgeInput): NudgeDecision {
   const { plan } = input
   if (!plan && input.directAnswerOnly && input.turnsWithoutPlan === 1 && input.liveReports === 0 && input.pendingInteractions === 0) return { kind: 'none' }
   if (!plan) return input.turnsWithoutPlan === 1 ? { kind: 'set-plan', text: setPlanNudgeText(input.planning), summary: SET_PLAN_SUMMARY } : { kind: 'none' }
-  if (plan.status !== 'active') return { kind: 'none' }
+  if (plan.status !== 'active' || waitsForInput(plan)) return { kind: 'none' }
   if (plan.autoContinues >= Math.max(0, input.maxAutoContinues)) return { kind: 'none', limitReached: true }
   const ready = { slots:input.slots, ownRoles:input.ownRoles, covered:input.covered }
   const text = remainingSteps(plan).length ? continueNudgeText(plan, input.projectKind, ready) : finishNudgeText(plan, input.projectKind)

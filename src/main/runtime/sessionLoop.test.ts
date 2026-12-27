@@ -63,6 +63,82 @@ function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
 }
 
 describe('session-owned specialists', () => {
+  it.each(['another','reopened','reserved'] as const)('requires fresh release for a %s promised input',state=>{
+    const {loop,plan,last}=fixture(true)
+    plan.steps[0].status='done'
+    plan.steps[1].work={evidence:'pending'}
+    loop.command({...draft,step:'p2'})
+    expect(last().conditional).toBe(true)
+    const update={action:'release',evidence:'Received',handoff:'Verified input'}
+    expect(loop.command({...update,id:'s1.1'})).toContain('s1.2')
+    expect(last().conditional).toBeUndefined()
+    const first=state==='reserved'?loop.reserve({...spawn,brief:'@specialist s1.2'}):undefined
+    if(state==='reopened'){
+      plan.steps[1].work.evidence='confirmed'
+      loop.changed()
+      plan.steps[1].work.evidence='pending'
+    }else plan.steps[0].work={evidence:'pending'}
+    loop.changed()
+    if(first){
+      expect(first.current()).toBe(false)
+      first.cancel()
+    }
+    expect(last().conditional).toBe(true)
+    expect(()=>loop.reserve({...spawn,brief:'@specialist s1.2'})).toThrow(/conditional/)
+    expect(loop.command({...update,id:'s1.2',handoff:'Both inputs verified'})).toContain('s1.3')
+    expect(loop.reserve({...spawn,brief:'@specialist s1.3'})?.current()).toBe(true)
+  })
+
+  it('waits without nudging, and never turns a provisional handoff into the final one',()=>{
+    const {loop,plan,last}=fixture(true)
+    plan.steps[0].status='done'
+    plan.steps[1].work={evidence:'pending'}
+    loop.command({...draft,step:'p2',handoff:'Provisional number'})
+    expect(loop.next()).toBeUndefined()
+    plan.steps[1].work.evidence='confirmed'
+    loop.changed()
+    expect(loop.next()?.text).toContain('release')
+    const release={action:'release',id:'s1.1',evidence:'Final decision received'}
+    expect(loop.command(release)).toMatch(/^REFUSED.*confirmed facts/)
+    expect(last().conditional).toBe(true)
+    expect(loop.command({...release,handoff:'Final number'})).toContain('s1.2')
+    const brief=loop.reserve({...spawn,brief:'@specialist s1.2'})!.brief
+    expect(brief).toContain('Final number')
+    expect(brief).not.toContain('Provisional number')
+  })
+
+  it('does not dispatch or block a new condition during the asynchronous evidence check',async()=>{
+    const {loop,plan,last,ctx,limits,record}=fixture(true)
+    plan.steps[0].status='done'
+    limits.cards=1
+    ctx.projectMap={lookup:async()=>'',clear:()=>{},modes:()=>['find'],check:async()=>true,
+      signatures:()=>['a'.repeat(32)+':'+'b'.repeat(32)]}
+    const dispatch=vi.fn(async (launch:{marker:string})=>{
+      const ticket=loop.reserve({...spawn,brief:launch.marker})!
+      record.agents.agent=worker()
+      ticket.started('agent')
+    })
+    loop.connect(dispatch)
+    await loop.checkedCommand({...draft,step:'p2',sources:['m1']})
+    let done!:(ok:boolean)=>void
+    const read=new Promise<boolean>(resolve=>{done=resolve})
+    ctx.projectMap.check=vi.fn(()=>read)
+    limits.cards=0
+    loop.changed()
+    await vi.waitFor(()=>expect(ctx.projectMap!.check).toHaveBeenCalledTimes(1))
+    plan.steps[1].work={evidence:'pending'}
+    loop.changed()
+    done(true)
+    await new Promise(resolve=>setTimeout(resolve,0))
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(last()).toMatchObject({phase:'ready',conditional:true,attempts:0})
+    const result=await loop.checkedCommand({action:'release',id:'s1.1',evidence:'Now received',handoff:'Verified facts'})
+    expect(result).toContain('s1.2')
+    await vi.waitFor(()=>expect(last().phase).toBe('running'))
+    expect(dispatch).toHaveBeenCalledOnce()
+    loop.dispose()
+  })
+
   it('prepares a reversible draft behind a promised input but keeps independent work moving',async()=>{
     const {loop,ctx,plan,last,record}=fixture(true)
     ctx.project.maxConcurrentSubagents=1

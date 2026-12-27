@@ -66,7 +66,8 @@ interface Item {
   /** A conditional draft suspended by a new user message can only be
    * released explicitly, with current evidence and a fresh handoff. */
   awaitingUpdate?: boolean
-  releasedPending?: boolean
+  releasedPending?: Set<string>
+  promisedInput?: boolean
   explicitComplexity?: Input['complexity']
   explicit: Pick<Input,'tier'|'model'|'effort'>
   refs: string[]
@@ -348,7 +349,7 @@ export class SessionLoop implements SessionLoopPort {
         }
         return
       }
-      if (this.ended || this.items.get(v.id) !== i || (v.phase !== 'ready' && v.phase !== 'retry') ||
+      if (this.ended || this.items.get(v.id) !== i || i.when || (v.phase !== 'ready' && v.phase !== 'retry') ||
           !this.host.available() || this.ctx.pendingInteractions() || this.plan?.status !== 'active') return
       if (this.plan && this.yieldsToAnother(i,this.plan)) {
         i.yielded = true
@@ -358,7 +359,7 @@ export class SessionLoop implements SessionLoopPort {
         marker: `@specialist ${version(v)}/${i.launchToken}` })
       if (!i.reservation && !v.agentId) throw new Error('No worker registered')
     } catch {
-      if (this.ended || this.items.get(v.id) !== i || v.agentId || i.yielded) return
+      if (this.ended || this.items.get(v.id) !== i || v.agentId || i.yielded || i.when || v.phase === 'preparing') return
       delete i.reservation
       // Adapter errors may contain private URLs or tool input. Keep the
       // detailed provider log in its own redacted channel.
@@ -615,16 +616,21 @@ export class SessionLoop implements SessionLoopPort {
   private reassess(item: Item, plan: RunPlan) {
     const v = item.view
     const step = plan.steps.find(s => s.id === v.stepId)
-    const evidence = workEvidence(step,plan,item.after.keys())
+    const {evidence,promised} = evidenceState(step,plan,item.after.keys())
     const work = step?.work
     // A newer, specific specialist assessment can refine a broad plan
     // estimate. Once the plan estimate itself changes it takes precedence.
     if (item.originalPlanLevel !== work?.complexity) delete item.originalPlanLevel
-    if (evidence !== 'pending') delete item.releasedPending
+    // A release applies only to the specific inputs the lead reviewed.
+    // A resolved input that later reopens needs another release.
+    if (item.releasedPending) for (const id of item.releasedPending) {
+      if (!promised.has(id)) item.releasedPending.delete(id)
+    }
     // The lead can reserve a method before a promised input arrives. A
     // clock, a slot or a bare status change must not spend that worker turn.
-    if (evidence === 'pending' && !item.when && !item.releasedPending) {
-      item.when = 'The promised input is available.'
+    if ([...promised].some(id => !item.releasedPending?.has(id))) {
+      item.promisedInput = true
+      item.when ??= 'The promised input is available.'
       this.change(item,{conditional:true})
     }
     const next = assessWork(item.initialLevel, item.originalPlanLevel ? undefined : work, evidence, item.reasoningRetry)
@@ -980,6 +986,8 @@ export class SessionLoop implements SessionLoopPort {
             this.dependencies(item,plan)?.length === 0
           guard(item.when && (renewed || ['ready', 'retry'].includes(item.view.phase)) && !!args.evidence,
             'Release a conditional assignment after its handoff with evidence. After a user update, include current inputs.')
+          guard(!item.promisedInput || args.handoff || args.inputLines,
+            'Supply confirmed facts using handoff or inputLines before releasing this draft.')
           guard(!args.when, 'Set a new condition with revise instead.')
         }
         if (args.action === 'accept' || args.action === 'retry') {
@@ -1131,7 +1139,8 @@ export class SessionLoop implements SessionLoopPort {
     const item: Item = {
       refs, chosenSteps, procedure, revised, explicitComplexity, explicit, turn:this.inputRevision,
       initialLevel, originalPlanLevel, reasoningRetry, explicitAfter, taskScope:step && scopeOf(step),
-      releasedPending:args.action === 'release',
+      releasedPending:args.action === 'release' ? evidenceState(step,plan,after.keys()).promised : undefined,
+      promisedInput:args.action !== 'release' && prior?.promisedInput,
       preparedAt:prior?.preparedAt ?? Date.now(),
       view, roleId: role.id, routeKey: this.routeKey(role), planGoal: plan.goal,
       stepIdentity: step && identity(step), method, job, after, requested, inputs: new Map(),
@@ -1504,7 +1513,13 @@ export class SessionLoop implements SessionLoopPort {
     const agents = Object.values(this.host.record.agents).filter(a => a.id !== ROOT_AGENT_ID && isLiveAgent(a))
     const capacity = effectiveSubagentLimits({ ...this.ctx.project, roles: this.ctx.roles }).concurrency
     const items = this.ordered(plan).map(row => row.item)
-    const waiting = items.filter(i => ['checking', 'blocked'].includes(i.view.phase) || (i.when && ['ready','retry'].includes(i.view.phase)))
+    const waiting = items.filter(i => {
+      if (i.view.phase === 'checking' || i.view.phase === 'blocked') return true
+      if (!i.when || (i.view.phase !== 'ready' && i.view.phase !== 'retry')) return false
+      if (!i.promisedInput) return true
+      const step = plan.steps.find(s => s.id === i.view.stepId)
+      return evidenceState(step,plan,i.after.keys()).promised.size === 0
+    })
     const ready = this.dispatch ? [] : items.filter(i => !i.when && ['ready', 'retry'].includes(i.view.phase)).slice(0, Math.max(0, capacity - agents.length))
     if (waiting.length || ready.length) {
       // A different display order of the same reviews is not a new reason
@@ -1531,7 +1546,7 @@ export class SessionLoop implements SessionLoopPort {
         !this.profiles().length || plan.steps.length < 2 || this.sent.size >= 24) return
     const covered = new Set(items.map(i => i.view.stepId))
     const next = rankWork(unfinishedWork(plan),Date.now()).find(({task}) =>
-      task.step.status === 'pending' && !covered.has(task.id))
+      task.step.status === 'pending' && task.work?.evidence !== 'pending' && !covered.has(task.id))
     if (!next || items.some(i => i.view.phase === 'preparing') && next.reason === 'plan-order') return
     const target = /^p[1-9]\d{0,6}$/.test(next.task.id) ? next.task.id : undefined
     // A different leading opportunity can matter before any worker finishes.
