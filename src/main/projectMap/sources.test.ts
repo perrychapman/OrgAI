@@ -252,10 +252,31 @@ describe('project symbol map source access', () => {
     expect((await access.list()).files).toEqual([])
   })
 
+  it('returns a partial listing on the time limit and still permits an exact authorized read',async()=>{
+    put('src/direct.ts')
+    const access=(await openCodeSources(context(),()=>true))!
+    let elapsed=0
+    const clock=vi.spyOn(performance,'now').mockImplementation(()=>elapsed+=8_001)
+    try {
+      const result=await access.list()
+      expect(result.partial).toBe(true)
+      expect(result.files).toEqual([])
+    } finally {
+      clock.mockRestore()
+    }
+    expect(await access.read('src/direct.ts')).toBeDefined()
+  })
+
   it('caps listing and still allows exact reads in the same admitted project', async () => {
-    for (let i = 0; i < 4_002; i++) put(`src/file-${String(i).padStart(4, '0')}.ts`)
+    mkdirSync(join(root,'src'))
+    for (let i = 0; i < 4_002; i++)
+      writeFileSync(join(root,'src',`file-${String(i).padStart(4, '0')}.ts`),'const example = 1\n')
     const access = (await openCodeSources(context(), () => true))!
-    const result = await access.list()
+    // The deadline and file limit are independent. Keep real filesystem
+    // checks and cooperative yields but isolate the file limit from I/O load.
+    let elapsed=0
+    const clock=vi.spyOn(performance,'now').mockImplementation(()=>elapsed+=0.01)
+    const result = await access.list().finally(()=>clock.mockRestore())
     expect(result.partial).toBe(true)
     expect(result.files).toHaveLength(4_000)
     expect(result.files.at(-1)).toBe('src/file-3999.ts')
