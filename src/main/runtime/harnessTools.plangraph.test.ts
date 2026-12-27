@@ -19,6 +19,21 @@ function setup(live = 0, maxConcurrentSubagents = 8) {
 const impl = { role: 'engineer' }
 
 describe('plan graph tools', () => {
+  it('keeps loop receipts compact without hiding warnings or requesting an existing assignment',async()=>{
+    const {ctx,set,update}=setup()
+    const covered:string[]=[]
+    ctx.sessionLoop={context:()=>'',coveredSteps:()=>covered} as unknown as NonNullable<typeof ctx.sessionLoop>
+    const title='A lengthy task name just transmitted by the lead'
+    const intro=await set({goal:'Brief',steps:[{title,staff:impl},{title:'Review',staff:impl}]})
+    expect(intro).not.toContain(title)
+    expect(intro).toContain('p1 (engineer), p2 (engineer)')
+    covered.push('p2')
+    const updateText=await update({steps:[{id:'p1',work:{focus:true}},{id:'unknown'}]})
+    expect(updateText).toContain('Unknown step ids')
+    expect(updateText).not.toContain('p2 (engineer)')
+    expect(updateText).toContain('p1 (engineer)')
+  })
+
   it('moves emphasis between steps and merges facts without rewriting the plan or staff', async () => {
     const {set,update,ctx} = setup(0,1)
     const dueAt=Date.now()+3_600_000

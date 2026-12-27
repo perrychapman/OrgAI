@@ -22,7 +22,7 @@ import { mergeOrgChart, type OrgMergeResult } from '../setup/orgMerge'
 import { sameDefinition, specFromRegistry, validateLibraryEntry, validateSpec, type RegistryChoice } from '../mcp/validate'
 import { ROOT_AGENT_ID, isSetupLikeRun, type BridgeSpawnInput, type BridgeSpawnResult, type RunMessageOutcome, type RunSkill, type RuntimeContext } from './types'
 import { pendingWorktrees } from './worktrees'
-import { PLAN_TOOLS, agentSlots, drivablePlan, finishedCount, pathOverlaps, readyLine, readyReports, readySteps, remainingSteps } from './continuation'
+import { PLAN_TOOLS, agentSlots, drivablePlan, finishedCount, pathOverlaps, readyLine, readySplit, remainingSteps } from './continuation'
 import { isChain, planUsesGraph } from '@shared/planGraph'
 import { EFFORTS, MODEL_TIERS, SPECIALIST_COMPLEXITIES, type PlanStepStaff } from '@shared/types'
 import { EVIDENCE_STATES } from '@shared/adaptiveWork'
@@ -276,7 +276,7 @@ function defineTool<S extends z.ZodRawShape>(def: HarnessToolDef<S>): HarnessToo
  */
 export const ENGAGEMENT_TOOL_DESCRIPTIONS: Record<string, string> = {
   set_plan:
-    "Create or replace this run's plan: the goal and concrete steps in order (the last step is a review of the deliverables against the brief, then the final report). Step ids are p1..pn; the run keeps going until the plan is complete. Steps may set after (ids), paths, staff {role, tier, effort} and work estimates.",
+    'Set steps p1..pn (dueAt only for real deadlines, epoch ms). The goal comes first and the last step is a review of the deliverables against the brief, then the final report.',
   complete_plan: 'Mark the plan complete once every step is done and the deliverables were reviewed. Ends the automatic continuation.',
   propose_architecture:
     'Propose the engagement charter: summary (client, field, phase, goal), stack (platforms and systems involved), modules (workstreams with their folders), conventions (working agreements and deliverable standards), commands (recurring procedures, may be empty) and risks. Blocks until the user approves or asks for changes.'
@@ -1102,8 +1102,8 @@ const staffInput = z.object({
 // Scheduling facts belong to the task. They never edit the role or relax a gate.
 const workInput = z.object({
   focus: z.boolean().optional(),
-  dueAt: z.number().int().min(1e12).max(8640000000000000).optional(),
-  minutes: z.number().positive().max(525600).optional(),
+  dueAt: z.number().refine(n => Number.isSafeInteger(n) && n >= 1e12 && n <= 8640000000000000).optional(),
+  minutes: z.number().refine(n => n > 0 && n <= 525600).optional(),
   evidence: z.enum(EVIDENCE_STATES).optional(),
   impact: z.enum(['normal','high']).optional(),
   complexity: z.enum(SPECIALIST_COMPLEXITIES).optional()
@@ -1201,7 +1201,7 @@ function planGraphNotes(ctx: RuntimeContext, plan: RunPlan, caller: HarnessToolC
   if (shape) out.push(shape)
   // The existing tool round trip carries only actionable work. The full
   // specialist roster remains available through status and compaction.
-  if (ctx.sessionLoop && !ctx.sessionLoop.context()) out.push('Use specialist prepare for independent checks. When facts are pending, use when to draft without starting.')
+  if (ctx.sessionLoop && !ctx.sessionLoop.context()) out.push('Use specialist prepare. For a pending input, use when to draft without starting.')
   if (caller.agentId === ROOT_AGENT_ID && plan.status === 'active') {
     const hint = ctx.sessionLoop?.planHint?.()
     if (hint) out.push(hint)
@@ -1211,12 +1211,9 @@ function planGraphNotes(ctx: RuntimeContext, plan: RunPlan, caller: HarnessToolC
     const roleId = callerRoleId(ctx, caller)
     const role = ctx.roles.find((r) => r.id === roleId)
     const own = role ? [role.slug, role.name] : []
-    const reports = readyReports(plan, own)
+    const {reports, own:mine} = readySplit(plan, own, ctx.sessionLoop?.coveredSteps?.())
     const line = readyLine(reports, agentSlots(ctx, ctx.liveReports?.() ?? 0))
     if (line) out.push(line)
-    const reportIds = new Set(reports.map((s) => s.id))
-    // Without after / paths / staff every pending step reads as ready, which says nothing about what may run together.
-    const mine = planUsesGraph(plan.steps) ? readySteps(plan).filter((s) => !reportIds.has(s.id)) : []
     if (mine.length) out.push(`Yours to start now${reports.length ? ', beside the reports' : ''}: ${noteIds(mine)}.`)
   }
   return out.length ? ` ${out.join(' ')}` : ''
@@ -1319,7 +1316,7 @@ const stepInput = z.object({
 export const setPlan = defineTool({
   name: PLAN_TOOLS.set,
   description:
-    'Set steps p1..pn (after, paths, staff, work). Use work.focus for the current priority, dueAt only for a real deadline (epoch ms), minutes for remaining work. End with verification and a final report.',
+    'Set p1..pn (dueAt in epoch ms). The goal comes first and the last step is verification: build and tests, then the final report.',
   inputSchema: z.object({
     goal: z.string().min(1),
     steps: z.array(stepInput).min(1).max(40)
@@ -1360,6 +1357,11 @@ export const setPlan = defineTool({
     hooks.onPlanUpdated?.(plan)
     const shape = planShapeNote(ctx, plan)
     const detail = ctx.run.planning === 'thorough' ? planDetailNote(ctx, plan) : ''
+    // The lead just supplied the full plan. Keep routine tool traffic small
+    // while retaining validation, binding, approval and coordination notices.
+    if (ctx.sessionLoop) return approvedNote + (plan.steps.length === 1 ? 'Plan saved (p1). ' : `Plan saved (p1–p${plan.steps.length}). `) +
+      'Update progress and estimates together. Start settled work in priority order. Finish with complete_plan.' +
+      planGraphNotes(ctx, plan, caller, notes, [shape, detail].filter(Boolean).join(' ')) + (ctx.coordination?.() ?? '')
     return (
       approvedNote +
       `Plan saved with ${plan.steps.length} step${plan.steps.length === 1 ? '' : 's'}: ${plan.steps.map(stepLine).join('; ')}. ` +
@@ -1373,7 +1375,7 @@ export const setPlan = defineTool({
 export const updatePlan = defineTool({
   name: PLAN_TOOLS.update,
   description:
-    'Update steps by id or append with add. Start with in_progress. Revise work estimates as evidence changes. Fields merge, {} clears. Reactivates a blocked plan.',
+    'Resume, edit or add steps. Work merges, {} clears.',
   inputSchema: z.object({
     steps: z.array(z.object({ id: z.string(), status: z.enum(STEP_STATUSES).optional(), note: z.string().optional(), ...graphFields })).optional(),
     add: z.array(stepInput).optional()
@@ -1451,7 +1453,7 @@ export const updatePlan = defineTool({
     const parts = [approvedNote + (changed.length ? `Updated: ${changed.join(', ')}.` : 'Nothing changed.')]
     if (unknown.length) parts.push(`Unknown step ids: ${unknown.join(', ')}. The plan has ${current.steps.map((s) => s.id).join(', ')}.`)
     if (reopened) parts.push('The plan is active again.')
-    parts.push(progressLine(plan))
+    parts.push(ctx.sessionLoop ? `${finishedCount(plan)}/${plan.steps.length} done.` : progressLine(plan))
     return parts.join(' ') + planGraphNotes(ctx, plan, caller, notes) + (ctx.coordination?.() ?? '')
   }
 })
@@ -1528,7 +1530,7 @@ export const projectMapTool = defineTool({
 export const specialistTool = defineTool({
   name: 'specialist',
   audience: 'root',
-  description: 'Prepare with name, role slug, objective, method or reuse, check and complexity for automatic staffing. Optional procedure steps, sources (project_map refs checked at dispatch and acceptance), handoff or inputLines (1-based user lines), step, after IDs, when, model or tier, effort. With versioned id revise, release with evidence, guide, accept or retire with evidence, or retry with evidence and changed inputs or method. For edited sources accept with refreshed refs and evidence. Summary is public. status lists versions. models lists eligible IDs for role.',
+  description: 'Prepare with name, role slug, objective, method or reuse ID, check, complexity and optional step. Use after for dependencies, when to defer. Bind project_map sources. With versioned ID revise or guide, or give evidence to release, accept, retire or retry with changed inputs or method. Refresh edited refs before acceptance. Summary is public. Use status for versions, models for eligible IDs.',
   inputSchema: specialistInput,
   async handler(ctx, args, _hooks, caller) {
     if (!ctx.sessionLoop || ctx.bridgedChild || caller.agentId !== ROOT_AGENT_ID ||

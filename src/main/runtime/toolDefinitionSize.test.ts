@@ -99,7 +99,12 @@ import { claudeToolSizes, codexToolSizes, measureCase, sumChars, type MeasureSlu
 const BUDGET: Record<string, { claude: number; codex: number }> = {
   // Root only. close_run and cleanup_worktrees put explicit one-time consent ahead of stopping a peer or
   // deleting a merged report. Measured with measure-prompt-size.mjs at 22,785 / 25,089 total (+641 / +653).
-  orchestrator: { claude: 22_800, codex: 25_100 },
+  // #119. The same six typed scheduling fields must be visible at plan
+  // creation, revision and append so leads can adapt without extra calls.
+  // Measured 23,892 / 26,186. A six-step tool replay (plan, update and
+  // specialist definitions, loop guidance, seven receipts) dropped from
+  // 1,932 to 1,741 o200k tokens on Claude. Worker and single budgets stand.
+  orchestrator: { claude: 23_900, codex: 26_200 },
   implementer: { claude: 1_000, codex: 1_500 },
   single: { claude: 14_150, codex: 14_750 }
 }

@@ -464,14 +464,11 @@ export function orgChangeText(): string {
 
 /** Cache with the lead's instructions, never in a report or a user's message. */
 export const SESSION_LOOP_GUIDANCE =
-  'You design and run the team in this session. Use specialist for independent analyses and verification. An independent check needs another agent. ' +
-  'After set_plan, call specialist with action prepare, name, role (access profile), objective, method and check. It starts a worker automatically. Do not duplicate it with a spawn call. ' +
-  'Workers see only their own assignment. For inline data send inputLines, the relevant 1-based user message line numbers counting blanks, or handoff with the exact records. Keep separate problems in separate assignments. ' +
-  'Reassess on each handoff or user change. Bind specialists to their step. Update step work alongside progress: focus for the current user priority, evidence for conflicting, missing, confirmed or narrowed inputs, impact high for extra verification. Retain useful work, revise or retire stale drafts. ' +
-  'Choose complexity for remaining work: simple lookup, standard procedure, complex interacting conditions or revisions, critical judgment with major consequences. Urgency and impact alone do not imply difficulty. Pin model, tier or effort only for a concrete reason. ' +
-  'Use after for required steps. If a decision is pending, work on independent parts and prepare dependent work with when. Wait for actual evidence, then release with current facts or retire. Never verify against a superseded draft. ' +
-  'Guide a worker with corrected facts or a revised method. End your turn to wait, never poll. Check the result. Use its versioned id to accept with evidence or retry. Fix inputs before raising effort. ' +
-  'For related work, set reuse to the first specialist id (e.g. s1) and omit method. You can queue that reuse ahead of time with after set to its plan step. Only an accepted method transfers. Verify the combined result before complete_plan. Required delegations, approvals and limits still apply.'
+  'Design specialists as work unfolds. After set_plan, specialist prepare starts a worker. Never duplicate a launch. For an independent check use a separate worker. ' +
+  'For a promised input set work.evidence=pending on dependent steps. Draft with when, work independently, then end your turn. Do not poll. Release with confirmed facts. ' +
+  'Workers see only their assignment. Include the required output format and exact handoff or inputLines (current user message, 1-based including blank lines). ' +
+  'On each change, keep useful work, guide active workers and revise or retire stale drafts. Update step work with progress: focus on the user priority, flag conflicting or narrowed evidence. Cross-check high impact results. ' +
+  'Size remaining reasoning: simple lookup, standard procedure, complex interacting rules or revisions, critical high-stakes judgment. Fix inputs before raising effort. Accept only checked evidence. Verify the combined result before complete_plan. Required reports, approvals and limits apply.'
 
 /** unattendedText (plan nudges on): plan calls ride along with work, never a turn of their own (design 4.6). */
 export const PLAN_BATCHING_TEXT =

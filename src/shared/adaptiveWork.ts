@@ -1,7 +1,7 @@
 import { SPECIALIST_COMPLEXITIES } from './types'
 import type { WorkSignals } from './workOrder'
 
-export const EVIDENCE_STATES = ['missing', 'conflicting', 'confirmed', 'narrowed', 'uncertain'] as const
+export const EVIDENCE_STATES = ['pending', 'missing', 'conflicting', 'confirmed', 'narrowed', 'uncertain'] as const
 export const WORK_ADJUSTMENTS = ['conflict', 'narrowed', 'revised', 'retry', 'verified'] as const
 export type WorkAdjustment = (typeof WORK_ADJUSTMENTS)[number]
 export const adjustmentLabels: Record<WorkAdjustment, string> = {

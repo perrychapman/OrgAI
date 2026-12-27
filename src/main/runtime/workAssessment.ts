@@ -14,6 +14,7 @@ export interface Assessment {
  * elevate staffing, set focus, change a check or approve work. */
 export function evidenceState(step: PlanStep | undefined, plan: RunPlan, after: Iterable<string> = []) {
   let evidence = step?.work?.evidence
+  const levels = { pending:4, conflicting:3, missing:2, uncertain:1, confirmed:0, narrowed:0 }
   const adverse = new Map<string,WorkSignals['evidence']>()
   const ids = new Set([...(step?.after ?? []), ...after])
   // Keep distinct dependencies even if their strongest combined signal
@@ -21,9 +22,9 @@ export function evidenceState(step: PlanStep | undefined, plan: RunPlan, after: 
   for (const source of plan.steps) {
     const value = source.work?.evidence
     if (!value || (source !== step && (source.status !== 'done' || !ids.has(source.id)))) continue
-    if (value === 'conflicting' || value === 'missing' || value === 'uncertain') {
+    if (levels[value] > 0) {
       adverse.set(source.id,value)
-      if (value === 'conflicting' || (evidence !== 'conflicting' && (value === 'missing' || evidence !== 'missing'))) evidence = value
+      if (!evidence || levels[value] > levels[evidence]) evidence = value
     }
   }
   return {evidence,adverse}

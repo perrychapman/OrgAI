@@ -63,6 +63,48 @@ function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
 }
 
 describe('session-owned specialists', () => {
+  it('prepares a reversible draft behind a promised input but keeps independent work moving',async()=>{
+    const {loop,ctx,plan,last,record}=fixture(true)
+    ctx.project.maxConcurrentSubagents=1
+    plan.steps=[{id:'p1',title:'Draft',status:'pending',work:{focus:true,evidence:'pending'}},
+      {id:'p2',title:'Known check',status:'pending'}]
+    const started:string[]=[]
+    loop.connect(async launch=>{
+      const ticket=loop.reserve({...spawn,brief:launch.marker})!
+      const id=ticket.stepId!
+      record.agents[id]=worker({id})
+      started.push(id)
+      ticket.started(id)
+    })
+    loop.command({...draft,step:'p1'})
+    loop.command({...draft,step:'p2',objective:'Check known facts'})
+    await vi.waitFor(()=>expect(started).toEqual(['p2']))
+    expect(last()).toMatchObject({conditional:true,attempts:0})
+    plan.steps[0].work={evidence:'confirmed'}
+    record.agents.p2.state='done'
+    loop.changed()
+    await Promise.resolve()
+    expect(started).toEqual(['p2'])
+    expect(loop.command({action:'release',id:'s1.1'})).toMatch(/^REFUSED/)
+    expect(loop.command({action:'release',id:'s1.1',evidence:'Confirmed',handoff:'Use the current value'})).toContain('s1.2')
+    await vi.waitFor(()=>expect(started).toEqual(['p2','p1']))
+    loop.dispose()
+  })
+
+  it('a pending input does not erase an implicit write conflict, even with release evidence',()=>{
+    const {loop,plan,last}=fixture(true)
+    plan.steps=[{id:'p1',title:'Draft',paths:['out'],status:'pending'},
+      {id:'p2',title:'Review',paths:['out/summary'],status:'pending',work:{evidence:'pending'}}]
+    loop.command({...draft,step:'p2'})
+    expect(last()).toMatchObject({phase:'preparing',waitingOn:['p1'],conditional:true})
+    const release={action:'release',id:'s1.1',evidence:'Now available',handoff:'New facts'}
+    expect(loop.command(release)).toMatch(/^REFUSED/)
+    plan.steps[0].status='done'
+    loop.changed()
+    expect(loop.command(release)).toContain('s1.2')
+    expect(loop.reserve({...spawn,brief:'@specialist s1.2'})?.brief).toContain('New facts')
+  })
+
   it.each([true,false])('difficulty and timing do not unpin step staffing (initial focus %s)',focused=>{
     const {loop,plan,last}=fixture(true)
     plan.steps[0].status='done'

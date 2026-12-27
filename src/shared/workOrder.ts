@@ -6,7 +6,8 @@ export interface WorkSignals {
   dueAt?: number
   /** Estimated minutes of work remaining on this task. */
   minutes?: number
-  evidence?: 'missing' | 'conflicting' | 'confirmed' | 'narrowed' | 'uncertain'
+  /** Pending means an outside input is expected. A missing input may be sought now. */
+  evidence?: 'pending' | 'missing' | 'conflicting' | 'confirmed' | 'narrowed' | 'uncertain'
   impact?: 'normal' | 'high'
   complexity?: SpecialistComplexity
 }

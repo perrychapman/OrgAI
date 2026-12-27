@@ -57,6 +57,8 @@ export interface SessionLoopPort {
   directReview?(): string | undefined
   /** A short, once-per-user-turn cue on the existing successful plan result. */
   planHint?(): string | undefined
+  /** Active assignments for which ordinary plan hints must not suggest a second launch. */
+  coveredSteps?(): readonly string[]
   /** Compact status, including any work ready for the next lead turn. */
   context(): string
   /** An event-driven next action. The driver commits it only on delivery. */

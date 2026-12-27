@@ -17,7 +17,8 @@ export async function loadRuntime(root) {
   const source = path => jiti.import(join(root, 'src', path))
   return Object.assign({}, ...await Promise.all([
     source('main/runtime/sessionLoop.ts'), source('main/runtime/staffingBook.ts'),
-    source('main/runtime/staffing.ts'), source('main/runtime/types.ts'), source('shared/defaults.ts')
+    source('main/runtime/staffing.ts'), source('main/runtime/types.ts'), source('shared/defaults.ts'),
+    source('main/runtime/projectMemory.ts'), source('shared/learningRouter.ts')
   ]))
 }
 
@@ -57,7 +58,7 @@ export function replay(runtime, kind, goal, steps) {
     }
   }
   const loop = new SessionLoop({
-    ctx, record, route: () => route, models: () => [
+    ctx, record, history: () => gate.history, route: () => route, models: () => [
       ...Object.entries(models).map(([tier, id]) => ({ tier, id })), { id: alternateModel, tier: 'everyday' }
     ],
     available: () => gate.available, publish: next => { snapshot = next }, redact: text => text
@@ -102,10 +103,23 @@ export function replay(runtime, kind, goal, steps) {
     const entry = item(id)
     return loop.checkedCommand({ action, id: `${entry.id}.${entry.revision}`, ...extra })
   }
+  const criterion = 'Match the selection with the fixture evidence.'
+  // Only the duration case has learned outcomes. Its clock and observations
+  // are the same on each checkout. The ramp represents historic wall time.
+  function learn(id, mode) {
+    const history = gate.history = { entries:[], policy:{mode,autonomy:'guided',shareStats:false},shared:0,lessons:[] }
+    const objective = step(id).title
+    const memory = runtime.chooseProcedure({ctx,role:roles[1],route,history,objective,check:criterion,
+      complexity:'standard',anchors:[],modes:[],revised:false}).record
+    for (const minutes of [8,10,12]) history.entries.push({roleId:'worker',connection:route.connection,
+      model:models.everyday,tier:'everyday',effort:'medium',outcome:'passed',agents:1,interventions:0,retries:0,
+      runId:'older-'+minutes,at:anchor-minutes*minute,memory:{...memory,result:'accepted'},goal:'balanced',
+      task:runtime.classifyTask(objective),duration:minutes*minute})
+  }
   const prepare = async (id, args = {}) => {
     const result = await loop.checkedCommand({ action: 'prepare', role: 'worker', step: id, name: id,
       objective: step(id).title, method: 'Read the supplied fixture and record the selection.',
-      check: 'Match the selection with the fixture evidence.', ...args })
+      check: criterion, ...args })
     assert.doesNotMatch(result, /^REFUSED/)
     await flush()
   }
@@ -136,5 +150,5 @@ export function replay(runtime, kind, goal, steps) {
     for (let id = active(); id; id = active()) await complete(id)
   }
   return { loop, plan, step, item, gate, offers, launches, accepted, checks, check, flush,
-    command, prepare, complete, completeWorker, accept, active, drain }
+    command, prepare, complete, completeWorker, accept, active, drain, learn }
 }

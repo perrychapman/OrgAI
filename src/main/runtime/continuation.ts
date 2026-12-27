@@ -169,8 +169,8 @@ function idList(steps: readonly PlanStep[]): string {
  * uses no graph field (planUsesGraph false) has no own ready steps: without after, every pending step reads as ready,
  * which says nothing about what may run together. Pure.
  */
-export function readySplit(plan: RunPlan, ownRoles: readonly string[] = []): { reports: PlanStep[]; own: PlanStep[] } {
-  const ready = readySteps(plan)
+export function readySplit(plan: RunPlan, ownRoles: readonly string[] = [], covered?: readonly string[]): { reports: PlanStep[]; own: PlanStep[] } {
+  const ready = readySteps(plan).filter(s => !covered?.includes(s.id))
   const reports = reportSteps(ready,ownRoles)
   if (!planUsesGraph(plan.steps)) return { reports, own: [] }
   const ids = new Set(reports.map((s) => s.id))
@@ -182,8 +182,8 @@ export function readySplit(plan: RunPlan, ownRoles: readonly string[] = []): { r
  * step that fits the free slots goes out together in one message, and the root works on its own ready step meanwhile.
  * Without `slots` every ready report counts as fitting. Pure.
  */
-function readyNowText(plan: RunPlan, slots: AgentSlots | undefined, ownRoles: readonly string[] | undefined): string | undefined {
-  const { reports, own } = readySplit(plan, ownRoles)
+function readyNowText(plan: RunPlan, slots: AgentSlots | undefined, ownRoles: readonly string[] | undefined, covered?: readonly string[]): string | undefined {
+  const { reports, own } = readySplit(plan, ownRoles, covered)
   if (reports.length + own.length <= 1) return undefined
   const free = slots ? Math.max(0, slots.free) : reports.length
   const fit = reports.slice(0, free)
@@ -198,10 +198,10 @@ function readyNowText(plan: RunPlan, slots: AgentSlots | undefined, ownRoles: re
  * The instruction sent to the orchestrator when steps remain. The transcript shows continueSummary instead. With two or
  * more ready steps it names them and asks for them to start together (`ready`: the free slots and the root's own role).
  */
-export function continueNudgeText(plan: RunPlan, kind: ProjectKind = 'code', ready: { slots?: AgentSlots; ownRoles?: readonly string[] } = {}): string {
+export function continueNudgeText(plan: RunPlan, kind: ProjectKind = 'code', ready: { slots?: AgentSlots; ownRoles?: readonly string[]; covered?: readonly string[] } = {}): string {
   const remaining = remainingSteps(plan)
   const list = remaining.map((s) => `${s.id} ${s.title}${s.status === 'in_progress' ? ' (in progress)' : s.status === 'blocked' ? ' (blocked)' : ''}`).join('; ')
-  const now = readyNowText(plan, ready.slots, ready.ownRoles)
+  const now = readyNowText(plan, ready.slots, ready.ownRoles, ready.covered)
   return (
     `Harness: plan ${finishedCount(plan)} of ${plan.steps.length} done. Remaining: ${list}. ` +
     (now ?? 'Continue with the next step; mark steps with update_plan as you go. ') +
@@ -387,6 +387,8 @@ export interface NudgeInput {
   slots?: AgentSlots
   /** The orchestrator's own role (slug and name): ready steps naming it are its own work, not reports. */
   ownRoles?: readonly string[]
+  /** The controller already owns launch and review of these steps. */
+  covered?: readonly string[]
   /** readySignature of the last ready set a `ready` nudge was sent for. */
   lastReadySignature?: string
   /** An agent's compactions stopped the automatic continues (compactionThrash) until the user replies. */
@@ -436,7 +438,7 @@ export function nudgeBlocked(input: NudgeInput): string | null {
 function readyNudge(input: NudgeInput): NudgeDecision {
   const { plan, slots } = input
   if (!plan || plan.status !== 'active' || !slots) return { kind: 'none' }
-  const split = readySplit(plan, input.ownRoles)
+  const split = readySplit(plan, input.ownRoles, input.covered)
   const reports = slots.free >= 1 ? split.reports : []
   const own = split.own
   const ready = [...reports, ...own]
@@ -480,7 +482,7 @@ export function nextNudge(rawInput: NudgeInput): NudgeDecision {
   if (!plan) return input.turnsWithoutPlan === 1 ? { kind: 'set-plan', text: setPlanNudgeText(input.planning), summary: SET_PLAN_SUMMARY } : { kind: 'none' }
   if (plan.status !== 'active') return { kind: 'none' }
   if (plan.autoContinues >= Math.max(0, input.maxAutoContinues)) return { kind: 'none', limitReached: true }
-  const ready = { ...(input.slots ? { slots: input.slots } : {}), ...(input.ownRoles ? { ownRoles: input.ownRoles } : {}) }
+  const ready = { slots:input.slots, ownRoles:input.ownRoles, covered:input.covered }
   const text = remainingSteps(plan).length ? continueNudgeText(plan, input.projectKind, ready) : finishNudgeText(plan, input.projectKind)
   return { kind: 'continue', text, summary: continueSummary(plan) }
 }
@@ -581,7 +583,7 @@ export const PROVIDER_RECOVERY_ACTIVITY = 'Retrying after a provider error…'
  * at every check (adapters pass getters over ctx), so RunManager's setLive re-clamp reaches a live driver.
  */
 export interface ContinuationHost {
-  sessionLoop?: Pick<import('./sessionLoopApi').SessionLoopPort, 'next' | 'delivered' | 'completionRefusal' | 'directReview'>
+  sessionLoop?: Pick<import('./sessionLoopApi').SessionLoopPort, 'next' | 'delivered' | 'completionRefusal' | 'directReview' | 'coveredSteps'>
   kind: RunKind
   readonly autoContinue?: boolean
   readonly maxAutoContinues?: number
@@ -982,6 +984,7 @@ export class ContinuationDriver {
       ...(this.host.directAnswerTurn?.() ? { directAnswerOnly: true } : {}),
       ...(this.host.slots ? { slots: this.host.slots() } : {}),
       ...(this.host.ownRoles ? { ownRoles: this.host.ownRoles() } : {}),
+      covered: this.host.sessionLoop?.coveredSteps?.(),
       ...(this.lastReadySignature !== undefined ? { lastReadySignature: this.lastReadySignature } : {}),
       ...(this.host.projectKind ? { projectKind: this.host.projectKind } : {}),
       ...(this.thrashStopped ? { compactionThrash: true } : {}),

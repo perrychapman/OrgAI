@@ -194,6 +194,7 @@ export class StaffingBook {
     // decision for an existing spawn, never authority to launch a worker.
     const eligible = input.specialistStep === undefined
       ? rankWork(unfinishedWork({steps:planSteps}),input.now ?? Date.now())
+        .filter(row => row.task.step.work?.evidence !== 'pending')
         .sort((a,b) => Number(b.task.ready || b.task.step.status === 'in_progress') -
           Number(a.task.ready || a.task.step.status === 'in_progress')).map(row => row.task.step)
       : planSteps.filter(s => s.id === input.specialistStep)

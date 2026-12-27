@@ -1118,6 +1118,25 @@ describe('nextNudge: ready', () => {
     mk([step('p1', 'Design', 'done'), step('p2', 'Build API', 'pending', { staff: { role: 'implementer' } }), step('p3', 'Build UI', 'pending', { staff: { role: 'implementer' } }), step('p4', 'Own work', 'pending')], over)
   const ri = (over: Partial<NudgeInput> = {}): NudgeInput => input({ plan: rp(), liveReports: 2, slots: { free: 6, limit: 8 }, ownRoles: ['lead', 'Lead'], ...over })
 
+  it('keeps a promised input out of ready hints but can still seek missing evidence',()=>{
+    const plan=rp()
+    plan.steps[1].work={focus:true,evidence:'pending'}
+    plan.steps[2].work={evidence:'missing'}
+    expect(readyReports(plan).map(s=>s.id)).toEqual(['p3'])
+    plan.steps[1].work.evidence='confirmed'
+    expect(readyReports(plan).map(s=>s.id)).toEqual(['p2','p3'])
+  })
+
+  it('leaves steps with an existing specialist out of ordinary launch suggestions',()=>{
+    const plan=rp()
+    plan.steps[1].work={focus:true}
+    const occupied=nextNudge(ri({plan,covered:['p2','p4']}))
+    expect(occupied.readySignature).toBe('p3')
+    expect(occupied.text).not.toContain('p2')
+    expect(nextNudge(ri({plan,covered:['p2','p3','p4']})).kind).toBe('none')
+    expect(nextNudge(ri({plan,covered:[],lastReadySignature:'p3'})).kind).toBe('ready')
+  })
+
   it('renudges for a new winner among the same ready steps only if the slot is contested',()=>{
     const plan=rp()
     const slots={free:1,limit:2}

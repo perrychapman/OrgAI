@@ -66,6 +66,7 @@ interface Item {
   /** A conditional draft suspended by a new user message can only be
    * released explicitly, with current evidence and a fresh handoff. */
   awaitingUpdate?: boolean
+  releasedPending?: boolean
   explicitComplexity?: Input['complexity']
   explicit: Pick<Input,'tier'|'model'|'effort'>
   refs: string[]
@@ -536,7 +537,9 @@ export class SessionLoop implements SessionLoopPort {
         if (step.status === 'blocked') waiting.add(step.id)
         // Explicit graph dependencies and overlapping writer paths both apply
         // when the lead has already marked its step in progress.
-        const steps = plan.steps.map(s => s === step ? { ...s, status: 'pending' as const } : s)
+        // The assignment's own conditional holds a promised input. Evaluate
+        // graph edges independently, including on an explicit release.
+        const steps = plan.steps.map(s => s === step ? { ...s, status: 'pending' as const, work:undefined } : s)
         for (const id of stepViews({ steps })[plan.steps.indexOf(step)].waitingOn) waiting.add(id)
       }
     }
@@ -617,6 +620,13 @@ export class SessionLoop implements SessionLoopPort {
     // A newer, specific specialist assessment can refine a broad plan
     // estimate. Once the plan estimate itself changes it takes precedence.
     if (item.originalPlanLevel !== work?.complexity) delete item.originalPlanLevel
+    if (evidence !== 'pending') delete item.releasedPending
+    // The lead can reserve a method before a promised input arrives. A
+    // clock, a slot or a bare status change must not spend that worker turn.
+    if (evidence === 'pending' && !item.when && !item.releasedPending) {
+      item.when = 'The promised input is available.'
+      this.change(item,{conditional:true})
+    }
     const next = assessWork(item.initialLevel, item.originalPlanLevel ? undefined : work, evidence, item.reasoningRetry)
     const complexity = next.complexity
     if (v.complexity === complexity) return
@@ -1121,6 +1131,7 @@ export class SessionLoop implements SessionLoopPort {
     const item: Item = {
       refs, chosenSteps, procedure, revised, explicitComplexity, explicit, turn:this.inputRevision,
       initialLevel, originalPlanLevel, reasoningRetry, explicitAfter, taskScope:step && scopeOf(step),
+      releasedPending:args.action === 'release',
       preparedAt:prior?.preparedAt ?? Date.now(),
       view, roleId: role.id, routeKey: this.routeKey(role), planGoal: plan.goal,
       stepIdentity: step && identity(step), method, job, after, requested, inputs: new Map(),
@@ -1467,6 +1478,12 @@ export class SessionLoop implements SessionLoopPort {
     }
     return 'Check the outstanding specialists before completion. Accept a checked result, retry with a changed method or retire obsolete work. ' +
       open.map(i => version(i.view) + ' ' + i.view.phase).join(', ')
+  }
+
+  coveredSteps(): string[] {
+    const goal = this.plan?.goal
+    return [...this.items.values()].flatMap(i =>
+      i.view.stepId && i.planGoal === goal && i.view.phase !== 'retired' ? [i.view.stepId] : [])
   }
 
   context(): string {

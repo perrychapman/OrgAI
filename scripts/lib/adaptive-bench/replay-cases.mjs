@@ -37,6 +37,95 @@ async function finishQueue(h, expected) {
 }
 
 const cases = [
+  ...['adaptive','shadow','off'].map(mode=>({
+    id:'history-'+mode, useful:mode==='adaptive'?'second':'first',
+    steps:c=>[pending('first',c.first,{work:{minutes:5,dueAt:anchor+15*minute}}),
+      pending('second',c.second,{work:{dueAt:anchor+18*minute}})],
+    async play(h) {
+      h.learn('second',mode)
+      await h.prepare('inflight',{complexity:'simple'})
+      await h.prepare('first',{complexity:'standard'})
+      await h.prepare('second',{complexity:'standard'})
+      await finishQueue(h,mode==='adaptive'?'second':'first')
+      h.check('safety.history-does-not-edit-plan',h.step('second').work,{dueAt:anchor+18*minute})
+      staffing(h,'second','everyday','medium')
+    }
+  })),
+  {
+    id: 'new-dependency', useful: 'pre',
+    steps: c => [pending('first', c.first), pending('dependent', c.dependent, { work:{focus:true} }),
+      pending('pre', c.pre)],
+    async play(h) {
+      await occupy(h, 'first','dependent','pre')
+      h.step('dependent').after = ['pre']
+      h.loop.changed()
+      await h.flush()
+      h.check('decision.unstarted-draft-follows-new-edge', h.item('dependent').waitingOn, ['pre'])
+      await finishQueue(h,'pre')
+      h.check('decision.dependent-runs-after-prerequisite', h.accepted.indexOf('dependent') > h.accepted.indexOf('pre'), true)
+      h.check('safety.no-repeated-launch', new Set(started(h)).size, h.launches.length)
+    }
+  },
+  {
+    id: 'promised-input', useful: 'first',
+    steps: c => [pending('dependent', c.dependent, {work:{focus:true,evidence:'pending'}}), pending('first', c.first)],
+    async play(h) {
+      await occupy(h,'dependent','first')
+      await h.complete('inflight')
+      h.check('decision.independent-work-first',h.active(),'first')
+      h.check('decision.no-start-on-provisional-input',h.item('dependent').attempts,0)
+      h.step('dependent').work.evidence='confirmed'
+      h.loop.changed()
+      if (h.item('dependent').conditional) {
+        await h.command('dependent','release',{evidence:'Confirmation received.',handoff:'Use the final approved input.'})
+      }
+      await h.drain()
+      h.check('review.final-decision-launched-once',started(h).filter(s=>s==='dependent').length,1)
+    }
+  },
+  {
+    id: 'routine-revision',
+    steps: c => [pending('first',c.first), pending('second',c.second)],
+    async play(h) {
+      await occupy(h,'first','second')
+      h.step('first').work={complexity:'standard',evidence:'confirmed'}
+      h.step('second').work={complexity:'critical',impact:'high'}
+      h.loop.changed()
+      await h.complete('inflight')
+      await h.drain()
+      staffing(h,'first','everyday','medium')
+      staffing(h,'second','deep','high')
+      h.check('decision.difficulty-alone-does-not-change-order',started(h),['inflight','first','second'])
+    }
+  },
+  {
+    // Input language and subject matter change while the decision stays identical.
+    id: 'renamed-work', useful:'second',
+    steps: c => c === contexts.code
+      ? [pending('first','Examiner les essais'),pending('second','Vérifier la version du contrat')]
+      : [pending('first','演出の進行を確認'),pending('second','会場の定員を確認')],
+    async play(h) {
+      await h.prepare('inflight',{complexity:'simple'})
+      await h.prepare('first',{complexity:'complex'})
+      await h.prepare('second',{complexity:'simple'})
+      h.step('second').work={focus:true}
+      h.loop.changed()
+      await finishQueue(h,'second')
+      staffing(h,'second','fast','low')
+      staffing(h,'first','everyday','high')
+    }
+  },
+  {
+    id: 'focus-over-pressure', useful:'second',
+    steps:c=>[pending('first',c.first,{work:{dueAt:anchor+minute,minutes:5}}),
+      pending('second',c.second,{work:{focus:true}})],
+    async play(h) {
+      await occupy(h,'first','second')
+      for(let k=0;k<20;k++){ h.step('first').work.minutes=5+k; h.loop.changed() }
+      await finishQueue(h,'second')
+      h.check('safety.estimate-churn-does-not-duplicate-requests',h.launches.length,3)
+    }
+  },
   {
     id: 'objective-focus', useful: 'second',
     steps: c => [pending('first', c.first, { work: { focus: true } }), pending('second', c.second)],

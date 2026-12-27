@@ -140,7 +140,7 @@ export function stepViews(plan: GraphPlanLike): StepView[] {
   return steps.map((s) => {
     if (finished(s)) return { state: 'finished', waitingOn: [] }
     if (s.status === 'in_progress') return { state: 'running', waitingOn: [] }
-    if (s.status === 'blocked') return { state: 'blocked', waitingOn: [] }
+    if (s.status === 'blocked' || s.work?.evidence === 'pending') return { state: 'blocked', waitingOn: [] }
     const waitingOn: string[] = []
     for (const id of [...(s.after ?? []), ...(pathFirsts.get(s.id) ?? [])]) {
       if ((s.after ?? []).includes(id) && !exists.has(id)) continue
