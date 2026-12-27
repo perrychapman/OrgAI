@@ -43,6 +43,22 @@ function fixtureAnswers(kind, revision) {
   return Object.fromEntries(mapFixture(kind, revision).cases.map((c, i) => [i + 1, c.answer]))
 }
 
+test('the explicit answer probe changes one question per project, preserving gold, prompts across arms and strict grades',()=>{
+  for(const kind of ['code','engagement']) for(const revision of [1,2]) {
+    const original=trialFor('mapped',kind,revision).trial
+    const probe = arm=>createLiveMapTrial({kind,map:{arm,revision,explicit:true}}, {}, checked, ()=>{throw new Error('unexpected')})
+    const first=probe('mapped'), second=probe('lexical')
+    equal(first.prompt,second.prompt)
+    const rows=original.prompt.split('\n')
+    equal(first.prompt.split('\n').filter((t,i)=>t!==rows[i]).length,1)
+    const values=fixtureAnswers(kind,revision)
+    equal(first.grade([],JSON.stringify(values)).correct,8)
+    values[kind==='code'?7:8]='Truly incorrect'
+    equal(first.grade([],JSON.stringify(values)).correct,7)
+    deepEqual(first.grade([],JSON.stringify(values)).grades,original.grade([],JSON.stringify(values)).grades)
+  }
+})
+
 test('scores all questions and keeps response formatting separate from correctness', () => {
   const { cases } = mapFixture('code', 2)
   const answers = { ...fixtureAnswers('code', 2), 1: ' 05.0 ', 2: ' RCPT ', 6: ' `./src\\delivery\\route.mjs` ', 7: '', 8: 'wrong' }

@@ -25,8 +25,8 @@ export function validateMapOptions(values, check) {
   check(rawRevision === '1' || rawRevision === '2', 'invalid-map-revision')
   check(!['--objective', '--tier-trial', '--lead-effort'].some(flag => values.has(flag)) &&
     !(dry && values.has('--map-trial')), 'choose-one-live-test')
-  check(!dry || [...values.keys()].every(flag => ['--map-dry-run', '--engagement', '--revision'].includes(flag)), 'invalid-map-dry-run-arguments')
-  return { arm, revision: Number(rawRevision), dry }
+  check(!dry || [...values.keys()].every(flag => ['--map-dry-run', '--engagement', '--revision','--explicit-values'].includes(flag)), 'invalid-map-dry-run-arguments')
+  return { arm, revision: Number(rawRevision), dry, ...(values.has('--explicit-values') ? {explicit:true} : {}) }
 }
 
 function cleanAnswer(value) {
@@ -276,7 +276,16 @@ function lexicalLookup(files, { query, file, budget }) {
 
 export function createLiveMapTrial(options, telemetry, check, fail) {
   const { arm, revision, dry } = options.map
-  const { sources, cases, charter, engagementNotes } = fixtureFor(options.kind, revision)
+  const { sources, cases:original, charter, engagementNotes } = fixtureFor(options.kind, revision)
+  // Additional experiment only. A public entry point may mean a module
+  // path, an indirect batch caller, or the directly affected function.
+  // Keep all historical grades, source data and answer keys unchanged.
+  const cases = options.map.explicit ? original.map(c=>{
+    if (c.id==='code-critical-impact') return {...c,question:'Which exported function directly calls the review route affected by a change to canReview? Give only the function identifier.'}
+    if (c.id==='eng-critical-impact') return {...c,question:c.question+' Give only the two full names, in that order, separated by a comma.'}
+    return c
+  }) : original
+  if (options.map.explicit) telemetry.wording = 'explicit-values'
   check(cases.length === mapMaxCalls && cases.every(c => budgets[c.level]), 'invalid-map-fixture')
   const navigation = []
   const lookedUp = new Set()

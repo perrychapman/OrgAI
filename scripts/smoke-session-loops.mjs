@@ -7,6 +7,7 @@
 //   node scripts/smoke-session-loops.mjs --map-dry-run mapped [--engagement] [--revision 2]
 //   node scripts/smoke-session-loops.mjs --yes --provider codex --model gpt-6-luna --budget 0.65 --map-trial lexical
 // A separate --tier-trial goal --goal-retry probe permits four worker turns.
+// --explicit-values clarifies one ambiguous answer type per map fixture.
 // Codex's dollar estimate is based on reported usage. It can lag the current turn and is not a provider-side cap.
 
 import { spawn, spawnSync } from 'node:child_process'
@@ -40,7 +41,7 @@ function parse(args) {
   for (let i = 0; i < args.length; i++) {
     const flag = args[i]
     check(!values.has(flag), 'invalid-arguments')
-    if (flag === '--yes' || flag === '--objective' || flag === '--engagement' || flag === '--goal-retry') values.set(flag, true)
+    if (flag === '--yes' || flag === '--objective' || flag === '--engagement' || flag === '--goal-retry' || flag === '--explicit-values') values.set(flag, true)
     else {
       check(['--provider', '--model', '--budget', '--tier-trial', '--lead-effort', '--map-trial', '--map-dry-run', '--revision'].includes(flag) && args[i + 1] && !args[i + 1].startsWith('--'), 'invalid-arguments')
       values.set(flag, args[++i])
@@ -51,6 +52,7 @@ function parse(args) {
   check(!goalRetry || values.get('--tier-trial') === 'goal','retry-probe-requires-goal')
   const map = values.has('--map-trial') || values.has('--map-dry-run') ? validateMapOptions(values, check) : undefined
   check(map || !values.has('--revision'), 'revision-requires-map-trial')
+  check(map || !values.has('--explicit-values'), 'explicit-values-requires-map-trial')
   if (map?.dry) return { provider: 'mock', model: 'mock', kind, map }
   const provider = values.get('--provider')
   const model = values.get('--model')
