@@ -44,7 +44,17 @@ When a worker needs records from the user's current message, the lead can select
 
 On an eligible team run, the existing first-turn reminder can ask a lightweight lead to check a complex, risky or parallel request that received a direct, tool-free answer. The same applies to a request for extra verification. A lead closing a plan with only planning activity can receive a single reminder to check the error-prone parts. This applies from three work steps, or two with a Fast or low-effort lead. The lead decides how to check the work. A simple answer can stay with the lead. This does not bypass plan approval, a hold, a user's instruction to work alone or a project's review settings.
 
+## Project memory
+
+On desktop team runs, the lead can adapt a check from the same project, role, task and connection. The local learning store holds step names, outcome flags and fingerprints for up to 90 days. The original instructions, reports, source contents and client facts stay out of that store. A changed source calls for a comparison. A correction calls for a fresh check. Use **History → Agents → Run feedback** to mark a session corrected or forget its learning. No setup is required.
+
+Learning a procedure and choosing a cheaper worker require different evidence. An unpinned assignment can switch based on project results after at least two comparable runs on the baseline and three other runs on the cheaper configuration passed independent checks. Costs must be known, and even the most expensive qualifying alternative must beat the cheapest baseline example. The host rechecks permissions and current prices. Critical work is excluded from this optimization.
+
+An authorized lead can call `project_map` to locate code, callers and tests or current engagement evidence. It can follow a result by reference and line number. The lead verifies cited versions before worker startup and acceptance. A source reference never grants a worker new access.
+
 ## Reproducing the checks
+
+`node scripts/bench-project-memory.mjs` exercises repeat runs, changed sources and corrections offline. For a desktop walkthrough after building, run `node e2e/project-memory.mjs` and then add `--engagement`. The opt-in goal comparison normally allows three worker turns. `--goal-retry` with `--tier-trial goal` allows the fixture's fourth worker turn. All live tests require prior approval.
 
 For a less directed live comparison, `--tier-trial goal` passes a single request with three independently checkable answers. The benchmark leaves the lead's delegation, verification and acceptance decisions intact. It scores the combined answer after automatic continuation settles. `--lead-effort medium` or `--lead-effort high` changes just the lead for this comparison. The default test lead uses low effort to expose under-verification. This is a deliberate test setting, separate from the project's configured lead effort.
 

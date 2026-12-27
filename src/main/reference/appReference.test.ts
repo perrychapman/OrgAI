@@ -47,6 +47,15 @@ describe('corpus', () => {
     }
     expect(docs.README).not.toMatch(/terminal\s+access/i)
   })
+  it('finds automatic project memory and run feedback in the product help',async()=>{
+    const ref=createAppReference()
+    const result=await ref.query({action:'search',query:'project memory'}, {status:false})
+    expect(result.text).toContain('doc:session-loops#project-memory')
+    const details=await ref.query({action:'read',id:'doc:session-loops#project-memory'},{status:false})
+    expect(details.text).toContain('History → Agents → Run feedback')
+    expect(details.text).toContain('No setup is required')
+  })
+
   it('leaves out the withdrawn CLI designs and embeds the new command table (no removed commands)', () => {
     const keys = Object.keys(bundledDocs())
     for (const gone of ['cli-approvals', 'cli-spec', 'cli-standalone']) expect(keys).not.toContain(gone)

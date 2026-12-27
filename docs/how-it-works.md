@@ -163,6 +163,13 @@ its check and staffing. **View agent** or **View attempt** opens the correspondi
 means the lead reviewed the result. Separate required reviews and tests still have to pass. Ending a session
 keeps display history and discards the temporary definitions. The saved team stays unchanged.
 
+**Project memory works automatically.** On a desktop team run, the lead can reuse a check that worked
+before. It verifies cited sources again. A code map helps find definitions and callers. For engagements,
+the same lookup covers the charter, notes and current knowledge.
+
+To correct a result, open **History → Agents → Run feedback** on that session. **Forget learning** removes
+its learning data and leaves the session in History. Optional controls are under **Settings → Models → Run learning**.
+
 See [How a session chooses and checks specialists](design/session-loops.md) for limits and examples.
 
 ## Unattended execution
