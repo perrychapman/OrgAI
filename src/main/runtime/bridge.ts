@@ -94,6 +94,10 @@ interface Child {
   completion?: Promise<void>
   cancelled?: boolean
   stopFailed?: boolean
+  /** A specialist may still accrue charges after a stop request. Only the
+   * adapter's finished signal releases this slot and resolves its report. */
+  afterStop?: () => void
+  closed?: boolean
   agentId: string
   handle: string
   role: Role
@@ -225,7 +229,7 @@ export class BridgedSessions {
 
   activeCount(): number {
     let n = 0
-    for (const c of this.children.values()) if (!c.done || c.integrating) n++
+    for (const c of this.children.values()) if (!c.done || c.afterStop || c.integrating) n++
     return n
   }
 
@@ -237,7 +241,7 @@ export class BridgedSessions {
   liveWiderThan(mode: PermissionMode): number {
     let n = 0
     for (const c of this.children.values()) {
-      if (c.done) continue
+      if (c.done && !c.afterStop) continue
       const wider = c.startMode === undefined || (c.startMode !== mode && canNarrowPermissionMode(c.startMode, mode))
       if (wider || (c.acceptEditsGranted && overlaidByAcceptEdits(mode))) n++
     }
@@ -259,7 +263,7 @@ export class BridgedSessions {
       (wt.branch === 'worktree-agent-' + c.agentId || c.integration?.worktreeOf(c.agentId)?.path === wt.path))
     if (!child) return
     const owned = child.integration?.worktreeOf(child.agentId)
-    if (!child.done || child.integrating || !owned || owned.branch !== wt.branch || owned.path !== wt.path)
+    if (!child.done || child.afterStop || child.integrating || !owned || owned.branch !== wt.branch || owned.path !== wt.path)
       return Promise.resolve(`${wt.branch}: still owned by a specialist. Wait for the handoff.`)
     if (!child.reported || child.cancelled)
       return Promise.resolve(`${wt.branch}: held after an incomplete assignment. Inspect the saved work before integrating it.`)
@@ -279,10 +283,9 @@ export class BridgedSessions {
 
   async stopSpecialist(id: string): Promise<boolean> {
     const child = this.children.get(id)
-    if (!child?.specialist || (child.done && !child.integrating && !child.stopFailed)) return false
+    if (!child?.specialist || (child.done && !child.integrating && !child.afterStop)) return false
     child.cancelled = true
     if (child.stopFailed && child.session) {
-      child.stopFailed = false
       child.stopped = this.stopChild(child, child.session)
     } else this.finish(child, false, 'Stopped by the user.', 'stopped')
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -296,7 +299,7 @@ export class BridgedSessions {
         })(),
         new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new StopUnconfirmed()), BRIDGE_STOP_TIMEOUT_MS) })
       ])
-      if (child.stopFailed) throw new StopUnconfirmed()
+      if (child.afterStop) throw new StopUnconfirmed()
       return true
     } finally {
       if (timer) clearTimeout(timer)
@@ -698,7 +701,11 @@ export class BridgedSessions {
     const p0 = parentNow()
     const agent = (id: string | undefined): string | undefined => (id === undefined ? undefined : this.mapId(child, id))
     const withAgent = <T extends { agentId?: string }>(req: T): T => (typeof req.agentId === 'string' ? { ...req, agentId: this.mapId(child, req.agentId) } : req)
-    const caller = (c: KnowledgeCaller): KnowledgeCaller => (c.agentId === undefined ? c : { ...c, agentId: this.mapId(child, c.agentId) })
+    const inactive = () => child.specialist && (child.cancelled || child.done)
+    const caller = (c: KnowledgeCaller): KnowledgeCaller => {
+      if (inactive()) throw new Error('This assignment ended.')
+      return c.agentId === undefined ? c : { ...c, agentId: this.mapId(child, c.agentId) }
+    }
     const refuse = (what: string): void => {
       this.deps.log?.warn(`Bridged report ${child.handle}: ${what} is not available to a bridged report.`)
     }
@@ -755,6 +762,7 @@ export class BridgedSessions {
       autoContinue: false,
       maxAutoContinues: 0,
       bridgedChild: { agentId: child.agentId, parentAgentId: child.parentAgentId, roleId: child.role.id },
+      ...(child.specialist ? { callerCurrent: (id: string) => !inactive() && parentNow().callerCurrent?.(this.mapId(child, id)) !== false } : {}),
       assignmentCurrent: () => !child.done && parentNow().callerCurrent?.(child.parentAgentId)!==false &&
         (child.parentAgentId===ROOT_AGENT_ID || this.deps.agents().some(a=>a.id===child.parentAgentId && isLiveAgent(a))) &&
         !parentNow().planSpawnRefusal?.() && (this.budgetLeft() ?? Infinity)>0,
@@ -797,16 +805,21 @@ export class BridgedSessions {
       },
       // Cards: only display text is redacted (summary, question, option descriptions, reasons). Tool input, rules, option
       // labels and the MCP spec stay exact because decisions and rule matching depend on them.
-      requestPermission: (req) => {
+      requestPermission: async (req) => {
+        const denied = { behavior: 'deny' as const, message: 'This assignment ended.' }
+        if (inactive()) return denied
         const s = this.secrets()
-        return parentNow().requestPermission(withAgent({ ...req, summary: redactText(req.summary, s) }))
+        const decision = await parentNow().requestPermission(withAgent({ ...req, summary: redactText(req.summary, s) }))
+        return inactive() ? denied : decision
       },
-      requestQuestion: (req, opts) => {
+      requestQuestion: async (req, opts) => {
+        if (inactive()) return { selected: [] }
         const s = this.secrets()
-        return parentNow().requestQuestion(
+        const answer = await parentNow().requestQuestion(
           withAgent({ ...req, question: redactText(req.question, s), options: (Array.isArray(req.options) ? req.options : []).map((o) => (o.description === undefined ? o : { ...o, description: redactText(o.description, s) })) }),
           opts
         )
+        return inactive() ? { selected: [] } : answer
       },
       requestProposal: async () => {
         refuse('Proposals')
@@ -839,8 +852,16 @@ export class BridgedSessions {
     const pass = <K extends keyof RuntimeContext>(key: K): void => {
       if (typeof p0[key] === 'function') (ctx as unknown as Record<string, unknown>)[key] = (...a: unknown[]) => (parentNow()[key] as unknown as (...x: unknown[]) => unknown)?.(...a)
     }
-    if (p0.requestPermissionRules) ctx.requestPermissionRules = (req) => parentNow().requestPermissionRules!(withAgent({ ...req, reason: redactText(req.reason, this.secrets()) }))
-    if (p0.requestMcpInstall) ctx.requestMcpInstall = (req) => parentNow().requestMcpInstall!(withAgent({ ...req, reason: redactText(req.reason, this.secrets()) }))
+    if (p0.requestPermissionRules) ctx.requestPermissionRules = async (req) => {
+      if (inactive()) return { behavior: 'deny' }
+      const decision = await parentNow().requestPermissionRules!(withAgent({ ...req, reason: redactText(req.reason, this.secrets()) }))
+      return inactive() ? { behavior: 'deny' } : decision
+    }
+    if (p0.requestMcpInstall) ctx.requestMcpInstall = async (req) => {
+      if (inactive()) return { approved: false, scope: 'run' }
+      const decision = await parentNow().requestMcpInstall!(withAgent({ ...req, reason: redactText(req.reason, this.secrets()) }))
+      return inactive() ? { approved: false, scope: 'run' } : decision
+    }
     for (const k of [
       'searchMcpRegistry',
       'mcpServers',
@@ -890,7 +911,21 @@ export class BridgedSessions {
   // ---------- the child's events ----------
 
   private childEvent(child: Child, e: RunEvent): void {
-    if (child.done) return
+    if (child.done) {
+      // The provider may flush final counters while closing. Do not let
+      // late text, status or results revive the worker or authorize a merge.
+      if (child.afterStop && e.type === 'agent.upsert') {
+        const id = this.mapId(child, e.agent.id)
+        const prior = child.agents.get(id)
+        if (!prior) return
+        const { model, usage, inputTokens, outputTokens, costUsd } = e.agent
+        const agent = { ...prior, inputTokens, outputTokens, costUsd,
+          ...(model ? { model } : {}), ...(usage ? { usage } : {}) }
+        child.agents.set(id, agent)
+        this.deps.emit({ type: 'agent.upsert', runId: this.deps.parent().run.id, agent: redactDeep(agent, this.secrets()) })
+      }
+      return
+    }
     const parent = this.deps.parent()
     const secrets = this.secrets()
     parent.noteActivity?.('subagent')
@@ -916,6 +951,7 @@ export class BridgedSessions {
         const isRoot = a.id === ROOT_AGENT_ID
         const mapped: AgentInstance = {
           ...a,
+          ...(isRoot && child.specialist && !isLiveAgent(a) ? { state: 'idle' as const, activity: 'Finishing report' } : {}),
           ...(isRoot && child.integration ? { worktree: child.integration.worktreeOf(child.agentId) } : {}),
           id: this.mapId(child, a.id),
           parentId: isRoot ? child.parentAgentId : a.parentId ? this.mapId(child, a.parentId) : child.agentId,
@@ -969,13 +1005,44 @@ export class BridgedSessions {
   // ---------- start, completion, stop ----------
 
   private async stopChild(child: Child, session: RuntimeSession): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    child.stopFailed = false
     try {
-      await session.stop()
-      await session.finished
+      const stop = session.stop().then(() => session.finished)
+      if (!child.specialist) return await stop
+      await Promise.race([stop, session.finished, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new StopUnconfirmed()), BRIDGE_STOP_TIMEOUT_MS)
+      })])
     } catch {
+      if (child.closed) return
       child.stopFailed = true
+      if (child.specialist) {
+        child.cancelled = true
+        this.stopping(child, 'Stop unconfirmed. Retry Stop or end the session.')
+      }
       this.deps.log?.warn('A report did not confirm its stop. Its worktree will stay separate.')
+    } finally {
+      if (timer) clearTimeout(timer)
     }
+  }
+
+  private stopping(child: Child, activity: string): void {
+    const a = child.agents.get(child.agentId)
+    if (!a) return
+    const agent: AgentInstance = { ...a, state: 'idle', activity,
+      ...(child.cancelled && a.worktree ? { worktree: { ...a.worktree, status: 'held' as const } } : {}) }
+    child.agents.set(a.id, agent)
+    this.deps.emit({ type: 'agent.upsert', runId: this.deps.parent().run.id, agent: redactDeep(agent, this.secrets()) })
+  }
+
+  private closed(child: Child, failed = false): void {
+    child.closed = true
+    if (!child.afterStop) return
+    if (failed) child.cancelled = true
+    child.stopFailed = false
+    const settle = child.afterStop
+    delete child.afterStop
+    settle()
   }
 
   /** Isolated specialists use exactly the parent's normal test, review,
@@ -1013,13 +1080,17 @@ export class BridgedSessions {
   private async run(child: Child, adapter: RuntimeAdapter, ctx: RuntimeContext): Promise<void> {
     try {
       if (child.specialist && ctx.assignmentCurrent?.() === false) throw new Error('This specialist is no longer active.')
-      const opening = adapter.start(ctx)
+      const opening = child.specialist ? Promise.resolve().then(() => {
+        if (child.done || ctx.assignmentCurrent?.() === false) throw new Error('Cancelled before starting.')
+        return adapter.start(ctx)
+      }) : adapter.start(ctx)
       child.opening = opening.then(
         () => {},
         () => {}
       )
       const session = await opening
       child.session = session
+      if (child.specialist) void session.finished.then(() => this.closed(child), () => this.closed(child, true))
       if (child.done) {
         // Stopped (stopAll or a failure) while opening: end the session that just came up.
         child.stopped = this.stopChild(child, session)
@@ -1035,6 +1106,7 @@ export class BridgedSessions {
       )
       this.maybeComplete(child)
     } catch (e) {
+      if (child.specialist && !child.session) this.closed(child, true)
       this.finish(child, false, `Bridged report failed: ${errorText(e)}`)
     }
   }
@@ -1066,6 +1138,18 @@ export class BridgedSessions {
     child.done = true
     if (child.poll) clearTimeout(child.poll)
     child.poll = undefined
+    if (child.specialist && !child.closed && (child.opening || child.session)) {
+      child.afterStop = () => child.cancelled
+        ? this.settle(child, false, 'Stopped before the report could be accepted.', 'stopped')
+        : this.settle(child, ok, text, outcome)
+      this.stopping(child, child.cancelled ? 'Stopping report' : 'Finishing report')
+      if (child.session) child.stopped = this.stopChild(child, child.session)
+      return
+    }
+    this.settle(child, ok, text, outcome)
+  }
+
+  private settle(child: Child, ok: boolean, text: string, outcome: RunOutcome): void {
     const parent = this.deps.parent()
     const secrets = this.secrets()
     if (child.specialist) {
@@ -1086,7 +1170,7 @@ export class BridgedSessions {
       }
     }
     const session = child.session
-    if (session) {
+    if (session && !child.specialist) {
       child.stopped = this.stopChild(child, session)
     }
     const result: BridgeSpawnResult = { agentId: child.agentId, handle: child.handle, text: cutResult(redactText(text, secrets)), ok, ...(outcome === 'stopped' ? { stopped: true } : {}) }
@@ -1146,5 +1230,6 @@ export class BridgedSessions {
       })
     ])
     if (timer) clearTimeout(timer)
+    if (list.some(c => c.afterStop)) throw new StopUnconfirmed()
   }
 }

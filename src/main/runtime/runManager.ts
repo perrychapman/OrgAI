@@ -7424,7 +7424,8 @@ export class RunManager {
     if (!agent) return { stopped: false, reason: 'That agent is not in this run.' }
     if (agent.id === ROOT_AGENT_ID || agent.parentId === null) return { stopped: false, reason: 'The orchestrator cannot be stopped on its own. End the session instead.' }
     const session = active.session
-    if (!session?.stopAgent) return { stopped: false, reason: 'This provider cannot stop one agent; interrupt the run instead.' }
+    const specialist = active.bridge?.ownsSpecialist(agent.id) ? active.bridge : undefined
+    if (!specialist && !session?.stopAgent) return { stopped: false, reason: 'This provider cannot stop one agent; interrupt the run instead.' }
     // Invalidate the entire subtree before the provider starts interrupting descendants.
     // A failed stop admits new requests but never revives an earlier approval.
     const subtree = new Set([agent.id])
@@ -7444,15 +7445,15 @@ export class RunManager {
         if (subtree.has(id)) (active.stoppedCallers ??= new Set()).add(id)
       }
       this.cancelSpecialistReviews(active, agent.id)
-      const stopped = active.bridge?.ownsSpecialist(agent.id)
-        ? await active.bridge.stopSpecialist(agent.id)
-        : await session.stopAgent(agent.id, markStopped)
+      const stopped = specialist
+        ? await specialist.stopSpecialist(agent.id)
+        : await session!.stopAgent!(agent.id, markStopped)
       if (!stopped) return { stopped: false, reason: 'That agent has already finished or cannot be stopped now.' }
       markStopped(agent.id)
       return { stopped: true }
     } catch (e) {
       if (e instanceof StopUnconfirmed) {
-        return { stopped: false, reason: 'Stop is pending for a report that was starting. Work and charges may continue. Check the team and retry Stop, or end the session to stop all work.' }
+        return { stopped: false, reason: 'Stop is pending for this report. Work and charges may continue. Check the team and retry Stop, or end the session to stop all work.' }
       }
       log.warn(`Run ${active.summary.id}: stopping agent ${logText(agent.id)} failed: ${(e as Error)?.message ?? e}`)
       return { stopped: false, reason: 'The provider could not stop that agent.' }

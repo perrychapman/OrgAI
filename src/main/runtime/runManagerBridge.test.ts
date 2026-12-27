@@ -34,6 +34,7 @@ interface Fake {
   adapter: RuntimeAdapter
   ctxs: RuntimeContext[]
   stops: number
+  rejectStopOnce?: boolean
   onInterrupt?: () => void
   /** The adapter's sessions end when stopped. */
   settlement: SessionSettlement
@@ -66,6 +67,10 @@ function fake(id: 'claude' | 'codex', model: string, onStart?: Fake['onStart']):
         interrupt: async () => { f.onInterrupt?.() },
         stop: async () => {
           f.stops++
+          if (f.rejectStopOnce) {
+            f.rejectStopOnce = false
+            throw new Error('Unconfirmed')
+          }
           ctx.emit({ type: 'run.status', runId: ctx.run.id, status: 'finished' })
           end()
         },
@@ -499,6 +504,35 @@ describe('RunManager bridged reports', () => {
     await tick()
     expect(claude.ctxs[3]!.bridge).toBeUndefined()
     await m.stop(r.id)
+  })
+
+  it('End session retries a failed specialist stop and still prices counters flushed before shutdown', async () => {
+    const claude = fake('claude', 'claude-sonnet-4-5')
+    const codex = fake('codex', 'gpt-5', ctx => ctx.beginAssignment?.('gpt-5'))
+    const p = bridgedProject({ isolateWriters: false })
+    const { m } = setup(p, claude, codex)
+    const run = await m.start({ project: p, prompt: 'Check one table.' })
+    const lead = claude.ctxs[0]!
+    await lead.updatePlan({ goal: 'Check the report', steps: [{ id: 'p1', title: 'Verify totals', status: 'in_progress' }],
+      autoContinues: 0, status: 'active', updatedAt: Date.now() })
+    expect(lead.sessionLoop!.command({ action: 'prepare', role: 'engineer', name: 'Reconciliation',
+      objective: 'Reconcile totals', method: 'Add the entries', check: 'No discrepancy' })).toContain('s1.1')
+    const report = lead.bridge!.spawn({ role: 'engineer', parentAgentId: ROOT_AGENT_ID, brief: '@specialist s1.1' })
+    await tick()
+    const child = codex.ctxs[0]!
+    const agentId = child.bridgedChild!.agentId
+    codex.rejectStopOnce = true
+    expect(await m.stopAgent({ agentId, runId: run.id })).toMatchObject({ stopped: false, reason: expect.stringMatching(/charges/) })
+    const usage = agent({ id: ROOT_AGENT_ID, state: 'done', model: 'gpt-5' })
+    setModelTokens(usage, 'gpt-5', { input: 4000, output: 1000, cacheRead: 0, cacheWrite: 0 })
+    child.emit({ type: 'agent.upsert', agent: usage, runId: run.id })
+    const pending = m.get(run.id)!.agents[agentId]
+    expect(pending.state).toBe('idle')
+    expect(pending.usage?.costUsd).toBeCloseTo(0.006)
+    await m.stop(run.id)
+    expect(codex.stops).toBe(2)
+    expect(await report).toMatchObject({ ok: false, stopped: true })
+    expect(m.get(run.id)?.agents[agentId]?.state).toBe('done')
   })
 
   it('stops a running child with the run and resolves its spawn "Stopped"', async () => {

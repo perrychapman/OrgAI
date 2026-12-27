@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentInstance, MergeDecision, RunEvent, RunPlan, RunRecord, SessionLoopSnapshot } from '@shared/types'
-import { BridgedSessions, bridgeKey } from './bridge'
+import { BRIDGE_STOP_TIMEOUT_MS, BridgedSessions, bridgeKey } from './bridge'
 import { ClaudeAdapter } from './claude'
 import { SessionLoop } from './sessionLoop'
 import { WorktreeIntegrator } from './integration'
@@ -316,15 +316,64 @@ describe('automatic specialist workers through the bridge', () => {
     }
   })
 
-  it('does not report an unconfirmed stop as successful', async () => {
+  it.each(['rejection', 'timeout'] as const)('keeps an unconfirmed specialist active and priced on stop %s', async failure => {
     const { path } = repo()
     const r = rig(path)
     r.prepare()
     await vi.waitFor(() => expect(r.proxy.sessions).toHaveLength(1), { timeout: 5000 })
-    r.proxy.sessions[0].stop.mockRejectedValueOnce(new Error('unconfirmed'))
-    await expect(r.bridge.stopSpecialist(r.worker()!.id)).rejects.toThrow()
+    const session = r.proxy.sessions[0]
+    const id = r.worker()!.id
+    if (failure === 'timeout') {
+      session.stop.mockImplementationOnce(() => new Promise<void>(() => {}))
+      vi.useFakeTimers()
+      try {
+        const first = expect(r.bridge.stopSpecialist(id)).rejects.toThrow()
+        await vi.advanceTimersByTimeAsync(BRIDGE_STOP_TIMEOUT_MS + 1)
+        await first
+      } finally {
+        vi.useRealTimers()
+      }
+    } else {
+      session.stop.mockRejectedValueOnce(new Error('unconfirmed'))
+      await expect(r.bridge.stopSpecialist(id)).rejects.toThrow()
+    }
+    expect(r.bridge.hasActive()).toBe(true)
+    expect(r.bridge.spawnCapAgents()).toContainEqual(expect.objectContaining({ id, state: 'idle' }))
+    expect(session.ctx.callerCurrent?.(ROOT_AGENT_ID)).toBe(false)
+    await expect(session.ctx.requestPermission({ toolName: 'Write', agentId: ROOT_AGENT_ID } as never))
+      .resolves.toMatchObject({ behavior: 'deny' })
+    expect(r.ctx.requestPermission).not.toHaveBeenCalled()
+    expect(r.results).toHaveLength(0)
+    session.ctx.emit({ type: 'agent.upsert', runId: session.ctx.run.id, agent: {
+      ...r.worker()!, id: ROOT_AGENT_ID, state: 'done', inputTokens: 111, outputTokens: 33,
+      costUsd: 0.002, result: 'late report'
+    } })
+    expect(r.worker()).toMatchObject({ state: 'idle', inputTokens: 111, outputTokens: 33, costUsd: 0.002 })
+    expect(r.worker()?.result).toBeUndefined()
+    expect(r.snapshot()?.phase).toBe('running')
     expect(r.worker()?.worktree?.status).toBe('held')
-    await expect(r.bridge.stopSpecialist(r.worker()!.id)).resolves.toBe(true)
+    await expect(r.bridge.stopSpecialist(id)).resolves.toBe(true)
+    expect(session.stop).toHaveBeenCalledTimes(2)
+    expect(r.bridge.hasActive()).toBe(false)
+    expect(r.worker()?.state).toBe('done')
+    expect(r.snapshot()?.phase).toBe('checking')
+  })
+
+  it('cannot accept a report before the provider confirms termination', async () => {
+    const r = rig(repo().path)
+    r.ctx.project.isolateWriters = false
+    r.prepare()
+    await vi.waitFor(() => expect(r.proxy.sessions).toHaveLength(1))
+    const session = r.proxy.sessions[0]
+    session.stop.mockRejectedValueOnce(new Error('not stopped'))
+    session.report()
+    await vi.waitFor(() => expect(r.worker()?.activity).toContain('unconfirmed'))
+    expect(r.bridge.hasActive()).toBe(true)
+    expect(r.loop.command({ action: 'accept', id: 's1.1', evidence: REPORT })).toMatch(/^REFUSED/)
+    await r.bridge.stopAll('end the session')
+    expect(r.bridge.hasActive()).toBe(false)
+    expect(session.stop).toHaveBeenCalledTimes(2)
+    expect(r.loop.command({ action: 'accept', id: 's1.1', evidence: REPORT })).toMatch(/^REFUSED/)
   })
   it('opens a fresh Claude query on the same connection with the selected read-only role', async () => {
     const { path } = repo()
