@@ -49,7 +49,7 @@ export interface SessionLoopPort {
   /** Ordinary assignments return undefined. A refused specialist throws. */
   reserve(spawn: SpecialistSpawn): SpecialistReservation | undefined
   command(input: unknown): string
-  completionRefusal(): string | undefined
+  completionRefusal(closingPlan?: boolean): string | undefined
   /** Compact status, including any work ready for the next lead turn. */
   context(): string
   /** An event-driven next action. The driver commits it only on delivery. */

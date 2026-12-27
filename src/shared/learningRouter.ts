@@ -73,7 +73,7 @@ export function learnedPick(entries: Observation[], task: TaskShape, roleId: str
   return { model: best.g[0].model, tier: best.g[0].tier!, effort: best.g[0].effort!, confidence: best.confidence, samples: best.g.length, reason: 'Based on recent comparable outcomes and normalized cost and duration.' }
 }
 
-export function teamAdvice(entries: Observation[], task: TaskShape, goal: StaffingGoal): string {
+export function teamAdvice(entries: Observation[], task: TaskShape, goal: StaffingGoal, proactive = false): string {
   const comparable = entries.filter(e => e.roleId === 'root' && sameTask(e.task, task) && e.outcome === 'passed' && Number.isFinite(e.agents) && e.agents >= 1)
   const solo = comparable.filter(e => e.agents === 1).length
   const pooled = entries.filter(e => e.roleId === '' && e.runId === '' && sameTask(e.task,task) && e.agents > 1)
@@ -102,5 +102,10 @@ export function teamAdvice(entries: Observation[], task: TaskShape, goal: Staffi
   const overhead = shape === 'solo' ? 'Delegation overhead is avoided' : 'Delegation adds coordination and handoff overhead'
   const savings = task.parallel ? 'independent work may save elapsed time' : 'limited parallel work offers little elapsed-time savings'
   const gates = task.risky ? 'Require independent review and verification.' : 'Require appropriate verification and any mandated review.'
+  if (proactive) {
+    const counts = solo || team ? ` Comparable successes included ${solo} solo and ${team} team runs.` : ''
+    const evidence = spend === undefined ? '' : ` Team median cost was ${Math.round(spend * 100)}% of solo.`
+    return `Choose staffing from the current work.${counts}${estimate}${evidence} ${gates}`
+  }
   return `Suggest ${shape} staffing for the ${goal} goal. ${overhead}. ${savings}. Comparable successful root runs: ${solo} solo, ${team} team.${estimate} ${gates}`
 }

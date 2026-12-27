@@ -1484,7 +1484,7 @@ const watchCi = defineTool({
 export const specialistTool = defineTool({
   name: 'specialist',
   audience: 'root',
-  description: 'Prepare an automatic worker with name, role (access slug), objective, method or reuse (source id), check and complexity (sets tier and effort). Optional step, after step IDs, when condition, model or tier, effort. With versioned id, revise, release with evidence and staffing, guide with handoff (private facts) or method (replacement), accept or retire with evidence, or retry with evidence and corrected inputs or method. Summary is public. status lists versions. models with role lists eligible IDs.',
+  description: 'Prepare a worker with name, role (access slug), objective, method or reuse (source id), check and complexity (sets tier and effort). Pass private facts by handoff or inputLines (1-based user lines, same connection). Optional step, after step IDs, when, model or tier, effort. With versioned id, revise, release with evidence, guide with facts or a revised method, accept or retire with evidence, or retry with evidence and corrected inputs or method. Summary is public. status lists versions. models with role lists eligible IDs.',
   inputSchema: specialistInput,
   async handler(ctx, args, _hooks, caller) {
     if (!ctx.sessionLoop || ctx.bridgedChild || caller.agentId !== ROOT_AGENT_ID ||
@@ -1503,7 +1503,7 @@ export const completePlan = defineTool({
   async handler(ctx, { summary }, hooks) {
     const current = ctx.getPlan()
     if (!current) return 'There is no plan to complete. Give the user your final report.'
-    const openSpecialists = ctx.sessionLoop?.completionRefusal()
+    const openSpecialists = ctx.sessionLoop?.completionRefusal(true)
     if (openSpecialists) return 'REFUSED: ' + openSpecialists
     // Required delegation (spec 5.6): a provisional root check; finalizeDelegation records the verdict at the end of the run.
     let delegationNote = ''

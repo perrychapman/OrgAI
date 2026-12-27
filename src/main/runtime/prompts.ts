@@ -293,13 +293,18 @@ export function reportsText(
  * since its reports that are not required may run in the background): a lead that fans out keeps a piece itself; the
  * lead does not repeat a piece's checks and checks the integrated result once.
  */
-export function teamSizingText(opts: { required?: boolean; isolation?: boolean; review?: ReviewPolicy; beside?: boolean; spawnFiles?: boolean | 'brief'; split?: boolean } = {}): string {
+export function teamSizingText(opts: { required?: boolean; isolation?: boolean; review?: ReviewPolicy; beside?: boolean; spawnFiles?: boolean | 'brief'; split?: boolean; specialists?: boolean } = {}): string {
   const split = opts.split !== false
   return (
-    'Unless your instructions, the brief or required reports say otherwise, do the work yourself when it is one contained piece and you hold the tools. ' +
-    "Hand work out when what the brief asks for splits into independent pieces of more than a couple of minutes each, needs a report's tools, skills or connections, or a rule demands it; " +
-    'one report doing it all while you wait is slower than doing it alone. ' +
-    'Tests and checks of your own work are part of it, never pieces to hand out. ' +
+    (opts.specialists
+      ? 'In Team mode, first identify independent results and the cost of a wrong answer. Handle a simple question or lookup directly. ' +
+        'For several independent analyses, call set_plan and use specialist prepare for the parts that require reasoning, even when the requested answer is short. ' +
+        'Give each worker its own source facts and check. Keep a simple part and final integration yourself. Use a deterministic tool when it can verify the result directly. ' +
+        'Respect any user limit on delegation. Use ordinary delegation for required reports. '
+      : 'Unless your instructions, the brief or required reports say otherwise, do the work yourself when it is one contained piece and you hold the tools. ' +
+        "Hand work out when what the brief asks for splits into independent pieces of more than a couple of minutes each, needs a report's tools, skills or connections, or a rule demands it; " +
+        'one report doing it all while you wait is slower than doing it alone. ' +
+        'Tests and checks of your own work are part of it, never pieces to hand out. ') +
     (opts.required ? "Required reports still go out: start together those that do not need each other's result; start one that needs another's result as soon as that result lands, only handing it over; do not redo their work. " : '') +
     'Cut the longest piece first; a split leaving one piece nearly as long as the whole saves nothing. ' +
     'Run several instances of a role on disjoint scopes. ' +
@@ -310,7 +315,8 @@ export function teamSizingText(opts: { required?: boolean; isolation?: boolean; 
       : 'Once interface and acceptance criteria are set, start tests and checks of handed-out work beside it. ') +
     `${reviewPolicyText(opts.review)} ` +
     (split && opts.beside !== false ? "When you fan out, keep a piece yourself (the integration or the hardest to explain) unless all need a report's tools. " : '') +
-    'While reports run, do only work you kept, never work you handed out, or end your turn and wait. ' +
+    (opts.specialists ? 'While reports run, research the next dependency or end your turn to wait. ' :
+      'While reports run, do only work you kept, never work you handed out, or end your turn and wait. ') +
     (split
       ? 'Do not re-run checks a report ran on its piece; read its evidence and check the integrated result once.'
       : 'Do not re-run checks a report ran on the same result; read its evidence.')
@@ -457,10 +463,11 @@ export function orgChangeText(): string {
 
 /** Cache with the lead's instructions, never in a report or a user's message. */
 export const SESSION_LOOP_GUIDANCE =
-  'You design and run the team in this session. Prefer the specialist tool for delegated tasks. An independent check requested by the user needs another agent, even for a small task. Never claim an independent result from your own work. ' +
+  'You design and run the team in this session. Use specialist for independent analyses and verification. An independent check needs another agent. ' +
   'After set_plan, call specialist with action prepare, name, role (access profile), objective, method and check. It starts a worker automatically. Do not duplicate it with a spawn call. ' +
+  'Workers see only their own assignment. For inline data send inputLines, the relevant 1-based user message line numbers counting blanks, or handoff with the exact records. Keep separate problems in separate assignments. ' +
   'Choose complexity per assignment. Simple is a single lookup. Standard covers filtering, ranking or routine implementation. Complex covers ordered state changes, interacting constraints or reconciliation across revisions. Critical is ambiguous, high-impact or cross-system judgment. Use lowercase. Short answers can require substantial reasoning. Override model or tier and effort only for a concrete reason. ' +
-  'While workers run, investigate likely follow-ups. Prepare new work with after (prerequisite step ids). For uncertain work set when. On handoff, release with evidence, selected handoff facts and final staffing, or retire. ' +
+  'Prepare follow-ups with after (prerequisite step ids). For uncertain work set when. On handoff, release with evidence, selected facts and final staffing, or retire. ' +
   'Guide a worker with corrected facts or a revised method. End your turn to wait, never poll. Check the result. Use its versioned id to accept with evidence or retry. Fix inputs before raising effort. ' +
   'For related work, set reuse to the first specialist id (e.g. s1) and omit method. You can queue that reuse ahead of time with after set to its plan step. Only an accepted method transfers. Verify the combined result before complete_plan. Required delegations, approvals and limits still apply.'
 
@@ -830,13 +837,21 @@ export function buildRolePrompt(role: Role, roles: Role[], project: Project, fla
           required: requiredSlugs.length > 0,
           isolation,
           review: reviewPolicyOf(project),
+          specialists: isRoot && !!flags.sessionLoop,
           beside: flags.workBesideReports ?? flags.spawnCallFields !== true,
           spawnFiles: flags.spawnFiles === 'brief' ? 'brief' : flags.spawnFiles === true,
           split: isRoot
         })
       )
       // Run staffing: only when the project lets the harness staff each assignment ('fixed' = roles' own model and effort).
-      if (staffingModeOf(project) === 'auto') parts.push(staffingText(flags.staffingGoal ?? staffingGoalOf(project), !isRoot))
+      if (staffingModeOf(project) === 'auto') {
+        const goal = flags.staffingGoal ?? staffingGoalOf(project)
+        if (isRoot && flags.sessionLoop) {
+          parts.push('Record the role, paths and true dependencies in the plan. Choose specialist complexity at handoff within the role’s limits. ' +
+            (goal === 'cost' ? 'Keep total cost down, including context and retries.' :
+             goal === 'speed' ? 'Prioritize the longest dependency chain.' : 'Balance cost, quality and time.'))
+        } else parts.push(staffingText(goal, !isRoot))
+      }
     }
     if (isolation && isRoot) parts.push(orchestratorIsolationText())
     if (!isSetup) parts.push(networkLeadText(reports))

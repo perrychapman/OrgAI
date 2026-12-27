@@ -1062,6 +1062,19 @@ describe('staffing paragraph', () => {
   const flags = { isSetup: false, isolation: false }
   const opening = 'In the plan, give each step you hand out (the rule above decides if any) staff (role, tier, effort)'
 
+  it('uses reasoning and independent evidence for a proactive team, keeping legacy timing rules off its lead', () => {
+    for (const kind of ['code', 'engagement'] as const) {
+      const prompt = buildRolePrompt(lead, roles, project({ kind }), { ...flags, sessionLoop: true })
+      expect(prompt).toContain('specialist prepare for the parts that require reasoning')
+      expect(prompt).toContain('Handle a simple question or lookup directly')
+      expect(prompt).toContain('Respect any user limit on delegation')
+      expect(prompt).not.toContain('more than a couple of minutes')
+      expect(prompt).not.toContain('never pieces to hand out')
+      expect(prompt).not.toContain('While reports run, do only work you kept')
+    }
+    expect(buildRolePrompt(lead, roles, project(), flags)).toContain('more than a couple of minutes')
+  })
+
   it('goes to the root of a team work run with reports when staffing is auto, right after the team sizing paragraph', () => {
     const text = buildRolePrompt(lead, roles, project(), flags)
     expect(text).toContain(`${teamSizingText({ isolation: false })}\n\n${staffingText()}\n\n`)

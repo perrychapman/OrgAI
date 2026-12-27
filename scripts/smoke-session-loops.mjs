@@ -493,7 +493,7 @@ async function runSmoke(options, telemetry) {
       account(saved?.summary.usage)
       check(sawPositiveUsage && !failure, 'missing-trial-usage')
       check(telemetry.grades.every(v => v.matched), 'trial-staffing-mismatch')
-      return { provider: options.provider, result: 'measured', ...telemetry }
+      return { provider: options.provider, result: options.trial === 'goal' ? 'goal-measured' : 'measured', ...telemetry }
     }
     check(activePlan && (options.objective ? live.plan.steps.length > 0 : live.plan.steps.length === 2) &&
       live.plan.steps.every((step) => step.status === 'done'), 'plan-check-failed')

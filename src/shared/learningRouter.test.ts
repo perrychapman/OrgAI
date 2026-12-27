@@ -53,5 +53,7 @@ describe('learning router', () => {
     expect(advice).toContain('independent review')
     expect(advice).not.toContain('untrusted model text')
     expect(teamAdvice([], { ...task, complexity: 'small' }, 'cost')).toContain('solo')
+    expect(teamAdvice([], { ...task, parallel: false }, 'cost', true)).not.toContain('solo')
+    expect(teamAdvice([], { ...task, risky: true }, 'balanced', true)).toContain('Require independent review')
   })
 })

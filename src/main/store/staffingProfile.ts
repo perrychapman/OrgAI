@@ -364,7 +364,7 @@ function minutesInWords(halfMinutes: number): string {
  * last report). Threshold = max(60 s, 2 x (start + after)) rounded to 30 s, in words. One sentence, at most
  * COST_LINE_MAX_CHARS. Pure.
  */
-export function staffingCostLine(profile: StaffingProfile): string {
+export function staffingCostLine(profile: StaffingProfile, proactive = false): string {
   const t = profileTiming(profile)
   const pick = (median: number | undefined, key: 'reportStartMs' | 'afterLastReportMs', fallback: number): number => {
     const raw = median !== undefined && runsWith(profile, key) >= COST_LINE_MIN_RUNS ? median : fallback
@@ -372,6 +372,11 @@ export function staffingCostLine(profile: StaffingProfile): string {
   }
   const start = pick(t.medianReportStartMs, 'reportStartMs', COST_LINE_DEFAULT_START_MS)
   const after = pick(t.medianAfterLastReportMs, 'afterLastReportMs', COST_LINE_DEFAULT_AFTER_LAST_MS)
+  if (proactive) {
+    const measured = runsWith(profile, 'reportStartMs') >= COST_LINE_MIN_RUNS && runsWith(profile, 'afterLastReportMs') >= COST_LINE_MIN_RUNS
+    return (measured ? `Project medians: ${start / 1000} s to first write, ${after / 1000} s after the last report. ` : '') +
+      'For multiple independent results, set_plan and prepare a separate specialist for each part requiring reasoning. Keep simple lookups local. Call specialist prepare with complexity and the exact inputs via inputLines or handoff. Workers cannot see your conversation. Check their results before you finish.'
+  }
   const halfMinutes = Math.max(2, Math.round((2 * (start + after)) / 30_000))
   return (
     `Here a report writes nothing for about ${start / 1000} s and a fan-out adds about ${after / 1000} s at the end: ` +
@@ -564,11 +569,11 @@ export function staffingProfileDep(
  * line (marked as data) needs a profile; the cost line (staffingCostLine) needs a root with reports and goes out with
  * its defaults when the profile is missing or empty (a new project).
  */
-export function rootStaffingBrief(ctx: Pick<RuntimeContext, 'staffingProfile' | 'project' | 'run' | 'roles' | 'resumeSessionId' | 'bridgedChild'>): string {
+export function rootStaffingBrief(ctx: Pick<RuntimeContext, 'staffingProfile' | 'project' | 'run' | 'roles' | 'resumeSessionId' | 'bridgedChild' | 'sessionLoop'>): string {
   if (ctx.resumeSessionId || ctx.bridgedChild || !staffingProfileApplies(ctx.run, ctx.project)) return ''
   const profile = ctx.staffingProfile?.() ?? emptyStaffingProfile()
   const history = profile.entries.length ? staffingBrief(profile, ctx.roles) : ''
-  const cost = ctx.roles.some((r) => r.reportsTo !== null) ? staffingCostLine(profile) : ''
+  const cost = ctx.roles.some((r) => r.reportsTo !== null) ? staffingCostLine(profile, !!ctx.sessionLoop) : ''
   return [history, cost].filter(Boolean).join(' ')
 }
 

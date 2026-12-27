@@ -22,6 +22,7 @@ export const specialistInput = z.object({
   check: z.string().trim().min(1).max(500).optional(),
   when: z.string().trim().min(1).max(320).optional(),
   handoff: z.string().trim().min(1).max(1200).optional(),
+  inputLines: z.array(z.number().int().min(1).max(100000)).min(1).max(12).optional(),
   summary: z.string().trim().min(1).max(140).optional(),
   step: z.string().max(32).optional(),
   after: z.array(z.string().max(32)).max(16).optional(),
@@ -49,6 +50,7 @@ interface Item {
   stepIdentity?: string
   when?: string
   handoff?: string
+  inputRevision?: number
   guided?: Set<string>
   guiding?: boolean
   after: Map<string, string>
@@ -122,8 +124,28 @@ export class SessionLoop implements SessionLoopPort {
   private ended = false
   private dirty = false
   private sequence = 0
+  private askedForEvidence = false
+  private inputRevision = 1
+  private requestText?: string
 
-  constructor(private host: LoopHost) {}
+  constructor(private host: LoopHost) { this.requestText = host.ctx.prompt }
+
+  /** Resolve only explicitly selected lines of the current user message.
+   * No hidden context, transcript, file or other connection is a source. */
+  private selectedInput(args: Input, role: Role) {
+    if (!args.inputLines) return args.handoff
+    const root = this.root()
+    if (!root || this.routeKey(root) !== this.routeKey(role) || !this.requestText)
+      throw new Error('Request lines are available only for the current message on the lead’s connection.')
+    const lines = this.requestText.split(/\r\n|\n|\r/)
+    const selected = [...new Set(args.inputLines)].sort((a,b) => a - b)
+    guard(selected.at(-1)! <= lines.length, 'Choose existing lines in the current user message, starting at 1.')
+    const facts = selected.map(n => lines[n - 1]).join('\n')
+    const packet = [facts, args.handoff].filter(Boolean).join('\n')
+    guard(facts.trim() && packet.length <= 2400 && !hiddenCharProblem('selected facts', packet, { multiline: true }) &&
+      this.host.redact(packet) === packet, 'Choose a shorter, nonempty excerpt without credentials or hidden characters.')
+    return packet
+  }
 
   /** The active controller owns dispatch identity. Never infer authority
    * from a history file, a role slug or a provider-supplied display name. */
@@ -410,6 +432,9 @@ export class SessionLoop implements SessionLoopPort {
     const v = i.view
     const profile = this.profiles().find(r => r.id === i.roleId && r.slug === v.role)
     if (!profile) return 'This access profile is unavailable.'
+    if (i.inputRevision !== undefined && v.phase !== 'accepted' &&
+        (i.inputRevision !== this.inputRevision || !this.root() || this.routeKey(this.root()!) !== i.routeKey))
+      return 'The selected input is no longer current. Reassess the new user message.'
     if (this.routeKey(profile) !== i.routeKey) return 'The assignment connection changed. Prepare new work.'
     if (i.method.source) {
       const source = this.items.get(i.method.source)
@@ -507,9 +532,12 @@ export class SessionLoop implements SessionLoopPort {
   }
 
   /** A user steering the session invalidates prepared work. Never replay it on a late handoff. */
-  steer(): void {
+  steer(text?: string): void {
     if (this.ended) return
+    this.requestText = text
+    this.inputRevision++
     for (const i of this.items.values()) {
+      if (i.inputRevision !== undefined && !CLOSED.has(i.view.phase)) i.recheck = true
       if (pending(i.view) || i.view.phase === 'starting') {
         this.change(i, { phase: 'blocked', note: 'The user changed direction. Reassess before starting.' })
         i.retryChoice?.abort()
@@ -521,6 +549,7 @@ export class SessionLoop implements SessionLoopPort {
   dispose(): void {
     if (this.ended) return
     this.ended = true
+    delete this.requestText
     this.dispatch = undefined
     this.guideWorker = undefined
     for (const i of this.items.values()) {
@@ -554,7 +583,9 @@ export class SessionLoop implements SessionLoopPort {
       const profile = this.profiles().find(r => r.id === i.roleId)
       if (!profile) return 'REFUSED: the access profile changed.'
       const revised = args.method || args.reuse ? this.method(args, profile, i) : undefined
-      const change = [args.handoff, revised?.instruction].filter(Boolean).join('\n')
+      const handoff = this.selectedInput(args, profile)
+      const inputRevision = this.inputRevision
+      const change = [handoff, revised?.instruction].filter(Boolean).join('\n')
       if (!change || !id || !this.guideWorker || change.length > 2600 ||
           hiddenCharProblem('handoff', change, { multiline: true }) || this.host.redact(change) !== change)
         return 'REFUSED: send a short correction or an accepted method to a live worker.'
@@ -563,7 +594,7 @@ export class SessionLoop implements SessionLoopPort {
       guard(sent.size < 3 && !sent.has(guardKey), 'A correction must be new and within this attempt’s limit.')
       const current = () => {
         const agent = this.host.record.agents[id]
-        return !!agent && isLiveAgent(agent) && !this.ended && this.host.available() &&
+        return !!agent && isLiveAgent(agent) && !this.ended && this.host.available() && this.inputRevision === inputRevision &&
           this.ctx.autoContinue !== false && this.plan?.status === 'active' && !this.ctx.pendingInteractions() &&
           !this.ctx.planSpawnRefusal?.() && this.items.get(i.view.id) === i && args.id === version(i.view) &&
           i.view.agentId === id && i.view.phase === 'running' && !i.recheck && !this.invalid(i) &&
@@ -574,13 +605,15 @@ export class SessionLoop implements SessionLoopPort {
       i.guiding = true
       try {
         const message = revised ? 'Apply the revised method from your lead. Keep the original check and scope. ' +
-          JSON.stringify({ method: revised.instruction, evidence: args.handoff }) :
+          JSON.stringify({ method: revised.instruction, evidence: handoff }) :
           'Additional evidence from your lead. Keep the original check and scope. ' + JSON.stringify(change)
         await this.guideWorker(id, message, current)
       } finally {
         delete i.guiding
       }
-      if (this.ended || this.items.get(i.view.id) !== i || i.recheck) return 'The assignment changed. Check status before continuing.'
+      if (this.ended || this.inputRevision !== inputRevision || this.items.get(i.view.id) !== i || i.recheck)
+        return 'The assignment changed. Check status before continuing.'
+      if (args.inputLines) i.inputRevision = inputRevision
       // Only a delivered procedure may become reusable. Keep additional
       // evidence private to this attempt, even when the lead accepts it.
       if (revised) {
@@ -663,7 +696,7 @@ export class SessionLoop implements SessionLoopPort {
             this.changed()
             return `Lead accepted ${version(item.view)}. Reuse with reuse="${item.view.id}". Mark the step done.`
           }
-          guard(args.method || args.reuse || args.handoff, 'Give corrected inputs or a changed method before retrying.')
+          guard(args.method || args.reuse || args.handoff || args.inputLines, 'Give corrected inputs or a changed method before retrying.')
         } else {
           guard(item.view.phase !== 'checking', 'Check the report and accept, retry or retire it.')
         }
@@ -699,6 +732,8 @@ export class SessionLoop implements SessionLoopPort {
     const name = args.name ?? old?.name
     if (!objective || !check || !name) throw new Error('Prepare requires name, objective, method or reuse, and check.')
     const method = this.method(args, role, prior)
+    const handoff = this.selectedInput(args, role) ?? prior?.handoff
+    const inputRevision = args.inputLines ? this.inputRevision : args.handoff ? undefined : prior?.inputRevision
     const attempted = !!old?.attempts
     const job = normalize(objective)
     guard(!all.some(i => i !== prior && i.job === job && !CLOSED.has(i.view.phase)), 'This work already has a specialist. Revise it or wait for its report.')
@@ -710,7 +745,7 @@ export class SessionLoop implements SessionLoopPort {
     if (history) {
       guard(history.attempts < MAX_ATTEMPTS, 'This work has reached three attempts. Investigate the blocker or retire it.')
       guard(history.check === check, 'Keep the original success check for this work.')
-      guard(!history.methods.has(approach(method.instruction, args.handoff ?? prior?.handoff)), 'This work already tried that method with these inputs.')
+      guard(!history.methods.has(approach(method.instruction, handoff)), 'This work already tried that method with these inputs.')
     }
     const used = history?.attempts ?? 0
     const after = new Map<string, string>()
@@ -752,7 +787,7 @@ export class SessionLoop implements SessionLoopPort {
       view, roleId: role.id, routeKey: this.routeKey(role), planGoal: plan.goal,
       stepIdentity: step && identity(step), method, job, after, requested, inputs: new Map(),
       when,
-      handoff: args.handoff ?? prior?.handoff,
+      handoff, inputRevision,
       lastError: args.action === 'retry' ? args.evidence : prior?.lastError
     }
     const invalid = this.invalid(item)
@@ -944,12 +979,35 @@ export class SessionLoop implements SessionLoopPort {
     }
   }
 
-  completionRefusal(): string | undefined {
+  /** Plan bookkeeping alone is a weak signal of verification. Use the
+   * existing completion call for one bounded challenge. Never dispatch
+   * solely because a plan is long, and never spend a user approval here. */
+  private unverifiedPlan(): boolean {
+    if (this.askedForEvidence || this.items.size || !this.dispatch || this.ended ||
+        this.ctx.autoContinue === false || this.ctx.run.planning === 'approve' ||
+        this.ctx.project.reviewPolicy === 'never' || !this.host.available() || !this.profiles().length ||
+        this.ctx.pendingInteractions() || this.ctx.planSpawnRefusal?.() || this.plan?.status !== 'active' ||
+        (this.ctx.project.maxAgentsPerRun && this.ctx.project.maxAgentsPerRun < 2) ||
+        Object.keys(this.host.record.agents).some(id => id !== ROOT_AGENT_ID)) return false
+    const lead = this.root()
+    const economical = lead && (lead.effort === 'low' || roleModelTier(lead, true) === 'fast' ||
+      this.host.route(lead)?.tierModels?.fast === lead.model)
+    const steps = this.plan.steps.filter(s => s.status !== 'skipped').length
+    if (steps < (economical ? 2 : 3) && !this.ctx.run.overrides?.extraVerification) return false
+    return !this.host.record.transcript.some(({ block, agentId }) => agentId === ROOT_AGENT_ID &&
+      block.kind === 'tool_use' && !/^(?:mcp__orgai__|orgai_)?(?:set_plan|update_plan|complete_plan|specialist|list_team|list_agents)$/.test(block.name))
+  }
+
+  completionRefusal(closingPlan = false): string | undefined {
     this.changed()
     const open = [...this.items.values()].filter(i => !CLOSED.has(i.view.phase))
     if (!open.length) {
       if (this.items.size && this.plan?.steps.some(s => s.status !== 'done' && s.status !== 'skipped'))
         return 'Resolve the remaining plan steps before completing specialist work.'
+      if (closingPlan && this.unverifiedPlan()) {
+        this.askedForEvidence = true
+        return 'This plan has no recorded check. Use specialist with action prepare for an independent check of the calculations or conclusions before closing. Omit step, include original facts in handoff, check the report and correct errors. A deterministic verification tool also works. If this is a simple answer or the user requires solo work, check it locally and finish.'
+      }
       return
     }
     return 'Check the outstanding specialists before completion. Accept a checked result, retry with a changed method or retire obsolete work. ' +

@@ -14,7 +14,7 @@ const arms = {
   everyday: { tier: 'everyday', effort: 'medium' },
   'everyday-high': { tier: 'everyday', effort: 'high' },
   deep: { tier: 'deep', effort: 'high' },
-  auto: undefined, cost: undefined, speed: undefined
+  auto: undefined, cost: undefined, speed: undefined, goal: undefined
 }
 
 export function tierTrial({ kind, provider, model, trial }, telemetry, check) {
@@ -29,7 +29,14 @@ export function tierTrial({ kind, provider, model, trial }, telemetry, check) {
   const wires = []
   const threads = new Map()
   Object.assign(telemetry, { trial, kind, wires, grades: [] })
-  const prompt = [
+  const goalOnly = trial === 'goal'
+  const prompt = goalOnly ? [
+    kind === 'engagement' ? 'Prepare the client operations handoff from these three records.' :
+      'Prepare the regression expectations for these three pieces of service behavior.',
+    'Check the calculations and resolve conflicting evidence. Use only the supplied data. Do not use files, commands or external services.',
+    ...cases.map((c, i) => String.fromCharCode(65 + i) + '. ' + c.name + '. ' + c.objective + '\n' + c.handoff),
+    'Combine all three answers in one JSON object with keys A, B and C. Each value must be the object requested for that item. No commentary.'
+  ].join('\n') : [
     'Run three independent checks. Use only set_plan, specialist, update_plan and complete_plan. No files, native agents or other tools.',
     'Set an active plan with exactly these three independent steps, no after dependencies or paths. Delegate each once to a distinct checker with specialist action prepare and step p1, p2 or p3. Queue the three now. The harness starts each in turn.',
     'Include the step id and role checker. ' + (arms[trial] ? 'Choose tier and effort appropriate to the work. ' :
@@ -59,6 +66,8 @@ export function tierTrial({ kind, provider, model, trial }, telemetry, check) {
       return project
     },
     bind(ctx) {
+      // No injection, call rewriting or scripted acceptance in a goal run.
+      if (goalOnly) return
       const loop = ctx.sessionLoop
       const command = loop.command.bind(loop)
       loop.guide = async () => 'REFUSED: this controlled comparison accepts one fixed input per worker.'
@@ -116,6 +125,34 @@ export function tierTrial({ kind, provider, model, trial }, telemetry, check) {
     },
     assess(record) {
       const specialists = record?.sessionLoop?.specialists ?? []
+      if (goalOnly) {
+        telemetry.planSteps = record?.plan?.steps?.length ?? 0
+        telemetry.checkPrompted = record?.transcript?.some(e =>
+          e.block.kind === 'tool_result' && e.block.content.includes('This plan has no recorded check')) ?? false
+        if (specialists.some(s => s.waitingOn.length && specialists.some(a => a.phase === 'running'))) telemetry.waitingDraft = true
+        if (!record || !['idle', 'finished'].includes(record.summary.status) ||
+            specialists.some(s => !['accepted', 'retired'].includes(s.phase))) return false
+        const answers = record.transcript.filter(e => e.agentId === 'root' && e.block.kind === 'text').map(e => e.block.text)
+        const reply = answers.at(-1)?.trim() ?? ''
+        let fields
+        try { fields = JSON.parse(reply.slice(reply.indexOf('{'), reply.lastIndexOf('}') + 1)) } catch { /* no structured reply */ }
+        if (!fields && record.plan?.status !== 'done') return false
+        telemetry.answerChecks = cases.map((c, i) => c.verify(JSON.stringify(fields?.[String.fromCharCode(65 + i)])))
+        telemetry.planCompleted = record.plan?.status === 'done'
+        telemetry.accepted = specialists.filter(s => s.phase === 'accepted').length
+        telemetry.attempts = specialists.reduce((n, s) => n + s.attempts, 0)
+        telemetry.retired = specialists.filter(s => s.phase === 'retired').length
+        telemetry.grades = specialists.filter(s => s.agentId).map(item => {
+          const agent = record.agents[item.agentId]
+          const row = record.staffing?.assignments.find(a => a.agentId === item.agentId)
+          const observed = agent?.usage?.models?.find(m => m.tokens?.output > 0)?.model ?? agent?.model
+          const fields = agent?.result?.match(/\{[^{}]*\}/)?.[0]
+          return { complexity: item.complexity, tier: row?.tier, effort: row?.effort, model: allowed.has(observed) ? observed : 'unknown',
+            checkMatches: cases.filter(c => c.verify(fields)).map(c => c.level),
+            matched: !!row && row.model === observed && wires.some(w => w.model === observed && w.effort === row.effort) }
+        })
+        return !!fields
+      }
       const grades = []
       for (const item of specialists) {
         if (!item.agentId || !['checking','accepted','retired'].includes(item.phase)) continue

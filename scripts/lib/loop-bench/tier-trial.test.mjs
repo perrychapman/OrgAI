@@ -37,8 +37,6 @@ test('a bounded comparison records sent effort, denies extra turns and blocks li
 
 test('auto preserves the lead classification and does not supply the expected answer', () => {
   const run = open()
-  const sessionLoop = { command: args => args }
-  run.bind({ sessionLoop })
   assert.throws(() => run.codexTurn({ threadId: 'unknown' }), /unknown-thread/)
   const sent = []
   const bound = { command: args => { sent.push(args); return 'Queued' } }
@@ -48,4 +46,21 @@ test('auto preserves the lead classification and does not supply the expected an
   assert.equal(sent[0].tier, undefined)
   assert.equal(sent[0].effort, undefined)
   assert.doesNotMatch(JSON.stringify(sent), /"accepted":9/)
+})
+
+test('the goal-only check leaves the live controller intact and grades the final answer independently', () => {
+  const telemetry = {}
+  const trial = open('goal', telemetry)
+  const sessionLoop = { command: () => {}, guide: () => {} }
+  const before = { ...sessionLoop }
+  trial.bind({ sessionLoop })
+  assert.deepEqual(sessionLoop, before)
+  assert.doesNotMatch(trial.prompt, /set_plan|specialist|checker|tier|effort|delegat/i)
+  const record = { summary: { status: 'idle' }, transcript: [{ agentId: 'root', block: { kind: 'text',
+    text: '{"A":{"timeout":45},"B":{"accepted":4},"C":{"x":10,"y":4,"accepted":9,"rejected":3}}' } }] }
+  assert.equal(trial.assess(record), true)
+  assert.deepEqual(telemetry.answerChecks, [true, false, true])
+  assert.equal(telemetry.attempts, 0)
+  assert.equal(telemetry.planCompleted, false)
+  assert.equal(trial.assess({ ...record, sessionLoop: { specialists: [{ phase: 'running', waitingOn: [] }] } }), false)
 })

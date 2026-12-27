@@ -22,7 +22,7 @@ const worker = (over: Partial<AgentInstance> = {}): AgentInstance => ({
   costUsd: 0, startedAt: 1234, ...over
 })
 
-function fixture(priced = false) {
+function fixture(priced = false, prompt = 'Do it') {
   const p = project({ maxConcurrentSubagents: 3 })
   p.roles[1].model = 'service/expert'
   p.roles[1].tier = 'deep'
@@ -31,7 +31,7 @@ function fixture(priced = false) {
     { id: 'p1', title: 'Discover inputs', status: 'in_progress' },
     { id: 'p2', title: 'Reconcile', status: 'pending', after: ['p1'], staff: { role: 'engineer', tier: 'fast', effort: 'low' } }
   ], autoContinues: 0, status: 'active', updatedAt: Date.now() }
-  const ctx = fakeCtx({ project: p, roles: p.roles, connection: route, getPlan: () => plan, autoContinue: true })
+  const ctx = fakeCtx({ project: p, roles: p.roles, connection: route, getPlan: () => plan, autoContinue: true, prompt })
   const record: RunRecord = { summary: ctx.run, plan, agents: {}, transcript: [], logs: [] }
   const snapshots: SessionLoopSnapshot[] = []
   const limits = { available: true, cards: 0, fastInput: 1 }
@@ -493,6 +493,43 @@ describe('session-owned specialists', () => {
     expect(next.brief).not.toContain('row 4')
   })
 
+  it('passes a bounded excerpt to the selected worker and never propagates it with an accepted method', () => {
+    const { loop, finish, snapshots, ctx } = fixture(false, 'Task A\r\nFirst private ledger\r\n\r\nSecond private ledger\nOther evidence')
+    ctx.hiddenContext = 'Internal note'
+    loop.command({ ...draft, inputLines: [4,2,4] })
+    const worker = loop.reserve(spawn)!
+    expect(worker.brief).toContain('First private ledger\\nSecond private ledger')
+    expect(worker.brief).not.toMatch(/Task A|Other evidence|Internal note/)
+    expect(worker.brief.match(/Second private ledger/g)).toHaveLength(1)
+    worker.started('agent')
+    finish()
+    expect(loop.command(check)).toContain('accepted')
+    loop.command({ ...draft, objective: 'Another region', reuse: 's1', method: undefined })
+    const next = loop.reserve({ ...spawn, brief: '@specialist s2.1' })!
+    expect(next.brief).toContain(draft.method)
+    expect(next.brief).not.toContain('private ledger')
+    expect(JSON.stringify(snapshots)).not.toContain('private ledger')
+  })
+
+  it('refuses invalid, sensitive, foreign and stale references and resolves only the new message after steering', () => {
+    const { loop, ctx } = fixture(false, 'safe row\nprivate-key\n\n' + 'x'.repeat(2401))
+    for (const inputLines of [[0],[5],[2],[3],[4],[1.1],Array(13).fill(1)]) {
+      expect(loop.command({ ...draft, inputLines })).toContain('REFUSED')
+    }
+    ctx.roles[1].connection = 'another-route'
+    expect(loop.command({ ...draft, inputLines: [1] })).toContain('REFUSED')
+    delete ctx.roles[1].connection
+    loop.command({ ...draft, inputLines: [1] })
+    loop.steer('Next request\nCurrent row')
+    expect(loop.command({ action: 'revise', id: 's1.1' })).toContain('REFUSED')
+    expect(loop.command({ action: 'revise', id: 's1.1', inputLines: [2] })).toContain('s1.2')
+    const worker = loop.reserve({ ...spawn, brief: '@specialist s1.2' })!
+    expect(worker.brief).toContain('Current row')
+    expect(worker.brief).not.toContain('safe row')
+    loop.steer()
+    expect(worker.current()).toBe(false)
+  })
+
   it('shares only the delivered and accepted revision of a live method, never the worker’s private handoff', async () => {
     const { loop, set, finish, last, call, snapshots } = fixture()
     const packets: string[] = []
@@ -528,6 +565,45 @@ describe('session-owned specialists', () => {
     expect(loop.next()).toBeUndefined()
     expect(loop.command(draft)).toContain('ready')
   })
+
+  it('challenges an unverified multi-step answer once at completion without forcing a worker or another user turn', async () => {
+    const { loop, ctx, record, plan, call } = fixture()
+    plan.steps.push({ id: 'p3', title: 'Review totals', status: 'done' })
+    for (const step of plan.steps) step.status = 'done'
+    const dispatch = vi.fn()
+    loop.connect(dispatch)
+    record.transcript.push({ id: 'e1', agentId: 'root', at: 1, block: {
+      kind: 'tool_use', id: 't1', name: 'mcp__orgai__update_plan', input: {} } })
+    expect(loop.completionRefusal()).toBeUndefined()
+    expect(await call('complete_plan', { summary: 'Done.' })).toContain('independent check')
+    expect(await call('complete_plan', { summary: 'Checked each step.' })).toContain('Plan marked complete')
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(ctx.requestQuestion).not.toHaveBeenCalled()
+  })
+
+  it('checks a two-step plan for a low-effort lead but leaves single-step work alone', () => {
+    const { loop, ctx, plan } = fixture()
+    ctx.roles[0].effort = 'low'
+    loop.connect(vi.fn())
+    const second = plan.steps.pop()!
+    expect(loop.completionRefusal(true)).toBeUndefined()
+    plan.steps.push(second)
+    expect(loop.completionRefusal(true)).toContain('independent check')
+  })
+
+  it.each(['small', 'checked', 'held', 'private', 'approval', 'staffed'] as const)(
+    'skips the extra completion challenge when the work is %s', scenario => {
+      const { ctx, loop, set, record, plan, limits } = fixture()
+      loop.connect(vi.fn())
+      if (scenario !== 'small') plan.steps.push({ id: 'p3', title: 'Check', status: 'done' })
+      if (scenario === 'checked') record.transcript.push({ id: 'e', agentId: 'root', at: 1, block: {
+        kind: 'tool_use', id: 't', name: 'Bash', input: { command: 'npm test' } } })
+      if (scenario === 'held') limits.available = false
+      if (scenario === 'private') ctx.project.reviewPolicy = 'never'
+      if (scenario === 'approval') ctx.run.planning = 'approve'
+      if (scenario === 'staffed') set({})
+      expect(loop.completionRefusal(true)).toBeUndefined()
+    })
 
   it.each([0, 1, 2])('reassesses the next assignment after two parallel reports with %i affected teams', async count => {
     const { ctx, plan, loop, set, finish, call, last } = fixture()

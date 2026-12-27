@@ -2362,6 +2362,9 @@ export class RunManager {
     if (quick) summary.quick = { ...quick }
     if (buildWorkspace) summary.buildWorkspace = buildWorkspace
     if (team === 'single') summary.team = 'single'
+    const proactiveTeam = kind === 'work' && !quick && !buildWorkspace && team !== 'single' &&
+      !isVirtualProjectId(project.id) && overrides?.proactive !== false && project.autoContinue !== false &&
+      project.roles.some(r => r.reportsTo === null && r.canSpawn && r.spawnable.length > 0)
     if (kind === 'work' && !quick && !buildWorkspace && team !== 'single' && !overrides?.execMode) {
       const extra = overrides?.extraVerification ?? (project.extraVerification === true)
       if (extra && overrides?.extraVerification === undefined) overrides = { ...overrides, extraVerification: true }
@@ -2375,7 +2378,7 @@ export class RunManager {
         if (adaptive && learning.policy.shareStats && this.options.dataDir) {
           try { shared = sharedLearning(this.options.dataDir, project.id) } catch { /* optional evidence */ }
         }
-        const advice = teamAdvice(adaptive ? [...learning.entries, ...shared] : [], task, goal)
+        const advice = teamAdvice(adaptive ? [...learning.entries, ...shared] : [], task, goal, proactiveTeam)
         hiddenContext = [hiddenContext, advice,
           'Use only allowed roles. Keep required reports. Compare startup, duplicated context, integration and review against parallel time saved. Reuse verified checks only for unchanged inputs and revisions. On failure identify the cause before retrying. Do not repeat an identical failed approach.',
           adaptive ? recoveryMemory(learning.entries.filter(e => e.task.kind === task.kind), Date.now()) : ''
@@ -2712,7 +2715,7 @@ export class RunManager {
     if (learning) {
       const task = classifyTask(prompt)
       emit({type:'log',runId:summary.id,level:'info',message:'Task assessment: ' + task.complexity + ' ' + task.kind +
-        '. ' + teamAdvice(learning.policy.mode==='adaptive' ? learning.entries : [],task,staffingGoalOf(project,overrides?.goal))})
+        '. ' + teamAdvice(learning.policy.mode==='adaptive' ? learning.entries : [],task,staffingGoalOf(project,overrides?.goal),proactiveTeam)})
       if (useModelApproval) emit({type:'log',runId:summary.id,level:'info',message:'Used a preapproved model within the current run limit.'})
     }
     for (const line of carried?.logs ?? []) emit({ type: 'log', runId: summary.id, level: line.level, message: line.message })
@@ -8106,7 +8109,7 @@ export class RunManager {
       }
     } else await active.session.send(text, images.length ? images : undefined)
     if (revision !== active.holdRevision || this.runs.get(runId) !== active || active.userStopped || active.finalizing) return
-    active.sessionLoop?.steer()
+    active.sessionLoop?.steer(text)
     active.held = false
     active.limitHold = false
     active.limitTimer.set(false, Date.now())
