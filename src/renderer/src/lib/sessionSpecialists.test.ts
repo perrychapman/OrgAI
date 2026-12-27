@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionSpecialist, SpecialistPhase } from '@shared/types'
-import { specialistLabel, specialistSignal, specialistStatus, specialistSummary } from './sessionSpecialists'
+import { specialistChangeReason, specialistLabel, specialistSignal, specialistStatus, specialistSummary } from './sessionSpecialists'
 
 function specialist(phase: SpecialistPhase, updatedAt = 1): SessionSpecialist {
   return { id: 's' + updatedAt, name: 'Reviewer', role: 'reviewer', objective: 'Check the totals',
@@ -8,6 +8,13 @@ function specialist(phase: SpecialistPhase, updatedAt = 1): SessionSpecialist {
 }
 
 describe('Plan specialist signal', () => {
+  it('shows one reason only when work changed', () => {
+    const item = specialist('preparing')
+    expect(specialistChangeReason(item)).toBeUndefined()
+    expect(specialistChangeReason({ ...item, priorityReason: 'focus' })).toBe('Advances the current goal')
+    expect(specialistChangeReason({ ...item, priorityReason: 'focus', adjustment: 'conflict' }))
+      .toBe('Sources disagree')
+  })
   it('leaves the Plan strip as it is before any specialist is prepared', () => {
     expect(specialistSignal({ specialists: [], methods: 0, reuses: 0 })).toBeUndefined()
   })

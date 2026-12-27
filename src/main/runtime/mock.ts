@@ -898,6 +898,31 @@ export function specialistSteps(role: string): MockStep[] {
     { type: 'text', text: 'Both summaries match. The corrected total is 379.' }
   ]
 }
+
+/** Dedicated offline scenario for a revised estimate while a dependency is still running. */
+export function adaptiveWorkSteps(role: string, engagement = false): MockStep[] {
+  const subject = engagement ? 'the reporting cutoff' : 'the active API version'
+  const sources = engagement ? 'the signed amendments' : 'the deployment records'
+  return [
+    { type: 'harness', name: 'set_plan', args: { goal: 'Confirm ' + subject, steps: [
+      { title: 'Locate ' + sources, staff: { role } },
+      { title: 'Confirm ' + subject, after: ['p1'], work: { complexity: 'simple' } }
+    ] } },
+    { type: 'spawn', id: 'adaptive-source', role, description: 'Gather evidence' },
+    { type: 'harness', name: 'specialist', args: { action: 'prepare', name: 'Revision check', role,
+      objective: 'Verify ' + subject + '.', step: 'p2', method: 'Compare the latest revisions.',
+      check: 'Cite the controlling record.', complexity: 'simple' } },
+    { type: 'wait', ms: 1200 },
+    { type: 'harness', name: 'update_plan', args: { steps: [{ id: 'p2', work: { evidence: 'conflicting' } }] } },
+    { type: 'wait', ms: 4000 },
+    { type: 'finish', id: 'adaptive-source', result: 'The sources disagree.' },
+    { type: 'planUpdate', steps: [{ id: 'p1', status: 'done' }] },
+    { type: 'finish', id: 'mock-s1.1', result: 'The discrepancy was resolved.' },
+    { type: 'harness', name: 'specialist', args: { action: 'accept', id: 's1.1', evidence: 'Compared both sources.' } },
+    { type: 'planUpdate', steps: [{ id: 'p2', status: 'done' }] },
+    { type: 'planComplete', summary: 'The evidence was checked.' }
+  ]
+}
 /** The agent ids the [mock:staffing] script spawns. */
 export const MOCK_STAFFING_REPORTS = ['mock-staffed-1', 'mock-staffed-2'] as const
 
@@ -2755,6 +2780,9 @@ export class MockSession implements RuntimeSession {
       const ref = Array.isArray(list) ? list[0] : undefined
       if (!ref) this.log('info', 'Mock [mock:reference-shell]: this run has no reference folder, so the command step is skipped.')
       return referenceShellSteps(ref)
+    }
+    if (this.ctx.sessionLoop && this.script.work === DEFAULT_WORK && this.ctx.prompt.includes('[mock:adaptive-work]')) {
+      return adaptiveWorkSteps(this.firstSpawnableSlug(this.root), projectKindOf(this.ctx.project) === 'engagement')
     }
     if (this.ctx.sessionLoop && this.script.work === DEFAULT_WORK && this.ctx.prompt.includes('[mock:specialists]')) {
       return specialistSteps(this.firstSpawnableSlug(this.root))

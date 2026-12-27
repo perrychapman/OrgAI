@@ -1,4 +1,13 @@
 import type { SessionLoopSnapshot, SessionSpecialist, SpecialistPhase } from '@shared/types'
+import { adjustmentLabels } from '@shared/adaptiveWork'
+import { rankLabel } from '@shared/workOrder'
+
+/** Show one explanation only when the controller recorded an actual change. */
+export function specialistChangeReason(item: SessionSpecialist): string | undefined {
+  if (item.adjustment) return adjustmentLabels[item.adjustment]
+  if (item.priorityReason) return rankLabel(item.priorityReason)
+  return undefined
+}
 
 const PHASE_LABEL: Record<SpecialistPhase, string> = {
   preparing: 'Preparing',

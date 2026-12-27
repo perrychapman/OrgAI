@@ -4,7 +4,7 @@ import { friendlyModelName } from '@shared/modelNames'
 import type { SessionSpecialist, SpecialistComplexity } from '@shared/types'
 import { MODEL_TIER_OPTIONS } from '@shared/types'
 import { EFFORT_LABEL } from '../../lib/runSettings'
-import { specialistStatus } from '../../lib/sessionSpecialists'
+import { specialistChangeReason, specialistStatus } from '../../lib/sessionSpecialists'
 import { practiceEvidence } from '../../lib/projectMemoryView'
 import { useAppStore } from '../../store/useAppStore'
 import { Button } from '../ui/Button'
@@ -68,6 +68,7 @@ function PlanSpecialist({ runId, item, role, prerequisites, methodSource, staffi
     (requested.effort && requested.effort !== item.effort) || (requested.model && requested.model !== model))
     ? staffingText(requested) : ''
   const adaptation = practiceEvidence(item.practice, item.phase === 'accepted')
+  const changeReason = specialistChangeReason(item)
   const reuse = item.reusedFrom ? (item.agentId ? 'Method reused' : 'Reuse planned') : ''
   const attempts = item.workers ?? []
   const meta = [role, attempts.length > 1 && `${attempts.length} attempts`, reuse].filter(Boolean).join(' · ')
@@ -100,6 +101,7 @@ function PlanSpecialist({ runId, item, role, prerequisites, methodSource, staffi
             {item.complexity && <><dt>Task type</dt><dd>{complexityLabel[item.complexity]}</dd></>}
             <dt>Check</dt><dd>{item.check}</dd>
             {item.change && <><dt>What changed</dt><dd>{item.change}</dd></>}
+            {changeReason && <><dt>Why</dt><dd data-testid="session-specialist-change-reason">{changeReason}</dd></>}
             {asked && asked !== staffing && <><dt>Requested</dt><dd title={item.requested?.model}>{asked}</dd></>}
             {staffing && <><dt>{item.agentId ? 'Used' : 'Planned'}</dt><dd title={model}>{staffing}</dd></>}
             {staffingSource && <><dt>Why this model</dt><dd>Lower cost on {staffingSource}</dd></>}
