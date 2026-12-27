@@ -52,6 +52,7 @@ interface Method {
   sourceVersion?: string
 }
 interface Item {
+  turn: number
   explicitComplexity?: Input['complexity']
   explicit: Pick<Input,'tier'|'model'|'effort'>
   refs: string[]
@@ -145,9 +146,13 @@ export class SessionLoop implements SessionLoopPort {
   private askedForEvidence = false
   private hintedAt = 0
   private inputRevision = 1
+  private turnStart: number
   private requestText?: string
 
-  constructor(private host: LoopHost) { this.requestText = host.ctx.prompt }
+  constructor(private host: LoopHost) {
+    this.requestText = host.ctx.prompt
+    this.turnStart = host.record.transcript.length
+  }
 
   private safeText(text: string) {
     return this.host.redact(text) === text && maskKeyLike(text) === text
@@ -567,6 +572,7 @@ export class SessionLoop implements SessionLoopPort {
     if (this.ended) return
     delete this.requestText
     this.inputRevision++
+    this.turnStart = this.host.record.transcript.length
     this.askedForEvidence=false
     for (const i of this.items.values()) {
       if ((i.guiding || i.inputRevision !== undefined) && !CLOSED.has(i.view.phase)) i.recheck = true
@@ -924,7 +930,7 @@ export class SessionLoop implements SessionLoopPort {
       note: args.action === 'retry' ? 'The lead revised the assignment after a check.' : undefined, updatedAt: Date.now()
     }
     const item: Item = {
-      refs, chosenSteps, procedure, revised, explicitComplexity, explicit,
+      refs, chosenSteps, procedure, revised, explicitComplexity, explicit, turn:this.inputRevision,
       view, roleId: role.id, routeKey: this.routeKey(role), planGoal: plan.goal,
       stepIdentity: step && identity(step), method, job, after, requested, inputs: new Map(),
       when,
@@ -1202,7 +1208,7 @@ export class SessionLoop implements SessionLoopPort {
     if (!this.canCheck() || this.plan?.status !== 'active') return false
     const steps = this.plan.steps.filter(s => s.status !== 'skipped').length
     if (steps < (this.lightLead() ? 2 : 3) && !this.ctx.run.overrides?.extraVerification) return false
-    return !this.host.record.transcript.some(({ block, agentId }) => agentId === ROOT_AGENT_ID &&
+    return !this.host.record.transcript.slice(this.turnStart).some(({ block, agentId }) => agentId === ROOT_AGENT_ID &&
       block.kind === 'tool_use' && !/^(?:mcp__orgai__|orgai_)?(?:set_plan|update_plan|complete_plan|specialist|project_map|list_team|list_agents)$/.test(block.name))
   }
 
@@ -1213,13 +1219,13 @@ export class SessionLoop implements SessionLoopPort {
         !this.host.available() || this.ctx.pendingInteractions() || this.ctx.planSpawnRefusal?.() ||
         !this.profiles().length || this.ctx.project.maxAgentsPerRun===1) return
     const items=[...this.items.values()]
-    const checked=items.filter(i=>i.view.phase==='accepted' && i.assessment && !i.recheck &&
+    const checked=items.filter(i=>i.turn===this.inputRevision && i.view.phase==='accepted' && i.assessment && !i.recheck &&
       i.procedure?.record.steps.includes('replay')).map(i=>i.handoff ?? '')
     const lines=uncheckedSequences(this.requestText,checked)
     if (!lines.length) return
     // A deterministic calculation or a separate native report may
     // already have verified the work. Never poll or require another run.
-    if (this.host.record.transcript.some(({block})=>block.kind==='tool_use' &&
+    if (this.host.record.transcript.slice(this.turnStart).some(({block})=>block.kind==='tool_use' &&
         /^(?:bash|powershell|shell|exec_command|run_command|agent|spawn_report|delegate_agent)$/i.test(block.name))) return
     return `Recheck ordered records on user lines ${lines.join(', ')}. Replay each sequence independently. Apply scope and cutoff rules before resolving revisions. Verify state, counts and rounding against the original input. ` +
       'If delegating, use specialist prepare with the original inputLines, a specific method and check, and omit step for completed work. Otherwise verify locally. Then complete the plan.'

@@ -63,6 +63,17 @@ function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
 }
 
 describe('session-owned specialists', () => {
+  it('does not let a tool from a previous request suppress the next independent check',()=>{
+    const {ctx,record,loop}=fixture(false,'Review the build')
+    ctx.roles[0].effort='low'
+    loop.connect(vi.fn())
+    record.transcript.push({id:'old-tool',agentId:'root',at:1,block:{
+      kind:'tool_use',name:'Bash',id:'test',input:{command:'npm test'}
+    }})
+    loop.steer()
+    loop.bindInput('Reconcile the latest revision\nnorth 7 8, east 15 2')
+    expect(loop.completionRefusal(true)).toContain('user lines 1–2')
+  })
   it('requests one bounded recheck of ordered data but does not block routine work or a second completion',()=>{
     const {loop,ctx}=fixture(false,'Trace the state transitions\nnorth 82 12, east 42 10')
     ctx.roles[0].effort='low'
