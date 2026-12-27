@@ -1,0 +1,140 @@
+// Each invocation measures one explicitly requested, bounded team run.
+// The lead sees the problems and owns the plan and delegation. A fixture
+// fixes the worker inputs after selection to compare like with like.
+import { liveCases } from './live-cases.mjs'
+
+const routes = {
+  claude: { fast: 'claude-haiku-5-5', everyday: 'claude-sonnet-5-5', deep: 'claude-opus-5-5' },
+  codex: { fast: 'gpt-6-luna', everyday: 'gpt-6.2-sol', deep: 'gpt-6.2-astra' }
+}
+const arms = {
+  fast: { tier: 'fast', effort: 'low' },
+  'fast-medium': { tier: 'fast', effort: 'medium' },
+  'fast-high': { tier: 'fast', effort: 'high' },
+  everyday: { tier: 'everyday', effort: 'medium' },
+  'everyday-high': { tier: 'everyday', effort: 'high' },
+  deep: { tier: 'deep', effort: 'high' },
+  auto: undefined, cost: undefined, speed: undefined
+}
+
+export function tierTrial({ kind, provider, model, trial }, telemetry, check) {
+  const models = routes[provider]
+  check(models && model === models.fast && Object.hasOwn(arms, trial), 'invalid-tier-trial')
+  const cases = liveCases(kind)
+  const steps = ['p1', 'p2', 'p3']
+  const allowed = new Set(Object.values(models))
+  const picks = new Map()
+  const evaluated = new Set()
+  let assessWorker
+  const wires = []
+  const threads = new Map()
+  Object.assign(telemetry, { trial, kind, wires, grades: [] })
+  const prompt = [
+    'Run three independent checks. Use only set_plan, specialist, update_plan and complete_plan. No files, native agents or other tools.',
+    'Set an active plan with exactly these three independent steps, no after dependencies or paths. Delegate each once to a distinct checker with specialist action prepare and step p1, p2 or p3. Queue the three now. The harness starts each in turn.',
+    'Include the step id and role checker. ' + (arms[trial] ? 'Choose tier and effort appropriate to the work. ' :
+      'Choose complexity from the work involved and let the harness resolve staffing. ') +
+      'The benchmark attaches the exact objective, context, method and check by step id, so do not copy the records into your calls.',
+    ...cases.map((c, i) => `${steps[i]} ${c.name}. ${c.objective}\n${c.handoff}`),
+    'End the turn to wait. The benchmark evaluates each result independently. Do not poll, retry or answer the cases yourself.'
+  ].join('\n')
+
+  // Only identifiers from the hard-coded fixture can reach the output.
+  const note = (model, effort, reported) => {
+    check(allowed.has(model) && ['low', 'medium', 'high'].includes(effort), 'unexpected-worker-envelope')
+    check(!reported || reported === model, 'worker-model-redirected')
+    check(wires.length < steps.length, 'too-many-worker-turns')
+    wires.push({ model, effort, ...(reported ? { confirmedModel: reported } : {}) })
+  }
+  return {
+    models, allowed, prompt,
+    connection: { connection: provider === 'claude' ? 'anthropic' : 'openai', adapter: provider,
+      tierModels: models, models: [...allowed] },
+    setup(project) {
+      const checker = project.roles[1]
+      Object.assign(checker, { model: models.deep, tier: 'deep', effort: 'high', staffing: { mode: 'auto' },
+        prompt: 'Apply the supplied method to the records in your assignment. No tools. Return exactly the requested one-line JSON object without Markdown, explanation or extra keys.' })
+      Object.assign(project, { maxAgentsPerRun: 4, staffing: 'auto', maxAutoContinues: 5,
+        staffingGoal: ['speed', 'cost'].includes(trial) ? trial : 'balanced' })
+      return project
+    },
+    bind(ctx) {
+      const loop = ctx.sessionLoop
+      const command = loop.command.bind(loop)
+      // A lead can choose to sequence even independent cases. Record the
+      // evaluator's check before releasing a waiting comparison. A failed
+      // output is retired and remains a failure in the measurements.
+      assessWorker = (item, passed) => {
+        const id = item.id + '.' + item.revision
+        const result = command({ action: passed ? 'accept' : 'retire', id, evidence: passed
+          ? 'The independently calculated JSON and the worker output match.'
+          : 'The independent JSON check failed. Record the miss and end this benchmark case.' })
+        if (result.startsWith('REFUSED')) return false
+        return true
+      }
+      loop.command = input => {
+        if (['status', 'models'].includes(input.action)) return command(input)
+        if (input.action !== 'prepare') return 'REFUSED: the independent evaluator owns the checks. Prepare all three, then end this turn.'
+        const index = steps.indexOf(input.step)
+        if (index < 0 || picks.has(input.step)) return 'REFUSED: choose a fresh step p1, p2 or p3.'
+        const { objective, name, handoff, method, check: success } = cases[index]
+        const requested = { tier: input.tier, effort: input.effort, model: input.model, complexity: input.complexity }
+        const fixed = arms[trial]
+        const reply = command({ action: 'prepare', role: 'checker', step: input.step,
+          name, objective, method, handoff, check: success, ...(fixed ?? requested) })
+        if (!reply.startsWith('REFUSED')) picks.set(input.step, {
+          complexity: ['simple','standard','complex','critical'].includes(input.complexity) ? input.complexity : null,
+          tier: ['fast','everyday','deep','top'].includes(input.tier) ? input.tier : null,
+          effort: ['low','medium','high','xhigh','max'].includes(input.effort) ? input.effort : null
+        })
+        return reply
+      }
+    },
+    claude(ctx, opts) {
+      if (ctx.bridgedChild) note(opts.model, opts.effort)
+      else check(opts.model === model, 'unexpected-lead-model')
+    },
+    codexThread(params, result) {
+      const id = result?.thread?.id
+      check(id && allowed.has(params.model), 'unexpected-thread-model')
+      const root = threads.size === 0
+      if (root) check(params.model === model, 'unexpected-lead-model')
+      threads.set(id, { requested: params.model, reported: result.model ?? result.thread.model, root })
+    },
+    codexTurn(params) {
+      const thread = threads.get(params.threadId)
+      check(thread, 'unknown-thread')
+      if (!thread.root) {
+        check(!thread.sent, 'repeated-worker-turn')
+        note(params.model ?? thread.requested, params.effort, thread.reported)
+        thread.sent = true
+      }
+    },
+    assess(record) {
+      const specialists = record?.sessionLoop?.specialists ?? []
+      const grades = []
+      for (const item of specialists) {
+        if (!item.agentId || !['checking','accepted','retired'].includes(item.phase)) continue
+        const agent = record.agents[item.agentId]
+        const row = record.staffing?.assignments.find(a => a.agentId === item.agentId)
+        const c = cases[steps.indexOf(item.stepId)]
+        if (!agent || !row || !c || !agent.endedAt) continue
+        const passed = c.verify(agent.result)
+        const correctFields = passed || c.verify(agent.result?.match(/\{[^{}]*\}/)?.[0])
+        if (!evaluated.has(item.id) && item.phase === 'checking' && assessWorker?.(item, passed)) evaluated.add(item.id)
+        const observed = agent.usage?.models?.find(m => m.tokens?.output > 0)?.model ?? agent.model
+        const wire = wires[specialists.filter(v => v.agentId).findIndex(v => v.id === item.id)]
+        grades.push({
+          level: c.level, leadPick: picks.get(item.stepId), tier: row.tier, effort: row.effort,
+          model: allowed.has(observed) ? observed : 'unknown', passed, correctFields,
+          matched: !!wire && wire.model === observed && wire.model === row.model && wire.effort === row.effort &&
+            (!arms[trial] || (row.tier === arms[trial].tier && row.effort === arms[trial].effort)),
+          input: agent.inputTokens, output: agent.outputTokens, cacheRead: agent.usage?.tokens?.cacheRead ?? 0,
+          wallMs: agent.endedAt - agent.startedAt, costUsd: agent.usage?.costUsd ?? null, retries: agent.usage?.retries ?? 0
+        })
+      }
+      telemetry.grades = grades
+      return grades.length === 3
+    }
+  }
+}

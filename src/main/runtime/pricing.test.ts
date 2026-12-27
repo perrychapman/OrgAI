@@ -14,6 +14,18 @@ const entry = (model: string, tokens: TokenUsage, providerCostUsd?: number): Mod
 })
 const usage = (...models: ModelUsageEntry[]): AgentUsage => ({ tokens: tok(), models, costUsd: null, costSource: 'none', turns: 2, toolCalls: 3, retries: 1 })
 const ctx = (over: Partial<PricingContext> = {}): PricingContext => ({ overrides: [], catalog: [], ...over })
+
+it.each([
+  ['gpt-6-luna', 0.10, 0.50, 0.01, 0.125],
+  ['gpt-6.1-terra', 1, 5, 0.05, 1.25],
+  ['gpt-6.2-sol', 2, 10, 0.10, 2.50],
+  ['gpt-6.2-astra', 8, 40, 0.40, 10],
+  ['gpt-6.3-astra', 8, 40, 0.40, 10]
+] as const)('estimates standard short-context worker usage on %s', (model, input, output, read, write) => {
+  const actual = priceAgentUsage(usage(entry(model, tok(1200, 200, 1000, 100))), ctx())
+  expect(actual.costSource).toBe('computed')
+  expect(actual.costUsd).toBeCloseTo((1200 * input + 200 * output + 1000 * read + 100 * write) / 1e6, 9)
+})
 const proxyModel = (id: string, price?: ModelPrice, connection: ProviderModel['connection'] = 'litellm'): ProviderModel => ({
   id,
   label: id,

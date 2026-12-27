@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { tierTrial } from './lib/loop-bench/tier-trial.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const maxBudget = 1.25
@@ -33,7 +34,7 @@ function parse(args) {
     check(!values.has(flag), 'invalid-arguments')
     if (flag === '--yes' || flag === '--objective' || flag === '--engagement') values.set(flag, true)
     else {
-      check(['--provider', '--model', '--budget'].includes(flag) && args[i + 1] && !args[i + 1].startsWith('--'), 'invalid-arguments')
+      check(['--provider', '--model', '--budget', '--tier-trial'].includes(flag) && args[i + 1] && !args[i + 1].startsWith('--'), 'invalid-arguments')
       values.set(flag, args[++i])
     }
   }
@@ -45,7 +46,9 @@ function parse(args) {
     typeof model === 'string' && /^[a-z0-9][a-z0-9.-]{1,80}$/.test(model) &&
     /^[0-9]+(?:\.[0-9]{1,3})?$/.test(rawBudget) && budget > 0 && budget <= maxBudget, 'consent-and-explicit-priced-budget-required')
   check(process.env.CI !== 'true' && process.env.GITHUB_ACTIONS !== 'true', 'live-smoke-refused-in-ci')
-  return { provider, model, budget, objective: values.has('--objective'), kind: values.has('--engagement') ? 'engagement' : 'code' }
+  const trial = values.get('--tier-trial')
+  check(!trial || !values.has('--objective'), 'choose-one-live-test')
+  return { provider, model, budget, trial, objective: values.has('--objective'), kind: values.has('--engagement') ? 'engagement' : 'code' }
 }
 
 const task = {
@@ -139,7 +142,7 @@ function validTool(name) {
   return planTools.has(tool)
 }
 
-function guardClaude({ ClaudeAdapter, ClaudeSession }, fail, trackChildProcess) {
+function guardClaude({ ClaudeAdapter, ClaudeSession }, fail, trackChildProcess, trial) {
   // The production adapter builds these options. Wrap its narrow SDK boundary for this standalone process.
   const build = ClaudeSession.prototype.buildOptions
   check(typeof build === 'function', 'claude-sdk-guard-unavailable')
@@ -149,6 +152,7 @@ function guardClaude({ ClaudeAdapter, ClaudeSession }, fail, trackChildProcess) 
       !options.plugins?.length && !options.additionalDirectories?.length &&
       Array.isArray(options.hooks?.PreToolUse) && options.hooks.PreToolUse.length === 1, 'claude-sdk-guard-unavailable')
     options.settingSources = []
+    trial?.claude(this.ctx, options)
     options.persistSession = false
     options.maxTurns = 20
     options.allowedTools = [...planTools].map(name => 'mcp__orgai__' + name)
@@ -182,7 +186,7 @@ function guardClaude({ ClaudeAdapter, ClaudeSession }, fail, trackChildProcess) 
   return new ClaudeAdapter()
 }
 
-function guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry) {
+function guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry, trial) {
   const config = [
     'model_provider="openai"',
     'forced_login_method="chatgpt"',
@@ -240,9 +244,13 @@ function guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry) {
           fail('codex-isolation-unconfirmed')
           throw new Refusal('codex-isolation-unconfirmed')
         }
+        trial?.codexThread(params, result)
         return result
       }
-      if (method === 'turn/start') check(++turns <= 10, 'turn-limit')
+      if (method === 'turn/start') {
+        check(++turns <= 10, 'turn-limit')
+        trial?.codexTurn(params)
+      }
       return super.request(method, params, timeoutMs)
     }
 
@@ -285,14 +293,11 @@ async function runSmoke(options, telemetry) {
   const jiti = createJiti(import.meta.url, { alias: { '@shared': join(root, 'src/shared') } })
   const load = (path) => jiti.import(join(root, 'src/main', path))
   const { builtinPrice, normalizeModelId } = await load('runtime/pricing.ts')
-  // Standard reference estimate for short prompts only. Never writes user
-  // prices. https://developers.openai.com/api/docs/models/gpt-6-luna
-  const sessionPrices = options.model === 'gpt-6-luna' ? [{ model: options.model, price: {
-    inputPerToken: 0.10 / 1e6, cacheReadPerToken: 0.01 / 1e6, cacheCreationPerToken: 0.125 / 1e6, outputPerToken: 0.50 / 1e6
-  } }] : []
+  const trial = options.trial ? tierTrial(options, telemetry, check) : null
+  if (trial) check([...trial.allowed].every(id => builtinPrice(id)), 'unknown-trial-price')
   if (options.provider !== 'mock') {
     check((options.provider === 'claude' ? /^claude-haiku-/ : /^gpt-(?:[\d.]+-(?:mini|nano)|5\.3-codex|6-luna)$/).test(options.model) &&
-      (builtinPrice(options.model) !== null || sessionPrices.length), 'model-must-be-low-cost-with-known-price')
+      builtinPrice(options.model) !== null, 'model-must-be-low-cost-with-known-price')
   }
 
   const scratch = mkdtempSync(join(tmpdir(), 'orgai-loop-smoke-'))
@@ -330,7 +335,7 @@ async function runSmoke(options, telemetry) {
     })()
     return stopTask
   }
-  const clock = setTimeout(() => fail('timeout'), options.provider === 'mock' ? 15_000 : 150_000)
+  const clock = setTimeout(() => fail('timeout'), options.provider === 'mock' ? 15_000 : trial ? 240_000 : 150_000)
   process.once('SIGINT', signal)
   process.once('SIGTERM', signal)
   try {
@@ -359,7 +364,8 @@ async function runSmoke(options, telemetry) {
       const { dirname } = await import('node:path')
       const agreement = engagementDocumentFile(data, 'session-loop-smoke')
       mkdirSync(dirname(agreement), { recursive: true })
-      writeFileSync(agreement, 'Check the regional summaries independently. Report the two regional totals and combined total in a short note. Use only supplied data.')
+      writeFileSync(agreement, trial ? 'Audit the supplied synthetic client records. Use no external systems.' :
+        'Check the regional summaries independently. Report the two regional totals and combined total in a short note. Use only supplied data.')
     }
 
     let adapter
@@ -367,11 +373,11 @@ async function runSmoke(options, telemetry) {
       const { MockAdapter } = await load('runtime/mock.ts')
       adapter = new MockAdapter({ script: { delayMs: 0, work: mockWork() } })
     } else if (options.provider === 'claude') {
-      adapter = guardClaude(await load('runtime/claude.ts'), fail, shutdown.trackChildProcess)
+      adapter = guardClaude(await load('runtime/claude.ts'), fail, shutdown.trackChildProcess, trial)
     } else {
       const { CodexAdapter } = await load('runtime/codex.ts')
       const { CodexAppServer } = await load('runtime/codexAppServer.ts')
-      adapter = guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry)
+      adapter = guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry, trial)
     }
 
     const account = (usage) => {
@@ -424,7 +430,8 @@ async function runSmoke(options, telemetry) {
         }
       }
       if (event.type === 'agent.upsert' && event.agent.outputTokens > 0 && event.agent.model &&
-        normalizeModelId(event.agent.model) !== normalizeModelId(options.model)) fail('unexpected-model-usage')
+        !(trial ? trial.allowed.has(normalizeModelId(event.agent.model)) :
+          normalizeModelId(event.agent.model) === normalizeModelId(options.model))) fail('unexpected-model-usage')
       if (event.type === 'run.usage') account(event.usage)
       else if (event.type === 'run.cost') {
         if (!Number.isFinite(event.totalCostUsd) || event.totalCostUsd < 0) fail('usage-price-unknown')
@@ -442,8 +449,10 @@ async function runSmoke(options, telemetry) {
           if (failure) throw failure
           const worker = ctx.bridgedChild && ctx.beginAssignment && ctx.roles.length === 1 && ctx.roles[0].id === 'checker' && !ctx.roles[0].canSpawn
           check((worker || (ctx.sessionLoop && ctx.project.roles.length === 2)) &&
-            ctx.project.staffing === 'fixed' && ctx.roles.every(r => r.model === options.model && r.tools.length === 0) &&
+            ctx.project.staffing === (trial ? 'auto' : 'fixed') && ctx.roles.every(r =>
+              (trial ? trial.allowed.has(r.model) : r.model === options.model) && r.tools.length === 0) &&
             ctx.mcpServers().length === 0, 'invalid-smoke-context')
+          if (trial && !worker) trial.bind(ctx)
           const cap = worker ? ctx.project.maxBudgetUsd : ctx.budgetUsd
           check(options.provider === 'mock' || (cap > 0 && cap <= options.budget), 'budget-guard-unavailable')
           ctx.requestPermission = async () => {
@@ -453,21 +462,35 @@ async function runSmoke(options, telemetry) {
           return adapter.start(ctx)
         }
       }
-    }, observe, store, {}, () => 5, { dataDir: data, noWaitPolicy: true, appSettings: () => ({ modelPrices: sessionPrices }) })
-    const prompt = options.provider === 'mock' ? 'Smoke check two arithmetic totals.' : livePrompt(options)
+    }, observe, store, {}, () => 5, { dataDir: data, noWaitPolicy: true,
+      ...(trial ? { resolveConnection: () => trial.connection } : {}) })
+    const prompt = options.provider === 'mock' ? 'Smoke check two arithmetic totals.' : trial?.prompt ?? livePrompt(options)
+    const project = projectFor(cwd, options)
     const run = await Promise.race([manager.start({
-      project: projectFor(cwd, options), prompt, title: 'Session loop smoke',
+      project: trial ? trial.setup(project) : project, prompt, title: 'Session loop smoke',
       ...(options.budget !== undefined ? { conversationBudgetUsd: options.budget } : {})
     }), aborted])
 
     let live
     while (!failure) {
       live = manager.get(run.id)
+      if (trial?.assess(live)) break
+      if (trial && live?.summary.status === 'idle' && live?.plan?.autoContinues >= 5 &&
+          !live.sessionLoop?.specialists.some(s => ['starting', 'running'].includes(s.phase))) throw new Refusal('trial-stalled')
       if (live?.plan?.status === 'done' && ['idle', 'finished'].includes(live.summary.status)) break
       if (live?.summary.status === 'finished' || live?.plan?.status === 'blocked') throw new Refusal('loop-ended-before-completion')
       await Promise.race([sleep(100), aborted])
     }
     if (failure) throw failure
+    if (trial) {
+      check(trial.assess(live), 'missing-worker-results')
+      await stop()
+      const saved = store.getRecord(run.id)
+      account(saved?.summary.usage)
+      check(sawPositiveUsage && !failure, 'missing-trial-usage')
+      check(telemetry.grades.every(v => v.matched), 'trial-staffing-mismatch')
+      return { provider: options.provider, result: 'measured', ...telemetry }
+    }
     check(activePlan && (options.objective ? live.plan.steps.length > 0 : live.plan.steps.length === 2) &&
       live.plan.steps.every((step) => step.status === 'done'), 'plan-check-failed')
     const loop = live.sessionLoop

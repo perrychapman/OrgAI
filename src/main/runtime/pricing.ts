@@ -219,6 +219,14 @@ export const BUILTIN_PRICES: Readonly<Record<string, ModelPrice>> = {
   'claude-haiku-5-5': p(0.1, 0.5, 0.01, 0.125),
   'claude-fable-5': p(10, 50, 1, 12.5),
   'claude-fable-5-1': p(10, 50, 0.25, 12.5),
+  // Standard short context, 30-minute cache writes. OpenAI pricing and
+  // the GPT-6.2 Astra model card, checked 2026-12-27. Run estimates use
+  // aggregate tokens, which do not distinguish long-context requests.
+  'gpt-6-luna': p(0.10, 0.50, 0.01, 0.125),
+  'gpt-6.1-terra': p(1, 5, 0.05, 1.25),
+  'gpt-6.2-sol': p(2, 10, 0.10, 2.50),
+  'gpt-6.2-astra': p(8, 40, 0.40, 10),
+  'gpt-6.3-astra': p(8, 40, 0.40, 10),
   'gpt-5': oa(1.25, 0.125, 10),
   'gpt-5.1': oa(1.25, 0.125, 10),
   'gpt-5-mini': oa(0.25, 0.025, 2),
