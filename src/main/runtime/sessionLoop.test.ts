@@ -36,7 +36,7 @@ function fixture() {
   const limits = { available: true, cards: 0 }
   ctx.pendingInteractions = () => limits.cards
   const loop = new SessionLoop({ ctx, record, route: r => r.connection ? { ...route, connection: r.connection } : route, available: () => limits.available,
-    models: () => [{ tier: 'everyday', id: 'service/alternative', inputPerMillion: 2 }, { tier: 'top', id: 'service/highest' }],
+    models: () => [{ tier: 'fast', id: 'service/lookup-1' }, { tier: 'everyday', id: 'service/alternative', inputPerMillion: 2 }, { tier: 'top', id: 'service/highest' }],
     publish: snap => snapshots.push(snap), redact: raw => raw.replaceAll('private-key', '[redacted]') })
   ctx.sessionLoop = loop
   const tools = harnessToolsFor(ctx)
@@ -237,6 +237,8 @@ describe('session-owned specialists', () => {
     const menu = loop.command({ action: 'models', role: 'engineer' })
     expect(menu).toContain('service/alternative')
     expect(menu).not.toContain('service/highest')
+    // The role's map includes this ID, but the live host has removed it.
+    expect(loop.command({ ...draft, tier: 'everyday', model: 'service/writer-a' })).toContain('unavailable')
     expect(loop.command({ ...draft, tier: undefined, model: 'service/alternative' })).toContain('service/alternative')
     const t = loop.reserve(spawn)!
     expect(t.exactModel).toBe('service/alternative')
@@ -246,6 +248,32 @@ describe('session-owned specialists', () => {
     expect(t.modelRefusal?.('service/alternative')).toBeTruthy()
     t.cancel()
     expect(last().attempts).toBe(0)
+  })
+
+  it.each(['changed', 'skipped'] as const)('does not accept stale results after a prerequisite was %s', reason => {
+    const { plan, loop, finish } = fixture()
+    plan.steps[0].status = 'done'
+    loop.command({ ...draft, step: 'p2' })
+    loop.reserve(spawn)!.started('agent')
+    if (reason === 'changed') {
+      plan.steps[0].status = 'in_progress'
+      loop.changed()
+      plan.steps[0].status = 'done'
+    } else plan.steps[1].status = 'skipped'
+    finish()
+    expect(loop.command(check)).toMatch(/^REFUSED/)
+  })
+
+  it('a conditional retry waits for the lead to release the revised scope', () => {
+    const { loop, finish } = fixture()
+    loop.command(draft)
+    loop.reserve(spawn)!.started('agent')
+    finish()
+    loop.command({ action: 'retry', id: 's1.1', when: 'if there are discrepancies',
+      evidence: 'two discrepancies', method: 'recheck discrepancies with corrections' })
+    expect(loop.next()?.text).toContain('if there are discrepancies')
+    expect(loop.command({ action: 'release', id: 's1.2', evidence: 'Both discrepancies confirmed' })).toContain('s1.3')
+    expect(loop.reserve({ ...spawn, brief: '@specialist s1.3' })?.current()).toBe(true)
   })
 
   it('does not use a separate lookahead model turn on a Spend less run', () => {

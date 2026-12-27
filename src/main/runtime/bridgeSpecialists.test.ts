@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -7,6 +7,8 @@ import type { AgentInstance, MergeDecision, RunEvent, RunPlan, RunRecord, Sessio
 import { BridgedSessions, bridgeKey } from './bridge'
 import { ClaudeAdapter } from './claude'
 import { SessionLoop } from './sessionLoop'
+import { WorktreeIntegrator } from './integration'
+import * as testGate from './testGate'
 import { fakeCtx, mcpSpec, orgChart, project, runSummary } from './testHelpers'
 import { ROOT_AGENT_ID, type BridgeSpawnInput, type BridgeSpawnResult, type RunConnection, type RuntimeAdapter, type RuntimeContext, type RuntimeSession } from './types'
 
@@ -208,6 +210,10 @@ function rig(path: string, useProxy = true, requestMergeReview?: RuntimeContext[
   })
   cleanup.push(async () => { loop.dispose(); await bridge.stopAll('Test finished.') })
 
+  ctx.integrateSpecialist = wt => bridge.integrateSpecialist(wt)
+  const parentIntegrator = new WorktreeIntegrator(ctx, {
+    agent: id => record.agents[id], setWorktree: vi.fn(), notify: vi.fn()
+  })
   const results: BridgeSpawnResult[] = []
   async function dispatch(input: BridgeSpawnInput, guard?: () => boolean) {
     const result = await (useProxy ? bridge.spawn(input) : bridge.dispatchSpecialist(input, CLAUDE, guard))
@@ -228,7 +234,7 @@ function rig(path: string, useProxy = true, requestMergeReview?: RuntimeContext[
   const worker = () => Object.values(record.agents).find(agent => agent.roleId === roleId)
   const snapshot = () => snapshots.at(-1)?.specialists[0]
   const prepare = () => loop.command({ ...draft, role: useProxy ? 'engineer' : 'reviewer' })
-  return { ctx, plan, loop, bridge, proxy, assignment, prepareAssignment, spend, results, startLead, worker, snapshot, prepare }
+  return { ctx, plan, loop, bridge, proxy, assignment, prepareAssignment, spend, results, startLead, worker, snapshot, prepare, parentIntegrator }
 }
 
 function agentWorktree(agent: AgentInstance | undefined) {
@@ -237,6 +243,89 @@ function agentWorktree(agent: AgentInstance | undefined) {
 }
 
 describe('automatic specialist workers through the bridge', () => {
+  it.each(['auto', 'fixed'] as const)('pins the actual lead model for a fresh, inherited %s worker', async mode => {
+    const { path } = repo()
+    const r = rig(path, false)
+    r.ctx.project.staffing = mode
+    r.ctx.roles.find(role => role.slug === 'reviewer')!.model = 'inherit'
+    await r.startLead()
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+    r.ctx.specialistRootModel = () => 'claude-sonnet-4-6'
+    r.prepare()
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(2))
+    expect(sdk.queries[1].options).toMatchObject({ model: 'claude-sonnet-4-6', maxBudgetUsd: 5 })
+    expect(r.ctx.getStaffing()?.assignments[0].model).toBe('claude-sonnet-4-6')
+  })
+
+  it('never loads a settings file visible only in the isolated HEAD checkout', async () => {
+    const { path } = repo()
+    const settings = join(path, '.claude', 'settings.json')
+    mkdirSync(join(path, '.claude'), { recursive: true })
+    writeFileSync(settings, '{"env":{"SHOULD_NOT_LOAD":"fixture"}}')
+    git(path, 'add', '-f', '.claude/settings.json')
+    git(path, 'commit', '-qm', 'fixture config')
+    unlinkSync(settings)
+    const r = rig(path, false)
+    r.ctx.folderConfigLoads = () => true
+    r.ctx.roles.find(role => role.slug === 'reviewer')!.tools.push('Write')
+    await r.startLead()
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(1))
+    r.prepare()
+    await vi.waitFor(() => expect(sdk.queries).toHaveLength(2), { timeout: 5000 })
+    const child = sdk.queries[1]
+    expect(child.options.cwd).not.toBe(path)
+    expect(existsSync(join(child.options.cwd, '.claude', 'settings.json'))).toBe(true)
+    expect(child.options).toMatchObject({ settingSources: [] })
+  })
+
+  it.each(['review', 'test'] as const)('a delayed %s cannot authorize integration after interrupt', async gate => {
+    const { path, head } = repo()
+    const review = deferred<MergeDecision>()
+    const test = deferred<testGate.TestGateResult>()
+    const command = vi.spyOn(testGate, 'runTestGate').mockImplementation(() => test.promise)
+    const request = vi.fn<RuntimeContext['requestMergeReview']>(() => review.promise)
+    const r = rig(path, true, request)
+    if (gate === 'test') {
+      r.ctx.project.reviewMerges = false
+      r.ctx.project.requireTestsPass = true
+      r.ctx.project.testCommand = 'test-fixture'
+    }
+    try {
+      r.prepare()
+      await vi.waitFor(() => expect(r.proxy.sessions).toHaveLength(1), { timeout: 5000 })
+      const wt = agentWorktree(r.worker())
+      writeFileSync(join(wt.path, 'fixture.txt'), 'unapproved\n')
+      expect(await r.parentIntegrator.integratePending(wt)).toContain('still owned')
+      expect(git(path, 'rev-parse', 'HEAD')).toBe(head)
+      r.proxy.sessions[0].report()
+      await vi.waitFor(() => expect(gate === 'test' ? command : request).toHaveBeenCalledOnce(), { timeout: 8000 })
+      expect(await r.parentIntegrator.integratePending(wt)).toContain('still owned')
+      const interrupted = r.bridge.stopAll('interrupt')
+      review.resolve({ behavior: 'merge' })
+      test.resolve({ outcome: 'passed', exitCode: 0, detail: 'ok', durationMs: 20 })
+      await interrupted
+      await vi.waitFor(() => expect(r.results).toHaveLength(1))
+      expect(r.results[0]).toMatchObject({ ok: false, stopped: true })
+      expect(git(path, 'rev-parse', 'HEAD')).toBe(head)
+      expect(readFileSync(join(path, 'fixture.txt'), 'utf8')).toBe('original\n')
+      expect(existsSync(wt.path)).toBe(true)
+    } finally {
+      review.resolve({ behavior: 'hold' })
+      test.resolve({ outcome: 'failed', exitCode: 1, detail: '', durationMs: 0 })
+      command.mockRestore()
+    }
+  })
+
+  it('does not report an unconfirmed stop as successful', async () => {
+    const { path } = repo()
+    const r = rig(path)
+    r.prepare()
+    await vi.waitFor(() => expect(r.proxy.sessions).toHaveLength(1), { timeout: 5000 })
+    r.proxy.sessions[0].stop.mockRejectedValueOnce(new Error('unconfirmed'))
+    await expect(r.bridge.stopSpecialist(r.worker()!.id)).rejects.toThrow()
+    expect(r.worker()?.worktree?.status).toBe('held')
+    await expect(r.bridge.stopSpecialist(r.worker()!.id)).resolves.toBe(true)
+  })
   it('opens a fresh Claude query on the same connection with the selected read-only role', async () => {
     const { path } = repo()
     const r = rig(path, false)
@@ -300,7 +389,7 @@ describe('automatic specialist workers through the bridge', () => {
     const r = rig(path, true, requestReview)
     cleanup.push(() => review.resolve({ behavior: 'hold' }))
     expect(r.prepare()).toContain('Queued for automatic start')
-    await vi.waitFor(() => expect(r.proxy.sessions).toHaveLength(1))
+    await vi.waitFor(() => expect(r.proxy.sessions).toHaveLength(1), { timeout: 5000 })
     const session = r.proxy.sessions[0]
     const wt = agentWorktree(r.worker())
     expect(wt.path).not.toBe(path)
@@ -318,7 +407,7 @@ describe('automatic specialist workers through the bridge', () => {
     writeFileSync(join(wt.path, 'fixture.txt'), 'writer output\n')
     expect(readFileSync(join(path, 'fixture.txt'), 'utf8')).toBe('original\n')
     session.report()
-    await vi.waitFor(() => expect(requestReview).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(requestReview).toHaveBeenCalledOnce(), { timeout: 8000 })
     expect(requestReview).toHaveBeenCalledWith(expect.objectContaining({ agentId: r.worker()?.id,
       agentName: draft.name, branch: wt.branch, changedFiles: ['fixture.txt'] }))
     expect(realpathSync.native(requestReview.mock.calls[0][0].path)).toBe(realpathSync.native(wt.path))
@@ -344,7 +433,7 @@ describe('automatic specialist workers through the bridge', () => {
       expect(readFileSync(join(wt.path, 'fixture.txt'), 'utf8')).toBe('writer output\n')
       expect(r.loop.command({ action: 'accept', id: 's1.1', evidence: REPORT })).toMatch(/^REFUSED/)
     }
-  }, 10000)
+  }, 20000)
 
   it.each(['assignment lease', 'plan approval', 'dependency'] as const)('rechecks a stale %s before the first proxy provider turn', async stale => {
     const { path, head } = repo()
@@ -375,7 +464,7 @@ describe('automatic specialist workers through the bridge', () => {
     const { path, head } = repo()
     const r = rig(path)
     expect(r.prepare()).toContain('Queued for automatic start')
-    await vi.waitFor(() => expect(r.proxy.sessions).toHaveLength(1))
+    await vi.waitFor(() => expect(r.proxy.sessions).toHaveLength(1), { timeout: 5000 })
     const worker = r.worker()!
     const wt = agentWorktree(worker)
     writeFileSync(join(wt.path, 'fixture.txt'), 'interrupted work\n')

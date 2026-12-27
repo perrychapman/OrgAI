@@ -43,6 +43,8 @@ import { orphanedAgentCopy } from './worktreeGuard'
 const MERGE_REVIEW_ROUNDS = 2
 
 export interface IntegratorHost {
+  /** Child query integrations have a revocable lease through the last git dispatch. */
+  mayIntegrate?(): boolean
   /** The adapter's current snapshot of an agent (for its name and activity). */
   agent(id: string): AgentInstance | undefined
   /** Put the worktree state on the agent and emit agent.upsert. */
@@ -468,7 +470,10 @@ export class WorktreeIntegrator {
   /** Project.mainBranch applies only to merges into the main checkout, never into a parent report's branch. */
   private optionsFor(target: MergeTarget): IntegrateOptions {
     const mainBranch = this.ctx.project.mainBranch?.trim()
-    return target.parent || !mainBranch ? {} : { mainBranch }
+    return {
+      ...(target.parent || !mainBranch ? {} : { mainBranch }),
+      ...(this.host.mayIntegrate ? { mayIntegrate: this.host.mayIntegrate } : {})
+    }
   }
 
   /** The test gate refused a merge: say so plainly. The branch is not merged and the harness will not merge it behind the user's setting. */
@@ -564,6 +569,10 @@ export class WorktreeIntegrator {
 
   private async integratePendingNow(wt: { path: string; branch: string }): Promise<string> {
     const ownerId = [...this.worktrees].find(([, info]) => info.branch === wt.branch)?.[0]
+    if (!ownerId) {
+      const managed = this.ctx.integrateSpecialist?.(wt)
+      if (managed) return managed
+    }
     const tracked = ownerId ? this.worktrees.get(ownerId) : undefined
     // A branch this run did not make, while another run is working in the project: it may be that run's report at work.
     const other = tracked ? null : this.otherRunsLive()
@@ -649,6 +658,7 @@ export class WorktreeIntegrator {
         const diff = await diffWorktree(targetRoot, info.branch, approved)
         const into = targetRoot === this.root ? '' : ` into ${info.parentBranch ?? targetRoot}`
         this.log('info', `${ownerName ?? info.branch}: waiting for the user to review ${info.branch} before merging${into}.`)
+        if (this.host.mayIntegrate?.() === false) return { behavior: 'hold' }
         const decision = await this.ctx.requestMergeReview({
           agentId: agentId ?? ROOT_AGENT_ID,
           agentName: ownerName ?? info.branch,
@@ -659,6 +669,7 @@ export class WorktreeIntegrator {
           patch: diff.patch,
           checks
         })
+        if (this.host.mayIntegrate?.() === false) return { behavior: 'hold' }
         if (decision.behavior !== 'merge') return decision
         setState('merging')
         let verify: (() => Promise<string | undefined>) | undefined
@@ -677,6 +688,7 @@ export class WorktreeIntegrator {
             this.log('warn', `${ownerName ?? info.branch}: the project folder changed while the tests ran; asking the user again.`)
             const again = await diffWorktree(targetRoot, info.branch, approved)
             setState('review')
+            if (this.host.mayIntegrate?.() === false) return { behavior: 'hold' }
             const second = await this.ctx.requestMergeReview({
               agentId: agentId ?? ROOT_AGENT_ID,
               agentName: ownerName ?? info.branch,
@@ -749,7 +761,9 @@ export class WorktreeIntegrator {
       this.log('warn', `${ownerName}: ${message}`)
       return { detail: '', carried, refusal: { behavior: 'refuse', reason: 'tests', message } }
     }
+    if (this.host.mayIntegrate?.() === false) return { detail: '', carried, refusal: { behavior: 'hold' } }
     const result = await runTestGate(command, info.path)
+    if (this.host.mayIntegrate?.() === false) return { detail: '', carried, refusal: { behavior: 'hold' } }
     const verdict = await withRepoLock(targetRoot, () => rootVerdict(targetRoot, pin))
     if (verdict.kind === 'hard' || (verdict.kind === 'folder' && !(canAsk && result.outcome === 'passed'))) {
       const drift = pinDriftMessage(verdict.labels, targetRoot)

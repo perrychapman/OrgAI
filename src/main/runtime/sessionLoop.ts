@@ -273,6 +273,7 @@ export class SessionLoop implements SessionLoopPort {
     let tier = requested.tier
     if (requested.model) {
       const candidate = this.host.models?.(profile)?.find(m => m.id === requested.model)
+      guard(!this.host.models || candidate, 'That model is unavailable on the active route.')
       const match = MODEL_TIERS.find(t => map[t] === requested.model && (!tier || tier === t)) ??
         (!tier || candidate?.tier === tier ? candidate?.tier : undefined)
       guard(match || (!tier && requested.model === profile.model), 'Choose an eligible model on this connection or use its tier.')
@@ -295,9 +296,9 @@ export class SessionLoop implements SessionLoopPort {
     const waiting = new Set<string>()
     const step = plan.steps.find(s => s.id === i.view.stepId)
     if (i.view.stepId) {
-      if (!step || identity(step) !== i.stepIdentity || (step.staff && step.staff.role !== i.view.role)) return
+      if (!step || step.status === 'skipped' || identity(step) !== i.stepIdentity || (step.staff && step.staff.role !== i.view.role)) return
       if (pending(i.view) || i.view.phase === 'starting') {
-        if (step.status === 'skipped' || step.status === 'done') return
+        if (step.status === 'done') return
         if (step.status === 'blocked') waiting.add(step.id)
         // Explicit graph dependencies and overlapping writer paths both apply
         // when the lead has already marked its step in progress.
@@ -350,6 +351,10 @@ export class SessionLoop implements SessionLoopPort {
     const plan = this.plan
     const v = i.view
     if (!plan || v.phase === 'retired') return
+    // A reopened prerequisite can return to done with precisely the same
+    // title. Latch the transition instead of comparing only the final plan.
+    if (['starting', 'running', 'checking'].includes(v.phase) &&
+        (this.invalid(i) || this.dependencies(i, plan)?.length !== 0)) i.recheck = true
     const agent = v.agentId ? this.host.record.agents[v.agentId] : undefined
     const assigned = agent && this.ctx.getStaffing()?.assignments.find(row => row.agentId === agent.id)
     if (agent && ['running', 'checking', 'accepted'].includes(v.phase)) {
@@ -372,6 +377,7 @@ export class SessionLoop implements SessionLoopPort {
         i.failed = !returned(agent)
         this.change(i, { phase: 'checking', note: i.failed ? 'No usable result. Revise or retire this assignment.' : 'The lead needs to check this result.' })
       }
+      if (i.recheck) this.change(i, { note: 'Inputs changed. Check the new revision before acceptance.' })
     }
     if (!pending(v)) return
     const waiting = this.dependencies(i, plan)
@@ -522,7 +528,7 @@ export class SessionLoop implements SessionLoopPort {
           return 'Retired. Required reports and plan steps still apply.'
         }
         if (args.action === 'release') {
-          guard(item.when && item.view.phase === 'ready' && !!args.evidence, 'Release a conditional assignment only after its handoff, with evidence.')
+          guard(item.when && ['ready', 'retry'].includes(item.view.phase) && !!args.evidence, 'Release a conditional assignment only after its handoff, with evidence.')
           guard(!args.when, 'Set a new condition with revise instead.')
         }
         if (args.action === 'accept' || args.action === 'retry') {
@@ -685,7 +691,7 @@ export class SessionLoop implements SessionLoopPort {
       const p = this.plan
       return !this.ended && this.host.available() && !this.ctx.pendingInteractions() &&
         this.ctx.autoContinue !== false && !this.ctx.planSpawnRefusal?.() && p?.status === 'active' &&
-        this.items.get(v.id) === item && v.phase === 'starting' && item.reservation === key &&
+        this.items.get(v.id) === item && !item.recheck && v.phase === 'starting' && item.reservation === key &&
         !this.invalid(item) && this.dependencies(item, p)?.length === 0 && planRevision(p) === revision &&
         JSON.stringify(this.profiles().find(r => r.id === roleId)) === profileRevision
     }
@@ -756,7 +762,7 @@ export class SessionLoop implements SessionLoopPort {
     const agents = Object.values(this.host.record.agents).filter(a => a.id !== ROOT_AGENT_ID && isLiveAgent(a))
     const capacity = effectiveSubagentLimits({ ...this.ctx.project, roles: this.ctx.roles }).concurrency
     const items = [...this.items.values()]
-    const waiting = items.filter(i => ['checking', 'blocked'].includes(i.view.phase) || (i.when && i.view.phase === 'ready'))
+    const waiting = items.filter(i => ['checking', 'blocked'].includes(i.view.phase) || (i.when && ['ready','retry'].includes(i.view.phase)))
     const ready = this.dispatch ? [] : items.filter(i => ['ready', 'retry'].includes(i.view.phase)).slice(0, Math.max(0, capacity - agents.length))
     if (waiting.length || ready.length) {
       const key = [...waiting, ...ready].map(i => version(i.view) + i.view.phase).join('|')

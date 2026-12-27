@@ -411,15 +411,22 @@ describe('RunManager bridged reports', () => {
     await m.stop(run.id)
   })
 
-  it('a run without bridged roles has no accessor (nothing to add)', async () => {
+  it('counts local specialist queries in a native Claude run without exposing cross-connection delegation', async () => {
     const claude = fake('claude', 'claude-sonnet-4-5')
     const codex = fake('codex', 'gpt-5')
     const p = makeProject({ path: join(dir, 'repo'), provider: { id: 'claude', label: 'Claude', auth: { kind: 'subscription' } } })
     const { m } = setup(p, claude, codex)
     const run = await m.start({ project: p, prompt: 'go' })
     await tick()
-    expect(claude.ctxs[0]!.spawnCapAgents).toBeUndefined()
+    expect(claude.ctxs[0]!.bridge).toBeUndefined()
+    expect(claude.ctxs[0]!.dispatchSpecialist).toEqual(expect.any(Function))
+    expect(claude.ctxs[0]!.spawnCapAgents?.()).toEqual([])
     await m.stop(run.id)
+    const disabled = await m.start({ project: { ...p, autoContinue: false }, prompt: 'go' })
+    await tick()
+    expect(claude.ctxs[1]!.dispatchSpecialist).toBeUndefined()
+    expect(claude.ctxs[1]!.spawnCapAgents).toBeUndefined()
+    await m.stop(disabled.id)
   })
 
   it('leaves RunUsage.connections unset when every agent ran on the run connection', async () => {

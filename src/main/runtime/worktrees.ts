@@ -1384,6 +1384,8 @@ export async function branchTip(root: string, branch: string): Promise<string | 
 }
 
 export interface IntegrateOptions {
+  /** Fail closed when a specialist was interrupted during an async gate. */
+  mayIntegrate?: () => boolean
   /**
    * Project.mainBranch: the local branch a merge into the main checkout lands on. Ignored when unset or when no such
    * local branch exists (then the checkout's current branch is used, as before). Pass it only for the main checkout,
@@ -1405,7 +1407,7 @@ export interface IntegrateOptions {
  * checkout has no uncommitted change to tracked files; otherwise, or when git refuses (the branch is checked out in
  * another worktree), the sentence says nothing was merged. Call it holding the repository lock.
  */
-export async function ensureMainBranch(root: string, mainBranch: string | undefined, carried?: readonly string[]): Promise<string | null> {
+export async function ensureMainBranch(root: string, mainBranch: string | undefined, carried?: readonly string[], mayIntegrate?: () => boolean): Promise<string | null> {
   const name = mainBranch?.trim()
   if (!name || name.startsWith('-') || /[\0\r\n]/.test(name)) return null
   // Guarded: a checkout runs post-checkout hooks and a status runs fsmonitor, and this runs after a test command may have
@@ -1424,6 +1426,7 @@ export async function ensureMainBranch(root: string, mainBranch: string | undefi
   const before = await readHeadState(root)
   // With the snapshot (`carried`) the checkout runs neutral, as the merge does: the user's global filters and attributes file
   // cannot change what it writes, and the snapshot's line-ending settings keep the files from reading as edited.
+  if (mayIntegrate?.() === false) return 'Integration stopped before switching the main checkout.'
   const sw = await gitGuarded(root, [...(carried ?? []), 'checkout', '--quiet', name, '--'], carried ? { neutral: true } : {})
   if (!sw.ok) return `The project's main branch is ${name} but the main checkout could not switch to it from ${current} (${sw.err.slice(0, 200)}), so nothing was merged.`
   const after = await readHeadState(root)
@@ -1454,6 +1457,7 @@ export async function integrateWorktree(
 ): Promise<IntegrateResult> {
   const wt = info.path
   const lockOpts = { releaseLiveAgentLock: !opts.respectLiveAgentLock }
+  const cancelled = (): IntegrateResult => ({ info: { ...info, status: 'held' }, message: 'Integration stopped. The branch has been kept.' })
   // The target's lock is held for the git work but not while the user reviews the merge, which can take as
   // long as the user likes; another run's merge into the same checkout then waits only for git.
   // `tip` is the branch's commit recorded before the gate (review card, test command) runs; that commit is what merges.
@@ -1465,6 +1469,7 @@ export async function integrateWorktree(
     const refusal = await unfinishedGitStateRefusal([root, wt], `branch ${info.branch} is kept at ${wt}`)
     if (refusal) return { info: { ...info, status: 'conflict' }, message: refusal.message }
 
+    if (opts.mayIntegrate?.() === false) return cancelled()
     const commit = await commitLeftovers(wt, commitMessage)
     if (commit.error) {
       return { info: { ...info, status: 'conflict' }, message: `Could not commit the worktree changes: ${commit.error}` }
@@ -1474,7 +1479,8 @@ export async function integrateWorktree(
     // its own earlier snapshot (GateDecision.carried), this one serves a merge with no gate and a gate that gave none.
     const carried = await mergeCarriedConfigArgs(root)
     // Project.mainBranch: the merge lands there (the checkout is switched to it only when that loses nothing).
-    const branchRefusal = await ensureMainBranch(root, opts.mainBranch, carried)
+    if (opts.mayIntegrate?.() === false) return cancelled()
+    const branchRefusal = await ensureMainBranch(root, opts.mainBranch, carried, opts.mayIntegrate)
     if (branchRefusal) return { info: { ...info, status: 'conflict' }, message: branchRefusal }
 
     // Anything to merge at all?
@@ -1516,7 +1522,7 @@ export async function integrateWorktree(
     // Without a review gate the merge follows under the same lock.
     return review
       ? { changedFiles, statFields, tip, carried }
-      : { changedFiles, statFields, tip, carried, merged: await mergeInto(root, withStatFields(info, statFields), commitMessage, changedFiles, tip, carried, lockOpts.releaseLiveAgentLock) }
+      : { changedFiles, statFields, tip, carried, merged: await mergeInto(root, withStatFields(info, statFields), commitMessage, changedFiles, tip, carried, lockOpts.releaseLiveAgentLock, opts.mayIntegrate) }
   })
   if ('info' in prepared) return prepared
   if (prepared.merged) return prepared.merged
@@ -1528,7 +1534,9 @@ export async function integrateWorktree(
   let verifyRoot: (() => Promise<string | undefined>) | undefined
 
   if (review) {
+    if (opts.mayIntegrate?.() === false) return cancelled()
     const decision = await review(changedFiles, prepared.tip, prepared.statFields)
+    if (opts.mayIntegrate?.() === false) return cancelled()
     if (decision.behavior === 'merge' && decision.sha) approvedTip = decision.sha
     if (decision.behavior === 'merge') {
       verifyRoot = decision.verify
@@ -1569,7 +1577,8 @@ export async function integrateWorktree(
     if (drift) return { info: { ...info, status: 'conflict', changedFiles }, message: `${drift} Branch ${info.branch} is kept at ${wt}.` }
     const refusal = await unfinishedGitStateRefusal([root, wt], `branch ${info.branch} is kept at ${wt}`)
     if (refusal) return { info: { ...info, status: 'conflict', changedFiles }, message: refusal.message }
-    const branchRefusal = await ensureMainBranch(root, opts.mainBranch, carried)
+    if (opts.mayIntegrate?.() === false) return cancelled()
+    const branchRefusal = await ensureMainBranch(root, opts.mainBranch, carried, opts.mayIntegrate)
     if (branchRefusal) return { info: { ...info, status: 'conflict', changedFiles }, message: branchRefusal }
     // Only the commit the user approved (or the one recorded before the test command ran) may land. The gate (the review
     // card, the tests) can run repository code that commits to the branch: a moved tip is refused, never merged unseen.
@@ -1580,7 +1589,7 @@ export async function integrateWorktree(
         message: `Not merged: branch ${info.branch} changed after it was reviewed or before the tests finished, so the new commits were not approved. It is kept at ${wt}; integrate it again to review it as it is now.`
       }
     }
-    return mergeInto(root, info, commitMessage, changedFiles, approvedTip, carried, lockOpts.releaseLiveAgentLock)
+    return mergeInto(root, info, commitMessage, changedFiles, approvedTip, carried, lockOpts.releaseLiveAgentLock, opts.mayIntegrate)
   })
 }
 
@@ -1596,7 +1605,7 @@ const MERGE_OUTPUT = { maxBuffer: 8 * 1024 * 1024 }
  * own system or global config names. The caller checks the repository's config and hooks did not change while the tests
  * ran (rootPin.ts); what was there before is the user's own.
  */
-async function mergeInto(root: string, info: WorktreeInfo, commitMessage: string, changedFiles: string[], sha: string, carried: readonly string[], releaseLiveAgentLock: boolean): Promise<IntegrateResult> {
+async function mergeInto(root: string, info: WorktreeInfo, commitMessage: string, changedFiles: string[], sha: string, carried: readonly string[], releaseLiveAgentLock: boolean, mayIntegrate?: () => boolean): Promise<IntegrateResult> {
   const wt = info.path
   // The neutral merge relies on GIT_CONFIG_GLOBAL (git 2.32): an older git would read the user's global config, so no merge.
   const tooOld = gitVersionRefusal(await installedGitVersion(root))
@@ -1611,6 +1620,7 @@ async function mergeInto(root: string, info: WorktreeInfo, commitMessage: string
   // HEAD is read immediately before each attempt: the ledger records a move only when this merge made it (mergeMadeMove).
   const attempt = async (args: string[]): Promise<{ res: Awaited<ReturnType<typeof gitGuarded>>; before: HeadState }> => {
     const before = await readHeadState(root)
+    if (mayIntegrate?.() === false) throw new Error('Integration stopped. The branch has been kept.')
     return { res: await gitGuarded(root, args, { ...MERGE_OUTPUT, neutral: true }), before }
   }
   let { res: merge, before } = await attempt(mergeArgs)

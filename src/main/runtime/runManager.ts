@@ -3368,7 +3368,9 @@ export class RunManager {
         ...(kind === 'work' && !quick && !buildWorkspace && team !== 'single' ? { planSpawnRefusal: () => planApprovalRefusal(active.summary.planning, active.record.plan) } : {}),
         ...(bridge
           ? {
-              bridge: { roles: () => bridge.roles(), spawn: (input) => bridge.spawn(input) },
+              // Local Claude workers share spawn accounting, but never expose
+              // a cross-connection tool for an entirely native chart.
+              ...(bridging.bridged.length ? { bridge: { roles: () => bridge.roles(), spawn: (input) => bridge.spawn(input) } } : {}),
               spawnCapAgents: () => bridge.spawnCapAgents(),
               spawnCapPending: (read: () => readonly (string | undefined)[]) => bridge.registerRootPending(read),
               agentConnection: (roleId: string) => {
@@ -3630,7 +3632,10 @@ export class RunManager {
       active.ctx = ctx
       if (canSpecialize && ctx.autoContinue && root?.canSpawn &&
           ctx.roles.some(r => r !== root && root.spawnable.includes(r.id))) {
-        if (bridge) ctx.guideSpecialist = (id, text, current) => bridge.guideSpecialist(id, text, current)
+        if (bridge) {
+          ctx.guideSpecialist = (id, text, current) => bridge.guideSpecialist(id, text, current)
+          ctx.integrateSpecialist = wt => bridge.integrateSpecialist(wt)
+        }
         if (localQueries && bridge) {
           const on: RunConnection = connection ?? { connection: choice.connection, adapter: choice.adapter }
           ctx.dispatchSpecialist = (request, guard) => bridge.dispatchSpecialist(request, on, guard)
@@ -3659,7 +3664,9 @@ export class RunManager {
               const price = resolvePrice(m.id, this.pricingContext(on, rc))
               if (price) roster.set(m.id, m.tier)
             }
+            if (role.tier && role.model !== 'inherit' && validModelId(role.model) && !roster.has(role.model)) roster.set(role.model, role.tier)
             return [...roster].filter(([id]) => !secrets.some(secret => id.includes(secret)) &&
+              (!rc?.models?.length || rc.models.includes(id) || id === role.model) &&
               !catalog.some(m => m.connection === on && m.id === id && m.adapter !== adapter)).map(([id, tier]) => {
               const p = resolvePrice(id, this.pricingContext(on, rc))?.price
               return { id, tier, ...(p ? { inputPerMillion: p.inputPerToken * 1e6, outputPerMillion: p.outputPerToken * 1e6 } : {}) }
@@ -3677,10 +3684,16 @@ export class RunManager {
             const rc = route(role)
             if (choice.adapter === 'mock' || rc?.adapter === 'mock') return
             try {
+              const actual = rc ?? choice
+              if (model && this.options.catalog?.().some(m => m.connection === actual.connection && m.id === model && m.adapter !== actual.adapter))
+                return 'The selected model belongs to another adapter.'
               if (current) this.assertSpendAllowed(current, false)
               if (!this.runBudgetView(active) && !this.capsOn(current)) return
-              if (!model || model === 'inherit' || (rc && !this.modelIsPriced(model, rc.connection, rc)) ||
-                  (!rc && !this.modelIsPriced(model, choice.connection, undefined))) return 'The specialist needs a priced model under this spending limit.'
+              const alias = model?.trim().toLowerCase()
+              const aliases = this.pricingContext(actual.connection, rc).aliases
+              const redirected = aliases && alias && Object.hasOwn(aliases, alias) && aliases[alias] !== model
+              if (!model || redirected || !this.projectedModelIsPriced(model, actual, rc))
+                return 'The specialist needs a priced model under this spending limit.'
             } catch {
               return 'Cannot confirm the specialist’s spending allowance.'
             }
@@ -6850,12 +6863,26 @@ export class RunManager {
     active: ActiveRun,
     req: Omit<MergeReview, 'id' | 'runId' | 'createdAt'>
   ): Promise<MergeDecision> {
+    if (active.bridge?.ownsSpecialist(req.agentId) && (this.delegationHold(active) || this.quitting)) return Promise.resolve({ behavior: 'hold' })
     const review: MergeReview = { ...req, id: newId('merge'), runId: active.summary.id, createdAt: Date.now(), revision: 1, checks: this.mergeChecks(active, req) }
     return new Promise((resolve) => {
       active.pendingMerges.set(review.id, { review, resolve })
       this.broadcast({ type: 'merge.request', runId: active.summary.id, review })
       this.cardCreated(active, 'merge', review.id, review)
     })
+  }
+
+  /** Stop only the affected specialist's pending reviews. An old answer
+   * cannot authorize a merge after the user has interrupted the work. */
+  private cancelSpecialistReviews(active: ActiveRun, agentId?: string): void {
+    for (const [reviewId, card] of active.pendingMerges) {
+      if (!active.bridge?.ownsSpecialist(card.review.agentId) || (agentId && card.review.agentId !== agentId)) continue
+      active.pendingMerges.delete(reviewId)
+      card.resolve({ behavior: 'hold' })
+      this.cardResolved(active, 'merge', reviewId, 'cancelled')
+      this.broadcast({ type: 'merge.resolved', runId: active.summary.id, reviewId, decision: { behavior: 'hold' }, cancelled: true })
+      this.cardSettled(active)
+    }
   }
 
   decideMerge(runId: string, reviewId: string, decision: MergeDecision, opts: DecisionOptions = {}): DecisionOutcome {
@@ -7416,6 +7443,7 @@ export class RunManager {
       const markStopped = (id: string) => {
         if (subtree.has(id)) (active.stoppedCallers ??= new Set()).add(id)
       }
+      this.cancelSpecialistReviews(active, agent.id)
       const stopped = active.bridge?.ownsSpecialist(agent.id)
         ? await active.bridge.stopSpecialist(agent.id)
         : await session.stopAgent(agent.id, markStopped)
@@ -8083,6 +8111,7 @@ export class RunManager {
     if (active?.session) {
       active.held = true
       active.holdRevision++
+      this.cancelSpecialistReviews(active)
     }
     // Invalidate queued sends synchronously, before waiting for any bridged child to stop.
     await Promise.all([active?.session?.interrupt(), active?.bridge?.stopAll('the user interrupted the run')])

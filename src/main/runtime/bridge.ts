@@ -88,10 +88,12 @@ interface Child {
   specialist?: boolean
   began?: boolean
   integrating?: boolean
+  reported?: boolean
   integration?: WorktreeIntegrator
   workspace?: Promise<void>
   completion?: Promise<void>
   cancelled?: boolean
+  stopFailed?: boolean
   agentId: string
   handle: string
   role: Role
@@ -250,6 +252,20 @@ export class BridgedSessions {
     return this.children.get(id)?.specialist === true
   }
 
+  /** The name is reserved before git creates the checkout. A retry from
+   * the lead must also see a waiting review, a held worker or a failed start. */
+  integrateSpecialist(wt: { branch: string; path: string }): Promise<string> | undefined {
+    const child = [...this.children.values()].find(c => c.specialist &&
+      (wt.branch === 'worktree-agent-' + c.agentId || c.integration?.worktreeOf(c.agentId)?.path === wt.path))
+    if (!child) return
+    const owned = child.integration?.worktreeOf(child.agentId)
+    if (!child.done || child.integrating || !owned || owned.branch !== wt.branch || owned.path !== wt.path)
+      return Promise.resolve(`${wt.branch}: still owned by a specialist. Wait for the handoff.`)
+    if (!child.reported || child.cancelled)
+      return Promise.resolve(`${wt.branch}: held after an incomplete assignment. Inspect the saved work before integrating it.`)
+    return child.integration!.integratePending(wt)
+  }
+
   async guideSpecialist(id: string, text: string, current: () => boolean): Promise<void> {
     const child = this.children.get(id)
     if (!child?.specialist || !child.session) throw new Error('The worker is unavailable.')
@@ -263,9 +279,12 @@ export class BridgedSessions {
 
   async stopSpecialist(id: string): Promise<boolean> {
     const child = this.children.get(id)
-    if (!child?.specialist || child.done) return false
+    if (!child?.specialist || (child.done && !child.integrating && !child.stopFailed)) return false
     child.cancelled = true
-    this.finish(child, false, 'Stopped by the user.', 'stopped')
+    if (child.stopFailed && child.session) {
+      child.stopFailed = false
+      child.stopped = this.stopChild(child, child.session)
+    } else this.finish(child, false, 'Stopped by the user.', 'stopped')
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       await Promise.race([
@@ -277,6 +296,7 @@ export class BridgedSessions {
         })(),
         new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new StopUnconfirmed()), BRIDGE_STOP_TIMEOUT_MS) })
       ])
+      if (child.stopFailed) throw new StopUnconfirmed()
       return true
     } finally {
       if (timer) clearTimeout(timer)
@@ -531,10 +551,17 @@ export class BridgedSessions {
         ...(resolved.tierChanged && resolved.tier ? { tier: resolved.tier } : {}),
         ...(resolved.effortChanged && resolved.effort ? { effort: resolved.effort } : {}) }
       : role
-    const denied = specialist?.modelRefusal?.(staffed.model)
+    const inherited = !foreign && !!local && staffed.model === 'inherit'
+    const liveModel = () => parent.specialistRootModel?.() ?? parent.run.modelSelection?.model ?? rootRole?.model
+    const effective = inherited ? liveModel() : staffed.model
+    if (inherited && (!effective || effective === 'inherit')) throw new Error('Could not determine the live model to inherit.')
+    const denied = specialist?.modelRefusal?.(effective)
     if (denied) throw new Error(denied)
     const childRoles = this.childRoles(staffed, choice, parent.roles, !!specialist || childDepthBudget <= 0 || allowance.agentsLeft === 0)
-    if (specialist) childRoles[0].name = specialist.name
+    if (specialist) {
+      childRoles[0].name = specialist.name
+      if (inherited) childRoles[0].model = effective!
+    }
     const child: Child = {
       publicBrief: specialist?.publicBrief,
       specialist: !!specialist,
@@ -557,18 +584,19 @@ export class BridgedSessions {
     const ctx = this.childContext(child, conn, childRoles, approved?.guidance ? {...input,brief:input.brief+approved.guidance} : input, childLimits)
     const childCurrent = ctx.assignmentCurrent
     ctx.assignmentCurrent = () => approved?.current?.() !== false && childCurrent?.() !== false &&
-      (!specialist || child.began === true || (specialist.current() && (!!foreign || guard || !local?.planGuard?.())))
+      (!specialist || child.began === true || (specialist.current() && (!inherited || liveModel() === effective) &&
+        (!!foreign || guard || !local?.planGuard?.())))
     if (specialist) {
       ctx.beginAssignment = model => {
         if (child.began) return
         if (!ctx.assignmentCurrent?.()) throw new Error('The specialist assignment changed before dispatch.')
-        const refusal = specialist.modelRefusal?.(model ?? staffed.model)
+        const refusal = specialist.modelRefusal?.(model ?? effective)
         if (refusal) throw new Error(refusal)
         child.began = true
         parent.delegation?.noteSpawn(agentId, parentAgentId, role.id)
         specialist.started(agentId)
         const row = staffingAssignment(resolved, { roleId: role.id, agentId, stepId: specialist.stepId }, Date.now())
-        if (model) row.model = redactText(model, this.secrets())
+        if (model || effective) row.model = redactText(model ?? effective!, this.secrets())
         void recordStaffing(parent, row).catch(() => this.deps.log?.warn('Could not record specialist staffing.'))
       }
     }
@@ -940,6 +968,16 @@ export class BridgedSessions {
 
   // ---------- start, completion, stop ----------
 
+  private async stopChild(child: Child, session: RuntimeSession): Promise<void> {
+    try {
+      await session.stop()
+      await session.finished
+    } catch {
+      child.stopFailed = true
+      this.deps.log?.warn('A report did not confirm its stop. Its worktree will stay separate.')
+    }
+  }
+
   /** Isolated specialists use exactly the parent's normal test, review,
    * branch pinning and merge machinery. Never merge an interrupted worker. */
   private async prepareWorkspace(child: Child, ctx: RuntimeContext): Promise<void> {
@@ -954,12 +992,18 @@ export class BridgedSessions {
     }
     const integrator = child.integration = new WorktreeIntegrator(parent, {
       agent: key => child.agents.get(key),
+      mayIntegrate: () => !child.cancelled && !child.stopFailed && child.reported === true,
       setWorktree: (_, wt) => publish(wt),
       notify: text => this.deps.emit({ type: 'log', runId: parent.run.id, level: 'info', message: redactText(text, this.secrets()) })
     })
     integrator.noteBrief(id, child.role.name)
     publish(integrator.track(id, { ...created, status: 'active' }))
     ctx.project.path = created.path
+    // A clean checkout can expose settings from HEAD that differ from the
+    // folder the user actually trusted. Never load that checkout's config.
+    ctx.folderConfigLoads = () => false
+    ctx.project.folderConfigTrust = { state: 'untrusted' }
+    ctx.savedRules ??= () => []
     if (child.done || ctx.assignmentCurrent?.() === false) {
       publish({ ...created, status: 'held' })
       throw new Error('Cancelled before specialist launch.')
@@ -978,10 +1022,7 @@ export class BridgedSessions {
       child.session = session
       if (child.done) {
         // Stopped (stopAll or a failure) while opening: end the session that just came up.
-        child.stopped = session.stop().then(
-          () => session.finished.catch(() => {}),
-          () => {}
-        )
+        child.stopped = this.stopChild(child, session)
         return
       }
       void session.finished.then(
@@ -1034,6 +1075,7 @@ export class BridgedSessions {
         if (d && d.action !== 'allow') ok = false
       } else if (child.began) parent.delegation?.ended(child.agentId)
       if (!ok && outcome === 'finished') outcome = 'failed'
+      child.reported = ok
     }
     for (const a of [...child.agents.values()]) {
       const settled = settleAgent(a, a.id !== child.agentId && isLiveAgent(a), outcome, child.agentId)
@@ -1045,10 +1087,7 @@ export class BridgedSessions {
     }
     const session = child.session
     if (session) {
-      child.stopped = session.stop().then(
-        () => session.finished.catch(() => {}),
-        () => {}
-      )
+      child.stopped = this.stopChild(child, session)
     }
     const result: BridgeSpawnResult = { agentId: child.agentId, handle: child.handle, text: cutResult(redactText(text, secrets)), ok, ...(outcome === 'stopped' ? { stopped: true } : {}) }
     if (!child.integration) {
@@ -1059,18 +1098,19 @@ export class BridgedSessions {
     const complete = async () => {
       try {
         await child.stopped
-        if (!ok || child.cancelled || parent.callerCurrent?.(child.parentAgentId) === false) throw new Error('Incomplete specialist')
+        if (!ok || child.cancelled || child.stopFailed || parent.callerCurrent?.(child.parentAgentId) === false) throw new Error('Incomplete specialist')
         await child.integration!.onSubagentFinished(child.agentId)
         const state = child.integration!.worktreeOf(child.agentId)?.status
         if (state !== 'merged' && state !== 'empty') throw new Error('Unmerged work')
       } catch {
         const agent = child.agents.get(child.agentId)
-        if (agent?.worktree?.status === 'active') {
+        if (agent?.worktree && (agent.worktree.status === 'active' || (child.cancelled && agent.worktree.status !== 'merged' && agent.worktree.status !== 'empty'))) {
           const held = { ...agent, worktree: { ...agent.worktree, status: 'held' as const } }
           child.agents.set(child.agentId, held)
           this.deps.emit({ type: 'agent.upsert', runId: parent.run.id, agent: redactDeep(held, secrets) })
         }
         result.ok = false
+        if (child.cancelled) result.stopped = true
         result.text = 'Specialist changes were not integrated. Inspect the held branch before continuing.'
       } finally {
         child.integrating = false
@@ -1085,6 +1125,7 @@ export class BridgedSessions {
     const list = [...this.children.values()]
     for (const c of list) {
       c.cancelled = true
+      if (c.stopFailed && c.session) c.stopped = this.stopChild(c, c.session)
       if (!c.done) this.finish(c, false, `Stopped: ${reason}`, 'stopped')
     }
     // A child still opening is stopped as soon as it opens (run() sees `done`); wait for that too, within the bound below.
