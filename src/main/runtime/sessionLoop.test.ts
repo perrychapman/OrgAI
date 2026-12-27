@@ -63,6 +63,87 @@ function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
 }
 
 describe('session-owned specialists', () => {
+  it.each(['focus','deadline'] as const)('returns a reserved slot to a new %s winner before provider start', async signal=>{
+    const {loop,plan,ctx,record,limits,snapshots}=fixture(true)
+    ctx.project.maxConcurrentSubagents=1
+    plan.steps=[{id:'p1',title:'First',status:'pending'},{id:'p2',title:'Second',status:'pending'}]
+    limits.cards=1
+    const offered:string[]=[]
+    let resume!:()=>void
+    let stillCurrent:boolean|undefined
+    const pause=new Promise<void>(go=>{resume=go})
+    loop.connect(async launch=>{
+      const ticket=loop.reserve({...spawn,brief:launch.marker})!
+      offered.push(ticket.stepId!)
+      if (offered.length===1) {
+        await pause
+        stillCurrent=ticket.current()
+        if (!stillCurrent) { ticket.cancel(); return }
+      }
+      record.agents.agent=worker()
+      ticket.started('agent')
+    })
+    loop.command({...draft,step:'p1'})
+    loop.command({...draft,step:'p2',objective:'New goal'})
+    limits.cards=0
+    loop.changed()
+    await vi.waitFor(()=>expect(offered).toEqual(['p1']))
+    plan.steps[1].work=signal==='focus'?{focus:true}:{dueAt:Date.now()+30_000}
+    loop.changed()
+    resume()
+    await vi.waitFor(()=>expect(stillCurrent).toBe(false))
+    await vi.waitFor(()=>expect(offered).toEqual(['p1','p2']))
+    const [old,current]=snapshots.at(-1)!.specialists
+    expect(old).toMatchObject({phase:'ready',attempts:0})
+    expect(current).toMatchObject({phase:'running',attempts:1,priorityReason:signal})
+    loop.dispose()
+  })
+
+  it.each(['missing','conflicting'] as const)('a %s prerequisite overrides the old local confirmation at every boundary',adverse=>{
+    for(const phase of ['starting','running','accepted']){
+      const {plan,loop,last,finish}=fixture(true)
+      plan.steps[0].status='done'
+      plan.steps[1].work={evidence:'confirmed'}
+      loop.command({...draft,step:'p2'})
+      const t=loop.reserve(spawn)!
+      if(phase!=='starting')t.started('agent')
+      if(phase==='accepted'){
+        finish()
+        expect(loop.command(check)).toContain('accepted')
+      }
+      plan.steps[0].work={evidence:adverse}
+      loop.changed()
+      if(phase==='starting'){
+        expect(t.current()).toBe(false)
+        t.cancel()
+        expect(last()).toMatchObject({phase:'ready',attempts:0})
+      }else{
+        if(phase==='running')finish()
+        expect(last().phase).toBe('checking')
+        expect(loop.command(check)).toMatch(/REFUSED.*changed/)
+        expect(loop.command({...draft,objective:'More work',reuse:'s1'})).toMatch(/^REFUSED/)
+      }
+      loop.dispose()
+    }
+  })
+
+  it('never spends another review turn on the same set when only order changes',()=>{
+    const {plan,loop,finish}=fixture(true)
+    plan.steps=[{id:'p1',title:'One',status:'pending'},{id:'p2',title:'Two',status:'pending'}]
+    for (const n of [1,2]){
+      loop.command({...draft,step:'p'+n,objective:'Check '+n})
+      loop.reserve({...spawn,brief:'@specialist s'+n+'.1'})!.started('a'+n)
+      finish('a'+n)
+    }
+    const offered=loop.next()!
+    expect(offered.text).toContain('s2.1')
+    loop.delivered(offered.key)
+    plan.steps[1].work={focus:true}
+    expect(loop.next()).toBeUndefined()
+    loop.command(check)
+    expect(loop.next()?.text).toContain('s2.1')
+  })
+
   it('reassesses remaining work and the bound procedure without replacing a draft', () => {
     const history: LearningSnapshot = {entries:[],policy:{mode:'adaptive',autonomy:'guided',shareStats:false},shared:0,lessons:[]}
     const { loop, plan, last, finish } = fixture(true, 'Review the findings', history)

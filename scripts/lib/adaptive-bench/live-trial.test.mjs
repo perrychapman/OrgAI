@@ -208,6 +208,31 @@ test('native Codex thread needs the current reservation and binds only the start
   assert.doesNotMatch(JSON.stringify(telemetry), /native-id|old-attempt/)
 })
 
+test('one wrong or mixed billed worker deployment invalidates the run even when every ID is priced', () => {
+  for (const billed of [['gpt-6.2-astra'], ['gpt-6-luna', 'gpt-6.2-sol']]) {
+    const { trial, telemetry } = setup()
+    const gold = liveCase('code','change').gold
+    trial.beginUpdate(record())
+    trial.markUpdateSent()
+    const ids = ['w-a','w-b']
+    for (const id of ids) {
+      worker(trial,id)
+      trial.claude({ bridgedChild: { agentId:id } }, { model:'gpt-6-luna',effort:'low' })
+    }
+    const measured = record(ids.map(accepted), { 'w-a':handback({selected:gold.selected}), 'w-b':handback({balances:gold.balances}) },
+      [reply(gold)],ids.map(agentId=>({agentId,model:'gpt-6-luna',effort:'low'})))
+    trial.snapshot(measured)
+    assert.equal(telemetry.verifiedCompletion,true)
+    const usage = models => ({models:models.map(model=>({model,tokens:{output:1}}))})
+    assert.equal(trial.checkWorkerUsage({id:'w-a',usage:usage(billed)}),false)
+    measured.agents['w-a'].usage=usage(['gpt-6-luna'])
+    trial.snapshot(measured)
+    assert.equal(telemetry.grades[0].staffingMatches,false)
+    assert.equal(telemetry.usageMismatches,1)
+    assert.equal(telemetry.verifiedCompletion,false)
+  }
+})
+
 test('the live option requires an explicit known variant and rejects mixing trials', () => {
   assert.equal(validateAdaptiveOptions(new Map(), check), undefined)
   assert.equal(validateAdaptiveOptions(new Map([['--adaptive-trial', 'stable'], ['--engagement', true]]), check), 'stable')

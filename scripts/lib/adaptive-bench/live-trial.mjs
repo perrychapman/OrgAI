@@ -69,7 +69,7 @@ export function validateAdaptiveOptions(values, check) {
   return variant
 }
 
-export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: variant, leadEffort = 'low' }, telemetry, check) {
+export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: variant, leadEffort = 'low' }, telemetry, check, normalize = id => id) {
   const tierModels = routes[provider]
   check(tierModels && tierModels.fast === model && efforts.includes(leadEffort), 'invalid-adaptive-route')
   const allowed = new Set(Object.values(tierModels))
@@ -161,6 +161,17 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
     }
   }
 
+  // A model from the allowed catalog can still be wrong for this worker.
+  // Latch any mismatch even if the final aggregate only shows the last call.
+  function checkWorkerUsage(agent) {
+    const worker = workers.get(agent?.id)
+    if (!worker) return false
+    const usage = (agent.usage?.models ?? []).filter(m => m.tokens?.output > 0)
+    if ((agent.outputTokens > 0 && agent.model && normalize(agent.model) !== normalize(worker.expected)) ||
+        usage.some(m => normalize(m.model) !== normalize(worker.expected))) worker.usageMismatch = true
+    return !worker.usageMismatch
+  }
+
   function snapshot(record, now = Date.now()) {
     const specialists = record?.sessionLoop?.specialists ?? []
     const itemsByWorker = new Map(specialists.flatMap(s => (s.workers ?? (s.agentId ? [s.agentId] : [])).map(id => [id, s])))
@@ -213,7 +224,9 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
           accepted.set(section, candidates)
         }
       }
-      const observed = agent?.usage?.models?.find(entry => entry.tokens?.output > 0)?.model
+      if (agent) checkWorkerUsage({ ...agent, id })
+      const billed = [...new Set((agent?.usage?.models ?? []).filter(entry => entry.tokens?.output > 0)
+        .map(m => normalize(m.model)).filter(m => allowed.has(m)))]
       grades.push({
         phase: worker.afterUpdate ? 'after-update' : 'before-update',
         startMs: span(startAt, worker.started), firstWireMs: span(startAt, worker.firstWireAt), wallMs: span(worker.started, endedAt),
@@ -221,13 +234,15 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
         route: worker.native ? 'native' : 'bridged',
         model: worker.effectiveModel ?? null, effort: worker.effectiveEffort ?? null, wire: worker.wire ?? 'unconfirmed',
         reservedModel: worker.expected, reservedEffort: worker.effort,
-        observedModel: allowed.has(observed) ? observed : null,
+        observedModel: billed.length === 1 ? billed[0] : null,
+        observedModels: billed, usageMismatch: !!worker.usageMismatch,
         estimatedCostUsd: !agent?.usage?.costPartial && Number.isFinite(agent?.usage?.costUsd) && agent.usage.costUsd >= 0
           ? Number(agent.usage.costUsd.toFixed(6)) : null,
         complexity: decision?.complexity ?? null, tier: oneOf(row?.tier, knownTiers),
         priorityReason: decision?.priorityReason ?? null, adjustment: decision?.adjustment ?? null,
         staffingSource: oneOf(row?.source, knownSources),
-        staffingMatches: typeof row?.model === 'string' && row.model === worker.effectiveModel && row.effort === worker.effectiveEffort,
+        staffingMatches: !worker.usageMismatch && typeof row?.model === 'string' &&
+          normalize(row.model) === normalize(worker.effectiveModel) && row.effort === worker.effectiveEffort,
         answerSource: answer.source, answerFormat: answer.format, checks, accepted: isAccepted, superseded
       })
     }
@@ -251,7 +266,8 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
       .some(a => [...(accepted.get('balances') ?? [])].some(b => b !== a))
     const planCompleted = record?.plan?.status === 'done'
     const deliverableVerified = updateSent && sections.every(section => verified(answerChecks, section))
-    const verifiedCompletion = deliverableVerified && independentChecks
+    const usageMismatches = attempts.filter(a => a.usageMismatch).length
+    const verifiedCompletion = deliverableVerified && independentChecks && !usageMismatches
     const ranked = [...firstBySection.entries()].sort((a, b) => a[1].index - b[1].index)
     const firstTarget = ranked.length && (ranked.length === 1 || ranked[0][1].index !== ranked[1][1].index) ? ranked[0][0] : null
     const waitingMs = blockedMs + [...blocked.values()].reduce((sum, since) => sum + span(since, now), 0)
@@ -264,7 +280,7 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
         matched: firstTarget === null ? null : firstTarget === fixture.first,
         comparable: ranked.length === 2 && firstTarget !== null,
         activeWhenUpdated: updateBoundary?.activeWorkers ?? null, waitingMs },
-      grades, answerChecks, independentChecks, planCompleted, deliverableVerified, verifiedCompletion,
+      grades, answerChecks, independentChecks, planCompleted, deliverableVerified, verifiedCompletion, usageMismatches,
       workerStarts: attempts.length, workerTurns: provider === 'codex' ? workerTurns : null,
       leadTurns: provider === 'codex' ? leadTurns : null,
       specialistAttempts: specialists.reduce((n, s) => n + s.attempts, 0),
@@ -375,6 +391,7 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
       return !!thread && this.canUseTool(!!thread.worker)
     },
     ownsWorker(id) { return workers.has(id) },
+    checkWorkerUsage,
     observe(event) {
       if (event.type === 'run.loop') observeLoop(event.loop, Date.now())
       if (updateAt !== undefined && event.type === 'transcript' && event.entry.agentId === 'root' &&

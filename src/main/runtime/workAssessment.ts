@@ -12,15 +12,25 @@ export interface Assessment {
 /** Only the lead's structured estimates, its own task description and checked
  * plan notes inform this decision. Raw worker/tool output has no authority to
  * elevate staffing, set focus, change a check or approve work. */
-export function workEvidence(step: PlanStep | undefined, plan: RunPlan, after: Iterable<string> = []): WorkSignals['evidence'] {
-  if (step?.work?.evidence) return step.work.evidence
+export function evidenceState(step: PlanStep | undefined, plan: RunPlan, after: Iterable<string> = []) {
+  let evidence = step?.work?.evidence
+  const adverse = new Map<string,WorkSignals['evidence']>()
   const ids = new Set([...(step?.after ?? []), ...after])
-  if (!ids.size) return
-  // A reviewed prerequisite may expose a new conflict. Never inherit a
-  // 'narrowed' judgment from a different assignment.
-  for (const upstream of plan.steps) {
-    if (ids.has(upstream.id) && upstream.status === 'done' && upstream.work?.evidence === 'conflicting') return 'conflicting'
+  // Keep distinct dependencies even if their strongest combined signal
+  // doesn't change. A local confirmation can't clear an upstream conflict.
+  for (const source of plan.steps) {
+    const value = source.work?.evidence
+    if (!value || (source !== step && (source.status !== 'done' || !ids.has(source.id)))) continue
+    if (value === 'conflicting' || value === 'missing' || value === 'uncertain') {
+      adverse.set(source.id,value)
+      if (value === 'conflicting' || (evidence !== 'conflicting' && (value === 'missing' || evidence !== 'missing'))) evidence = value
+    }
   }
+  return {evidence,adverse}
+}
+
+export function workEvidence(step: PlanStep | undefined, plan: RunPlan, after?: Iterable<string>) {
+  return evidenceState(step,plan,after).evidence
 }
 
 export function assessWork(

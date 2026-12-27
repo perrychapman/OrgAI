@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { compareTier, effectiveRoleStaffing, effectiveSubagentLimits, effortOptionsFor } from '@shared/defaults'
 import { stepViews, unfinishedWork } from '@shared/planGraph'
 import { rankWork, type WorkSignals } from '@shared/workOrder'
-import { assessWork, assessmentRequest, workEvidence } from './workAssessment'
+import { assessWork, assessmentRequest, evidenceState, workEvidence } from './workAssessment'
 import { classifyFailure } from './recoveryPolicy'
 import { classifyTask } from '@shared/learningRouter'
 import { PROCEDURE_STEPS, type ProjectMemory } from '@shared/projectMemory'
@@ -96,7 +96,7 @@ interface Item {
   retryChoice?: AbortController
   /** Only preflight can yield a slot. A running report is never preempted. */
   yielded?: boolean
-  launchEvidence?: WorkSignals['evidence']
+  launchEvidence?: Map<string,WorkSignals['evidence']>
 }
 interface Job { attempts: number; check: string; methods: Set<string>; last: SessionSpecialist }
 export interface LoopHost {
@@ -206,7 +206,9 @@ export class SessionLoop implements SessionLoopPort {
   /** A reservation occupies a place even while its permission card is open.
    * An agent visible before its first turn must not count twice. */
   private freeSlots(profileId?: string, reserving?: Item) {
-    const live = Object.values(this.host.record.agents).filter(a => a.id !== ROOT_AGENT_ID && isLiveAgent(a))
+    const ownHandle = reserving?.reservation && !reserving.view.agentId ? handle(reserving.view) : undefined
+    const live = Object.values(this.host.record.agents).filter(a => a.id !== ROOT_AGENT_ID && isLiveAgent(a) &&
+      (!ownHandle || a.handle !== ownHandle))
     const handles = new Set(live.map(a => a.handle))
     // Include asynchronous preflight (evidence and approval) in capacity.
     // A caller claiming its own reservation must not count it a second time.
@@ -237,8 +239,9 @@ export class SessionLoop implements SessionLoopPort {
 
   private candidates(plan: RunPlan, reserving?: Item) {
     return this.ordered(plan).filter(({item:i}) =>
-      (!i.launchToken || i === reserving) && !i.reservation && !i.when &&
-      (i.view.phase === 'ready' || i.view.phase === 'retry') && this.freeSlots(i.roleId, reserving) > 0)
+      !i.when && ((i === reserving && i.view.phase === 'starting') ||
+        ((!i.launchToken || i === reserving) && !i.reservation && (i.view.phase === 'ready' || i.view.phase === 'retry'))) &&
+      this.freeSlots(i.roleId, reserving) > 0)
   }
 
   /** A plan update can arrive during a source check or the adapter handoff.
@@ -334,6 +337,7 @@ export class SessionLoop implements SessionLoopPort {
       delete i.retryChoice
       if (i.yielded) {
         delete i.yielded
+        delete i.approvedRetry
         this.change(i, {priorityReason:undefined})
       }
       // Preflight was consuming capacity. Release it even on stale evidence
@@ -598,8 +602,8 @@ export class SessionLoop implements SessionLoopPort {
     if (['starting', 'running', 'checking', 'accepted'].includes(v.phase) &&
         (this.invalid(i) || this.dependencies(i, plan)?.length !== 0)) i.recheck = true
     if (['running','checking','accepted'].includes(v.phase)) {
-      const evidence = workEvidence(plan.steps.find(s => s.id === v.stepId),plan,i.after.keys())
-      if (evidence !== i.launchEvidence && (evidence === 'conflicting' || evidence === 'missing')) i.recheck = true
+      const {adverse} = evidenceState(plan.steps.find(s => s.id === v.stepId),plan,i.after.keys())
+      for (const [id,value] of adverse) if (value !== i.launchEvidence?.get(id)) i.recheck = true
     }
     const agent = v.agentId ? this.host.record.agents[v.agentId] : undefined
     if (v.phase === 'accepted' && (i.recheck || !returned(agent) || !i.assessment || agent?.result !== i.assessment.result)) {
@@ -1223,8 +1227,9 @@ export class SessionLoop implements SessionLoopPort {
     const checks = steps && steps !== item.method.instruction &&
       (item.procedure?.record.steps.length !== 1 || item.procedure?.record.steps[0] !== 'verify')
     const step = plan.steps.find(s => s.id === v.stepId)
-    item.launchEvidence = workEvidence(step,plan,item.after.keys())
-    const confirm = step?.work?.impact === 'high' || item.launchEvidence === 'conflicting'
+    const inputs = evidenceState(step,plan,item.after.keys())
+    item.launchEvidence = inputs.adverse
+    const confirm = step?.work?.impact === 'high' || inputs.evidence === 'conflicting'
     const packet = [
       `Assignment: ${v.name}. Keep all role restrictions and reviews.`,
       `Objective: ${v.objective}`, `Method: ${item.method.instruction}`, `Success check: ${v.check}`,
@@ -1241,7 +1246,8 @@ export class SessionLoop implements SessionLoopPort {
       s.id === v.stepId || item.after.has(s.id)).map(s => [s.id, s.title, s.staff, s.paths, s.after, s.status])])
     const assessmentKey = (p: RunPlan) => {
       const target = p.steps.find(s => s.id === v.stepId)
-      return JSON.stringify([target?.work?.complexity,target?.work?.impact,workEvidence(target,p,item.after.keys())])
+      const inputs = evidenceState(target,p,item.after.keys())
+      return JSON.stringify([target?.work?.complexity,target?.work?.impact,inputs.evidence,[...inputs.adverse]])
     }
     const assessment = assessmentKey(plan)
     const revision = planRevision(plan)
@@ -1251,14 +1257,17 @@ export class SessionLoop implements SessionLoopPort {
       model: pick.model, tier: pick.tier, effort: pick.effort,
       ...(learned ? 'examples' in learned ? {projectSamples:learned.examples} : {staffedFrom:learned.source} : {}) })
     this.publish()
+    let preempted = false
     const current = () => {
       const p = this.plan
-      return !this.ended && retryAllowed() && this.host.available() && !this.ctx.pendingInteractions() &&
+      const valid = !this.ended && retryAllowed() && this.host.available() && !this.ctx.pendingInteractions() &&
         this.ctx.autoContinue !== false && !this.ctx.planSpawnRefusal?.() && p?.status === 'active' &&
         this.items.get(v.id) === item && !item.recheck && v.phase === 'starting' && item.reservation === key &&
         !this.invalid(item) && this.practiceCurrent(item,role) && this.dependencies(item, p)?.length === 0 &&
         planRevision(p) === revision && assessmentKey(p) === assessment &&
         JSON.stringify(this.profiles().find(r => r.id === roleId)) === profileRevision
+      if (valid && this.dispatch && this.yieldsToAnother(item,p)) preempted = true
+      return valid && !preempted
     }
     return {
       name: v.name, handle: handle(v), stepId: v.stepId, publicBrief: v.objective,
@@ -1288,7 +1297,7 @@ export class SessionLoop implements SessionLoopPort {
         methods.add(approach(item.method.instruction, item.handoff,item.chosenSteps,item.procedure?.record.anchors))
         this.jobs.set(item.job, { attempts, check: v.check, methods, last: v })
         if (item.method.source) this.reuseCount++
-        if (v.phase !== 'starting' || !this.plan || assessmentKey(this.plan) !== assessment) item.recheck = true
+        if (preempted || v.phase !== 'starting' || !this.plan || assessmentKey(this.plan) !== assessment) item.recheck = true
         this.change(item, { phase: 'running', agentId, workers: [...(v.workers ?? []), agentId], attempts, note: undefined })
         this.changed()
       },
@@ -1296,7 +1305,7 @@ export class SessionLoop implements SessionLoopPort {
         if (item.reservation !== key || this.ended) return
         delete item.reservation
         const p = this.plan
-        if (v.phase === 'starting' && !item.recheck && p && planRevision(p) === revision && assessmentKey(p) !== assessment) {
+        if (v.phase === 'starting' && !item.recheck && p && planRevision(p) === revision && (preempted || assessmentKey(p) !== assessment)) {
           // The adapter confirmed that no worker started. Recompute a fresh
           // decision without consuming an attempt or reusing authorization.
           delete item.approvedRetry
@@ -1408,7 +1417,9 @@ export class SessionLoop implements SessionLoopPort {
     const waiting = items.filter(i => ['checking', 'blocked'].includes(i.view.phase) || (i.when && ['ready','retry'].includes(i.view.phase)))
     const ready = this.dispatch ? [] : items.filter(i => !i.when && ['ready', 'retry'].includes(i.view.phase)).slice(0, Math.max(0, capacity - agents.length))
     if (waiting.length || ready.length) {
-      const key = [...waiting, ...ready].map(i => version(i.view) + i.view.phase + (i.reviewRound ?? '')).join('|')
+      // A different display order of the same reviews is not a new reason
+      // to spend a lead turn. A different set of launchable tasks still is.
+      const key = [...waiting, ...ready].map(i => version(i.view) + i.view.phase + (i.reviewRound ?? '')).sort().join('|')
       if (this.sent.has(key)) return
       return {
         key, summary: 'Reviewing specialist results and ready assignments.', activity: 'Checking specialist work…',

@@ -422,7 +422,7 @@ async function runSmoke(options, telemetry) {
   const load = (path) => jiti.import(join(root, 'src/main', path))
   const { builtinPrice, costFor, normalizeModelId } = await load('runtime/pricing.ts')
   const trial = options.trial ? tierTrial(options, telemetry, check) : null
-  const adaptive = options.adaptive ? createLiveAdaptiveTrial(options, telemetry, check) : null
+  const adaptive = options.adaptive ? createLiveAdaptiveTrial(options, telemetry, check, normalizeModelId) : null
   const staffingTrial = trial ?? adaptive
   if (staffingTrial) check([...staffingTrial.allowed].every(id => builtinPrice(id)), 'unknown-trial-price')
   if (options.provider !== 'mock') {
@@ -592,8 +592,10 @@ async function runSmoke(options, telemetry) {
       }
       if (map && event.type === 'agent.upsert' && event.agent.id !== 'root') fail('map-report-refused')
       if (options.provider === 'mock') return
-      if (event.type === 'agent.upsert' && event.agent.outputTokens > 0) {
+      if (event.type === 'agent.upsert' && (event.agent.outputTokens > 0 ||
+          (adaptive && event.agent.usage?.models.some(m => m.tokens.output > 0)))) {
         if (adaptive && event.agent.id !== 'root' && !adaptive.ownsWorker(event.agent.id)) fail('unexpected-adaptive-worker')
+        if (adaptive && event.agent.id !== 'root' && !adaptive.checkWorkerUsage(event.agent)) fail('adaptive-worker-usage-mismatch')
         const accept = id => staffingTrial && event.agent.id !== 'root'
           ? staffingTrial.allowed.has(normalizeModelId(id))
           : normalizeModelId(id) === normalizeModelId(options.model)
@@ -706,6 +708,7 @@ async function runSmoke(options, telemetry) {
       telemetry.tokens = saved?.summary.usage?.tokens
       telemetry.wallMs = saved?.summary.usage?.wallMs
       adaptive.snapshot(live, measuredAt)
+      check(!telemetry.usageMismatches, 'adaptive-worker-usage-mismatch')
       return { provider: options.provider, result: 'adaptive-measured', ...telemetry }
     }
     if (map) {
