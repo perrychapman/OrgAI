@@ -1,0 +1,362 @@
+// Offline SessionLoop staffing check. Run with node scripts/smoke-loop-codex-proxy.mjs.
+// Add --capped to verify that an everyday/medium worker ceiling constrains critical work.
+// The bundled app-server sends real Responses requests through OrgAI's proxy relay to a finite local fixture.
+import { once } from 'node:events'
+import { mkdirSync, mkdtempSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { createJiti } from 'jiti'
+
+const proxyId = 'offline-staffing-proxy'
+const fakeToken = 'offline-codex-fixture-token'
+const models = {
+  fast: 'fixture.services.lookup_v7', everyday: 'fixture.services.coordinator_v4', deep: 'fixture.services.analysis_v9'
+}
+const capped = process.argv.length === 3 && process.argv[2] === '--capped'
+const workerLimit = capped ? { tier: 'everyday', effort: 'medium' } : { tier: 'deep', effort: 'high' }
+const assignments = [
+  { step: 'p1', name: 'First check', complexity: 'simple', tier: 'fast', effort: 'low', marker: 'OFFLINE-FIRST-CHECK', result: 'CHECK 17' },
+  { step: 'p2', name: 'Second check', complexity: 'critical', ...workerLimit, marker: 'OFFLINE-SECOND-CHECK', result: 'CHECK 26' }
+]
+const tools = new Set(['set_plan', 'specialist', 'orgai_update_plan', 'complete_plan'])
+const observations = { stage: 'setup', workerLimit, requests: 0, rootRequests: 0, workers: [] }
+const jiti = createJiti(import.meta.url, { fsCache: false, alias: { '@shared': fileURLToPath(new URL('../src/shared', import.meta.url)) } })
+const load = (path) => jiti.import(fileURLToPath(new URL('../src/main/' + path, import.meta.url)))
+
+class Failure extends Error {}
+
+function check(condition, code) {
+  if (!condition) throw new Failure(code)
+}
+
+async function bundledBinary() {
+  const { CODEX_PINNED_VERSION, codexPlatformPackage, codexVersion } = await load('runtime/codexBinary.ts')
+  const require = createRequire(import.meta.url)
+  const { platform, arch } = process
+  const target = codexPlatformPackage(platform, arch)
+  check(target, 'unsupported-bundled-binary-platform')
+  const wrapper = require.resolve('@openai/codex/package.json')
+  check(require(wrapper).version === CODEX_PINNED_VERSION, 'bundled-wrapper-pin-mismatch')
+  const requireNative = createRequire(wrapper)
+  const manifest = requireNative.resolve(`${target.pkg}/package.json`)
+  check(requireNative(manifest).version === `${CODEX_PINNED_VERSION}-${platform}-${arch}`, 'bundled-platform-pin-mismatch')
+  const binary = { path: join(dirname(manifest), 'vendor', target.triple, 'bin', platform === 'win32' ? 'codex.exe' : 'codex') }
+  check(await codexVersion(binary) === CODEX_PINNED_VERSION, 'bundled-binary-version-mismatch')
+  observations.codexVersion = CODEX_PINNED_VERSION
+  return binary
+}
+
+async function readResponsesBody(request) {
+  let size = 0
+  const chunks = []
+  for await (const chunk of request) {
+    size += chunk.length
+    check(size <= 512 * 1024, 'responses-request-too-large')
+    chunks.push(chunk)
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+}
+
+function respond(response, item) {
+  const completed = {
+    id: 'offline-response-' + observations.requests, object: 'response', status: 'completed', output: [item],
+    usage: { input_tokens: 7, output_tokens: 3, total_tokens: 10 }
+  }
+  const events = [
+    { type: 'response.created', response: { ...completed, status: 'in_progress', output: [] } },
+    { type: 'response.output_item.done', output_index: 0, item },
+    { type: 'response.completed', response: completed }
+  ]
+  response.writeHead(200, { 'content-type': 'text/event-stream' })
+  response.end(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''))
+}
+
+function message(text) {
+  return { id: 'msg-' + observations.requests, type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }
+}
+
+function call(body, name, args) {
+  check(body.tools?.some(item => item.type === 'function' && item.name === name), 'expected-root-tool-missing-on-wire')
+  return {
+    id: 'fc-' + observations.requests, call_id: 'call-' + observations.requests, type: 'function_call',
+    name, arguments: JSON.stringify(args)
+  }
+}
+
+function fixtureOutput(body, record) {
+  const candidates = assignments.filter(item => body.input?.some(input => input.role === 'user' &&
+    input.content?.some(part => typeof part.text === 'string' && part.text.includes(item.marker))))
+  check(candidates.length < 2, 'responses-worker-identity-ambiguous')
+  if (candidates.length === 1) {
+    const item = candidates[0]
+    const model = Object.values(models).includes(body.model) ? body.model : 'unexpected'
+    const effort = ['low', 'medium', 'high', 'xhigh'].includes(body.reasoning?.effort) ? body.reasoning.effort : 'unexpected'
+    observations.workers.push({ complexity: item.complexity, model, effort })
+    check(observations.workers.filter(row => row.complexity === item.complexity).length === 1, 'duplicate-worker-request')
+    check(body.model === models[item.tier], 'wrong-worker-model-on-wire')
+    check(body.reasoning?.effort === item.effort, 'wrong-worker-effort-on-wire')
+    check(body.tools?.length === 0, 'worker-tools-on-wire')
+    return message(item.result)
+  }
+
+  observations.rootRequests++
+  check(body.model === models.everyday, 'wrong-root-model-on-wire')
+  check(body.tools?.length > 0 && body.tools.every(item => item.type === 'function' && tools.has(item.name)), 'unexpected-root-tools-on-wire')
+  if (observations.rootRequests === 1) {
+    return call(body, 'set_plan', { goal: 'Check two fixture totals', steps: assignments.map(item => ({ title: item.name })) })
+  }
+  const item = assignments.find(item => !record?.sessionLoop?.specialists.some(row => row.stepId === item.step))
+  if (item) {
+    return call(body, 'specialist', {
+      action: 'prepare', name: item.name, role: 'checker', step: item.step,
+      objective: `Check the total marked ${item.marker}.`, complexity: item.complexity,
+      method: 'Compute the supplied arithmetic total.', check: `Return ${item.result}.`
+    })
+  }
+  const checking = record.sessionLoop.specialists.find(item => item.phase === 'checking')
+  if (checking) {
+    const item = assignments.find(item => item.step === checking.stepId)
+    check(record.agents[checking.agentId]?.result === item.result, 'unexpected-worker-result')
+    return call(body, 'specialist', { action: 'accept', id: checking.id + '.' + checking.revision, evidence: item.result })
+  }
+  const plan = record.plan
+  if (record.sessionLoop.specialists.every(item => item.phase === 'accepted')) {
+    if (plan.steps.some(step => step.status !== 'done')) {
+      return call(body, 'orgai_update_plan', { steps: plan.steps.map(step => ({ id: step.id, status: 'done' })) })
+    }
+    if (plan.status === 'active') return call(body, 'complete_plan', { summary: 'The two fixture checks passed.' })
+    return message('The two fixture checks passed.')
+  }
+  return message('Waiting for the local check results.')
+}
+
+function projectFor(cwd) {
+  const role = (id, name, reportsTo, tier, effort) => ({
+    id, slug: id, name, reportsTo, prompt: 'Use the supplied synthetic text only.', description: name,
+    responsibilities: [], tools: [], model: models[tier], tier, effort,
+    canSpawn: id === 'lead', spawnable: id === 'lead' ? ['checker'] : [], position: { x: 0, y: 0 }, color: '#555555'
+  })
+  const now = new Date().toISOString()
+  return {
+    id: 'offline-codex-staffing', name: 'Offline Codex staffing', path: cwd, kind: 'code', brief: '',
+    provider: { id: 'codex', connection: proxyId, label: 'Offline fixture', auth: { kind: 'apiKey' } },
+    roles: [role('lead', 'Lead', null, 'everyday', 'medium'), role('checker', 'Checker', 'lead', workerLimit.tier, workerLimit.effort)],
+    permissionMode: 'dontAsk',
+    staffing: 'auto', staffingGoal: 'balanced', isolateWriters: false, maxAgentsPerRun: 3,
+    maxSubagentDepth: 1, maxConcurrentSubagents: 1, maxAutoContinues: 5, autoContinue: true, createdAt: now, updatedAt: now
+  }
+}
+
+function isolateEnvironment(scratch) {
+  const system = /^(PATH|SYSTEMROOT|WINDIR|SYSTEMDRIVE|COMSPEC|PATHEXT)$/i
+  for (const key of Object.keys(process.env)) {
+    if (!system.test(key)) delete process.env[key]
+  }
+  const env = {
+    HOME: scratch, USERPROFILE: scratch, APPDATA: scratch, LOCALAPPDATA: scratch,
+    XDG_CONFIG_HOME: scratch, XDG_DATA_HOME: scratch, XDG_CACHE_HOME: scratch,
+    TEMP: scratch, TMP: scratch, TMPDIR: scratch, CODEX_HOME: join(scratch, 'codex'), CODEX_SQLITE_HOME: scratch,
+    NO_PROXY: '127.0.0.1', GIT_CONFIG_NOSYSTEM: '1', RUST_LOG: 'off'
+  }
+  Object.assign(process.env, env)
+  return env
+}
+
+async function run() {
+  check(process.argv.length === 2 || capped, 'unexpected-arguments')
+  const scratch = mkdtempSync(join(tmpdir(), 'orgai-codex-loopback-'))
+  const env = isolateEnvironment(scratch)
+  let manager
+  let runId
+  let fixture
+  let rejected
+  let reject
+  const clients = new Set()
+  const failure = new Promise((_, rejectFailure) => { reject = rejectFailure })
+  void failure.catch(() => {})
+  const fail = (code) => {
+    rejected ??= new Failure(code)
+    reject(rejected)
+  }
+  const stopOnSignal = () => fail('interrupted')
+  const timer = setTimeout(() => fail('fixture-timeout'), 45_000)
+  process.once('SIGINT', stopOnSignal)
+  process.once('SIGTERM', stopOnSignal)
+  try {
+    const { log } = await load('log.ts')
+    for (const level of Object.keys(log)) log[level] = () => {}
+    console.log = console.info = console.warn = console.error = console.debug = () => {}
+    const [{ RunManager }, { RunStore }, { CodexAdapter }, { CodexAppServer }, binary] = await Promise.all([
+      load('runtime/runManager.ts'), load('store/runs.ts'), load('runtime/codex.ts'),
+      load('runtime/codexAppServer.ts'), bundledBinary()
+    ])
+
+    fixture = createServer(async (request, response) => {
+      try {
+        check(request.socket.remoteAddress === '127.0.0.1' && request.method === 'POST' && request.url === '/v1/responses', 'unexpected-fixture-route')
+        check(request.headers.authorization === 'Bearer ' + fakeToken, 'fixture-token-mismatch')
+        check(++observations.requests <= 25, 'too-many-fixture-requests')
+        const body = await readResponsesBody(request)
+        check(body.stream === true, 'responses-stream-required')
+        respond(response, fixtureOutput(body, runId ? manager.get(runId) : undefined))
+      } catch (error) {
+        fail(error instanceof Failure ? error.message : 'fixture-response-failed')
+        response.writeHead(400).end()
+      }
+    })
+    fixture.listen(0, '127.0.0.1')
+    await Promise.race([once(fixture, 'listening'), failure])
+    const origin = 'http://127.0.0.1:' + fixture.address().port
+
+    class FixtureCodex extends CodexAppServer {
+      async start(...args) {
+        observations.stage = 'initialize'
+        const result = await super.start(...args)
+        const { config } = await super.request('config/read', { includeLayers: false })
+        check(config.model_provider === 'orgai' && config.chatgpt_base_url === origin &&
+          !config.openai_base_url && config.features?.plugins === false && config.features?.apps === false &&
+          Object.keys(config.mcp_servers ?? {}).length === 0, 'unsafe-effective-config')
+        return result
+      }
+
+      async request(method, params, timeoutMs) {
+        if (method === 'skills/list') return { data: [] }
+        check(method !== 'thread/resume' && !method.startsWith('skills/') && !method.startsWith('config/write'), 'unsafe-app-server-request')
+        if (method === 'thread/start') {
+          observations.stage = 'thread-start'
+          const dynamicTools = params.dynamicTools.filter(tool => tools.has(tool.name))
+          const result = await super.request(method, {
+            ...params, dynamicTools, ephemeral: true, isolatedDynamicTools: true, environments: [],
+            approvalPolicy: 'never', sandbox: 'read-only',
+            baseInstructions: 'Use only the supplied fixture text and listed fixture tools.'
+          }, timeoutMs)
+          check(result.isolatedDynamicTools === true && result.thread?.ephemeral === true && result.thread.path === null &&
+            result.approvalPolicy === 'never' && result.sandbox?.type === 'readOnly' && result.sandbox.networkAccess === false &&
+            Array.isArray(result.instructionSources) && result.instructionSources.length === 0, 'thread-isolation-unconfirmed')
+          return result
+        }
+        if (method === 'turn/start') {
+          observations.stage = 'turn-start'
+          check(!params.sandboxPolicy || (params.sandboxPolicy.type === 'readOnly' && params.sandboxPolicy.networkAccess === false), 'unsafe-turn-policy')
+        }
+        return super.request(method, params, timeoutMs)
+      }
+
+      onServerRequest(handler) {
+        super.onServerRequest((method, params) => {
+          if (method === 'item/tool/call' && !params?.namespace && tools.has(params?.tool)) return handler(method, params)
+          fail('unexpected-app-server-approval-or-tool')
+          throw rejected
+        })
+      }
+    }
+
+    const adapter = new CodexAdapter({
+      nativeCatalog: async () => ({ status: 'skipped', config: [], reason: 'offline isolated threads', ms: 0 }),
+      createServer(options) {
+        const providerUrl = options.config.find(line => line.startsWith('model_providers.orgai.base_url='))
+        check(/^model_providers\.orgai\.base_url="http:\/\/127\.0\.0\.1:\d+\/[a-f\d]{64}\/?"$/.test(providerUrl ?? ''), 'non-loopback-or-missing-orgai-relay')
+        check(options.env?.CODEX_HOME === env.CODEX_HOME && options.env.ORGAI_CODEX_API_KEY === fakeToken,
+          'unsafe-app-server-environment')
+        const client = new FixtureCodex({
+          ...options, binary, requestTimeoutMs: 12_000, onStderr: () => {},
+          config: [...options.config, `chatgpt_base_url=${JSON.stringify(origin)}`, 'analytics.enabled=false',
+            'check_for_update_on_startup=false', 'features.apps=false', 'features.plugins=false', 'features.multi_agent=false',
+            'project_doc_max_bytes=0', 'web_search="disabled"',
+            'model_providers.orgai.stream_max_retries=0', 'model_providers.orgai.request_max_retries=0']
+        })
+        clients.add(client)
+        return client
+      }
+    })
+    const catalog = Object.entries(models).map(([tier, id]) => ({ id, tier, label: id, connection: proxyId, family: 'openai', adapter: 'codex',
+      source: 'discovered', price: { inputPerToken: 0.000001, outputPerToken: 0.000002 } }))
+    const connection = {
+      connection: proxyId, adapter: 'codex', name: 'Offline fixture', codexAuth: 'apiKey', apiKey: fakeToken,
+      openaiBaseUrl: origin + '/v1', tierModels: models, models: Object.values(models), env,
+      pricing: Object.fromEntries(catalog.map(item => [item.id, item.price]))
+    }
+    const cwd = join(scratch, 'project')
+    const dataDir = join(scratch, 'data')
+    mkdirSync(cwd)
+    const store = new RunStore(dataDir)
+    const observe = (event) => {
+      if (event.type.endsWith('.request')) fail('unexpected-orgai-interaction')
+      if (event.type === 'run.status' && ['error', 'paused'].includes(event.status)) {
+        const text = String(event.error ?? '')
+        observations.diagnostic = ['initialize', 'isolat', 'provider', 'thread/start', 'turn/start', 'sandbox', 'localhost',
+          'timeout', 'api key', 'model', 'unexpected', 'not found', 'unavailable', '401', '404', '-32602']
+          .filter(tag => text.toLowerCase().includes(tag))
+        fail('orgai-run-unavailable')
+      }
+    }
+    manager = new RunManager({ codex: {
+      id: 'codex', complete: async () => { throw new Failure('unexpected-helper-completion') },
+      start(ctx) {
+        check(ctx.sessionLoop && ctx.connection === connection && ctx.roles.length === 2 && ctx.mcpServers().length === 0,
+          'unsafe-or-invalid-runtime-context')
+        runId = ctx.run.id
+        return adapter.start(ctx)
+      }
+    } }, observe, store, {}, () => 5, {
+      dataDir, noWaitPolicy: true, catalog: () => catalog, resolveConnection: () => connection
+    })
+    observations.stage = 'orgai-start'
+    const run = await Promise.race([manager.start({ project: projectFor(cwd), prompt: 'Run the two local arithmetic checks.' }), failure])
+    let saved
+    for (;;) {
+      saved = manager.get(run.id)
+      const specialists = saved?.sessionLoop?.specialists ?? []
+      observations.phases = specialists.map(item => item.phase)
+      check(!specialists.some(item => item.phase === 'blocked'), 'specialist-launch-blocked')
+      if (saved?.plan?.status === 'done' && ['idle', 'finished'].includes(saved.summary.status)) break
+      check(saved?.plan?.status !== 'blocked' && saved?.summary.status !== 'finished', 'fixture-ended-before-completion')
+      await Promise.race([sleep(40), failure])
+    }
+    for (const assignment of assignments) {
+      const item = saved.sessionLoop.specialists.find(item => item.stepId === assignment.step)
+      const agent = saved.agents[item?.agentId]
+      const staffing = saved.staffing?.assignments.find(row => row.agentId === item?.agentId)
+      check(item?.phase === 'accepted' && item.complexity === assignment.complexity && item.attempts === 1 &&
+        agent?.result === assignment.result && agent.model === models[assignment.tier], 'accepted-specialist-mismatch')
+      check(staffing?.model === agent.model && staffing?.tier === assignment.tier && staffing?.effort === assignment.effort,
+        'staffing-record-mismatch')
+    }
+    check(observations.workers.length === assignments.length && saved.plan.steps.every(step => step.status === 'done'), 'incomplete-fixture')
+    observations.stage = 'verified'
+  } finally {
+    clearTimeout(timer)
+    process.removeListener('SIGINT', stopOnSignal)
+    process.removeListener('SIGTERM', stopOnSignal)
+    const stop = new AbortController()
+    try {
+      if (manager) await Promise.race([manager.stopAll({ reason: 'quit' }),
+        sleep(5_000, undefined, { signal: stop.signal }).then(() => { throw new Failure('runtime-cleanup-timeout') })])
+    } finally {
+      stop.abort()
+      for (const client of clients) client.close()
+      if (fixture?.listening) {
+        const closed = once(fixture, 'close')
+        fixture.close()
+        fixture.closeAllConnections()
+        await closed
+      }
+      await rm(scratch, { recursive: true, force: true, maxRetries: 12, retryDelay: 150 })
+    }
+  }
+}
+
+try {
+  await run()
+  process.stdout.write(JSON.stringify({ result: 'passed', ...observations }) + '\n')
+} catch (error) {
+  const code = error instanceof Failure ? error.message : 'offline-runtime-failed'
+  process.stdout.write(JSON.stringify({ result: 'failed', ...observations, code,
+    ...(code === 'offline-runtime-failed' ? { location: Number(error?.stack?.match(/smoke-loop-codex-proxy\.mjs:(\d+)/)?.[1] ?? 0) } : {}) }) + '\n')
+  process.exitCode = 1
+}

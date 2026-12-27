@@ -130,6 +130,7 @@ try {
   await shot('results-1280')
   await inspect(0)
   const retryDetails = await T('session-specialist-details').first().textContent()
+  check(retryDetails.includes('Multi-step reasoning') && retryDetails.includes('High effort'), 'the revised task and its effort are visible together')
   check(retryDetails.includes('What changed') && retryDetails.includes('adjustments omitted'), 'correction is readable on the revised assignment')
   check(await T('session-specialist').first().locator('[data-testid=session-loop-open-agent]').count() === 2,
     'both attempts open from the revised assignment')

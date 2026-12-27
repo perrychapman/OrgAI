@@ -1,13 +1,20 @@
 import { useState } from 'react'
 import type { ReactElement } from 'react'
 import { friendlyModelName } from '@shared/modelNames'
-import type { SessionSpecialist } from '@shared/types'
+import type { SessionSpecialist, SpecialistComplexity } from '@shared/types'
 import { MODEL_TIER_OPTIONS } from '@shared/types'
 import { EFFORT_LABEL } from '../../lib/runSettings'
 import { specialistStatus } from '../../lib/sessionSpecialists'
 import { useAppStore } from '../../store/useAppStore'
 import { Button } from '../ui/Button'
 import { Disclosure } from '../ui/Disclosure'
+
+const complexityLabel: Record<SpecialistComplexity, string> = {
+  simple: 'Single lookup',
+  standard: 'Bounded task',
+  complex: 'Multi-step reasoning',
+  critical: 'High-impact judgment'
+}
 
 function staffingText(pick: NonNullable<SessionSpecialist['requested']>): string {
   const tier = MODEL_TIER_OPTIONS.find(({ value }) => value === pick.tier)?.label
@@ -85,6 +92,7 @@ function PlanSpecialist({ runId, item, role, prerequisites, methodSource, staffi
                 </dd>
               </>
             )}
+            {item.complexity && <><dt>Task type</dt><dd>{complexityLabel[item.complexity]}</dd></>}
             <dt>Check</dt><dd>{item.check}</dd>
             {item.change && <><dt>What changed</dt><dd>{item.change}</dd></>}
             {asked && asked !== staffing && <><dt>Requested</dt><dd title={item.requested?.model}>{asked}</dd></>}
