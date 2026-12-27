@@ -34,11 +34,11 @@ function fixture(priced = false) {
   const ctx = fakeCtx({ project: p, roles: p.roles, connection: route, getPlan: () => plan, autoContinue: true })
   const record: RunRecord = { summary: ctx.run, plan, agents: {}, transcript: [], logs: [] }
   const snapshots: SessionLoopSnapshot[] = []
-  const limits = { available: true, cards: 0 }
+  const limits = { available: true, cards: 0, fastInput: 1 }
   ctx.pendingInteractions = () => limits.cards
   const loop = new SessionLoop({ ctx, record, route: r => r.connection ? { ...route, connection: r.connection } : route, available: () => limits.available,
     models: () => priced ? [
-      { tier: 'fast', id: 'service/lookup-1', inputPerMillion: 1, outputPerMillion: 3 },
+      { tier: 'fast', id: 'service/lookup-1', inputPerMillion: limits.fastInput, outputPerMillion: 3 },
       { tier: 'everyday', id: 'service/writer-a', inputPerMillion: 2, outputPerMillion: 8 },
       { tier: 'deep', id: 'service/expert', inputPerMillion: 4, outputPerMillion: 18 }
     ] : [{ tier: 'fast', id: 'service/lookup-1' }, { tier: 'everyday', id: 'service/alternative', inputPerMillion: 2 }, { tier: 'top', id: 'service/highest' }],
@@ -308,6 +308,69 @@ describe('session-owned specialists', () => {
     expect(last().conditional).toBeUndefined()
     loop.command({ action: 'revise', id: 's1.2', complexity: 'standard', model: 'service/alternative', effort: 'high' })
     expect(last()).toMatchObject({ model: 'service/alternative', effort: 'high' })
+  })
+
+  it('will not replace a different same-tier deployment or an inherited model on Spend less', () => {
+    for (const model of ['service/discount-deployment', 'inherit']) {
+      const { loop, ctx, last } = fixture(true)
+      ctx.staffingGoal = 'cost'
+      ctx.roles[1].tier = 'everyday'
+      ctx.roles[1].model = model
+      loop.command({ ...draft, tier: undefined, effort: undefined, complexity: 'standard' })
+      expect(last().requested).toMatchObject({ tier: 'everyday', effort: 'medium' })
+      expect(loop.reserve(spawn)?.exactModel).toBeUndefined()
+    }
+  })
+
+  it('revalidates the priced deployment under the final model guard after a card', () => {
+    const { loop, ctx, limits } = fixture(true)
+    ctx.staffingGoal = 'cost'
+    loop.command({ ...draft, tier: undefined, effort: undefined, complexity: 'standard' })
+    const t = loop.reserve(spawn)!
+    expect(t.exactModel).toBe('service/lookup-1')
+    expect(t.modelRefusal?.('service/lookup-1')).toBeUndefined()
+    expect(t.modelRefusal?.('service/other')).toBeTruthy()
+    limits.fastInput = 10
+    expect(t.modelRefusal?.('service/lookup-1')).toContain('price')
+    expect(t.modelRefusal?.('service/writer-a')).toBeTruthy()
+  })
+
+  it('keeps an explicit draft choice when a release reassesses complexity', () => {
+    const { loop } = fixture(true)
+    loop.command({ ...draft, when: 'if needed', complexity: 'simple' })
+    loop.command({ action: 'release', id: 's1.1', complexity: 'critical', evidence: 'Material findings.' })
+    expect(loop.reserve({ ...spawn, brief: '@specialist s1.2' })).toMatchObject({ tier: 'fast', effort: 'low' })
+  })
+
+  it.each(['implicit','approve','keep','interrupt'] as const)('respects the stronger-model preference on %s retry', async response => {
+    const { loop, ctx, finish, last } = fixture(true)
+    ctx.staffingGoal = 'cost'
+    ctx.project.askBeforeStrongerModel = true
+    const launched: string[] = []
+    ctx.requestQuestion = vi.fn((_card, opts) => {
+      if (response !== 'interrupt') return Promise.resolve({ selected: response === 'approve' ? ['Use it'] : [] })
+      return new Promise<{ selected: string[] }>(resolve => opts?.signal?.addEventListener('abort', () => resolve({ selected: [] })))
+    })
+    loop.connect(async launch => {
+      const ticket = loop.reserve({ ...spawn, brief: launch.marker })!
+      launched.push(ticket.tier!)
+      ticket.started('worker' + launched.length)
+    })
+    loop.command({ ...draft, tier: undefined, effort: undefined, complexity: 'complex' })
+    await vi.waitFor(() => expect(launched).toEqual(['fast']))
+    finish('worker1')
+    expect(loop.command({ action: 'retry', id: 's1.1', method: 'Cross-check the records.', evidence: 'Trace mismatch.',
+      ...(response === 'implicit' ? {} : { tier: 'everyday' }) })).toContain('s1.2')
+    if (response === 'interrupt') {
+      await vi.waitFor(() => expect(ctx.requestQuestion).toHaveBeenCalledOnce())
+      loop.steer()
+      await new Promise(resolve => setImmediate(resolve))
+      expect(last().phase).toBe('blocked')
+      expect(launched).toEqual(['fast'])
+    } else {
+      await vi.waitFor(() => expect(launched).toEqual(['fast', response === 'approve' ? 'everyday' : 'fast']))
+      expect(ctx.requestQuestion).toHaveBeenCalledTimes(response === 'implicit' ? 0 : 1)
+    }
   })
 
   it('keeps role limits and approved plan staffing when the lead supplies a complexity', () => {

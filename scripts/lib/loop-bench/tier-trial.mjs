@@ -61,6 +61,7 @@ export function tierTrial({ kind, provider, model, trial }, telemetry, check) {
     bind(ctx) {
       const loop = ctx.sessionLoop
       const command = loop.command.bind(loop)
+      loop.guide = async () => 'REFUSED: this controlled comparison accepts one fixed input per worker.'
       // A lead can choose to sequence even independent cases. Record the
       // evaluator's check before releasing a waiting comparison. A failed
       // output is retired and remains a failure in the measurements.
@@ -98,12 +99,15 @@ export function tierTrial({ kind, provider, model, trial }, telemetry, check) {
       const id = result?.thread?.id
       check(id && allowed.has(params.model), 'unexpected-thread-model')
       const root = threads.size === 0
+      const reported = result.model ?? result.thread.model
+      check(!reported || reported === params.model, 'thread-model-redirected')
       if (root) check(params.model === model, 'unexpected-lead-model')
-      threads.set(id, { requested: params.model, reported: result.model ?? result.thread.model, root })
+      threads.set(id, { requested: params.model, reported, root })
     },
     codexTurn(params) {
       const thread = threads.get(params.threadId)
       check(thread, 'unknown-thread')
+      if (thread.root) check((params.model ?? thread.requested) === model, 'unexpected-lead-model')
       if (!thread.root) {
         check(!thread.sent, 'repeated-worker-turn')
         note(params.model ?? thread.requested, params.effort, thread.reported)

@@ -8119,6 +8119,7 @@ export class RunManager {
     if (active?.session) {
       active.held = true
       active.holdRevision++
+      active.sessionLoop?.steer()
       this.cancelSpecialistCards(active)
     }
     // Invalidate queued sends synchronously, before waiting for any bridged child to stop.

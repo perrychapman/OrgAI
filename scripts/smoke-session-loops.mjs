@@ -429,9 +429,13 @@ async function runSmoke(options, telemetry) {
           }
         }
       }
-      if (event.type === 'agent.upsert' && event.agent.outputTokens > 0 && event.agent.model &&
-        !(trial ? trial.allowed.has(normalizeModelId(event.agent.model)) :
-          normalizeModelId(event.agent.model) === normalizeModelId(options.model))) fail('unexpected-model-usage')
+      if (event.type === 'agent.upsert' && event.agent.outputTokens > 0) {
+        const accept = id => trial && event.agent.id !== 'root'
+          ? trial.allowed.has(normalizeModelId(id))
+          : normalizeModelId(id) === normalizeModelId(options.model)
+        if (event.agent.model && !accept(event.agent.model)) fail('unexpected-model-usage')
+        if (event.agent.usage?.models.some(m => m.tokens.output > 0 && !accept(m.model))) fail('unexpected-model-usage')
+      }
       if (event.type === 'run.usage') account(event.usage)
       else if (event.type === 'run.cost') {
         if (!Number.isFinite(event.totalCostUsd) || event.totalCostUsd < 0) fail('usage-price-unknown')
