@@ -230,7 +230,7 @@ export function WhoWorksLine({
               <Checkbox
                 {...proactive}
                 label="Let the lead add specialists"
-                description="The lead can bring in temporary specialists as the plan develops, using the team’s permissions and this run’s limits."
+                description="The lead can prepare follow-up work, choose models and reuse checked methods within this team’s permissions and spending limit."
                 testId="new-run-proactive"
               />
             </div>

@@ -9,6 +9,12 @@ import { useAppStore } from '../../store/useAppStore'
 import { Button } from '../ui/Button'
 import { Disclosure } from '../ui/Disclosure'
 
+function staffingText(pick: NonNullable<SessionSpecialist['requested']>): string {
+  const tier = MODEL_TIER_OPTIONS.find(({ value }) => value === pick.tier)?.label
+  const model = pick.model && pick.model !== 'inherit' ? friendlyModelName(pick.model) : tier
+  return [model, pick.effort && `${EFFORT_LABEL[pick.effort]} effort`].filter(Boolean).join(' · ')
+}
+
 export function PlanSpecialists({ runId, specialists, roles, steps, related, onViewAgent }: {
   runId: string
   specialists: readonly SessionSpecialist[]
@@ -46,11 +52,11 @@ function PlanSpecialist({ runId, item, role, prerequisites, methodSource, onView
   const [open, setOpen] = useState(false)
   const agent = useAppStore((s) => item.agentId ? s.runs[runId]?.agents[item.agentId] : undefined)
   const model = agent?.model ?? item.model
-  const tier = MODEL_TIER_OPTIONS.find(({ value }) => value === item.tier)?.label
-  const staffing = [model ? friendlyModelName(model) : tier, item.effort ? `${EFFORT_LABEL[item.effort]} effort` : undefined]
-    .filter(Boolean).join(' · ')
-  const reuse = item.reusedFrom ? (item.agentId ? 'Reused a method' : 'Plans to reuse a method') : ''
+  const staffing = staffingText({ model, tier: item.tier, effort: item.effort })
+  const asked = item.requested && staffingText(item.requested)
+  const reuse = item.reusedFrom ? (item.agentId ? 'Method reused' : 'Reuse planned') : ''
   const attempts = item.workers ?? []
+  const meta = [role, attempts.length > 1 && `${attempts.length} attempts`, reuse].filter(Boolean).join(' · ')
   return (
     <li className="live-plan-specialist" data-testid="session-specialist" data-phase={item.phase}>
       <Disclosure
@@ -61,13 +67,12 @@ function PlanSpecialist({ runId, item, role, prerequisites, methodSource, onView
           <span className="live-plan-specialist-line">
             <span className="live-plan-specialist-name">{item.name}</span>
             <span className="live-plan-specialist-phase">{specialistStatus(item)}</span>
-            <span className="live-plan-specialist-meta">{role}{reuse && ` · ${reuse}`}</span>
+            <span className="live-plan-specialist-meta">{meta}</span>
           </span>
         }
       >
         <div className="live-plan-specialist-detail" data-testid="session-specialist-details">
           <p>{item.objective}</p>
-          {item.change && <p className="live-plan-specialist-note">{item.change}</p>}
           {item.note && item.phase !== 'accepted' && <p className="live-plan-specialist-note">{item.note}</p>}
           <dl>
             {prerequisites.length > 0 && (
@@ -78,9 +83,10 @@ function PlanSpecialist({ runId, item, role, prerequisites, methodSource, onView
                 </dd>
               </>
             )}
-            <dt>Acceptance check</dt><dd>{item.check}</dd>
-            {item.attempts > 0 && <><dt>Attempts</dt><dd className="tabular">{item.attempts}</dd></>}
-            {staffing && <><dt>{item.agentId ? 'Staffing used' : 'Planned staffing'}</dt><dd title={model}>{staffing}</dd></>}
+            <dt>Check</dt><dd>{item.check}</dd>
+            {item.change && <><dt>What changed</dt><dd>{item.change}</dd></>}
+            {asked && asked !== staffing && <><dt>Requested</dt><dd title={item.requested?.model}>{asked}</dd></>}
+            {staffing && <><dt>{item.agentId ? 'Used' : 'Planned'}</dt><dd title={model}>{staffing}</dd></>}
             {methodSource && <><dt>Method from</dt><dd>{methodSource}</dd></>}
           </dl>
           {attempts.length > 1 ? (

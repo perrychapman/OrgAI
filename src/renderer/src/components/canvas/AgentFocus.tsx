@@ -7,7 +7,7 @@ import { isRunLive, useAppStore } from '../../store/useAppStore'
 import { cleanIpcError } from '../../lib/ipcError'
 import { useConfirm } from '../ui/ConfirmDialog'
 import { agentLabel } from '../../lib/agentTree'
-import { specialistStatus } from '../../lib/sessionSpecialists'
+import { specialistLabel, specialistStatus } from '../../lib/sessionSpecialists'
 import { agentCostInput, costView } from '../../lib/cost'
 import { waitingAgentIds } from '../../lib/canvasAgents'
 import {
@@ -140,7 +140,7 @@ export default function AgentFocus({ runId, agentId, onClose, onSelect }: AgentF
   const model = agent.model ? modelDisplayName(agent.model) : undefined
   const agentConn = agent.connection ?? run.summary.connection
   const ended = agent.endedAt !== undefined
-  const label = specialist?.name ?? agentLabel(agent)
+  const label = specialist ? specialistLabel(specialist, agent.id) : agentLabel(agent)
   const live = isRunLive(run)
   const canMessage = live && !ended
   const canStop = canMessage && !isRoot
@@ -393,6 +393,8 @@ export default function AgentFocus({ runId, agentId, onClose, onSelect }: AgentF
             <section className="agent-focus-card glass" aria-labelledby={`${ID_PREFIX}-assignment`} data-testid="agent-specialist-assignment">
               <h2 id={`${ID_PREFIX}-assignment`} className="agent-focus-label">Temporary assignment</h2>
               <p className="agent-focus-text">{specialist.objective}</p>
+              <p className="agent-focus-text"><strong>Check</strong> · {specialist.check}</p>
+              {specialist.agentId === agentId && specialist.change && <p className="agent-focus-text">{specialist.change}</p>}
               <p className="agent-focus-text">{specialist.agentId === agentId ? specialistStatus(specialist) : 'Earlier attempt'}</p>
             </section>
           ) : brief && (

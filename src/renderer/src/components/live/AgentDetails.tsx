@@ -8,7 +8,7 @@ import { agentCostInput, costView } from '../../lib/cost'
 import { agentStateWord, tokensLabel, wallTimeLabel } from '../../lib/runDetails'
 import { connectionTag, connectionTagTitle } from '../../lib/roleConnection'
 import { agentLabel } from '../../lib/agentTree'
-import { specialistStatus } from '../../lib/sessionSpecialists'
+import { specialistLabel, specialistStatus } from '../../lib/sessionSpecialists'
 import { Cost } from '../ui/Cost'
 import { Button } from '../ui/Button'
 import { Chip } from '../ui/Chip'
@@ -35,7 +35,7 @@ export function AgentDetails({ runId, agent, onOpen }: { runId: string; agent: A
   return (
     <section className="live-agent-details" aria-label={`Details: ${agentLabel(agent)}`} data-testid="agent-details">
       <div className="live-agent-details-head">
-        <span className="live-agent-details-name" title={agent.handle}>{specialist?.name ?? agentLabel(agent)}</span>
+        <span className="live-agent-details-name" title={agent.handle}>{specialist ? specialistLabel(specialist, agent.id) : agentLabel(agent)}</span>
         {onOpen && (
           <Button size="sm" variant="link" testId="agent-focus-open" onClick={() => onOpen(agent.id)}>
             Open agent view
@@ -47,6 +47,7 @@ export function AgentDetails({ runId, agent, onOpen }: { runId: string; agent: A
           <strong>Temporary assignment</strong> · {agent.id === specialist.agentId ? specialistStatus(specialist) : 'Earlier attempt'}
           <br />
           {specialist.objective}
+          {specialist.agentId === agent.id && specialist.change && <><br />{specialist.change}</>}
         </p>
       ) : agent.brief && (
         <p className="live-agent-brief">

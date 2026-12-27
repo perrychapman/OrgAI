@@ -1726,18 +1726,40 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 .live-plan {
   display: flex;
   flex-direction: column;
+  container: plan / inline-size;
   gap: 10px;
   padding: 12px 16px 16px;
 }
+.live-plan-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
 .live-plan-goal {
   margin: 0;
+  min-width: 0;
+  font-weight: var(--weight-semibold);
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
 .live-plan-auto {
   margin: 0;
+  padding-block-start: var(--space-2);
+  border-block-start: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   font-size: var(--text-small);
+}
+.live-plan-auto .ui-disc-h {
+  font-size: inherit;
+  font-weight: var(--weight-regular);
+  color: inherit;
+}
+.live-plan-specialist-summary {
+  margin-block-start: calc(-1 * var(--space-1));
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
 }
 .live-plan-progress {
   display: flex;
@@ -1877,6 +1899,7 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 }
 .live-plan-specialist-detail {
   overflow-wrap: anywhere;
+  padding: var(--space-1) var(--space-2) var(--space-1) 0;
 }
 .live-specialist-attempts {
   display: flex;
@@ -1892,8 +1915,8 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 }
 .live-plan-specialist-detail dl {
   display: grid;
-  grid-template-columns: minmax(0, 7.5rem) minmax(0, 1fr);
-  gap: var(--space-1) var(--space-2);
+  grid-template-columns: minmax(0, 6rem) minmax(0, 1fr);
+  gap: var(--space-2);
   margin: var(--space-2) 0 var(--space-1);
   font-size: var(--text-caption);
   line-height: var(--text-caption-lh);
@@ -1906,7 +1929,25 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
 }
 .live-plan-specialist-detail dd ul {
   margin: 0;
-  padding-inline-start: var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+@container plan (max-width: 300px) {
+  .live-plan-specialist-detail dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .live-plan-specialist-detail dt:not(:first-child) {
+    margin-block-start: var(--space-2);
+  }
+  .live-plan-step {
+    grid-template-columns: 16px minmax(0, 1fr);
+    gap: var(--space-1) var(--space-2);
+  }
+  .live-plan-word {
+    grid-column: 2;
+    white-space: normal;
+  }
 }
 .live-plan-related {
   padding-block-start: var(--space-2);

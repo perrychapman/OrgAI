@@ -30,6 +30,8 @@ import { agentCounts, waitingAgentIds, type AgentFilterValue } from '../lib/canv
 import { useLiveRun } from './live/liveRunContext'
 import { AgentDetails } from './live/AgentDetails'
 import { PlanSpecialists } from './live/SessionSpecialists'
+import { specialistLabel, specialistSummary } from '../lib/sessionSpecialists'
+import { Disclosure } from './ui/Disclosure'
 import { ChangedFiles } from './live/ChangedFiles'
 import FinishedList from './FinishedList'
 import { SegmentedControl } from './ui/SegmentedControl'
@@ -92,7 +94,7 @@ function AgentsPanel({ runId }: { runId: string }): ReactElement {
     const labels = new Map<string, string>()
     for (const item of loop.specialists) {
       const workers = item.workers ?? (item.agentId ? [item.agentId] : [])
-      workers.forEach((id, index) => labels.set(id, workers.length === 1 ? item.name : `${item.name} · Attempt ${index + 1}`))
+      workers.forEach(id => labels.set(id, specialistLabel(item, id)))
     }
     return labels
   }, [loop])
@@ -169,6 +171,7 @@ function PlanView({ runId, idPrefix }: { runId: string; idPrefix: string }): Rea
   // The running step's elapsed time moves while the tab is open (every 5 s is enough for "4m so far").
   const running = !!plan?.steps.some((s) => s.status === 'in_progress' && typeof s.startedAt === 'number' && typeof s.endedAt !== 'number')
   const [now, setNow] = useState(() => Date.now())
+  const [showContinue, setShowContinue] = useState(false)
   useEffect(() => {
     if (!running) return undefined
     setNow(Date.now())
@@ -220,21 +223,25 @@ function PlanView({ runId, idPrefix }: { runId: string; idPrefix: string }): Rea
   const lead = done === total ? `All ${total} ${total === 1 ? 'step' : 'steps'} done` : `Step ${Math.min((cur >= 0 ? cur : done) + 1, total)} of ${total}`
   return (
     <div className="live-plan" data-testid="run-plan">
-      <p className="live-plan-goal">{plan.goal}</p>
-      <p className="live-plan-auto" title={cont.explain}>
-        <Badge tone={plan.status === 'done' ? 'success' : plan.status === 'blocked' ? 'attention' : 'info'}>{status}</Badge> {cont.pill}. {cont.explain}
-      </p>
+      <div className="live-plan-heading">
+        <p className="live-plan-goal">{plan.goal}</p>
+        <Badge tone={plan.status === 'done' ? 'success' : plan.status === 'blocked' ? 'attention' : 'info'}>{status}</Badge>
+      </div>
       <div className="live-plan-progress">
         <b>{lead}</b>
         <span className="live-plan-meter">
           <Meter value={null} steps={{ done, total }} label={lead} draw={false} />
         </span>
-        <span className="mono">{done} done</span>
+        {done !== total && <span className="mono">{done} done</span>}
       </div>
+      {loop && specialists.length > 0 && (
+        <div className="live-plan-specialist-summary" data-testid="plan-specialist-summary">{specialistSummary(loop)}</div>
+      )}
       {plan.status === 'blocked' && plan.blockedReason && <div className="live-plan-blocked ui-tile">Blocked: {plan.blockedReason}</div>}
       <ol className="live-plan-steps">
         {plan.steps.map((s, i) => {
           const view = views?.[i]
+          const assigned = specialists.filter(({ stepId }) => stepId === s.id)
           const stateText =
             view?.state === 'running' ? 'Running now' : view?.state === 'ready' ? 'Ready to start' : view?.state === 'waiting' ? waitingOnText(plan, view.waitingOn) : ''
           // A finished step's duration from main's startedAt and endedAt, the running step's elapsed time; nothing at all when a
@@ -254,12 +261,12 @@ function PlanView({ runId, idPrefix }: { runId: string; idPrefix: string }): Rea
                   </div>
                 )}
                 {s.note && <div className="live-plan-meta">{s.note}</div>}
-                {stateText && (
+                {stateText && view?.state !== 'running' && (
                   <div className="live-plan-meta" data-testid="plan-step-state" data-state={view?.state} title={view?.state === 'waiting' ? stateText : undefined}>
                     {stateText}
                   </div>
                 )}
-                {s.staff && (
+                {s.staff && !assigned.length && (
                   <div className="live-plan-meta" data-testid="plan-step-staff">
                     {stepRanLabel(s.staff, staffing, s.id)}
                   </div>
@@ -269,7 +276,7 @@ function PlanView({ runId, idPrefix }: { runId: string; idPrefix: string }): Rea
                 {STEP_LABELS[s.status]}
                 {duration ? ` · ${duration}` : ''}
               </span>
-              <PlanSpecialists {...rowProps} specialists={specialists.filter(({ stepId }) => stepId === s.id)} />
+              <PlanSpecialists {...rowProps} specialists={assigned} />
             </li>
           )
         })}
@@ -280,6 +287,11 @@ function PlanView({ runId, idPrefix }: { runId: string; idPrefix: string }): Rea
           <Markdown text={plan.summary} />
         </div>
       )}
+      <div className="live-plan-auto">
+        <Disclosure open={showContinue} onToggle={setShowContinue} label={cont.pill} headTestId="plan-auto-continue">
+          {cont.explain}
+        </Disclosure>
+      </div>
     </div>
   )
 }

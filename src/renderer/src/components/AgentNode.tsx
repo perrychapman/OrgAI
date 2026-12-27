@@ -4,6 +4,7 @@ import { Check, TriangleAlert } from 'lucide-react'
 import { Handle, type Position, type Node, type NodeProps } from '@xyflow/react'
 import { SIDES, msgHandleId } from '../lib/canvasShapes'
 import { agentLabel, splitLabelTail } from '../lib/agentTree'
+import { specialistAttempt, specialistLabel } from '../lib/sessionSpecialists'
 import { handlesFor, stationGeometry, stationHandleStyle, useCanvasOptions, useHandleRefresh } from '../lib/canvas'
 import type { AgentInstance } from '@shared/types'
 import { formatElapsed, formatTokens, initials } from '../lib/layout'
@@ -92,6 +93,7 @@ function AgentNodeView({ id, data, selected }: NodeProps<AgentFlowNode>): ReactE
   const onTitle = onTag && agent.connection && runConnection ? connectionTagTitle(agent.connection, runConnection, 'run') : (onTag ?? undefined)
   // Resolved tier and effort from the run's newest assignment for this agent; nothing for the orchestrator or older runs.
   const assignment = useAppStore((s) => assignmentOf(activeRun(s)?.staffing, agent.id))
+  const specialist = useAppStore(s => activeRun(s)?.sessionLoop?.specialists.find(item => item.agentId === agent.id || item.workers?.includes(agent.id)))
   const staffing = agentStaffingView(assignment)
   const costInput = agentCostInput(agent)
   const hasCost = !costView(costInput).empty
@@ -133,7 +135,7 @@ function AgentNodeView({ id, data, selected }: NodeProps<AgentFlowNode>): ReactE
     : ''
   // Name tags, stations and hexes show the agent's label (its handle, as the card names it; else the role name) so
   // three "Implementer" agents read apart. The tooltip leads with it, then the role name as a caption.
-  const label = agentLabel(agent)
+  const label = specialist ? specialistLabel(specialist, agent.id) : agentLabel(agent)
   const compactTip = [
     label,
     label === agent.name ? '' : agent.name,
@@ -164,7 +166,8 @@ function AgentNodeView({ id, data, selected }: NodeProps<AgentFlowNode>): ReactE
       </span>
       <span className="node-model">
         <span title={agent.handle ? `Handle ${agent.handle} (role ${agent.roleSlug})` : undefined}>
-          {numbered ? <><span className="node-handle-prefix">{numbered[1]}</span>{numbered[2]}</> : agent.handle ?? agent.roleSlug}
+          {specialist ? specialistAttempt(specialist, agent.id) ?? specialist.role :
+            numbered ? <><span className="node-handle-prefix">{numbered[1]}</span>{numbered[2]}</> : agent.handle ?? agent.roleSlug}
         </span>
         {shortModel && <span title={modelTip}> · {shortModel}</span>}
         {staffing && (

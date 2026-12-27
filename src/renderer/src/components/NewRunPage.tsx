@@ -134,8 +134,6 @@ export default function NewRunPage({ project, voice }: { project: Project; voice
     if (consumed && canChooseMode && oneShotMode.jarvis) voice?.open()
   }, [oneShotMode, project.id, canChooseMode, voice?.open])
   const ask = canChooseMode && mode === 'ask'
-  const offersProactive = canChooseMode && !ask && project.autoContinue !== false &&
-    root?.canSpawn === true && project.roles.some((role) => role.id !== root.id && root.spawnable.includes(role.id))
   const setMode = (m: NewRunMode): void => {
     setModeState(m)
     try {
@@ -178,6 +176,8 @@ export default function NewRunPage({ project, voice }: { project: Project; voice
   const [limitCustom, setLimitCustom] = useState(false)
   const groups = useMemo(() => teamGroups(project.roles), [project.roles])
   const excluded = useMemo(() => (ask ? [] : validExcluded(groups, offGroups)), [ask, groups, offGroups])
+  const offersProactive = canChooseMode && !ask && project.autoContinue !== false && root?.canSpawn === true &&
+    groups.some(group => !excluded.includes(group.id) && group.roleIds.some(id => root.spawnable.includes(id)))
   const limit = parseRunLimit(limitText, project.maxBudgetUsd)
   const [planning, setPlanning] = useState<PlanningMode>('quick')
   const showPlanning = showsPlanningChoice({ ask, canChooseMode })

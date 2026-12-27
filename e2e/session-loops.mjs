@@ -6,8 +6,9 @@ import { check, cleanup, finish, launch, makeFixtureRepo, openProject, projectTa
   setThemeAndWait, sleep, t, until } from './lib.mjs'
 
 process.env.ORGAI_MOCK = '1'
-const name = 'Regional summaries'
-const repo = makeFixtureRepo('session-loops')
+const engagement = process.argv.includes('--engagement')
+const name = engagement ? 'Regional accounts' : 'Regional summaries'
+const repo = makeFixtureRepo('session-loops', { initGit: !engagement })
 const { app, page } = await launch({ shotPrefix: 'session-loops' })
 const shots = process.env.ORGAI_LOOP_SHOTS === '1'
 const dest = fileURLToPath(new URL('../.design/session-loops/screenshots/', import.meta.url))
@@ -27,7 +28,7 @@ async function resize(width, height) {
 async function shot(label) {
   if (!shots) return
   mkdirSync(dest, { recursive: true })
-  await page.screenshot({ path: dest + label + '.png', animations: 'disabled' })
+  await page.screenshot({ path: dest + (engagement ? 'engagement-' : '') + label + '.png', animations: 'disabled' })
 }
 async function openPlan() {
   await T('plan-strip').focus()
@@ -43,16 +44,16 @@ async function inspect(index) {
 }
 try {
   await setReduceMotion(page, 'on')
-  const id = await page.evaluate(async ({ repo, name }) => {
+  const id = await page.evaluate(async ({ repo, name, engagement }) => {
     const { connection } = await window.orgai.connections.createProxy({ name: 'Regional gateway', kind: 'litellm',
       anthropicBaseUrl: 'https://mock-proxy.example.com', apiKey: 'mock' })
     await window.orgai.connections.connect(connection.id)
     await window.orgai.connections.setDefault(connection.id)
-    const p = await window.orgai.projects.create({ name, path: repo, mock: true })
+    const p = await window.orgai.projects.create({ name, path: repo, kind: engagement ? 'engagement' : 'code', mock: true })
     const saved = await window.orgai.projects.save({ ...p, provider: { ...p.provider, connection: connection.id },
       autoContinue: true, maxAutoContinues: 4, maxBudgetUsd: 10, isolateWriters: false })
     return saved.id
-  }, { repo, name })
+  }, { repo, name, engagement })
   await page.reload()
   await page.waitForSelector('#sidebar')
   await openProject(page, name)
@@ -60,12 +61,18 @@ try {
   if (!(await page.locator('.new-run').count())) await page.keyboard.press('Control+t')
   await T('new-run-who-toggle').click()
   const toggle = T('new-run-proactive')
-  await toggle.waitFor({ state: 'attached' })
+  await toggle.waitFor({ state: 'visible' })
   check(await toggle.isChecked(), 'proactive specialists default on for a team')
-  await toggle.focus()
-  await page.keyboard.press('Space')
+  await toggle.press('Space')
+  check(await toggle.evaluate(el => el === document.activeElement), 'keyboard focus is on the specialists checkbox')
   check(!await toggle.isChecked(), 'keyboard opt out')
-  await page.keyboard.press('Space')
+  await toggle.press('Space')
+  check(await toggle.isChecked(), 'keyboard restores specialist dispatch')
+  const groups = await T('new-run-group-check').all()
+  for (const group of groups) await group.press('Space')
+  check(!await toggle.count(), 'no specialist option when no access roles remain')
+  for (const group of groups) await group.press('Space')
+  check(await toggle.isChecked(), 'restoring the team restores the run preference')
   await resize(1280,800)
   await setThemeAndWait(page,'light')
   const composer = page.locator('.new-run .composer textarea')
@@ -118,7 +125,20 @@ try {
   check(await T('session-specialist').count() === 2, 'details show both assignments')
   check(await page.locator('[data-plan-step-id="p2"] [data-testid=session-specialist]').count() === 1, 'assignment is in its plan step')
   check(await T('plan-specialist-followups').count() === 1, 'new work is placed with the plan')
+  check((await T('plan-specialist-summary').textContent()).includes('2 specialists · 1 retry · Method reused'),
+    'the Plan counts workers separately from attempts')
   await shot('results-1280')
+  await inspect(0)
+  const retryDetails = await T('session-specialist-details').first().textContent()
+  check(retryDetails.includes('What changed') && retryDetails.includes('adjustments omitted'), 'correction is readable on the revised assignment')
+  check(await T('session-specialist').first().locator('[data-testid=session-loop-open-agent]').count() === 2,
+    'both attempts open from the revised assignment')
+  await T('session-loop-open-agent').first().scrollIntoViewIfNeeded()
+  await shot('revision-1280')
+  await T('session-specialist-toggle').first().press('Enter')
+  await T('plan-auto-continue').press('Space')
+  check(await T('plan-auto-continue').getAttribute('aria-expanded') === 'true', 'automatic continuation explanation is keyboard accessible')
+  await T('plan-auto-continue').press('Space')
   await inspect(1)
   check((await T('session-specialist').nth(1).textContent()).includes('Method from'), 'the method source is visible')
   if (shots) {
@@ -169,6 +189,20 @@ try {
     await viewer.close()
   }
   check((await record()).sessionLoop.reuses === 1, 'ended session retains display history')
+  if (engagement) {
+    await page.keyboard.press('Control+t')
+    await T('new-run-who-toggle').click()
+    await toggle.waitFor({ state: 'visible' })
+    await toggle.press('Space')
+    await composer.fill('Summarize the accounts. [mock:specialists]')
+    await composer.press('Enter')
+    const manual = await until(async () => (await page.evaluate(id => window.orgai.runs.list(id), id))
+      .find(s => s.id !== run.id), 12000)
+    if (!manual) throw new Error('Missing run with proactive specialists turned off')
+    const rec = await page.evaluate(id => window.orgai.runs.get(id), manual.id)
+    check(rec.summary.overrides?.proactive === false && !rec.sessionLoop, 'per-run opt out reaches the engagement runtime')
+    await page.evaluate(id => window.orgai.runs.stop(id), manual.id)
+  }
   check(errors.length === 0, 'renderer did not report errors', errors.join(', '))
 } catch (error) {
   await shot('diagnostic')
