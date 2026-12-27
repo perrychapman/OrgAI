@@ -671,6 +671,9 @@ export interface RuntimeContext {
   beginAssignment?(effectiveModel?: string): void
   /** Last asynchronous check before the synchronous assignment commit. */
   verifyAssignmentEvidence?(): Promise<boolean>
+  /** Same host policy as an assigned report, including current price
+   * overrides, aliases and connection-specific defaults. */
+  pendingWorkerPrice?(on:ConnectionId, model:string, tokens:TokenUsage, providerCostUsd?:number):number|null
   callerCurrent?(agentId:string):boolean
   prepareAssignment?(input: import('./recoveryPolicy').AssignmentInput): Promise<import('./recoveryPolicy').Reservation>
   learnedStaffing?(roleId:string, title:string | undefined, models:Partial<Record<ModelTier,string>>): { tier: ModelTier; effort: Effort } | undefined

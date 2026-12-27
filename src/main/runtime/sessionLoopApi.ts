@@ -55,6 +55,8 @@ export interface SessionLoopPort {
   completionRefusal(closingPlan?: boolean): string | undefined
   /** A limited, tool-free first reply may warrant the existing plan reminder. */
   directReview?(): string | undefined
+  /** A short, once-per-user-turn cue on the existing successful plan result. */
+  planHint?(): string | undefined
   /** Compact status, including any work ready for the next lead turn. */
   context(): string
   /** An event-driven next action. The driver commits it only on delivery. */

@@ -149,6 +149,46 @@ const projectedOptions: RunManagerOptions = {
 }
 
 describe('project run provider continuation and caps', () => {
+  it.each([true,false])('resolves live aliases and overrides for pending reports, catalog=%s',async hasCatalog=>{
+    const model='claude-sonnet-4-5'
+    const p=proxyLead(model)
+    const claude=fake('claude',model)
+    let unit=0.00001
+    const {m}=setup(p,claude,fake('codex','gpt-5'),{
+      ...projectedOptions,appSettings:()=>({...projectedOptions.appSettings!(),
+        modelPrices:[{connection:proxy.id,model,price:{inputPerToken:unit,outputPerToken:unit}}]}),
+      resolveConnection:(_p,c)=>({...c,env:{ANTHROPIC_DEFAULT_SONNET_MODEL:model},
+        ...(hasCatalog?{pricing:{[model]:{inputPerToken:0.000001,outputPerToken:0.000002}}}:{})})
+    })
+    const run=await m.start({project:p,prompt:'Check',projectRunProvider:proxy.id})
+    const ctx=claude.ctxs[0]
+    const quote=()=>ctx.pendingWorkerPrice!(proxy.id,'sonnet',{input:200000,output:0,cacheRead:0,cacheWrite:0},0.7)
+    expect(quote()).toBeCloseTo(2,9)
+    unit=0.0000001
+    expect(quote()).toBeCloseTo(0.02,9)
+    await m.stop(run.id)
+  })
+
+  it.each([
+    {exec:true,partial:false,usd:1.5},
+    {exec:true,partial:true,usd:0},
+    {exec:false,partial:true,usd:0.01}
+  ])('enforces exec=$exec partial=$partial on a proxy cost event alone',async({exec,partial,usd})=>{
+    const model='claude-sonnet-4-5'
+    const p=proxyLead(model,{maxBudgetUsd:1})
+    const claude=fake('claude',model)
+    const {m}=setup(p,claude,fake('codex','gpt-5'),{
+      ...projectedOptions,
+      resolveConnection:(_p,c)=>({...c,pricing:{[model]:{inputPerToken:0.000001,outputPerToken:0.000002}}})
+    })
+    const run=await m.start({project:p,prompt:'Calculate',projectRunProvider:proxy.id,
+      ...(exec?{overrides:{execMode:true,maxBudgetUsd:1}}:{conversationBudgetUsd:1})})
+    claude.ctxs[0].emit({type:'run.cost',runId:run.id,totalCostUsd:usd,unattributedCostUsd:usd,unattributedCostPartial:partial})
+    if (exec) await vi.waitFor(()=>expect(m.summary(run.id)?.execOutcome).toBe('budget-exceeded'))
+    else await vi.waitFor(()=>expect(m.summary(run.id)?.hold).toMatchObject({kind:'budget',budget:{scope:'conversation',unpriced:true}}))
+    await m.stop(run.id)
+  })
+
   it('prices an unresolved report immediately, then replaces its subtotal when the report is attributed',async()=>{
     const model='claude-sonnet-4-5'
     const p=proxyLead(model)
@@ -431,7 +471,7 @@ describe('RunManager bridged reports', () => {
     charge(0.2)
     charge(0.2)
     expect(usage().costUsd).toBeCloseTo(base+0.2,9)
-    expect(usage().connections?.openai.costUsd).toBeCloseTo(0.202,9)
+    expect(usage().connections?.openai?.costUsd).toBeCloseTo(0.202,9)
     charge(0)
     expect(usage().costUsd).toBeCloseTo(base,9)
     c.emit({type:'run.status',runId:c.run.id,status:'idle'})

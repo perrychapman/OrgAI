@@ -63,6 +63,28 @@ function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
 }
 
 describe('session-owned specialists', () => {
+  it('suggests the verification target once on the current plan, with no repeated prompts for routine work',()=>{
+    const {loop}=fixture(true,'Apply transactions in arrival order. Check the running balance.')
+    expect(loop.planHint()).toContain('original inputLines')
+    expect(loop.planHint()).toBeUndefined()
+    loop.steer()
+    loop.bindInput('Find the main module.')
+    expect(loop.planHint()).toBeUndefined()
+    loop.steer()
+    loop.bindInput('Reconcile records by the latest revision before the cutoff.')
+    expect(loop.planHint()).toContain('independently')
+  })
+  it('reclassifies inferred work on revision and yields to the new staffed step',()=>{
+    const {loop,last,plan}=fixture(true)
+    loop.command({...draft,tier:undefined,effort:undefined,objective:'Review a production migration',when:'If needed'})
+    expect(last().complexity).toBe('critical')
+    loop.command({action:'revise',id:'s1.1',objective:'Look up the listed service name'})
+    expect(last()).toMatchObject({complexity:'simple',tier:'fast'})
+    plan.steps[0].status='done'
+    loop.command({action:'revise',id:'s1.2',objective:'Review a production migration',step:'p2'})
+    expect(last().complexity).toBeUndefined()
+    expect(last()).toMatchObject({tier:'fast',effort:'low'})
+  })
   it('replays ordered changes with an independent lead check, retaining explicit choices',()=>{
     const {loop,last,finish}=fixture(true)
     const assignment={...draft,tier:undefined,effort:undefined,objective:'Trace state transitions in arrival order',

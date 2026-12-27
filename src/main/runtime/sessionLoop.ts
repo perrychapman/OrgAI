@@ -52,6 +52,8 @@ interface Method {
   sourceVersion?: string
 }
 interface Item {
+  explicitComplexity?: Input['complexity']
+  explicit: Pick<Input,'tier'|'model'|'effort'>
   refs: string[]
   procedure?: Procedure
   chosenSteps?: Input['procedure']
@@ -141,6 +143,7 @@ export class SessionLoop implements SessionLoopPort {
   private dirty = false
   private sequence = 0
   private askedForEvidence = false
+  private hintedAt = 0
   private inputRevision = 1
   private requestText?: string
 
@@ -847,8 +850,16 @@ export class SessionLoop implements SessionLoopPort {
     const name = args.name ?? old?.name
     if (!objective || !check || !name) throw new Error('Prepare requires name, objective, method or reuse, and check.')
     const handoff = this.selectedInput(args, role) ?? prior?.handoff
-    const complexity = args.complexity ?? old?.complexity ?? (
-      !step?.staff && !args.tier && !args.model && !args.effort && this.ctx.run.planning !== 'approve'
+    // Remember intentional choices, never a previous inference or a plan
+    // default. A revised objective or handoff gets a fresh assessment.
+    const explicitComplexity = args.complexity ?? prior?.explicitComplexity
+    const explicit = {
+      tier:args.tier ?? (args.model ? undefined : prior?.explicit.tier),
+      model:args.model ?? (args.tier ? undefined : prior?.explicit.model),
+      effort:args.effort ?? prior?.explicit.effort
+    }
+    const complexity = explicitComplexity ?? (
+      !step?.staff && !explicit.tier && !explicit.model && !explicit.effort && this.ctx.run.planning !== 'approve'
         ? suggestedComplexity(objective,check,handoff) : undefined)
     const refs = args.sources ?? prior?.refs ?? []
     const chosenSteps = args.procedure ?? prior?.chosenSteps
@@ -883,12 +894,11 @@ export class SessionLoop implements SessionLoopPort {
       if (!dep || id === stepId || dep.status === 'skipped') throw new Error('Use existing prerequisites other than the selected step. Remove skipped dependencies.')
       after.set(id, identity(dep))
     }
-    const defaults = prior?.requested
-    const planned = !complexity || this.ctx.run.planning === 'approve' ? step?.staff : undefined
+    const planned = !explicitComplexity || this.ctx.run.planning === 'approve' ? step?.staff : undefined
     const requested = {
-      tier: args.tier ?? (args.model ? undefined : defaults?.tier ?? planned?.tier),
-      effort: args.effort ?? defaults?.effort ?? planned?.effort,
-      model: args.model ?? (args.tier ? undefined : defaults?.model)
+      tier: explicit.tier ?? (explicit.model ? undefined : planned?.tier),
+      effort: explicit.effort ?? planned?.effort,
+      model: explicit.model
     }
     // A corrected input alone never authorizes a stronger model. Keep
     // an implicit retry on the last tier when stronger models need consent.
@@ -913,7 +923,7 @@ export class SessionLoop implements SessionLoopPort {
       note: args.action === 'retry' ? 'The lead revised the assignment after a check.' : undefined, updatedAt: Date.now()
     }
     const item: Item = {
-      refs, chosenSteps, procedure, revised,
+      refs, chosenSteps, procedure, revised, explicitComplexity, explicit,
       view, roleId: role.id, routeKey: this.routeKey(role), planGoal: plan.goal,
       stepIdentity: step && identity(step), method, job, after, requested, inputs: new Map(),
       when,
@@ -1165,6 +1175,13 @@ export class SessionLoop implements SessionLoopPort {
     const lead = this.root()
     return lead && (lead.effort === 'low' || roleModelTier(lead, true) === 'fast' ||
       this.host.route(lead)?.tierModels?.fast === lead.model)
+  }
+
+  planHint(): string | undefined {
+    if (!this.requestText || this.hintedAt === this.inputRevision || this.ended ||
+        !orderedWork(this.requestText.slice(0,24000)) || this.ctx.project.reviewPolicy === 'never') return
+    this.hintedAt=this.inputRevision
+    return 'Prioritize ordered or versioned records for an independent check. Use complex for interacting state changes. Pass original inputLines and replay the updates independently before accepting totals.'
   }
 
   directReview(): string | undefined {

@@ -150,7 +150,8 @@ export function chooseProcedure(input: ProcedureRequest): Procedure {
   let plan = input.steps ?? defaults(input,kind,complexity)
   if (recent) {
     const best = recent.e.memory!
-    if (recent.status === 'reviewed') plan = best.steps
+    if (recent.status === 'reviewed') plan = plan.includes('replay') && !best.steps.includes('replay')
+      ? ['replay', ...best.steps] : best.steps
     else plan = [recent.status === 'changed' ? 'compare' : 'isolate', ...plan, 'verify']
     for (const row of rows) {
       if (row.status !== recent.status || examples.size >= 8) break
@@ -161,8 +162,11 @@ export function chooseProcedure(input: ProcedureRequest): Procedure {
     }
   }
   if (input.revised && !input.steps) plan = ['isolate', ...plan, 'verify']
-  const unique = [...new Set(plan)]
-  const steps = unique.length <= 5 ? unique : [...unique.slice(0,3),...unique.slice(-2)]
+  const steps = [...new Set(plan)]
+  while (steps.length > 5) {
+    const optional = steps.findIndex(s=>['locate','trace','reproduce','exceptions'].includes(s))
+    steps.splice(optional === -1 ? steps.findIndex(s=>!['replay','verify','cite'].includes(s)) : optional,1)
+  }
   return {
     record:{ ...target, steps, applied:!!examples.size },
     practice:{ steps, sources:input.anchors.length, examples:examples.size, corrections:corrections.size,

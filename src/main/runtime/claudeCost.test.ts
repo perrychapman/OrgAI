@@ -147,6 +147,19 @@ describe('LiteLLM cost estimates', () => {
     })
   })
 
+  it.each([true,false])('uses current host prices for pending proxy usage with catalog=%s',catalog=>{
+    const quote=vi.fn(()=>0.25)
+    const {s,ctx}=session({connection:'litellm',adapter:'claude',env:{},...(catalog?{pricing}:{})},
+      {pendingWorkerPrice:quote})
+    const frame={...assistant('early','gpt-x',200000,1),parent_tool_use_id:'report-id'}
+    s.handle(frame)
+    expect(quote).toHaveBeenCalledWith('litellm','gpt-x',
+      {input:200000,output:1,cacheRead:0,cacheWrite:0},undefined)
+    expect(ctx.events.findLast(e=>e.type==='run.cost')).toMatchObject({unattributedCostUsd:0.25,unattributedCostPartial:false})
+    s.handle({...frame,agent_id:'worker'})
+    expect(ctx.events.findLast(e=>e.type==='run.cost')).toMatchObject({unattributedCostUsd:0,unattributedCostPartial:false})
+  })
+
   it('merges pending usage when an assistant frame identifies its worker before task_started', () => {
     const { s, ctx } = session({ connection: 'litellm', adapter: 'claude', env: {}, pricing })
     const worker = { ...assistant('worker-msg', 'gpt-x', 100, 8), parent_tool_use_id: 'call' }

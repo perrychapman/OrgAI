@@ -775,6 +775,8 @@ export class BridgedSessions {
       prompt: input.brief,
       emit: (e) => this.childEvent(child, e),
       connection: conn,
+      ...(p0.pendingWorkerPrice ? { pendingWorkerPrice:(_on,model,tokens,provider) =>
+        p0.pendingWorkerPrice!(conn.connection,model,tokens,provider) } : {}),
       ...((conn.budgetFallback || conn.reportServerFallback) && p0.gatewayBudget ? { gatewayBudget: p0.gatewayBudget } : {}),
       autoContinue: false,
       maxAutoContinues: 0,

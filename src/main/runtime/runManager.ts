@@ -2665,8 +2665,9 @@ export class RunManager {
       } else if (e.type === 'run.cost') {
         // The provider's own total feeds RunUsage; summary.totalCostUsd follows usage.costUsd.
         // On a priced (proxy) connection the adapter's total is a proxy estimate, not the provider's own figure.
-        if (!connection?.pricing) active.providerTotalUsd = e.totalCostUsd
-        else this.pendingCost(active,ROOT_AGENT_ID,connection.connection,e)
+        if (connection && e.unattributedCostUsd !== undefined && !isBuiltinConnectionId(connection.connection))
+          this.pendingCost(active,ROOT_AGENT_ID,connection.connection,e)
+        else if (!connection?.pricing) active.providerTotalUsd = e.totalCostUsd
       }
       this.recordEvent(active, e)
       logRunEvent(summary, e)
@@ -3375,6 +3376,12 @@ export class RunManager {
         },
         ...(staffingProfile ? { staffingProfile: () => profileRevision === this.learningRevision ? staffingProfile : undefined } : {}),
         callerCurrent,
+        pendingWorkerPrice:(on,model,tokens,providerCostUsd) => {
+          const price = priceAgentUsage({...emptyAgentUsage(),models:[{
+            model,tokens,costUsd:null,priceSource:'unknown',providerCostUsd
+          }]},pricingFor(on))
+          return price.costPartial ? null : price.costUsd
+        },
         ...(guard ? { prepareAssignment: (input) => guard.prepare(input) } : {}),
         ...(guard ? { retryEscalation: (agentId:string) => {
           const agent = active.record.agents[agentId]
@@ -4351,25 +4358,27 @@ export class RunManager {
     return null
   }
 
-  /** Synchronous budget check on every agent.upsert of an exec run (after pricing). */
+  /** Synchronous budget check on agent usage and unassigned proxy spend. */
   private checkExecBudget(a: ActiveRun, agent?: AgentInstance): void {
     const budget = a.execBudget
     if (budget === undefined || a.finalizing) return
     const runId = a.summary.id
-    if (agent && !a.summary.overrides?.allowUnpricedBudget) {
-      const unpriced = agent.usage?.models.find((m) => m.costUsd === null)
+    const spent = this.spendOf(a)
+    if (!a.summary.overrides?.allowUnpricedBudget) {
+      const unpriced = agent?.usage?.models.find((m) => m.costUsd === null)
       let model = unpriced?.model
-      if (!model && !a.priceChecked.has(agent.id)) {
+      if (agent && !model && !a.priceChecked.has(agent.id)) {
         a.priceChecked.add(agent.id)
         // Mock models are fake ids priced by the mock's own provider cost; only their usage entries are checked.
         if (a.adapter !== 'mock' && agent.model && a.modelPriced && !a.modelPriced(agent.model)) model = agent.model
       }
-      if (model) {
-        const message = `Model ${logText(model)} has no known price, so the budget cannot be enforced; the run ends.`
+      if (model || spent.unknown) {
+        const message = model ? `Model ${logText(model)} has no known price, so the budget cannot be enforced; the run ends.` :
+          'Some worker usage has no known price. The run ended to protect the budget.'
         log.warn(`Run ${runId}: ${message}`)
         // A desktop run (not exec) waits on the user: the hold says the price is unknown, with the known part of the spend.
         if (!a.summary.overrides?.execMode) {
-          const known = this.spendOf(a).usd
+          const known = spent.usd
           const total = a.summary.conversationBudgetUsd
           if (total !== undefined) this.setBudgetHold(a, 'conversation', total, this.priorChainUsd(a) + known, true)
           else this.setBudgetHold(a, 'run', budget, known, true)
@@ -4379,7 +4388,6 @@ export class RunManager {
         return
       }
     }
-    const spent = this.spendOf(a)
     const cost = spent.usd
     if (a.chainPriorCostUsd + cost >= budget) {
       // A desktop run on a conversation budget (model handoff) waits on the user: the hold lets them add budget.
@@ -4519,6 +4527,10 @@ export class RunManager {
 
   /** RunManager's view of an exec run's own events (after they were recorded and broadcast). */
   private execEventSeen(a: ActiveRun, e: RunEvent): void {
+    if (e.type === 'run.cost') {
+      this.checkExecBudget(a)
+      return
+    }
     if (e.type === 'agent.upsert') {
       this.bumpActivity(a)
       this.checkExecBudget(a, e.agent)

@@ -1189,6 +1189,10 @@ function planGraphNotes(ctx: RuntimeContext, plan: RunPlan, caller: HarnessToolC
   // The existing tool round trip carries only actionable work. The full
   // specialist roster remains available through status and compaction.
   if (ctx.sessionLoop && !ctx.sessionLoop.context()) out.push('Use specialist prepare for independent checks and delegated pieces. One call creates and starts each worker.')
+  if (caller.agentId === ROOT_AGENT_ID && plan.status === 'active') {
+    const hint = ctx.sessionLoop?.planHint?.()
+    if (hint) out.push(hint)
+  }
   // Plan first 'approve': an unapproved plan has nothing "ready" (drivablePlan), so no start lines for it.
   if (plan.status === 'active' && drivablePlan(ctx.run.planning, plan)) {
     const roleId = callerRoleId(ctx, caller)

@@ -35,6 +35,16 @@ function setup(kind:'code'|'engagement'='code') {
 }
 
 describe('project procedures and evidence', () => {
+  it('keeps replay when a previously simpler task gains a sequence of revisions',()=>{
+    const {input,add}=setup()
+    input.complexity='complex'
+    add()
+    const result=chooseProcedure({...input,handoff:'Apply changes in arrival order. Reject duplicate updates.'})
+    expect(result.practice.examples).toBe(1)
+    expect(result.record.steps).toContain('replay')
+    expect(result.record.steps).toContain('verify')
+    expect(result.record.steps.length).toBeLessThanOrEqual(5)
+  })
   it('separates single lookups, routine filtering, ordered changes and consequential decisions',()=>{
     expect(suggestedComplexity('Look up the default timeout','Report milliseconds')).toBe('simple')
     expect(suggestedComplexity('Rank unresolved issues by severity','Exclude waived items')).toBe('standard')

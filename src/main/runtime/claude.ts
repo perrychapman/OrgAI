@@ -3491,7 +3491,7 @@ export class ClaudeSession implements RuntimeSession {
       const pending = this.pendingWorkerUsage.get(parentToolId) ?? new Map<string, ClaudeTokenSample>()
       if (mergeClaudeTokenSample(pending, id, sample)) {
         this.pendingWorkerUsage.set(parentToolId, pending)
-        if (this.litellmPricing()) this.emitPricedTotal()
+        if (this.proxyMetered()) this.emitPricedTotal()
       }
       return false
     }
@@ -3504,7 +3504,7 @@ export class ClaudeSession implements RuntimeSession {
     this.usageByMessage.set(a.id, samples)
     this.syncModelUsage(a, samples)
     if (this.costRates || this.litellmPricing()) a.costUsd = this.agentCost(samples.values())
-    if (this.litellmPricing()) this.emitPricedTotal()
+    if (this.proxyMetered()) this.emitPricedTotal()
     return true
   }
 
@@ -3522,7 +3522,7 @@ export class ClaudeSession implements RuntimeSession {
     this.syncModelUsage(agent, samples)
     if (this.costRates || this.litellmPricing()) agent.costUsd = this.agentCost(samples.values())
     // Publish the pending subtotal's removal before the caller publishes the worker's updated usage.
-    if (this.litellmPricing()) this.emitPricedTotal()
+    if (this.proxyMetered()) this.emitPricedTotal()
   }
 
   private recordStreamUsage(msg: SDKPartialAssistantMessage, agentId: string | undefined): void {
@@ -3608,6 +3608,11 @@ export class ClaudeSession implements RuntimeSession {
     return c && !isBuiltinConnectionId(c.connection) ? c.pricing : undefined
   }
 
+  private proxyMetered() {
+    const c = this.ctx.connection
+    return !!c && !isBuiltinConnectionId(c.connection) && (!!c.pricing || !!this.ctx.pendingWorkerPrice)
+  }
+
   /**
    * Cost of an agent's messages. With LiteLLM pricing each message is priced from its model's per-token price;
    * a model without a price falls back to the CLI-derived rates, else 0. Otherwise the CLI rates apply.
@@ -3637,7 +3642,18 @@ export class ClaudeSession implements RuntimeSession {
         if (!(tokens > 0)) continue
         const price = priceFor(pricing, model)
         const rate = model ? this.costRates?.byModel.get(model) : undefined
-        if (price) pendingUsd += costFromPrice(mix, price)
+        if (this.ctx.pendingWorkerPrice && this.ctx.connection) {
+          let charge:number|null=null
+          if (model) {
+            try {
+              charge=this.ctx.pendingWorkerPrice(this.ctx.connection.connection,model,{
+                input:mix.input,output:mix.output,cacheRead:mix.cacheRead,cacheWrite:mix.cacheCreation
+              },!price && rate!==undefined ? tokens*rate : undefined)
+            } catch { /* Missing pricing must stop a capped run. */ }
+          }
+          if (charge === null || !Number.isFinite(charge) || charge < 0) pendingPartial=true
+          else pendingUsd+=charge
+        } else if (price) pendingUsd += costFromPrice(mix, price)
         else if (rate !== undefined) pendingUsd += tokens * rate
         else pendingPartial = true
       }
@@ -7587,7 +7603,7 @@ export class ClaudeSession implements RuntimeSession {
       }
       case 'result': {
         const cliCost = this.runCost(msg.total_cost_usd)
-        const proxyPricing = this.litellmPricing()
+        const proxyPricing = this.proxyMetered()
         if (!proxyPricing) this.emit({ type: 'run.cost', runId, totalCostUsd: cliCost })
         this.reconcileRootUsage(msg.usage, msg.uuid ?? `${this.rootTurnGen}`)
         // modelUsage includes sidechains and previous turns. Use it for rates after reconciling attributed tokens.
