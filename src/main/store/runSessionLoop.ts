@@ -1,5 +1,5 @@
 import type { SessionLoopSnapshot, SessionSpecialist } from '@shared/types'
-import { isEffort, isModelTier } from '@shared/types'
+import { isEffort, isModelTier, SPECIALIST_COMPLEXITIES } from '@shared/types'
 
 const phases: readonly SessionSpecialist['phase'][] = [
   'preparing', 'ready', 'starting', 'running', 'checking', 'retry', 'accepted', 'retired', 'blocked'
@@ -32,6 +32,7 @@ export function readSessionLoop(raw: unknown): SessionLoopSnapshot | undefined {
     if (isModelTier(candidate.tier)) row.tier = candidate.tier
     if (isEffort(candidate.effort)) row.effort = candidate.effort
     if (candidate.conditional === true) row.conditional = true
+    if (SPECIALIST_COMPLEXITIES.includes(candidate.complexity)) row.complexity = candidate.complexity
     if (typeof candidate.staffedFrom === 'string' && /^s[1-9]\d{0,2}$/.test(candidate.staffedFrom)) row.staffedFrom = candidate.staffedFrom
     const pick = candidate.requested
     if (pick && typeof pick === 'object') {

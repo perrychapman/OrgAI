@@ -39,6 +39,7 @@ function fixture(priced = false) {
   const loop = new SessionLoop({ ctx, record, route: r => r.connection ? { ...route, connection: r.connection } : route, available: () => limits.available,
     models: () => priced ? [
       { tier: 'fast', id: 'service/lookup-1', inputPerMillion: 1, outputPerMillion: 3 },
+      { tier: 'everyday', id: 'service/writer-a', inputPerMillion: 2, outputPerMillion: 8 },
       { tier: 'deep', id: 'service/expert', inputPerMillion: 4, outputPerMillion: 18 }
     ] : [{ tier: 'fast', id: 'service/lookup-1' }, { tier: 'everyday', id: 'service/alternative', inputPerMillion: 2 }, { tier: 'top', id: 'service/highest' }],
     publish: snap => snapshots.push(snap), redact: raw => raw.replaceAll('private-key', '[redacted]') })
@@ -278,6 +279,60 @@ describe('session-owned specialists', () => {
     expect(loop.next()?.text).toContain('if there are discrepancies')
     expect(loop.command({ action: 'release', id: 's1.2', evidence: 'Both discrepancies confirmed' })).toContain('s1.3')
     expect(loop.reserve({ ...spawn, brief: '@specialist s1.3' })?.current()).toBe(true)
+  })
+
+  it.each([
+    ['balanced', 'simple', 'fast', 'low'],
+    ['balanced', 'standard', 'everyday', 'medium'],
+    ['balanced', 'complex', 'everyday', 'high'],
+    ['balanced', 'critical', 'deep', 'high'],
+    ['speed', 'complex', 'everyday', 'medium'],
+    ['cost', 'standard', 'fast', 'high'],
+    ['cost', 'complex', 'fast', 'high'],
+    ['cost', 'critical', 'deep', 'high']
+  ] as const)('resolves a %s run’s %s assignment to %s at %s effort', (goal, complexity, tier, effort) => {
+    const { loop, ctx, last } = fixture(true)
+    ctx.staffingGoal = goal
+    expect(loop.command({ ...draft, tier: undefined, effort: undefined, complexity })).toContain('s1.1')
+    expect(last()).toMatchObject({ complexity, tier, effort })
+    expect(loop.reserve(spawn)).toMatchObject({ tier, effort })
+  })
+
+  it('uses live price evidence, protects pinned choices and reclassifies at the handoff', () => {
+    const { loop, ctx, last } = fixture()
+    ctx.staffingGoal = 'cost'
+    loop.command({ ...draft, tier: undefined, effort: undefined, complexity: 'complex', when: 'if material' })
+    expect(last()).toMatchObject({ tier: 'everyday', effort: 'high', conditional: true })
+    loop.command({ action: 'release', id: 's1.1', evidence: 'One source is authoritative.', complexity: 'simple' })
+    expect(last()).toMatchObject({ tier: 'fast', effort: 'low' })
+    expect(last().conditional).toBeUndefined()
+    loop.command({ action: 'revise', id: 's1.2', complexity: 'standard', model: 'service/alternative', effort: 'high' })
+    expect(last()).toMatchObject({ model: 'service/alternative', effort: 'high' })
+  })
+
+  it('keeps role limits and approved plan staffing when the lead supplies a complexity', () => {
+    const { loop, ctx, last, plan } = fixture(true)
+    plan.steps[0].status = 'done'
+    ctx.run.planning = 'approve'
+    plan.approvedAt = 1
+    loop.command({ ...draft, tier: undefined, effort: undefined, step: 'p2', complexity: 'critical' })
+    expect(last()).toMatchObject({ tier: 'fast', effort: 'low' })
+    ctx.run.planning = 'quick'
+    ctx.project.staffing = 'fixed'
+    loop.command({ action: 'revise', id: 's1.1', complexity: 'simple' })
+    expect(last()).toMatchObject({ model: 'service/expert', effort: 'high' })
+  })
+
+  it('leaves the cheap first pass on retry and keeps explicit model and effort choices', () => {
+    const { loop, ctx, finish, last } = fixture(true)
+    ctx.staffingGoal = 'cost'
+    loop.command({ ...draft, tier: undefined, effort: undefined, complexity: 'complex' })
+    loop.reserve(spawn)!.started('agent')
+    finish()
+    loop.command({ action: 'retry', id: 's1.1', evidence: 'A constraint was missed.', method: 'Trace the state transitions.' })
+    expect(last()).toMatchObject({ tier: 'everyday', effort: 'high' })
+    loop.command({ action: 'revise', id: 's1.2', model: 'service/expert', effort: 'medium' })
+    expect(loop.reserve({ ...spawn, brief: '@specialist s1.3' })).toMatchObject({ exactModel: 'service/expert', effort: 'medium' })
   })
 
   it.each(['eligible', 'same cost', 'partial', 'speed', 'explicit', 'fixed', 'different check', 'other route',

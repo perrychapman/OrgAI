@@ -4121,6 +4121,9 @@ export interface CiWatchStatus {
 
 /** A work session owns the instructions. Only bounded display fields leave the controller. */
 export type SpecialistPhase = 'preparing' | 'ready' | 'starting' | 'running' | 'checking' | 'retry' | 'accepted' | 'retired' | 'blocked'
+/** The lead classifies a task from its evidence, never from its length or the project name. */
+export const SPECIALIST_COMPLEXITIES = ['simple', 'standard', 'complex', 'critical'] as const
+export type SpecialistComplexity = (typeof SPECIALIST_COMPLEXITIES)[number]
 export interface SessionSpecialist {
   id: string
   name: string
@@ -4138,6 +4141,7 @@ export interface SessionSpecialist {
   change?: string
   /** The lead must resolve a condition before the worker can start. */
   conditional?: true
+  complexity?: SpecialistComplexity
   /** Original staffing request, separate from the effective tier, model and effort. */
   requested?: { tier?: ModelTier; model?: string; effort?: Effort }
   /** A prior checked assignment whose lower-cost staffing was applied at dispatch. */

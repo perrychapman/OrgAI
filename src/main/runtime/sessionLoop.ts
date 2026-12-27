@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { effectiveSubagentLimits, effortOptionsFor } from '@shared/defaults'
+import { effectiveRoleStaffing, effectiveSubagentLimits, effortOptionsFor } from '@shared/defaults'
 import { stepViews } from '@shared/planGraph'
-import { EFFORTS, MODEL_TIERS, type AgentInstance, type Role, type RunPlan,
+import { EFFORTS, MODEL_TIERS, SPECIALIST_COMPLEXITIES, type AgentInstance, type Role, type RunPlan,
   type RunRecord, type SessionLoopSnapshot, type SessionSpecialist } from '@shared/types'
 import { hiddenCharProblem } from '../capabilities/sanitize'
 import { profileDefaultsFor } from '../store/staffingProfile'
@@ -26,6 +26,7 @@ export const specialistInput = z.object({
   step: z.string().max(32).optional(),
   after: z.array(z.string().max(32)).max(16).optional(),
   tier: z.enum(MODEL_TIERS).optional(),
+  complexity: z.enum(SPECIALIST_COMPLEXITIES).optional(),
   model: z.string().trim().min(1).max(200).optional(),
   effort: z.enum(EFFORTS).optional(),
   evidence: z.string().trim().min(1).max(600).optional(),
@@ -306,6 +307,36 @@ export class SessionLoop implements SessionLoopPort {
     return result
   }
 
+  /** The lead assesses the work. The harness fills only missing fields.
+   * Multi-step reasoning benefits from more effort without automatically
+   * buying the most expensive model. An explicit choice always wins. */
+  private proposal(role: Role, requested: Item['requested'], complexity: Input['complexity'], retry: boolean) {
+    if (!complexity || this.ctx.run.planning === 'approve' ||
+        effectiveRoleStaffing(role, this.ctx.project).mode === 'fixed') return requested
+    let tier: NonNullable<Input['tier']> = complexity === 'simple' ? 'fast' : complexity === 'critical' ? 'deep' : 'everyday'
+    let effort: NonNullable<Input['effort']> = complexity === 'simple' ? 'low' :
+      complexity === 'standard' || (complexity === 'complex' && this.ctx.staffingGoal === 'speed') ? 'medium' : 'high'
+    if (this.ctx.staffingGoal === 'cost' && !retry && !requested.tier && !requested.model && !requested.effort &&
+        (complexity === 'standard' || complexity === 'complex')) {
+      const route = this.host.route(role)
+      const prices = this.host.models?.(role)
+      const fast = prices?.find(p => p.id === route?.tierModels?.fast)
+      const everyday = prices?.find(p => p.id === route?.tierModels?.everyday)
+      const pick = this.choice(role, { tier: 'fast', effort: 'high' })
+      // A proxy's tier name says nothing about its actual price. Never
+      // economize by silently dropping reasoning on a low-effort role.
+      if (fast && everyday && pick.tier === 'fast' && pick.model === fast.id && pick.effort === 'high' &&
+          fast.inputPerMillion != null && fast.outputPerMillion != null &&
+          everyday.inputPerMillion != null && everyday.outputPerMillion != null &&
+          fast.inputPerMillion < everyday.inputPerMillion && fast.outputPerMillion < everyday.outputPerMillion &&
+          !this.host.modelRefusal?.(role, fast.id)) {
+        tier = 'fast'
+        effort = 'high'
+      }
+    }
+    return { tier: requested.tier ?? (requested.model ? undefined : tier), effort: requested.effort ?? effort, model: requested.model }
+  }
+
   /** Undefined means a dependency was changed or removed. */
   private dependencies(i: Item, plan: RunPlan): string[] | undefined {
     if (i.planGoal !== plan.goal) return
@@ -480,7 +511,7 @@ export class SessionLoop implements SessionLoopPort {
       this.assertReady()
       const i = this.item(args.id)
       const id = i.view.agentId
-      guard(!i.guiding && !args.objective && !args.check && !args.role && !args.step && !args.after &&
+      guard(!i.guiding && !args.complexity && !args.objective && !args.check && !args.role && !args.step && !args.after &&
         !args.model && !args.tier && !args.effort && !args.when, 'Keep the original scope and staffing.')
       if (args.summary) guard(!hiddenCharProblem('summary', args.summary) &&
         this.host.redact(args.summary) === args.summary, 'Keep the summary safe for display.')
@@ -655,19 +686,23 @@ export class SessionLoop implements SessionLoopPort {
       if (!dep || id === stepId || dep.status === 'skipped') throw new Error('Use existing prerequisites other than the selected step. Remove skipped dependencies.')
       after.set(id, identity(dep))
     }
-    const defaults = prior?.requested
+    const complexity = args.complexity ?? old?.complexity
+    const defaults = args.complexity ? undefined : prior?.requested
+    const planned = !complexity || this.ctx.run.planning === 'approve' ? step?.staff : undefined
     const requested = {
-      tier: args.tier ?? (args.model ? undefined : defaults?.tier ?? step?.staff?.tier),
-      effort: args.effort ?? defaults?.effort ?? step?.staff?.effort,
+      tier: args.tier ?? (args.model ? undefined : defaults?.tier ?? planned?.tier),
+      effort: args.effort ?? defaults?.effort ?? planned?.effort,
       model: args.model ?? (args.tier ? undefined : defaults?.model)
     }
-    const selected = this.choice(role, requested)
+    const proposed = this.proposal(role, requested, complexity, used > 0)
+    const selected = this.choice(role, proposed)
     const when = args.action === 'release' ? undefined : args.when ?? prior?.when
     const view: SessionSpecialist = {
       id: old?.id ?? 's' + (this.sequence + 1), name, role: role.slug, objective, check, stepId,
       ...(old?.workers ? { workers: old.workers } : {}),
       ...(when ? { conditional: true } : {}),
-      ...(requested.model || requested.tier || requested.effort ? { requested } : {}),
+      ...(complexity ? { complexity } : {}),
+      ...(proposed.model || proposed.tier || proposed.effort ? { requested: proposed } : {}),
       change: args.summary ?? old?.change,
       waitingOn: [], phase: 'ready', revision: (old?.revision ?? 0) + 1, attempts: used,
       tier: selected.tier, effort: selected.effort, model: selected.model, reusedFrom: method.source,
@@ -709,7 +744,7 @@ export class SessionLoop implements SessionLoopPort {
   }
 
   private comparisonKey(item: Item): string {
-    return JSON.stringify([item.roleId, item.routeKey, item.view.check.trim(), item.method.instruction.trim()])
+    return JSON.stringify([item.roleId, item.routeKey, item.view.complexity, item.view.check.trim(), item.method.instruction.trim()])
   }
 
   /** A cheaper worker becomes a possible default only after the lead has
@@ -717,14 +752,15 @@ export class SessionLoop implements SessionLoopPort {
    * Never spend on a trial here. Never infer equivalent work from a role
    * name, or substitute a different deployment on a proxy. */
   private learnedStaffing(item: Item, role: Role) {
-    if (!item.method.source || item.view.attempts || item.view.requested || this.ctx.run.planning === 'approve' ||
+    if (!item.method.source || item.view.attempts || Object.values(item.requested).some(Boolean) || this.ctx.run.planning === 'approve' ||
+        item.view.complexity === 'critical' ||
         this.ctx.staffingGoal === 'speed' || !this.host.models || role.model === 'inherit' ||
         this.ctx.specialistPlanGuard?.()) return
     const step = this.plan?.steps.find(s => s.id === item.view.stepId)
     if (step && this.ctx.getStaffing()?.assignments.some(a => a.stepId === step.id)) return
     const key = this.comparisonKey(item)
     if (this.regressed.has(key)) return
-    const baseline = this.choice(role, {})
+    const baseline = this.choice(role, this.proposal(role, item.requested, item.view.complexity, false))
     if (baseline.mode !== 'auto' || !baseline.tier || !baseline.effort || !baseline.model) return
     const route = this.host.route(role)
     // A role can pin a cheaper deployment within the same tier. The
@@ -792,7 +828,8 @@ export class SessionLoop implements SessionLoopPort {
     guard(!item.reservation && !this.ctx.pendingInteractions(), 'Wait for the pending decision or assignment.')
     const role = this.profiles().find(r => r.id === item.roleId)!
     const learned = this.learnedStaffing(item, role)
-    const request = learned?.request ?? item.requested
+    const proposed = this.proposal(role, item.requested, v.complexity, v.attempts > 0)
+    const request = learned?.request ?? proposed
     const pick = this.choice(role, request)
     const handoff = parsed[3]?.trim()
     guard(!handoff || (handoff.length <= 2400 && this.host.redact(handoff) === handoff), 'Shorten the handoff and omit credentials.')
@@ -810,7 +847,8 @@ export class SessionLoop implements SessionLoopPort {
     const revision = planRevision(plan)
     const profileRevision = JSON.stringify(role)
     item.reservation = key
-    this.change(item, { phase: 'starting', ...(learned ? { staffedFrom: learned.source, model: pick.model, tier: pick.tier, effort: pick.effort } : {}) })
+    this.change(item, { phase: 'starting', ...(v.complexity ? { requested: proposed } : {}),
+      model: pick.model, tier: pick.tier, effort: pick.effort, ...(learned ? { staffedFrom: learned.source } : {}) })
     this.publish()
     const current = () => {
       const p = this.plan
