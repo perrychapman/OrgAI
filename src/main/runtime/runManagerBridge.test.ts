@@ -65,6 +65,7 @@ function fake(id: 'claude' | 'codex', model: string, onStart?: Fake['onStart']):
       return {
         send: async () => {},
         interrupt: async () => { f.onInterrupt?.() },
+        ...(id === 'codex' ? { stopAgent: async () => true } : {}),
         stop: async () => {
           f.stops++
           if (f.rejectStopOnce) {
@@ -548,6 +549,35 @@ describe('RunManager bridged reports', () => {
     expect(m.pendingCards(run.id)).toMatchObject({ ruleRequests: [], permissions: [], questions: [expect.objectContaining({ agentId: ROOT_AGENT_ID })] })
     expect(m.answerQuestion(run.id, before.questions[0].id, { selected: [], text: 'A' })).toMatchObject({ status: 'applied' })
     expect(await own).toEqual({ selected: [], text: 'A' })
+    await m.stop(run.id)
+  })
+
+  it.each(['stop', 'interrupt', 'finish'] as const)('cancels native Codex specialist grants on %s without a bridge', async mode => {
+    const claude = fake('claude', 'claude-sonnet-4-5')
+    const codex = fake('codex', 'gpt-5')
+    const p = makeProject({ path: join(dir, 'repo'), provider: { id: 'codex', label: 'Codex', auth: { kind: 'subscription' } } })
+    for (const role of p.roles) role.model = 'gpt-5'
+    const { m } = setup(p, claude, codex, { resolveConnection: () => ({ connection: 'openai', adapter: 'codex' }) })
+    const run = await m.start({ project: p, prompt: 'Check the report.' })
+    const lead = codex.ctxs[0]!
+    expect(lead.bridge).toBeUndefined()
+    await lead.updatePlan({ goal: 'Check totals', steps: [{ id: 'p1', title: 'Review', status: 'in_progress' }],
+      autoContinues: 0, status: 'active', updatedAt: Date.now() })
+    expect(lead.sessionLoop!.command({ action: 'prepare', role: 'engineer', name: 'Reconciliation',
+      objective: 'Reconcile totals', method: 'Add the entries', check: 'No discrepancy' })).toContain('s1.1')
+    const reservation = lead.sessionLoop!.reserve({ parentId: ROOT_AGENT_ID, roleId: 'r-eng', brief: '@specialist s1.1' })!
+    const worker = agent({ id: 'report-1', roleId: 'r-eng', parentId: ROOT_AGENT_ID })
+    lead.emit({ type: 'agent.upsert', agent: worker, runId: run.id })
+    reservation.started(worker.id)
+    const rules = lead.requestPermissionRules!({ agentId: worker.id, rules: ['Read'], reason: 'Check the source.' })
+    const id = m.pendingCards(run.id).ruleRequests[0].id
+    if (mode === 'stop') expect(await m.stopAgent({ runId: run.id, agentId: worker.id })).toEqual({ stopped: true })
+    else if (mode === 'interrupt') await m.interrupt(run.id)
+    else lead.emit({ type: 'agent.upsert', runId: run.id, agent: { ...worker, state: 'done' } })
+    expect(m.findDecision(id)).toMatchObject({ status: 'cancelled' })
+    expect(m.decideRules(run.id, id, { behavior: 'grant', scope: 'project' })).toMatchObject({ status: 'cancelled' })
+    expect(await rules).toMatchObject({ behavior: 'deny' })
+    expect(lead.allowedRules!()).not.toContain('Read')
     await m.stop(run.id)
   })
 

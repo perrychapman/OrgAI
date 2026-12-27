@@ -2653,6 +2653,12 @@ export class RunManager {
       logRunEvent(summary, e)
       this.broadcast(e)
       if (active.sessionLoop) {
+        if (!closing && hasOpenCard(active)) {
+          const id = e.type === 'agent.remove' ? e.agentId : e.type === 'agent.upsert' && !isLiveAgent(e.agent) ? e.agent.id : undefined
+          // Integration review may continue after a writer's provider turn
+          // ends. Other cards belong exclusively to that completed turn.
+          if (id && active.sessionLoop.ownsWorker(id)) this.cancelSpecialistCards(active, id, e.type === 'agent.upsert')
+        }
         if (closing) active.sessionLoop.dispose()
         else if (e.type === 'agent.upsert') active.sessionLoop.changed(e.agent.id)
         else if (e.type === 'agent.remove') active.sessionLoop.removed(e.agentId)
@@ -6875,10 +6881,11 @@ export class RunManager {
 
   /** An interrupted specialist cannot keep a pending grant, a merge
    * decision or a policy timer alive. Other workers' questions stay open. */
-  private cancelSpecialistCards(active: ActiveRun, agentId?: string): void {
-    const n = cancelPending(active, active.summary.id, this.broadcast,
+  private cancelSpecialistCards(active: ActiveRun, agentId?: string, keepReviews = false): void {
+    const cards = keepReviews ? { ...active, pendingMerges: new Map() } : active
+    const n = cancelPending(cards, active.summary.id, this.broadcast,
       (id, kind) => this.cardResolved(active, kind, id, 'cancelled'),
-      id => (!agentId || agentId === id) && !!active.bridge?.ownsSpecialist(id))
+      id => (!agentId || agentId === id) && !!(active.bridge?.ownsSpecialist(id) || active.sessionLoop?.ownsWorker(id)))
     if (n) this.cardSettled(active)
   }
 

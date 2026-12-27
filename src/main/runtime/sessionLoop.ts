@@ -119,6 +119,13 @@ export class SessionLoop implements SessionLoopPort {
 
   constructor(private host: LoopHost) {}
 
+  /** The active controller owns dispatch identity. Never infer authority
+   * from a history file, a role slug or a provider-supplied display name. */
+  ownsWorker(id: string): boolean {
+    for (const item of this.items.values()) if (item.view.workers?.includes(id)) return true
+    return false
+  }
+
   connect(dispatch: (launch: SpecialistLaunch) => Promise<void>, guide?: import('./sessionLoopApi').SpecialistGuide): void {
     guard(!this.dispatch && !this.ended, 'This session already has a specialist dispatcher.')
     this.dispatch = dispatch
