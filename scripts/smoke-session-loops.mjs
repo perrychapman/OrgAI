@@ -6,6 +6,7 @@
 //   node scripts/smoke-session-loops.mjs --yes --provider codex --model gpt-6-luna --budget 0.25
 //   node scripts/smoke-session-loops.mjs --map-dry-run mapped [--engagement] [--revision 2]
 //   node scripts/smoke-session-loops.mjs --yes --provider codex --model gpt-6-luna --budget 0.65 --map-trial lexical
+// A separate --tier-trial goal --goal-retry probe permits four worker turns.
 // Codex's dollar estimate is based on reported usage. It can lag the current turn and is not a provider-side cap.
 
 import { spawn, spawnSync } from 'node:child_process'
@@ -39,13 +40,15 @@ function parse(args) {
   for (let i = 0; i < args.length; i++) {
     const flag = args[i]
     check(!values.has(flag), 'invalid-arguments')
-    if (flag === '--yes' || flag === '--objective' || flag === '--engagement') values.set(flag, true)
+    if (flag === '--yes' || flag === '--objective' || flag === '--engagement' || flag === '--goal-retry') values.set(flag, true)
     else {
       check(['--provider', '--model', '--budget', '--tier-trial', '--lead-effort', '--map-trial', '--map-dry-run', '--revision'].includes(flag) && args[i + 1] && !args[i + 1].startsWith('--'), 'invalid-arguments')
       values.set(flag, args[++i])
     }
   }
   const kind = values.has('--engagement') ? 'engagement' : 'code'
+  const goalRetry = values.has('--goal-retry')
+  check(!goalRetry || values.get('--tier-trial') === 'goal','retry-probe-requires-goal')
   const map = values.has('--map-trial') || values.has('--map-dry-run') ? validateMapOptions(values, check) : undefined
   check(map || !values.has('--revision'), 'revision-requires-map-trial')
   if (map?.dry) return { provider: 'mock', model: 'mock', kind, map }
@@ -62,7 +65,7 @@ function parse(args) {
   check(!trial || !values.has('--objective'), 'choose-one-live-test')
   const leadEffort = values.get('--lead-effort')
   check(!leadEffort || (trial === 'goal' && ['low','medium','high'].includes(leadEffort)), 'invalid-lead-effort')
-  return { provider, model, budget, trial, leadEffort, objective: values.has('--objective'), kind, map }
+  return { provider, model, budget, trial, leadEffort, goalRetry, objective: values.has('--objective'), kind, map }
 }
 
 const task = {
@@ -331,7 +334,13 @@ function guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry, tria
       if (method === 'turn/start') {
         check(++turns <= (map ? 1 : 10), 'turn-limit')
         if (map) check(!('sandboxPolicy' in params) && !('approvalPolicy' in params) && !('model' in params), 'codex-map-turn-refused')
-        try { trial?.codexTurn(params) } catch (e) { fail('invalid-turn-envelope'); throw e }
+        try { trial?.codexTurn(params) } catch (e) {
+          const known = ['too-many-worker-turns','repeated-worker-turn','unexpected-worker-envelope',
+            'unexpected-lead-effort','unexpected-lead-model','worker-model-redirected']
+          if (e instanceof Refusal && known.includes(e.message)) telemetry.limit = e.message
+          fail('invalid-turn-envelope')
+          throw e
+        }
       }
       if (map) check(method !== 'turn/steer' && method !== 'thread/fork', 'codex-map-request-refused')
       return super.request(method, params, timeoutMs)

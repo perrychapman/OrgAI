@@ -1,6 +1,7 @@
 import { deepEqual, equal, match, ok, throws } from 'node:assert/strict'
 import { setTimeout as sleep } from 'node:timers/promises'
 import test from 'node:test'
+import { tierTrial } from '../loop-bench/tier-trial.mjs'
 import { budgets } from './benchmark.mjs'
 import { mapFixture } from './cases.mjs'
 import { createLiveMapTrial, mapProjectId, readClaudeResultUsage, scoreMapAnswer, validateMapOptions } from './live-trial.mjs'
@@ -8,6 +9,28 @@ import { createLiveMapTrial, mapProjectId, readClaudeResultUsage, scoreMapAnswer
 function checked(condition, message) {
   if (!condition) throw new Error(message)
 }
+
+test('only an explicit recovery probe may use the fourth worker slot',()=>{
+  const input={provider:'codex',model:'gpt-6-luna',kind:'code',trial:'goal'}
+  throws(()=>tierTrial({...input,trial:'auto',goalRetry:true},{},checked),/requires-goal/)
+  const prompts=[]
+  for (const goalRetry of [false,true]) {
+    const telemetry={}
+    const trial=tierTrial({...input,goalRetry},telemetry,checked)
+    prompts.push(trial.prompt)
+    const cap=goalRetry?4:3
+    equal(telemetry.workerTurnLimit,cap)
+    const start=i=>{
+      trial.codexThread({model:input.model},{thread:{id:'t'+i},model:input.model})
+      trial.codexTurn({threadId:'t'+i,effort:'low'})
+    }
+    start(0)
+    for(let i=1;i<=cap;i++) start(i)
+    throws(()=>start(cap+1),/too-many-worker-turns/)
+    equal(telemetry.wires.length,cap)
+  }
+  equal(prompts[0],prompts[1])
+})
 
 function trialFor(arm, kind = 'code', revision = 1) {
   const telemetry = {}

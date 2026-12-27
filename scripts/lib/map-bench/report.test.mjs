@@ -44,6 +44,15 @@ test('missing measurements exclude an entire complete pair per metric', () => fi
   const r=summarize(dir,'field-'); assert.equal(r.overall.matched.completePairs,1)
   assert.equal(r.overall.matched.metrics.calibratedTokens.pairs,0); assert.equal(r.overall.matched.metrics.wallMs.pairs,1)
 }))
+test('a malformed navigation record cannot inflate the result size sample', () => fixture((dir,write) => {
+  const navigation=Array.from({length:8},(_,i)=>({question:i+1,status:'ok',resultChars:20}))
+  write('field-l.json',trial('lexical',{navigation}))
+  write('field-m.json',trial('mapped',{navigation:[...navigation,null]}))
+  const report=summarize(dir,'field-')
+  assert.equal(report.overall.matched.metrics.lookupCharacters.pairs,0)
+  assert.equal(report.byLevel.complex.matched.metrics.lookupCharacters.pairs,0)
+  assert.equal(report.overall.matched.metrics.costUsd.pairs,1)
+}))
 test('bad grade shape is invalid rather than trusted', () => fixture((dir,write) => {
   write('field-l.json',trial('lexical',{grades:[]})); const r=summarize(dir,'field-')
   assert.equal(r.overall.quality.lexical.statuses['invalid-record'],1)

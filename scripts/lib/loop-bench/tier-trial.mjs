@@ -17,7 +17,7 @@ const arms = {
   auto: undefined, cost: undefined, speed: undefined, goal: undefined
 }
 
-export function tierTrial({ kind, provider, model, trial, leadEffort = 'low' }, telemetry, check) {
+export function tierTrial({ kind, provider, model, trial, leadEffort = 'low', goalRetry=false }, telemetry, check) {
   const models = routes[provider]
   check(models && model === models.fast && Object.hasOwn(arms, trial), 'invalid-tier-trial')
   const cases = liveCases(kind)
@@ -30,6 +30,12 @@ export function tierTrial({ kind, provider, model, trial, leadEffort = 'low' }, 
   const threads = new Map()
   Object.assign(telemetry, { trial, kind, leadEffort, wires, grades: [] })
   const goalOnly = trial === 'goal'
+  // Three matched inputs. Only the explicitly selected recovery probe can
+  // use the fixture project's fourth worker slot (the root is excluded).
+  check(!goalRetry || goalOnly, 'retry-probe-requires-goal')
+  const projectSlots=4
+  const workerTurns=goalRetry ? projectSlots : steps.length
+  telemetry.workerTurnLimit=workerTurns
   const prompt = goalOnly ? [
     kind === 'engagement' ? 'Prepare the client operations handoff from these three records.' :
       'Prepare the regression expectations for these three pieces of service behavior.',
@@ -50,7 +56,7 @@ export function tierTrial({ kind, provider, model, trial, leadEffort = 'low' }, 
   const note = (model, effort, reported) => {
     check(allowed.has(model) && ['low', 'medium', 'high'].includes(effort), 'unexpected-worker-envelope')
     check(!reported || reported === model, 'worker-model-redirected')
-    check(wires.length < steps.length, 'too-many-worker-turns')
+    check(wires.length < workerTurns, 'too-many-worker-turns')
     wires.push({ model, effort, ...(reported ? { confirmedModel: reported } : {}) })
   }
   return {
@@ -62,7 +68,7 @@ export function tierTrial({ kind, provider, model, trial, leadEffort = 'low' }, 
       const checker = project.roles[1]
       Object.assign(checker, { model: models.deep, tier: 'deep', effort: 'high', staffing: { mode: 'auto' },
         prompt: 'Apply the supplied method to the records in your assignment. No tools. Return exactly the requested one-line JSON object without Markdown, explanation or extra keys.' })
-      Object.assign(project, { maxAgentsPerRun: 4, staffing: 'auto', maxAutoContinues: 5,
+      Object.assign(project, { maxAgentsPerRun: projectSlots, staffing: 'auto', maxAutoContinues: 5,
         staffingGoal: ['speed', 'cost'].includes(trial) ? trial : 'balanced' })
       return project
     },

@@ -113,6 +113,11 @@ function verifyTranscript(record) {
   const mapTool = 'mcp__orgai__project_map'
   const specialistTool = 'mcp__orgai__specialist'
   const uses = transcript.filter(({ block }) => block.kind === 'tool_use' && [mapTool, specialistTool].includes(block.name))
+  observations.transcriptChecks = uses.map(({block}) => {
+    const receipt=transcript.find(e=>e.block.kind==='tool_result' && e.block.toolUseId===block.id)
+    const action=block.name===mapTool?'lookup':block.input?.action==='accept'?'accept':'prepare'
+    return [action,receipt ? receipt.block.isError?'declined':'ok' : 'missing']
+  })
   check(uses.filter(({ block }) => block.name === mapTool).length === 1 &&
     uses.filter(({ block }) => block.name === specialistTool).length === 2 * assignments.length + 1, 'missing-persisted-tool-calls')
   let refusals = 0
@@ -179,7 +184,8 @@ function fixtureOutput(body, wire, record, state) {
     return invalid
   }
   if (!observations.invalidRefRejected) {
-    check(toolResult(body, state.invalidRefId).startsWith('REFUSED: look up the current project evidence'), 'unissued-source-accepted')
+    const refusal=toolResult(body,state.invalidRefId)
+    check(/^REFUSED:/.test(refusal) && refusal.includes('m99') && refusal.includes('project_map'),'unissued-source-accepted')
     check((record?.sessionLoop?.specialists.length ?? 0) === 0, 'unissued-source-prepared-specialist')
     observations.invalidRefRejected = true
   }

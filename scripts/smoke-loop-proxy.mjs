@@ -187,7 +187,8 @@ function fixtureServer(fail) {
           observed.mapLookup = true
         }
         if (invalidRefId && !observed.invalidRefRejected) {
-          check(toolResult(body, invalidRefId).startsWith('REFUSED: look up the current project evidence'), 'unissued-source-accepted')
+          const refusal=toolResult(body,invalidRefId)
+          check(/^REFUSED:/.test(refusal) && refusal.includes('m99') && refusal.includes('project_map'),'unissued-source-accepted')
           observed.invalidRefRejected = true
         }
         const call = calls[observed.leadMessages++]
@@ -335,6 +336,7 @@ async function main() {
     stage = 'manager-construction'
     store = new RunStore(dataDir)
     manager = new RunManager({ claude: { id: 'claude', start, complete: async () => { throw new Refusal('unexpected-helper') } } }, event => {
+      if (!observed.invalidRefRejected && event.type === 'run.loop' && event.loop.specialists.length) fail('unissued-source-prepared-specialist')
       if (event.type.endsWith('.request')) fail('unexpected-approval')
       if (event.type === 'run.status' && ['error', 'paused'].includes(event.status)) fail('run-unavailable')
     }, store, {}, () => 5, {

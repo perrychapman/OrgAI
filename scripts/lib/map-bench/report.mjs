@@ -47,7 +47,8 @@ function comparison(records, level) {
   const complete = pairs.filter(pair => pair.every(x => x.status === 'complete'))
   const metrics = {}
   const chars = r => {
-    if (!Array.isArray(r.data?.navigation)) return null
+    if (!Array.isArray(r.data?.navigation) ||
+        r.data.navigation.some(n=>!n || typeof n !== 'object' || Array.isArray(n))) return null
     const calls = r.data.navigation.filter(n=>!level || expectedLevel(n.question) === level)
     if (calls.length !== (level ? 2 : 8) || new Set(calls.map(n=>n.question)).size !== calls.length ||
         calls.some(n=>n.status !== 'ok' || !finite(n.resultChars) ||

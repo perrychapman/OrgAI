@@ -1,5 +1,12 @@
 # OrgAI architecture
 
+### Project navigation and specialist feedback
+
+- `src/main/projectMap` serves the lead-only `project_map` tool on work runs with Read, Glob and Grep. The registered code workspace uses guarded files, local term positions and bounded structural parsing. Engagements use the current full charter, notes and active knowledge with provenance. Source fragments are untrusted data. Only the lead sees a packet. Map calls and results are reduced to receipts in OrgAI transcripts.
+- `projectMap/pool.ts` can transfer idle code indexes between eligible desktop sessions. Names and compact term fingerprints stay in the host process. Current visibility, identity and revisions are checked again. Evidence handles are unique to the active run. The pool never stores bodies, transcripts or engagement indexes. Review, policy changes, project removal and quit invalidate cached entries.
+- `runtime/projectMemory.ts` matches bounded, host-defined checks to a task and role on the active route. Corrections, rejected attempts and source changes steer future checks. A cheaper automatic staffing choice needs independently successful observations at both configurations plus current price and role checks. A lead review alone cannot certify a staffing success. `runtime/sessionLoop.ts` binds relevant recent lookups and checks source versions at preparation, launch and acceptance.
+- Run feedback in History is optional. It reads learning data on demand and corrects or forgets the selected session. The default Live flow adds no setup. See [the project map and memory study](../docs/agent-notes/project-memory-research.md) for evaluation methods.
+
 ### Desktop learning and report recovery
 
 - Project Settings → Models → Run learning uses the window-only `runs:learning` IPC in overhaulIpc, never the socket. `src/shared/learning.ts` defines policy and observations. Projects without a saved policy use past results with guided checks and no shared statistics. Saved Shadow policies remain Record only. Adaptive consults recent matching task, connection, actual model, role and effort cohorts with at least five different runs and 80% success. Explicit choices, role ceilings, fixed staffing, required approvals and caps still govern. Startup preapproval is limited to an exact model and connection, Automatic autonomy and a finite priced run within the approved ceiling. Live switches require explicit consent.
