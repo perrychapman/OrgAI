@@ -13,6 +13,11 @@ test('refuses an unknown arm, a redirected lead or a stronger lead turn', () => 
   assert.throws(() => routed.codexThread({ model: root }, { thread: { id: 'lead' }, model: deep }), /redirected/)
   routed.codexThread({ model: root }, { thread: { id: 'lead' }, model: root })
   assert.throws(() => routed.codexTurn({ threadId: 'lead', model: deep }), /unexpected-lead-model/)
+  assert.throws(() => routed.codexTurn({ threadId: 'lead', model: root, effort: 'high' }), /unexpected-lead-effort/)
+  assert.throws(() => routed.codexTurn({ threadId: 'lead' }), /unexpected-lead-effort/)
+  routed.codexTurn({ threadId: 'lead', model: root, effort: 'low' })
+  routed.codexTurn({ threadId: 'lead' })
+  assert.throws(() => routed.codexTurn({ threadId: 'lead', effort: 'medium' }), /unexpected-lead-effort/)
   assert.throws(() => routed.claude({}, { model: deep }), /unexpected-lead-model/)
 })
 

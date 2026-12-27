@@ -19,7 +19,7 @@ if (flags.help) {
 }
 
 async function main() {
-  const { runAdaptiveStaffing, runDispatchContention, runInvalidation, runScenario } = await import('./lib/loop-bench/scenarios.mjs')
+  const { inputReferenceTrial, runAdaptiveStaffing, runDispatchContention, runInvalidation, runScenario } = await import('./lib/loop-bench/scenarios.mjs')
   const tokenizer = flags['tokenizer-path']
   const encode = tokenizer ? loadEncoder(tokenizer) : null
   const temporaryRoot = resolve(tmpdir())
@@ -29,6 +29,7 @@ async function main() {
   const invalidations = []
   const contention = []
   const adaptation = []
+  const inputReferences = []
   const samples = []
   try {
     for (const kind of ['engagement', 'code']) {
@@ -56,10 +57,13 @@ async function main() {
       invalidations.push(await runInvalidation(kind, temp))
       contention.push(await runDispatchContention(kind, temp))
       adaptation.push(await runAdaptiveStaffing(kind, temp))
+      const [copied, referenced] = (await inputReferenceTrial(kind, temp)).map(messages => measure(messages, encode))
+      assert.ok(referenced.bytes < copied.bytes)
+      inputReferences.push({ kind, copied, referenced })
     }
     verifyComparisons(rows)
     const revision = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, encoding: 'utf8', timeout: 5000 }).stdout?.trim() || null
-    const data = { revision, platform: process.platform, node: process.version, tokenizer: encode && 'o200k_base', rows, invalidations, contention, adaptation }
+    const data = { revision, platform: process.platform, node: process.version, tokenizer: encode && 'o200k_base', rows, invalidations, contention, adaptation, inputReferences }
     const report = render(data, !!flags.output)
     if (flags.output) {
       const out = resolve(flags.output)
@@ -156,6 +160,14 @@ When impact is positive, the first implementation fails the independent check. R
 ${methodComparison.map(r => `| ${r.kind} | ${r.transfer} | ${r.transferPayload.bytes}${tokenizer ? ` | ${r.transferPayload.tokens}` : ''} | ${r.reuseCount} |`).join('\n')}
 
 These counts include the follow-up prepare tool call and reply plus the dispatched worker brief. The worker still receives the accepted method. The lead saves repeating it in the tool call, and the next worker does not get earlier results or failure evidence when using the reference. Repeat-history includes the method, the previous case notes, the initial signal, the failed check and the previous batch of records. Its larger difference depends on the size of that optional replay. The runtime recognizes verbatim resends as reuse too, but the extra request text still crosses the model boundary. Compatible omits both method and reference and uses the runtime's compatible-method lookup. Deferred reuse queues the next assignment during the first worker attempt and waits through its failed check, revised method and even a premature plan tick. The accepted result releases the bound successor without a new prepare call after verification.
+
+## Original facts by reference
+
+The lead either copies the records into the tool call or asks the controller to select their line in the current user message. The checker compares both delivered briefs byte for byte and verifies that an unrelated line stays out. Figures include the tool call, its reply and the complete worker packet.
+
+| Project | Copied bytes | Referenced bytes${tokenizer ? ' | Copied tokens | Referenced tokens' : ''} |
+| --- | ---: | ---:${tokenizer ? ' | ---: | ---:' : ''} |
+${data.inputReferences.map(({ kind, copied, referenced }) => `| ${kind} | ${copied.bytes} | ${referenced.bytes}${tokenizer ? ` | ${copied.tokens} | ${referenced.tokens}` : ''} |`).join('\n')}
 
 ## Concurrency, compaction and invalidation
 

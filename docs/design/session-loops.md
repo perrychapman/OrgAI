@@ -38,7 +38,15 @@ When two comparable configurations have already passed the same check with the s
 
 Claude uses separate SDK queries for new specialists. Codex can start native threads. Other authorized connections use the bridge. Provider-specific deployment IDs stay on their connection. The model and requested effort reach the provider boundary. A provider may change how it implements effort internally.
 
+## Passing exact inputs and checking direct answers
+
+When a worker needs records from the user's current message, the lead can select `inputLines` using one-based line numbers, counting blank lines. This accepts at most 12 lines and 2,400 characters including any additional handoff. Only the lead's own connection and adapter are eligible. The source excludes internal guidance, earlier turns, attachments and files. A new send invalidates the old selection before dispatch. A superseded or interrupted send cannot replace the source for a newer turn. Sensitive-looking values are refused. The line selection never travels with an accepted method.
+
+On an eligible team run, the existing first-turn reminder can ask a lightweight lead to check a complex, risky or parallel request that received a direct, tool-free answer. The same applies to a request for extra verification. A lead closing a plan with only planning activity can receive a single reminder to check the error-prone parts. This applies from three work steps, or two with a Fast or low-effort lead. The lead decides how to check the work. A simple answer can stay with the lead. This does not bypass plan approval, a hold, a user's instruction to work alone or a project's review settings.
+
 ## Reproducing the checks
+
+For a less directed live comparison, `--tier-trial goal` passes a single request with three independently checkable answers. The benchmark leaves the lead's delegation, verification and acceptance decisions intact. It scores the combined answer after automatic continuation settles. `--lead-effort medium` or `--lead-effort high` changes just the lead for this comparison. The default test lead uses low effort to expose under-verification. This is a deliberate test setting, separate from the project's configured lead effort.
 
 Run `node scripts/bench-session-loops.mjs --output <directory>` for the offline comparison. Optional `--tokenizer-path <absolute-path-to-js-tiktoken>` measures the fixture's text with `o200k_base`. The script verifies generated engagement briefs and executes generated code fixtures. It compares preparation timing, no-impact work, slots, retries, corrections, compaction, transfer payloads and a simulated staffing regression. Scripted ticks measure scheduling opportunities. They do not measure provider latency.
 

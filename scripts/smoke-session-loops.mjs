@@ -34,7 +34,7 @@ function parse(args) {
     check(!values.has(flag), 'invalid-arguments')
     if (flag === '--yes' || flag === '--objective' || flag === '--engagement') values.set(flag, true)
     else {
-      check(['--provider', '--model', '--budget', '--tier-trial'].includes(flag) && args[i + 1] && !args[i + 1].startsWith('--'), 'invalid-arguments')
+      check(['--provider', '--model', '--budget', '--tier-trial', '--lead-effort'].includes(flag) && args[i + 1] && !args[i + 1].startsWith('--'), 'invalid-arguments')
       values.set(flag, args[++i])
     }
   }
@@ -48,7 +48,9 @@ function parse(args) {
   check(process.env.CI !== 'true' && process.env.GITHUB_ACTIONS !== 'true', 'live-smoke-refused-in-ci')
   const trial = values.get('--tier-trial')
   check(!trial || !values.has('--objective'), 'choose-one-live-test')
-  return { provider, model, budget, trial, objective: values.has('--objective'), kind: values.has('--engagement') ? 'engagement' : 'code' }
+  const leadEffort = values.get('--lead-effort')
+  check(!leadEffort || (trial === 'goal' && ['low','medium','high'].includes(leadEffort)), 'invalid-lead-effort')
+  return { provider, model, budget, trial, leadEffort, objective: values.has('--objective'), kind: values.has('--engagement') ? 'engagement' : 'code' }
 }
 
 const task = {
@@ -244,12 +246,12 @@ function guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry, tria
           fail('codex-isolation-unconfirmed')
           throw new Refusal('codex-isolation-unconfirmed')
         }
-        trial?.codexThread(params, result)
+        try { trial?.codexThread(params, result) } catch (e) { fail('invalid-thread-envelope'); throw e }
         return result
       }
       if (method === 'turn/start') {
         check(++turns <= 10, 'turn-limit')
-        trial?.codexTurn(params)
+        try { trial?.codexTurn(params) } catch (e) { fail('invalid-turn-envelope'); throw e }
       }
       return super.request(method, params, timeoutMs)
     }

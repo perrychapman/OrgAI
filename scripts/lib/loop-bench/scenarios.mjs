@@ -1,10 +1,35 @@
 import assert from 'node:assert/strict'
 import { fixtures } from './fixtures.mjs'
+import { liveCases } from './live-cases.mjs'
 import { makeRuntime } from './runtime.mjs'
 
 const staff = (tier, effort) => ({ role: 'specialist', tier, effort })
 const status = (id, value) => ({ id, status: value })
 const prepareTicks = 3
+
+/** Both paths must deliver byte-for-byte identical evidence to the same
+ * worker. Measure the call, its acknowledgement and that worker packet. */
+export async function inputReferenceTrial(kind, dir) {
+  const example = liveCases(kind).find(c => c.level === 'complex')
+  const fixture = { ...fixtures[kind], goal: ['Check the attached records.', example.handoff, 'EXCLUDED_CASE'].join('\n') }
+  const samples = []
+  for (const input of [{ handoff: example.handoff }, { inputLines: [2] }]) {
+    const rt = makeRuntime(kind, fixture, dir, 1)
+    try {
+      await rt.plan()
+      const first = rt.messages.length
+      const reply = await rt.call('specialist', { action: 'prepare', name: example.name, role: 'specialist',
+        objective: example.objective, method: example.method, check: example.check, complexity: 'complex', ...input })
+      assert.match(reply, /automatic start/)
+      assert.equal(rt.launches.length, 1)
+      assert.ok(rt.launches[0].brief.includes(JSON.stringify(example.handoff)))
+      assert.ok(!rt.launches[0].brief.includes('EXCLUDED_CASE'))
+      samples.push({ brief: rt.launches[0].brief, messages: rt.messages.slice(first) })
+    } finally { rt.dispose() }
+  }
+  assert.equal(samples[0].brief, samples[1].brief)
+  return samples.map(s => s.messages)
+}
 
 export async function runScenario({ kind, impact, mode, transfer = 'reuse', capacity = 2, compaction = false }, dir) {
   const fixture = fixtures[kind]

@@ -17,7 +17,7 @@ const arms = {
   auto: undefined, cost: undefined, speed: undefined, goal: undefined
 }
 
-export function tierTrial({ kind, provider, model, trial }, telemetry, check) {
+export function tierTrial({ kind, provider, model, trial, leadEffort = 'low' }, telemetry, check) {
   const models = routes[provider]
   check(models && model === models.fast && Object.hasOwn(arms, trial), 'invalid-tier-trial')
   const cases = liveCases(kind)
@@ -28,7 +28,7 @@ export function tierTrial({ kind, provider, model, trial }, telemetry, check) {
   let assessWorker
   const wires = []
   const threads = new Map()
-  Object.assign(telemetry, { trial, kind, wires, grades: [] })
+  Object.assign(telemetry, { trial, kind, leadEffort, wires, grades: [] })
   const goalOnly = trial === 'goal'
   const prompt = goalOnly ? [
     kind === 'engagement' ? 'Prepare the client operations handoff from these three records.' :
@@ -58,6 +58,7 @@ export function tierTrial({ kind, provider, model, trial }, telemetry, check) {
     connection: { connection: provider === 'claude' ? 'anthropic' : 'openai', adapter: provider,
       tierModels: models, models: [...allowed] },
     setup(project) {
+      project.roles[0].effort = leadEffort
       const checker = project.roles[1]
       Object.assign(checker, { model: models.deep, tier: 'deep', effort: 'high', staffing: { mode: 'auto' },
         prompt: 'Apply the supplied method to the records in your assignment. No tools. Return exactly the requested one-line JSON object without Markdown, explanation or extra keys.' })
@@ -102,7 +103,10 @@ export function tierTrial({ kind, provider, model, trial }, telemetry, check) {
     },
     claude(ctx, opts) {
       if (ctx.bridgedChild) note(opts.model, opts.effort)
-      else check(opts.model === model, 'unexpected-lead-model')
+      else {
+        check(opts.model === model, 'unexpected-lead-model')
+        check(opts.effort === leadEffort, 'unexpected-lead-effort')
+      }
     },
     codexThread(params, result) {
       const id = result?.thread?.id
@@ -116,7 +120,14 @@ export function tierTrial({ kind, provider, model, trial }, telemetry, check) {
     codexTurn(params) {
       const thread = threads.get(params.threadId)
       check(thread, 'unknown-thread')
-      if (thread.root) check((params.model ?? thread.requested) === model, 'unexpected-lead-model')
+      if (thread.root) {
+        check((params.model ?? thread.requested) === model, 'unexpected-lead-model')
+        // Codex retains a turn/start effort for subsequent turns. A new
+        // thread must set it explicitly. A late change still fails closed.
+        const effort = params.effort === undefined ? thread.effort : params.effort
+        check(effort === leadEffort, 'unexpected-lead-effort')
+        thread.effort = effort
+      }
       if (!thread.root) {
         check(!thread.sent, 'repeated-worker-turn')
         note(params.model ?? thread.requested, params.effort, thread.reported)
