@@ -276,6 +276,47 @@ describe('session-owned specialists', () => {
     expect(loop.reserve({ ...spawn, brief: '@specialist s1.3' })?.current()).toBe(true)
   })
 
+  it.each(['input', 'evidence', 'step', 'result'] as const)('revokes an accepted result and its dependent method when its %s changes', change => {
+    const { plan, loop, finish, set, snapshots, last } = fixture()
+    plan.steps[0].status = 'done'
+    loop.command({ ...draft, step: 'p2' })
+    loop.reserve(spawn)!.started('agent')
+    finish()
+    loop.delivered(loop.next()!.key)
+    expect(loop.command(check)).toContain('accepted')
+    plan.steps[1].status = 'done'
+    loop.changed()
+    expect(loop.command({ ...draft, method: undefined, objective: 'Reconcile the south region', reuse: 's1' })).toContain('s2.1')
+    if (change === 'input') plan.steps[0].status = 'in_progress'
+    if (change === 'evidence') plan.steps[0].note = 'Corrected input from the ledger'
+    if (change === 'step') plan.steps[1].status = 'pending'
+    if (change === 'result') set({ state: 'done', result: 'A different total.' })
+    loop.changed()
+    expect(last().phase).toBe('checking')
+    expect(snapshots.at(-1)?.methods).toBe(0)
+    expect(snapshots.at(-1)?.specialists[1].phase).toBe('blocked')
+    expect(() => loop.reserve({ ...spawn, brief: '@specialist s2.1' })).toThrow()
+    expect(loop.next()?.text).toContain('s1.1')
+    if (change !== 'result') {
+      plan.steps[0].status = plan.steps[1].status = 'done'
+      expect(loop.command(check)).toMatch(/^REFUSED/)
+    }
+  })
+
+  it('can correct a bad input without increasing the effort or replaying an identical attempt', () => {
+    const { loop, finish } = fixture()
+    loop.command({ ...draft, handoff: 'Schedule B, row 4' })
+    loop.reserve(spawn)!.started('agent')
+    finish()
+    const retry = { action: 'retry', id: 's1.1', evidence: 'The source row was wrong.' }
+    expect(loop.command({ ...retry, handoff: 'schedule B,    row 4' })).toMatch(/already tried/)
+    expect(loop.command({ ...retry, handoff: 'Schedule B, row 7' })).toContain('s1.2')
+    const next = loop.reserve({ ...spawn, brief: '@specialist s1.2' })!
+    expect(next.effort).toBe('low')
+    expect(next.brief).toContain('Schedule B, row 7')
+    expect(next.brief).not.toContain('row 4')
+  })
+
   it('does not use a separate lookahead model turn on a Spend less run', () => {
     const { ctx, loop, set } = fixture()
     ctx.staffingGoal = 'cost'
