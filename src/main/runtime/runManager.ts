@@ -3273,6 +3273,7 @@ export class RunManager {
             extraConnections: connection ? [connection] : [],
             emit: (e) => emit(e, { bridged: true }),
             agents: () => Object.values(active.record.agents),
+            specialistEnding: id => this.cancelSpecialistCards(active, id),
             budget: () => this.runBudgetView(active),
             connectionName: (id) => connectionName(id, this.options.appSettings?.()),
             log: { info: (m) => log.info(m), warn: (m) => log.warn(m) }
@@ -6872,17 +6873,13 @@ export class RunManager {
     })
   }
 
-  /** Stop only the affected specialist's pending reviews. An old answer
-   * cannot authorize a merge after the user has interrupted the work. */
-  private cancelSpecialistReviews(active: ActiveRun, agentId?: string): void {
-    for (const [reviewId, card] of active.pendingMerges) {
-      if (!active.bridge?.ownsSpecialist(card.review.agentId) || (agentId && card.review.agentId !== agentId)) continue
-      active.pendingMerges.delete(reviewId)
-      card.resolve({ behavior: 'hold' })
-      this.cardResolved(active, 'merge', reviewId, 'cancelled')
-      this.broadcast({ type: 'merge.resolved', runId: active.summary.id, reviewId, decision: { behavior: 'hold' }, cancelled: true })
-      this.cardSettled(active)
-    }
+  /** An interrupted specialist cannot keep a pending grant, a merge
+   * decision or a policy timer alive. Other workers' questions stay open. */
+  private cancelSpecialistCards(active: ActiveRun, agentId?: string): void {
+    const n = cancelPending(active, active.summary.id, this.broadcast,
+      (id, kind) => this.cardResolved(active, kind, id, 'cancelled'),
+      id => (!agentId || agentId === id) && !!active.bridge?.ownsSpecialist(id))
+    if (n) this.cardSettled(active)
   }
 
   decideMerge(runId: string, reviewId: string, decision: MergeDecision, opts: DecisionOptions = {}): DecisionOutcome {
@@ -7444,7 +7441,7 @@ export class RunManager {
       const markStopped = (id: string) => {
         if (subtree.has(id)) (active.stoppedCallers ??= new Set()).add(id)
       }
-      this.cancelSpecialistReviews(active, agent.id)
+      this.cancelSpecialistCards(active, agent.id)
       const stopped = specialist
         ? await specialist.stopSpecialist(agent.id)
         : await session!.stopAgent!(agent.id, markStopped)
@@ -8112,7 +8109,7 @@ export class RunManager {
     if (active?.session) {
       active.held = true
       active.holdRevision++
-      this.cancelSpecialistReviews(active)
+      this.cancelSpecialistCards(active)
     }
     // Invalidate queued sends synchronously, before waiting for any bridged child to stop.
     await Promise.all([active?.session?.interrupt(), active?.bridge?.stopAll('the user interrupted the run')])

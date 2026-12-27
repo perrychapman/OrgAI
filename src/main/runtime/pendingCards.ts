@@ -42,7 +42,17 @@ export interface PendingCardMaps {
   pendingRules: Map<string, { request: PermissionRuleRequest; resolve: (d: PermissionRuleDecision) => void }>
 }
 
-const RUN_ENDED = 'Run ended'
+/** Detach before resolving. A late answer or policy timer cannot find a
+ * cancelled card, even if the resolver causes a synchronous broadcast. */
+function takeCards<T>(cards: Map<string, T>, owner: (entry: T) => string, matches?: (agentId: string) => boolean) {
+  const taken: [string, T][] = []
+  for (const [id, entry] of cards) {
+    if (matches && !matches(owner(entry))) continue
+    cards.delete(id)
+    taken.push([id, entry])
+  }
+  return taken
+}
 
 /**
  * runs:pendingCards: the request objects still open, in the order they were raised (Map insertion order). Fresh
@@ -70,47 +80,41 @@ export function emptyPending(): PendingCards {
  * (installs through their own resolve, which keeps secrets out of the event). Idempotent: a second call finds
  * nothing. Returns how many cards it cancelled. `onCancelled` hears each card (RunManager records 'cancelled' tombstones).
  */
-export function cancelPending(cards: PendingCardMaps, runId: string, broadcast: (e: RunEvent) => void, onCancelled?: (requestId: string, kind: CardKind) => void): number {
+export function cancelPending(cards: PendingCardMaps, runId: string, broadcast: (e: RunEvent) => void,
+  onCancelled?: (requestId: string, kind: CardKind) => void, matches?: (agentId: string) => boolean): number {
+  const message = matches ? 'Assignment ended' : 'Run ended'
   let count = 0
   const note = (id: string, kind: CardKind): void => {
     count++
     onCancelled?.(id, kind)
   }
-  for (const [requestId, { resolve }] of cards.pending) {
-    resolve({ behavior: 'deny', message: RUN_ENDED })
+  for (const [requestId, { resolve }] of takeCards(cards.pending, p => p.request.agentId, matches)) {
+    resolve({ behavior: 'deny', message })
     broadcast({ type: 'permission.resolved', runId, requestId, cancelled: true })
     note(requestId, 'permission')
   }
-  cards.pending.clear()
-  for (const [proposalId, { resolve }] of cards.pendingProposals) {
-    const decision: ProposalDecision = { behavior: 'revise', feedback: RUN_ENDED }
+  for (const [proposalId, { resolve }] of takeCards(cards.pendingProposals, p => p.proposal.agentId, matches)) {
+    const decision: ProposalDecision = { behavior: 'revise', feedback: message }
     resolve(decision)
     broadcast({ type: 'proposal.resolved', runId, proposalId, decision, cancelled: true })
     note(proposalId, 'proposal')
   }
-  cards.pendingProposals.clear()
-  for (const [questionId, q] of cards.pendingQuestions) {
+  for (const [questionId, q] of takeCards(cards.pendingQuestions, p => p.question.agentId, matches)) {
     q.resolve({ selected: [] })
     broadcast({ type: 'question.resolved', runId, questionId, answer: { selected: [] }, cancelled: true })
     note(questionId, 'question')
   }
-  cards.pendingQuestions.clear()
-  for (const [requestId, r] of cards.pendingRules) {
-    r.resolve({ behavior: 'deny', message: RUN_ENDED })
-    broadcast({ type: 'rules.resolved', runId, requestId, decision: { behavior: 'deny', message: RUN_ENDED }, cancelled: true })
+  for (const [requestId, r] of takeCards(cards.pendingRules, p => p.request.agentId, matches)) {
+    r.resolve({ behavior: 'deny', message })
+    broadcast({ type: 'rules.resolved', runId, requestId, decision: { behavior: 'deny', message }, cancelled: true })
     note(requestId, 'rules')
   }
-  cards.pendingRules.clear()
-  for (const [reviewId, { resolve }] of cards.pendingMerges) {
+  for (const [reviewId, { resolve }] of takeCards(cards.pendingMerges, p => p.review.agentId, matches)) {
     resolve({ behavior: 'hold' })
     broadcast({ type: 'merge.resolved', runId, reviewId, decision: { behavior: 'hold' }, cancelled: true })
     note(reviewId, 'merge')
   }
-  cards.pendingMerges.clear()
-  // Cleared first so an mcp:answerInstall racing the end cannot resolve twice.
-  const installs = [...cards.pendingInstalls.entries()]
-  cards.pendingInstalls.clear()
-  for (const [requestId, p] of installs) {
+  for (const [requestId, p] of takeCards(cards.pendingInstalls, p => p.request.agentId, matches)) {
     p.resolve({ approved: false, scope: 'run' }, true)
     note(requestId, 'mcpInstall')
   }

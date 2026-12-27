@@ -506,7 +506,7 @@ describe('RunManager bridged reports', () => {
     await m.stop(r.id)
   })
 
-  it('End session retries a failed specialist stop and still prices counters flushed before shutdown', async () => {
+  async function activeSpecialist() {
     const claude = fake('claude', 'claude-sonnet-4-5')
     const codex = fake('codex', 'gpt-5', ctx => ctx.beginAssignment?.('gpt-5'))
     const p = bridgedProject({ isolateWriters: false })
@@ -521,6 +521,38 @@ describe('RunManager bridged reports', () => {
     await tick()
     const child = codex.ctxs[0]!
     const agentId = child.bridgedChild!.agentId
+    return { m, run, lead, codex, report, child, agentId }
+  }
+
+  it.each(['stop', 'interrupt'] as const)('cancels only specialist cards on %s and refuses late grants', async mode => {
+    const { m, run, lead, child, agentId, report } = await activeSpecialist()
+    const q = { agentId: ROOT_AGENT_ID, question: 'Use which table?', options: [], allowMultiple: false, allowFreeText: true }
+    const own = lead.requestQuestion(q)
+    const rules = child.requestPermissionRules!({ agentId: ROOT_AGENT_ID, rules: ['Read'], reason: 'Check the source.' })
+    const tool = child.requestPermission({ agentId: ROOT_AGENT_ID, toolName: 'Read', input: { file_path: 'source.txt' }, summary: 'Read source' })
+    const ask = child.requestQuestion(q)
+    const before = m.pendingCards(run.id)
+    const ruleId = before.ruleRequests[0].id
+    const toolId = before.permissions[0].id
+    expect(before.ruleRequests[0].agentId).toBe(agentId)
+    expect(before.questions).toHaveLength(2)
+    if (mode === 'stop') expect(await m.stopAgent({ runId: run.id, agentId })).toEqual({ stopped: true })
+    else await m.interrupt(run.id)
+    expect(await report).toMatchObject({ ok: false })
+    expect(await rules).toMatchObject({ behavior: 'deny' })
+    expect(await tool).toMatchObject({ behavior: 'deny' })
+    expect(await ask).toEqual({ selected: [] })
+    expect(m.decideRules(run.id, ruleId, { behavior: 'grant', scope: 'project' })).toMatchObject({ status: 'cancelled' })
+    expect(m.decide(run.id, toolId, { behavior: 'allow' })).toMatchObject({ status: 'cancelled' })
+    expect(lead.allowedRules!()).not.toContain('Read')
+    expect(m.pendingCards(run.id)).toMatchObject({ ruleRequests: [], permissions: [], questions: [expect.objectContaining({ agentId: ROOT_AGENT_ID })] })
+    expect(m.answerQuestion(run.id, before.questions[0].id, { selected: [], text: 'A' })).toMatchObject({ status: 'applied' })
+    expect(await own).toEqual({ selected: [], text: 'A' })
+    await m.stop(run.id)
+  })
+
+  it('End session retries a failed specialist stop and still prices counters flushed before shutdown', async () => {
+    const { m, run, child, codex, report, agentId } = await activeSpecialist()
     codex.rejectStopOnce = true
     expect(await m.stopAgent({ agentId, runId: run.id })).toMatchObject({ stopped: false, reason: expect.stringMatching(/charges/) })
     const usage = agent({ id: ROOT_AGENT_ID, state: 'done', model: 'gpt-5' })

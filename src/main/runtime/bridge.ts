@@ -61,6 +61,7 @@ export interface BridgedSessionsDeps {
   emit: (e: RunEvent) => void
   /** The run's agents right now (native and bridged). */
   agents: () => AgentInstance[]
+  specialistEnding?: (agentId: string) => void
   connectionName: (id: ConnectionId) => string
   log?: { info(m: string): void; warn(m: string): void }
   /**
@@ -700,7 +701,9 @@ export class BridgedSessions {
     const parentNow = (): RuntimeContext => this.deps.parent()
     const p0 = parentNow()
     const agent = (id: string | undefined): string | undefined => (id === undefined ? undefined : this.mapId(child, id))
-    const withAgent = <T extends { agentId?: string }>(req: T): T => (typeof req.agentId === 'string' ? { ...req, agentId: this.mapId(child, req.agentId) } : req)
+    const withAgent = <T extends { agentId?: string }>(req: T): T => child.specialist
+      ? { ...req, agentId: child.agentId }
+      : typeof req.agentId === 'string' ? { ...req, agentId: this.mapId(child, req.agentId) } : req
     const inactive = () => child.specialist && (child.cancelled || child.done)
     const caller = (c: KnowledgeCaller): KnowledgeCaller => {
       if (inactive()) throw new Error('This assignment ended.')
@@ -1136,6 +1139,7 @@ export class BridgedSessions {
   private finish(child: Child, ok: boolean, text: string, outcome: RunOutcome = ok ? 'finished' : 'failed'): void {
     if (child.done) return
     child.done = true
+    if (child.specialist) this.deps.specialistEnding?.(child.agentId)
     if (child.poll) clearTimeout(child.poll)
     child.poll = undefined
     if (child.specialist && !child.closed && (child.opening || child.session)) {
