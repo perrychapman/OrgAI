@@ -652,6 +652,8 @@ async function runSmoke(options, telemetry) {
     }
     if (trial) {
       check(trial.assess(live), 'missing-worker-results')
+      telemetry.orderedReminder = live.transcript.some(e=>e.agentId==='root' && e.block.kind==='tool_result' &&
+        e.block.content.includes('Recheck ordered records on user lines'))
       telemetry.replayChecks = live.sessionLoop?.specialists.filter(s=>s.practice?.steps.includes('replay')).length ?? 0
       await stop()
       const saved = store.getRecord(run.id)

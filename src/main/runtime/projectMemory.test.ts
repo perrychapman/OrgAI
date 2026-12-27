@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { LearningSnapshot, Observation } from '@shared/learning'
 import { classifyTask } from '@shared/learningRouter'
 import { fakeCtx, project } from './testHelpers'
-import { chooseProcedure, measuredWorkers, previouslyUsed, procedureScope, suggestedComplexity, type ProcedureRequest } from './projectMemory'
+import { chooseProcedure, measuredWorkers, previouslyUsed, procedureScope, suggestedComplexity, uncheckedSequences, type ProcedureRequest } from './projectMemory'
 
 function setup(kind:'code'|'engagement'='code') {
   const p = project({ kind })
@@ -35,6 +35,15 @@ function setup(kind:'code'|'engagement'='code') {
 }
 
 describe('project procedures and evidence', () => {
+  it('separates ordered sections without using answer keys or echoing their content',()=>{
+    const a='1, 2, 3, 4, 5'
+    const b='north 82 12, east 42 10'
+    const request=['Compare summaries','Trace the state transitions',a,'Reconcile the latest revision',b,'Summarize'].join('\n')
+    expect(uncheckedSequences(request,[])).toEqual(['2–3','4–5'])
+    expect(uncheckedSequences(request,[a])).toEqual(['4–5'])
+    expect(uncheckedSequences(request,[a,b])).toEqual([])
+    expect(uncheckedSequences('Return a single value from the published data',[])).toEqual([])
+  })
   it('keeps replay when a previously simpler task gains a sequence of revisions',()=>{
     const {input,add}=setup()
     input.complexity='complex'

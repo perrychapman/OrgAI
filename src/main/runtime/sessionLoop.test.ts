@@ -63,6 +63,20 @@ function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
 }
 
 describe('session-owned specialists', () => {
+  it('requests one bounded recheck of ordered data but does not block routine work or a second completion',()=>{
+    const {loop,ctx}=fixture(false,'Trace the state transitions\nnorth 82 12, east 42 10')
+    ctx.roles[0].effort='low'
+    loop.connect(vi.fn())
+    expect(loop.completionRefusal()).toBeUndefined()
+    const check=loop.completionRefusal(true)
+    expect(check).toContain('user lines 1–2')
+    expect(check).not.toContain('north')
+    expect(loop.completionRefusal(true)).toBeUndefined()
+    loop.steer()
+    loop.bindInput('Reconcile the latest revision\nwest 9 14, east 10 21')
+    ctx.project.reviewPolicy='never'
+    expect(loop.completionRefusal(true)).toBeUndefined()
+  })
   it('suggests the verification target once on the current plan, with no repeated prompts for routine work',()=>{
     const {loop}=fixture(true,'Apply transactions in arrival order. Check the running balance.')
     expect(loop.planHint()).toContain('original inputLines')

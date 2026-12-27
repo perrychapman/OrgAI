@@ -5,7 +5,7 @@ import { stepViews } from '@shared/planGraph'
 import { classifyTask } from '@shared/learningRouter'
 import { PROCEDURE_STEPS, type ProjectMemory } from '@shared/projectMemory'
 import type { LearningSnapshot } from '@shared/learning'
-import { chooseProcedure, measuredWorkers, orderedWork, procedureText, suggestedComplexity, type Procedure } from './projectMemory'
+import { chooseProcedure, measuredWorkers, orderedWork, procedureText, suggestedComplexity, uncheckedSequences, type Procedure } from './projectMemory'
 import { EFFORTS, MODEL_TIERS, SPECIALIST_COMPLEXITIES, type AgentInstance, type Role, type RunPlan,
   type RunRecord, type SessionLoopSnapshot, type SessionSpecialist } from '@shared/types'
 import { hiddenCharProblem } from '../capabilities/sanitize'
@@ -567,6 +567,7 @@ export class SessionLoop implements SessionLoopPort {
     if (this.ended) return
     delete this.requestText
     this.inputRevision++
+    this.askedForEvidence=false
     for (const i of this.items.values()) {
       if ((i.guiding || i.inputRevision !== undefined) && !CLOSED.has(i.view.phase)) i.recheck = true
       if (pending(i.view) || i.view.phase === 'starting') {
@@ -1205,12 +1206,36 @@ export class SessionLoop implements SessionLoopPort {
       block.kind === 'tool_use' && !/^(?:mcp__orgai__|orgai_)?(?:set_plan|update_plan|complete_plan|specialist|project_map|list_team|list_agents)$/.test(block.name))
   }
 
+  private outstandingChecks():string|undefined {
+    if (this.askedForEvidence || !this.requestText || this.ended || !this.lightLead() ||
+        this.plan?.status!=='active' || !this.dispatch || this.ctx.autoContinue===false ||
+        this.ctx.run.planning==='approve' || this.ctx.project.reviewPolicy==='never' ||
+        !this.host.available() || this.ctx.pendingInteractions() || this.ctx.planSpawnRefusal?.() ||
+        !this.profiles().length || this.ctx.project.maxAgentsPerRun===1) return
+    const items=[...this.items.values()]
+    const checked=items.filter(i=>i.view.phase==='accepted' && i.assessment && !i.recheck &&
+      i.procedure?.record.steps.includes('replay')).map(i=>i.handoff ?? '')
+    const lines=uncheckedSequences(this.requestText,checked)
+    if (!lines.length) return
+    // A deterministic calculation or a separate native report may
+    // already have verified the work. Never poll or require another run.
+    if (this.host.record.transcript.some(({block})=>block.kind==='tool_use' &&
+        /^(?:bash|powershell|shell|exec_command|run_command|agent|spawn_report|delegate_agent)$/i.test(block.name))) return
+    return `Recheck ordered records on user lines ${lines.join(', ')}. Replay each sequence independently. Apply scope and cutoff rules before resolving revisions. Verify state, counts and rounding against the original input. ` +
+      'If delegating, use specialist prepare with the original inputLines, a specific method and check, and omit step for completed work. Otherwise verify locally. Then complete the plan.'
+  }
+
   completionRefusal(closingPlan = false): string | undefined {
     this.changed()
     const open = [...this.items.values()].filter(i => !CLOSED.has(i.view.phase))
     if (!open.length) {
       if (this.items.size && this.plan?.steps.some(s => s.status !== 'done' && s.status !== 'skipped'))
         return 'Resolve the remaining plan steps before completing specialist work.'
+      const outstanding = closingPlan && this.outstandingChecks()
+      if (outstanding) {
+        this.askedForEvidence=true
+        return outstanding
+      }
       if (closingPlan && this.unverifiedPlan()) {
         this.askedForEvidence = true
         return 'This plan has no recorded check. Use specialist with action prepare for an independent check of the calculations or conclusions before closing. Omit step, include original facts in handoff, check the report and correct errors. A deterministic verification tool also works. If this is a simple answer or the user requires solo work, check it locally and finish.'

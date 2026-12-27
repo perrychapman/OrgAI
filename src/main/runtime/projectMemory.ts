@@ -99,6 +99,29 @@ export function orderedWork(text:string) {
     /\b(?:apply|trace|process|reconcile|replay|calculate|evaluate|changes?|revisions?|entries|events?|transactions?|updates?|states?|deltas?|records?|balance|total)\b/i.test(text)
 }
 
+/** Locate independent data-heavy sequences in the *current* message.
+ * Only line numbers appear in the reminder. Text is never sent to a
+ * worker because it was detected here, and no answer key is required. */
+export function uncheckedSequences(message:string, checked:readonly string[]):string[] {
+  if (message.length>24000 || !orderedWork(message)) return []
+  const lines=message.split(/\r\n?|\n/)
+  const counts=(s:string)=>(s.match(/\b\d+(?:[.:]\d+)?\b/g) ?? []).length
+  const pending:string[]=[]
+  for(let i=0;i<lines.length && pending.length<4;i++) {
+    if (!orderedWork(lines[i])) continue
+    let end=i
+    while(end+1<lines.length && end-i<10 && counts(lines[end+1])>=2 &&
+        !/^\s*(?:#{1,6}\s|(?:[A-Z]|\d+)[.)]\s)/.test(lines[end+1]) && !orderedWork(lines[end+1])) end++
+    const segment=lines.slice(i,end+1)
+    const data=segment.filter(x=>counts(x)>=2)
+    if (counts(segment.join(' '))>=4 && data.length &&
+        !checked.some(text=>data.every(line=>text.includes(line.trim()))))
+      pending.push(i===end ? String(i+1) : `${i+1}–${end+1}`)
+    i=end
+  }
+  return pending
+}
+
 /** Only fills an omitted preference on an unstaffed step. The existing
  * role ceiling and model approval path still have the final say. */
 export function suggestedComplexity(objective:string, check:string, handoff?:string):SpecialistComplexity|undefined {
