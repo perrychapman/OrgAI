@@ -460,7 +460,7 @@ export const SESSION_LOOP_GUIDANCE =
   'You design and run the team in this session. Prefer the specialist tool for delegated tasks. An independent check requested by the user needs another agent, even for a small task. Never claim an independent result from your own work. ' +
   'After set_plan, call specialist with action prepare, name, role (an allowed access profile), objective, method and check. Choose tier and effort per task. This starts a fresh worker automatically. Do not duplicate it with a spawn call. ' +
   'While workers run, investigate likely follow-ups. Prepare new work with after (prerequisite step ids). For uncertain work set when. On handoff, release with evidence, selected handoff facts and final staffing, or retire. ' +
-  'Guide an active worker with a short correction. End your turn to wait for reports, never poll. Check each returned result. Use its versioned id to accept with evidence or retry with a changed method. ' +
+  'Guide a worker with corrected facts or a revised method. End your turn to wait, never poll. Check the result. Use its versioned id to accept with evidence or retry. Fix inputs before raising effort. ' +
   'For related work, set reuse to the first specialist id (e.g. s1) and omit method. You can queue that reuse ahead of time with after set to its plan step. Only an accepted method transfers. Verify the combined result before complete_plan. Required delegations, approvals and limits still apply.'
 
 /** unattendedText (plan nudges on): plan calls ride along with work, never a turn of their own (design 4.6). */

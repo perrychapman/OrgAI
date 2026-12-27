@@ -48,6 +48,7 @@ interface Item {
   when?: string
   handoff?: string
   guided?: Set<string>
+  guiding?: boolean
   after: Map<string, string>
   /** Once a handoff is complete, reopening it or changing its evidence
    * invalidates every provisional, running or accepted consumer. */
@@ -382,7 +383,7 @@ export class SessionLoop implements SessionLoopPort {
     if (agent && ['running', 'checking', 'accepted'].includes(v.phase)) {
       this.change(i, {
         model: agent.model || assigned?.model || v.model,
-        tier: assigned?.tier ?? v.tier, effort: assigned?.effort ?? v.effort
+        tier: assigned ? assigned.tier : v.tier, effort: assigned ? assigned.effort : v.effort
       })
       if (isLiveAgent(agent)) {
         delete i.assessment
@@ -476,10 +477,17 @@ export class SessionLoop implements SessionLoopPort {
       this.assertReady()
       const i = this.item(args.id)
       const id = i.view.agentId
+      guard(!i.guiding && !args.objective && !args.check && !args.role && !args.step && !args.after &&
+        !args.model && !args.tier && !args.effort && !args.when, 'Keep the original scope and staffing.')
+      if (args.summary) guard(!hiddenCharProblem('summary', args.summary) &&
+        this.host.redact(args.summary) === args.summary, 'Keep the summary safe for display.')
       const source = args.reuse ? this.item(args.reuse) : undefined
       if (source) guard(source.view.phase === 'accepted' && source.routeKey === i.routeKey &&
         !!source.assessment && !this.invalid(source), 'Reuse requires an accepted method on this connection.')
-      const change = [args.handoff, source?.method.instruction].filter(Boolean).join('\n')
+      const profile = this.profiles().find(r => r.id === i.roleId)
+      if (!profile) return 'REFUSED: the access profile changed.'
+      const revised = args.method || args.reuse ? this.method(args, profile, i) : undefined
+      const change = [args.handoff, revised?.instruction].filter(Boolean).join('\n')
       if (!change || !id || !this.guideWorker || change.length > 2600 ||
           hiddenCharProblem('handoff', change, { multiline: true }) || this.host.redact(change) !== change)
         return 'REFUSED: send a short correction or an accepted method to a live worker.'
@@ -496,8 +504,25 @@ export class SessionLoop implements SessionLoopPort {
       }
       guard(current(), 'This worker is no longer available.')
       sent.add(guardKey)
-      await this.guideWorker(id, 'Additional evidence from your lead. Keep the original check and scope. ' + JSON.stringify(change), current)
-      if (source) { this.reuseCount++; this.dirty = true; this.change(i, { reusedFrom: source.view.id }) }
+      i.guiding = true
+      try {
+        const message = revised ? 'Apply the revised method from your lead. Keep the original check and scope. ' +
+          JSON.stringify({ method: revised.instruction, evidence: args.handoff }) :
+          'Additional evidence from your lead. Keep the original check and scope. ' + JSON.stringify(change)
+        await this.guideWorker(id, message, current)
+      } finally {
+        delete i.guiding
+      }
+      if (this.ended || this.items.get(i.view.id) !== i || i.recheck) return 'The assignment changed. Check status before continuing.'
+      // Only a delivered procedure may become reusable. Keep additional
+      // evidence private to this attempt, even when the lead accepts it.
+      if (revised) {
+        i.method = revised
+        this.jobs.get(i.job)?.methods.add(approach(revised.instruction, i.handoff))
+        this.change(i, { reusedFrom: revised.source })
+      }
+      if (source) { this.reuseCount++; this.dirty = true }
+      if (args.summary) this.change(i, { change: args.summary })
       if (i.view.phase === 'running') this.change(i, { note: 'The lead sent a correction to the active worker.' })
       this.publish()
       return 'Sent to the active worker. Wait for the updated result.'
@@ -540,7 +565,7 @@ export class SessionLoop implements SessionLoopPort {
       const item = args.action === 'prepare' ? undefined : this.item(args.id)
       if (item) {
         guard(args.id === version(item.view), 'Use the current version from status, for example s1.1.')
-        guard(!item.reservation && !item.launchToken && !['running', 'starting'].includes(item.view.phase),
+        guard(!item.reservation && !item.launchToken && !item.guiding && !['running', 'starting'].includes(item.view.phase),
           'This specialist is active. Send a message or wait for its report.')
         guard(!CLOSED.has(item.view.phase), 'This assignment has ended. Prepare a new one for new work.')
         if (args.action === 'retire') {
@@ -633,18 +658,21 @@ export class SessionLoop implements SessionLoopPort {
       model: args.model ?? (args.tier ? undefined : defaults?.model)
     }
     const selected = this.choice(role, requested)
+    const when = args.action === 'release' ? undefined : args.when ?? prior?.when
     const view: SessionSpecialist = {
       id: old?.id ?? 's' + (this.sequence + 1), name, role: role.slug, objective, check, stepId,
       ...(old?.workers ? { workers: old.workers } : {}),
+      ...(when ? { conditional: true } : {}),
+      ...(requested.model || requested.tier || requested.effort ? { requested } : {}),
       change: args.summary ?? old?.change,
       waitingOn: [], phase: 'ready', revision: (old?.revision ?? 0) + 1, attempts: used,
       tier: selected.tier, effort: selected.effort, model: selected.model, reusedFrom: method.source,
-      note: args.action === 'retry' ? 'The lead revised the method after a check.' : selected.note, updatedAt: Date.now()
+      note: args.action === 'retry' ? 'The lead revised the assignment after a check.' : undefined, updatedAt: Date.now()
     }
     const item: Item = {
       view, roleId: role.id, routeKey: this.routeKey(role), planGoal: plan.goal,
       stepIdentity: step && identity(step), method, job, after, requested, inputs: new Map(),
-      when: args.action === 'release' ? undefined : args.when ?? prior?.when,
+      when,
       handoff: args.handoff ?? prior?.handoff,
       lastError: args.action === 'retry' ? args.evidence : prior?.lastError
     }
@@ -742,7 +770,7 @@ export class SessionLoop implements SessionLoopPort {
         this.jobs.set(item.job, { attempts, check: v.check, methods })
         if (item.method.source) this.reuseCount++
         if (v.phase !== 'starting') item.recheck = true
-        this.change(item, { phase: 'running', agentId, workers: [...(v.workers ?? []), agentId], attempts, note: pick.note })
+        this.change(item, { phase: 'running', agentId, workers: [...(v.workers ?? []), agentId], attempts, note: undefined })
         this.changed()
       },
       cancel: () => {

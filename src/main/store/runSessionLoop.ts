@@ -31,6 +31,15 @@ export function readSessionLoop(raw: unknown): SessionLoopSnapshot | undefined {
     }
     if (isModelTier(candidate.tier)) row.tier = candidate.tier
     if (isEffort(candidate.effort)) row.effort = candidate.effort
+    if (candidate.conditional === true) row.conditional = true
+    const pick = candidate.requested
+    if (pick && typeof pick === 'object') {
+      const model = one(pick.model, 200)
+      if (model || isModelTier(pick.tier) || isEffort(pick.effort)) row.requested = {
+        ...(model ? { model } : {}), ...(isModelTier(pick.tier) ? { tier: pick.tier } : {}),
+        ...(isEffort(pick.effort) ? { effort: pick.effort } : {})
+      }
+    }
     const workers = strings(candidate.workers, 3, 180)
     if (workers.length) row.workers = workers
     for (const [key, max] of [['agentId',180],['note',400],['change',140],['model',200],['stepId',32],['reusedFrom',32]] as const) {

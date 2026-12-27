@@ -4136,6 +4136,10 @@ export interface SessionSpecialist {
   workers?: string[]
   /** Safe short explanation supplied for display, kept separate from private evidence. */
   change?: string
+  /** The lead must resolve a condition before the worker can start. */
+  conditional?: true
+  /** Original staffing request, separate from the effective tier, model and effort. */
+  requested?: { tier?: ModelTier; model?: string; effort?: Effort }
   /** Attempts already launched. */
   attempts: number
   revision: number

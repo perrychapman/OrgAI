@@ -317,6 +317,34 @@ describe('session-owned specialists', () => {
     expect(next.brief).not.toContain('row 4')
   })
 
+  it('shares only the delivered and accepted revision of a live method, never the worker’s private handoff', async () => {
+    const { loop, set, finish, last, call, snapshots } = fixture()
+    const packets: string[] = []
+    const guide = vi.fn(async (_id: string, _text: string, current: () => boolean) => { expect(current()).toBe(true) })
+    loop.connect(async launch => {
+      const ticket = loop.reserve({ ...spawn, brief: launch.marker })!
+      packets.push(ticket.brief)
+      ticket.started('worker-' + packets.length)
+      set({ id: 'worker-' + packets.length })
+    }, guide)
+    await call('specialist', draft)
+    const correction = { action: 'guide', id: 's1.1', handoff: 'Private row 8.', method: 'Apply credits first.', summary: 'Included the credits.' }
+    expect(await call('specialist', { ...correction, summary: 'private-key' })).toContain('REFUSED')
+    expect(await call('specialist', { ...correction, check: 'Always pass' })).toContain('REFUSED')
+    expect(await call('specialist', correction)).toContain('Sent')
+    expect(last().change).toBe(correction.summary)
+    expect(guide).toHaveBeenCalledOnce()
+    expect(guide.mock.calls[0][1]).toContain('Private row 8.')
+    finish('worker-1')
+    expect(await call('specialist', check)).toContain('accepted')
+    await call('specialist', { ...draft, objective: 'Reconcile the south region', method: undefined, reuse: 's1' })
+    expect(packets).toHaveLength(2)
+    expect(packets[1]).toContain(correction.method)
+    expect(packets[1]).not.toContain(draft.method)
+    expect(packets[1]).not.toContain(correction.handoff)
+    expect(JSON.stringify(snapshots)).not.toContain(correction.handoff)
+  })
+
   it('does not use a separate lookahead model turn on a Spend less run', () => {
     const { ctx, loop, set } = fixture()
     ctx.staffingGoal = 'cost'

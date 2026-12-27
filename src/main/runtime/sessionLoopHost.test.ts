@@ -81,11 +81,14 @@ it('persists a per-run opt-out and does not register the tool for excluded runs'
 
 it('discards executable and malformed fields if a stored display snapshot is edited', () => {
   const row = { id: 's1', name: 'Comparison', role: 'reader', objective: 'Compare', check: 'Review', phase: 'accepted',
-    waitingOn: ['p1',null,42], methods: 5, method: 'extra', instructions: 'data', launchToken: 'never replay' }
+    waitingOn: ['p1',null,42], methods: 5, method: 'extra', instructions: 'data', launchToken: 'never replay',
+    requested: { tier: 'fast', effort: 'bad', model: 'deployment-A', instructions: 'extra' }, conditional: true }
   expect(readSessionLoop({ specialists: [{ ...row, phase: 'unknown' }] })).toBeUndefined()
   const cleaned = readSessionLoop({ specialists: [null, row, row], methods: Infinity, reuses: 1000000 })
   expect(cleaned?.specialists).toHaveLength(1)
   expect(cleaned?.specialists[0].waitingOn).toEqual(['p1'])
+  expect(cleaned?.specialists[0].requested).toEqual({ tier: 'fast', model: 'deployment-A' })
+  expect(cleaned?.specialists[0].conditional).toBe(true)
   expect(JSON.stringify(cleaned)).not.toMatch(/never replay|instructions|extra/)
   expect(cleaned).toMatchObject({ methods: 0, reuses: 512 })
 })

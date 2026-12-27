@@ -1484,7 +1484,7 @@ const watchCi = defineTool({
 export const specialistTool = defineTool({
   name: 'specialist',
   audience: 'root',
-  description: 'Prepare a temporary agent with name, role (access slug), objective, method or reuse (source id), check, optional after step IDs, step, tier or model, effort. Starts automatically. Set when for a conditional draft. Use versioned id to release with evidence and final staffing, revise, guide with handoff, accept with evidence, retry with evidence and new method, or retire with evidence. Optional summary is public. status lists versions. models with role lists eligible IDs.',
+  description: 'Prepare a temporary agent with name, role (access slug), objective, method or reuse (source id), check, optional after step IDs, step, tier or model, effort. Starts automatically. Set when for conditional work. With versioned id, revise, release with evidence and staffing, guide a worker with handoff (private facts) or method (replacement), accept or retire with evidence, or retry with evidence and corrected inputs or method. Optional summary is public. status lists versions. models with role lists eligible IDs.',
   inputSchema: specialistInput,
   async handler(ctx, args, _hooks, caller) {
     if (!ctx.sessionLoop || ctx.bridgedChild || caller.agentId !== ROOT_AGENT_ID ||
