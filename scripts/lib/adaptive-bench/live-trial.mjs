@@ -1,4 +1,5 @@
 import { fieldChecks, gradeDeliverable, liveCase, readDeliverable, sections, wireFormat } from './live-cases.mjs'
+import { holdoutCase } from './holdout.mjs'
 
 const efforts = ['low', 'medium', 'high']
 const routes = {
@@ -62,6 +63,7 @@ function workerAnswer(agent, reply) {
 
 export function validateAdaptiveOptions(values, check) {
   const variant = values.get('--adaptive-trial')
+  check(variant !== undefined || !values.has('--holdout'), 'holdout-requires-adaptive-trial')
   if (variant === undefined) return undefined
   check(['stable', 'change'].includes(variant), 'invalid-adaptive-variant')
   check(!['--objective', '--tier-trial', '--goal-retry', '--map-trial', '--map-dry-run', '--revision', '--explicit-values']
@@ -69,11 +71,11 @@ export function validateAdaptiveOptions(values, check) {
   return variant
 }
 
-export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: variant, leadEffort = 'low' }, telemetry, check, normalize = id => id) {
+export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: variant, holdout = false, leadEffort = 'low' }, telemetry, check, normalize = id => id) {
   const tierModels = routes[provider]
   check(tierModels && tierModels.fast === model && efforts.includes(leadEffort), 'invalid-adaptive-route')
   const allowed = new Set(Object.values(tierModels))
-  const fixture = liveCase(kind, variant)
+  const fixture = holdout ? holdoutCase(kind,variant) : liveCase(kind, variant)
   const workers = new Map()
   const attempts = []
   const nativeReservations = new Map()
@@ -101,7 +103,7 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
   const adjustedSpecialists = new Map()
   const workerDecisions = new Map()
 
-  Object.assign(telemetry, { scenario: kind, kind, variant, model, leadEffort, limits: { ...limits }, contract: 2,
+  Object.assign(telemetry, { scenario: kind, kind, variant, holdout, model, leadEffort, limits: { ...limits }, contract: 2,
     toolCalls: 0, workerStarts: 0, workerTurns: 0, userUpdates: 0, verifiedCompletion: false })
 
   function checkEnvelope(worker, effectiveModel, effort, reportedModel) {

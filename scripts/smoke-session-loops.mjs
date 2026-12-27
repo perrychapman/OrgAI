@@ -11,6 +11,7 @@
 //   node scripts/smoke-session-loops.mjs --yes --provider codex --model gpt-6-luna --budget 0.65 --adaptive-trial change --lead-effort medium
 // For a matched baseline, run this script and lib/adaptive-bench/live-*.mjs
 // with the same flags in an isolated db74a34f source checkout.
+// --adaptive-trial stable|change sends one synthetic follow-up. Add --holdout for alternate unseen fixtures.
 // Codex's dollar estimate is based on reported usage. It can lag the current turn and is not a provider-side cap.
 
 import { spawn, spawnSync } from 'node:child_process'
@@ -45,7 +46,7 @@ function parse(args) {
   for (let i = 0; i < args.length; i++) {
     const flag = args[i]
     check(!values.has(flag), 'invalid-arguments')
-    if (flag === '--yes' || flag === '--objective' || flag === '--engagement' || flag === '--goal-retry' || flag === '--explicit-values') values.set(flag, true)
+    if (flag === '--yes' || flag === '--objective' || flag === '--engagement' || flag === '--goal-retry' || flag === '--holdout' || flag === '--explicit-values') values.set(flag, true)
     else {
       check(['--provider', '--model', '--budget', '--tier-trial', '--lead-effort', '--map-trial', '--map-dry-run', '--revision', '--adaptive-trial'].includes(flag) && args[i + 1] && !args[i + 1].startsWith('--'), 'invalid-arguments')
       values.set(flag, args[++i])
@@ -72,7 +73,7 @@ function parse(args) {
   check(!trial || !values.has('--objective'), 'choose-one-live-test')
   const leadEffort = values.get('--lead-effort')
   check(!leadEffort || ((trial === 'goal' || adaptive) && ['low','medium','high'].includes(leadEffort)), 'invalid-lead-effort')
-  return { provider, model, budget, trial, leadEffort, goalRetry, objective: values.has('--objective'), kind, map, adaptive }
+  return { provider, model, budget, trial, leadEffort, goalRetry, objective: values.has('--objective'), kind, map, adaptive, holdout: values.has('--holdout') }
 }
 
 const task = {

@@ -245,6 +245,11 @@ test('one wrong or mixed billed worker deployment invalidates the run even when 
 
 test('the live option requires an explicit known variant and rejects mixing trials', () => {
   assert.equal(validateAdaptiveOptions(new Map(), check), undefined)
+  assert.throws(()=>validateAdaptiveOptions(new Map([['--holdout',true]]),check), /holdout-requires-adaptive-trial/)
+  const data={}
+  const fresh=createLiveAdaptiveTrial({provider:'codex',model:'gpt-6-luna',kind:'engagement',adaptive:'change',holdout:true},data,check)
+  assert.equal(data.holdout,true)
+  assert.match(fresh.prompt,/museum exhibition/)
   assert.equal(validateAdaptiveOptions(new Map([['--adaptive-trial', 'stable'], ['--engagement', true]]), check), 'stable')
   assert.throws(() => validateAdaptiveOptions(new Map([['--adaptive-trial', 'foo']]), check), /invalid-adaptive-variant/)
   assert.throws(() => validateAdaptiveOptions(new Map([['--adaptive-trial', 'change'], ['--tier-trial', 'goal']]), check), /choose-one-live-test/)
