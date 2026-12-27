@@ -84,8 +84,10 @@ export const RULES = [
     `${C}history/HistoryLearning.tsx`, `${C}settings/LearningPanel.tsx`, `${L}projectMemoryView*`,
     'scripts/bench-project-map*.mjs','scripts/bench-project-memory.mjs','scripts/summarize-map-trials.mjs','scripts/lib/map-bench/**'],
     scripts:['project-memory','session-loops','engagement','maintenance'], why:'project evidence, feedback and learning controls' },
-  { match: ['src/main/runtime/sessionLoop*', 'src/main/store/runSessionLoop*', `${C}live/SessionSpecialists.tsx`, `${L}sessionSpecialists*`,
-    'scripts/bench-session-loops.mjs', 'scripts/lib/loop-bench/**'], scripts: ['session-loops', 'engagement'], why: 'proactive team assignments, review and reuse' },
+  { match: ['src/main/runtime/sessionLoop*', 'src/main/runtime/workAssessment*', 'src/main/store/runSessionLoop*',
+    'src/shared/workOrder*','src/shared/adaptiveWork*', `${C}live/SessionSpecialists.tsx`, `${L}sessionSpecialists*`,
+    'scripts/bench-adaptive-work.mjs','scripts/lib/adaptive-bench/**','scripts/bench-session-loops.mjs', 'scripts/lib/loop-bench/**'],
+    scripts: ['session-loops', 'adaptive-work', 'engagement'], why: 'adaptive team assignments, ordering, review and reuse' },
 
   // ---- Schedules: narrow shared files, ahead of the broad src/shared rule (first match wins) ----
   { match: ['src/shared/schedule.ts', 'src/shared/view/schedules.ts', 'src/main/schedules/**', `${C}schedules/**`, `${R}views/SchedulesView.tsx`, `${C}proposals/SchedulesProposalBody.tsx`, `${S}schedules.css`, `${L}scheduleProposal.ts`, `${L}schedulesBoard.ts`, `${L}scheduleDraft.ts`, `${L}scheduleLibrary.ts`], scripts: ['schedules', 'proposals'], why: 'Schedules (page, proposal card, scheduler)' },

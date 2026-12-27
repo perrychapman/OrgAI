@@ -24,10 +24,13 @@ test('project learning and navigation select the multi-run desktop check', () =>
 test('session specialist changes select the offline team and engagement walks', () => {
   for (const file of ['src/main/runtime/sessionLoop.ts', 'src/main/runtime/sessionLoopTranscript.ts', 'src/main/store/runSessionLoop.ts',
     'src/renderer/src/components/live/SessionSpecialists.tsx', 'src/renderer/src/lib/sessionSpecialists.ts',
-    'scripts/bench-session-loops.mjs', 'scripts/lib/loop-bench/scenarios.mjs']) {
+    'scripts/bench-session-loops.mjs', 'scripts/lib/loop-bench/scenarios.mjs',
+    'src/main/runtime/workAssessment.ts', 'src/shared/workOrder.ts','src/shared/adaptiveWork.ts',
+    'scripts/lib/adaptive-bench/live-trial.mjs','scripts/bench-adaptive-work.mjs']) {
     const chosen = sel(file)
     assert.equal(chosen.mode, 'selected')
     assert.ok(chosen.scripts.includes('session-loops'), file)
+    assert.ok(chosen.scripts.includes('adaptive-work'), file)
     assert.ok(chosen.scripts.includes('engagement'), file)
   }
   assert.equal(sel('scripts/smoke-session-loops.mjs').scripts.length, 0)

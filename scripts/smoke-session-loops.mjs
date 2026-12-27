@@ -8,6 +8,9 @@
 //   node scripts/smoke-session-loops.mjs --yes --provider codex --model gpt-6-luna --budget 0.65 --map-trial lexical
 // A separate --tier-trial goal --goal-retry probe permits four worker turns.
 // --explicit-values clarifies one ambiguous answer type per map fixture.
+//   node scripts/smoke-session-loops.mjs --yes --provider codex --model gpt-6-luna --budget 0.65 --adaptive-trial change --lead-effort medium
+// For a matched baseline, run this script and lib/adaptive-bench/live-*.mjs
+// with the same flags in an isolated db74a34f source checkout.
 // Codex's dollar estimate is based on reported usage. It can lag the current turn and is not a provider-side cap.
 
 import { spawn, spawnSync } from 'node:child_process'
@@ -18,6 +21,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { tierTrial } from './lib/loop-bench/tier-trial.mjs'
+import { createLiveAdaptiveTrial, validateAdaptiveOptions } from './lib/adaptive-bench/live-trial.mjs'
 import {
   createLiveMapTrial, mapClaudeMaxTurns, mapLiveModels, mapMaxBudget, mapMaxCalls, mapProjectId, mapRoleTools,
   mapTools, readClaudeResultUsage, validateMapOptions
@@ -43,11 +47,12 @@ function parse(args) {
     check(!values.has(flag), 'invalid-arguments')
     if (flag === '--yes' || flag === '--objective' || flag === '--engagement' || flag === '--goal-retry' || flag === '--explicit-values') values.set(flag, true)
     else {
-      check(['--provider', '--model', '--budget', '--tier-trial', '--lead-effort', '--map-trial', '--map-dry-run', '--revision'].includes(flag) && args[i + 1] && !args[i + 1].startsWith('--'), 'invalid-arguments')
+      check(['--provider', '--model', '--budget', '--tier-trial', '--lead-effort', '--map-trial', '--map-dry-run', '--revision', '--adaptive-trial'].includes(flag) && args[i + 1] && !args[i + 1].startsWith('--'), 'invalid-arguments')
       values.set(flag, args[++i])
     }
   }
   const kind = values.has('--engagement') ? 'engagement' : 'code'
+  const adaptive = validateAdaptiveOptions(values, check)
   const goalRetry = values.has('--goal-retry')
   check(!goalRetry || values.get('--tier-trial') === 'goal','retry-probe-requires-goal')
   const map = values.has('--map-trial') || values.has('--map-dry-run') ? validateMapOptions(values, check) : undefined
@@ -66,8 +71,8 @@ function parse(args) {
   const trial = values.get('--tier-trial')
   check(!trial || !values.has('--objective'), 'choose-one-live-test')
   const leadEffort = values.get('--lead-effort')
-  check(!leadEffort || (trial === 'goal' && ['low','medium','high'].includes(leadEffort)), 'invalid-lead-effort')
-  return { provider, model, budget, trial, leadEffort, goalRetry, objective: values.has('--objective'), kind, map }
+  check(!leadEffort || ((trial === 'goal' || adaptive) && ['low','medium','high'].includes(leadEffort)), 'invalid-lead-effort')
+  return { provider, model, budget, trial, leadEffort, goalRetry, objective: values.has('--objective'), kind, map, adaptive }
 }
 
 const task = {
@@ -173,7 +178,7 @@ function validTool(name, allowed) {
   return allowed.has(tool)
 }
 
-function guardClaude({ ClaudeAdapter, ClaudeSession }, fail, trackChildProcess, trial, map, telemetry, captureUsage) {
+function guardClaude({ ClaudeAdapter, ClaudeSession }, fail, trackChildProcess, trial, map, telemetry, captureUsage, adaptive) {
   // The production adapter builds these options. Wrap its narrow SDK boundary for this standalone process.
   const build = ClaudeSession.prototype.buildOptions
   const allowed = map ? mapTools : planTools
@@ -201,25 +206,30 @@ function guardClaude({ ClaudeAdapter, ClaudeSession }, fail, trackChildProcess, 
   }
   ClaudeSession.prototype.buildOptions = async function (...args) {
     const options = await build.apply(this, args)
+    const worker = adaptive && !!this.ctx.bridgedChild
+    const tools = worker ? new Set() : allowed
     check(options.mcpServers && Object.keys(options.mcpServers).join() === 'orgai' &&
       !options.plugins?.length && !options.additionalDirectories?.length &&
       Array.isArray(options.hooks?.PreToolUse) && options.hooks.PreToolUse.length === 1, 'claude-sdk-guard-unavailable')
     options.settingSources = []
     trial?.claude(this.ctx, options)
+    if (adaptive) {
+      try { adaptive.claude(this.ctx, options) } catch (error) { fail('adaptive-claude-envelope-refused'); throw error }
+    }
     options.persistSession = false
-    options.maxTurns = map ? mapClaudeMaxTurns : 20
-    options.allowedTools = [...allowed].map(name => 'mcp__orgai__' + name)
+    options.maxTurns = map ? mapClaudeMaxTurns : adaptive ? (worker ? adaptive.limits.claudeWorkerTurns : adaptive.limits.claudeLeadTurns) : 20
+    options.allowedTools = [...tools].map(name => 'mcp__orgai__' + name)
     options.tools = []
     // The test allows only the in-process plan and specialist tools. Reduce
     // discovery as well as enforcing the restriction in PreToolUse.
     const server = options.mcpServers.orgai.instance
-    if (map) {
-      check(server._registeredTools?.project_map && options.model === mapLiveModels.claude &&
-        !options.resume && !options.allowDangerouslySkipPermissions &&
-        options.strictMcpConfig === true && Object.keys(options.agents).length === 1, 'claude-map-guard-unavailable')
+    if (map || adaptive) {
+      check(!options.resume && !options.allowDangerouslySkipPermissions && options.strictMcpConfig === true &&
+        (!map || (server._registeredTools?.project_map && options.model === mapLiveModels.claude &&
+          Object.keys(options.agents).length === 1)), map ? 'claude-map-guard-unavailable' : 'claude-isolation-guard-unavailable')
       const permission = options.canUseTool
       options.canUseTool = async (name, ...rest) => {
-        if (validTool(name, allowed)) return permission(name, ...rest)
+        if (validTool(name, tools)) return permission(name, ...rest)
         fail('unexpected-tool-refused')
         return { behavior: 'deny', message: 'Tool outside smoke scope.' }
       }
@@ -231,7 +241,7 @@ function guardClaude({ ClaudeAdapter, ClaudeSession }, fail, trackChildProcess, 
       }
     }
     for (const [name, entry] of Object.entries(server._registeredTools ?? {})) {
-      if (!allowed.has(name)) entry.disable()
+      if (!tools.has(name)) entry.disable()
     }
     for (const a of Object.values(options.agents)) {
       a.tools = a.tools.filter(name => options.allowedTools.includes(name))
@@ -248,15 +258,16 @@ function guardClaude({ ClaudeAdapter, ClaudeSession }, fail, trackChildProcess, 
     options.hooks.PreToolUse = options.hooks.PreToolUse.map((row) => ({
       ...row,
       hooks: row.hooks.map((hook) => async (input, ...rest) => {
-        const overLimit = map && ++requests > mapMaxToolCalls
-        if (!overLimit && validTool(input.tool_name, allowed)) {
+        const eligible = validTool(input.tool_name, tools)
+        const overLimit = (map && ++requests > mapMaxToolCalls) || (adaptive && eligible && !adaptive.canUseTool(worker))
+        if (!overLimit && eligible) {
           if (map) {
             telemetry.toolCalls++
             if (input.tool_name.replace(/^mcp__orgai__/, '') === 'project_map') telemetry.mapGuardCalls++
           }
           return hook(input, ...rest)
         }
-        fail(overLimit ? 'map-tool-call-limit' : 'unexpected-tool-refused')
+        fail(overLimit ? (map ? 'map-tool-call-limit' : 'adaptive-tool-call-limit') : 'unexpected-tool-refused')
         return { hookSpecificOutput: {
           hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Tool outside smoke scope.'
         } }
@@ -267,7 +278,7 @@ function guardClaude({ ClaudeAdapter, ClaudeSession }, fail, trackChildProcess, 
   return new ClaudeAdapter()
 }
 
-function guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry, trial, map) {
+function guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry, trial, map, adaptive) {
   const config = [
     'model_provider="openai"',
     'forced_login_method="chatgpt"',
@@ -315,11 +326,18 @@ function guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry, tria
       if (method === 'thread/start') {
         if (map) check(++threads === 1 && params.model === mapLiveModels.codex &&
           params.dynamicTools?.some(({ name }) => name === 'project_map'), 'codex-map-thread-refused')
+        let adaptiveWorker
+        if (adaptive) {
+          try {
+            check(params.cwd === join(scratch, 'repo'), 'unexpected-adaptive-thread-cwd')
+            adaptiveWorker = adaptive.codexThread(params)
+          } catch (error) { fail('adaptive-codex-thread-refused'); throw error }
+        }
         const isolated = {
           ...params, ephemeral: true, isolatedDynamicTools: true, environments: [],
           config: this.scope, baseInstructions: 'Follow the task using the supplied text and OrgAI tools only.',
           approvalPolicy: 'never', sandbox: 'read-only', approvalsReviewer: 'user',
-          dynamicTools: params.dynamicTools.filter(({ name }) => allowed.has(name))
+          dynamicTools: adaptiveWorker ? [] : params.dynamicTools.filter(({ name }) => allowed.has(name))
         }
         const result = await super.request(method, isolated, timeoutMs)
         const confirmed = result?.isolatedDynamicTools === true && result.thread?.ephemeral === true &&
@@ -331,9 +349,12 @@ function guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry, tria
           throw new Refusal('codex-isolation-unconfirmed')
         }
         try { trial?.codexThread(params, result) } catch (e) { fail('invalid-thread-envelope'); throw e }
+        try { adaptive?.codexThreadStarted(adaptiveWorker, params, result) } catch (e) { fail('adaptive-codex-thread-unconfirmed'); throw e }
         return result
       }
-      if (method === 'turn/start') {
+      if (adaptive && ['turn/start', 'turn/steer'].includes(method)) {
+        try { adaptive.codexTurn(params, method) } catch (error) { fail(error instanceof Refusal ? error.message : 'adaptive-codex-turn-refused'); throw error }
+      } else if (method === 'turn/start') {
         check(++turns <= (map ? 1 : 10), 'turn-limit')
         if (map) check(!('sandboxPolicy' in params) && !('approvalPolicy' in params) && !('model' in params), 'codex-map-turn-refused')
         try { trial?.codexTurn(params) } catch (e) {
@@ -345,12 +366,17 @@ function guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry, tria
         }
       }
       if (map) check(method !== 'turn/steer' && method !== 'thread/fork', 'codex-map-request-refused')
+      if (adaptive) check(method !== 'thread/fork', 'adaptive-codex-request-refused')
       return super.request(method, params, timeoutMs)
     }
 
     onServerRequest(handler) {
       super.onServerRequest(async (method, params) => {
         if (method === 'item/tool/call' && !params?.namespace && validTool(params?.tool, allowed)) {
+          if (adaptive && !adaptive.codexCanUseTool(params)) {
+            fail('adaptive-tool-call-refused')
+            throw new Refusal('adaptive-tool-call-refused')
+          }
           if (map && ++requests > mapMaxToolCalls) {
             fail('map-tool-call-limit')
             throw new Refusal('map-tool-call-limit')
@@ -396,7 +422,9 @@ async function runSmoke(options, telemetry) {
   const load = (path) => jiti.import(join(root, 'src/main', path))
   const { builtinPrice, costFor, normalizeModelId } = await load('runtime/pricing.ts')
   const trial = options.trial ? tierTrial(options, telemetry, check) : null
-  if (trial) check([...trial.allowed].every(id => builtinPrice(id)), 'unknown-trial-price')
+  const adaptive = options.adaptive ? createLiveAdaptiveTrial(options, telemetry, check) : null
+  const staffingTrial = trial ?? adaptive
+  if (staffingTrial) check([...staffingTrial.allowed].every(id => builtinPrice(id)), 'unknown-trial-price')
   if (options.provider !== 'mock') {
     check((options.provider === 'claude' ? /^claude-haiku-/ : /^gpt-(?:[\d.]+-(?:mini|nano)|5\.3-codex|6-luna)$/).test(options.model) &&
       builtinPrice(options.model) !== null, 'model-must-be-low-cost-with-known-price')
@@ -404,6 +432,7 @@ async function runSmoke(options, telemetry) {
 
   const scratch = mkdtempSync(join(tmpdir(), 'orgai-loop-smoke-'))
   let manager
+  let measuredRunId
   let leadSession
   let stopTask
   let killTrackedChildren = () => {}
@@ -440,7 +469,7 @@ async function runSmoke(options, telemetry) {
     })()
     return stopTask
   }
-  const clock = setTimeout(() => fail('timeout'), options.provider === 'mock' ? 15_000 : trial ? 240_000 : 150_000)
+  const clock = setTimeout(() => fail('timeout'), options.provider === 'mock' ? 15_000 : staffingTrial ? 240_000 : 150_000)
   process.once('SIGINT', signal)
   process.once('SIGTERM', signal)
   try {
@@ -478,7 +507,7 @@ async function runSmoke(options, telemetry) {
       const { dirname } = await import('node:path')
       const agreement = engagementDocumentFile(data, 'session-loop-smoke')
       mkdirSync(dirname(agreement), { recursive: true })
-      writeFileSync(agreement, trial ? 'Audit the supplied synthetic client records. Use no external systems.' :
+      writeFileSync(agreement, staffingTrial ? 'Audit the supplied synthetic client records. Use no external systems.' :
         'Check the regional summaries independently. Report the two regional totals and combined total in a short note. Use only supplied data.')
     }
 
@@ -491,11 +520,11 @@ async function runSmoke(options, telemetry) {
         const usage = readClaudeResultUsage(message, model => normalizeModelId(model) === normalizeModelId(options.model))
         if (usage?.unexpectedModel) fail('unexpected-model-usage')
         else if (usage) claudeUsage = usage
-      })
+      }, adaptive)
     } else {
       const { CodexAdapter } = await load('runtime/codex.ts')
       const { CodexAppServer } = await load('runtime/codexAppServer.ts')
-      adapter = guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry, trial, map)
+      adapter = guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry, trial, map, adaptive)
     }
 
     const account = (usage) => {
@@ -509,10 +538,17 @@ async function runSmoke(options, telemetry) {
       if (charged >= options.budget) fail('budget-reached')
     }
     const observe = (event) => {
-      if (event.type.endsWith('.request')) fail('unexpected-approval-refused')
+      if (adaptive) {
+        measuredRunId ??= event.runId
+        try { adaptive.observe(event) } catch { fail('adaptive-event-binding-refused') }
+      }
+      if (event.type.endsWith('.request')) {
+        if (adaptive) telemetry.refusedApprovals = (telemetry.refusedApprovals ?? 0) + 1
+        fail('unexpected-approval-refused')
+      }
       if (event.type === 'plan.updated' && event.plan.status === 'active') activePlan = true
       if (event.type === 'run.loop') {
-        telemetry.phases = event.loop.specialists.map(s => s.phase)
+        if (!adaptive) telemetry.phases = event.loop.specialists.map(s => s.phase)
         telemetry.transfers = event.loop.reuses
       }
       if ((event.type === 'run.status' && event.error) || (event.type === 'log' && event.level === 'error')) {
@@ -546,7 +582,7 @@ async function runSmoke(options, telemetry) {
               if (name === 'project_map') telemetry.mapGuardCalls++
             }
             if (event.entry.agentId !== 'root') fail('map-report-refused')
-          } else telemetry.toolCalls = (telemetry.toolCalls ?? 0) + 1
+          } else if (!adaptive) telemetry.toolCalls = (telemetry.toolCalls ?? 0) + 1
           const action = event.entry.block.input?.action
           if (name === 'specialist' && ['prepare','release','revise','guide','retry','accept','retire','status','models'].includes(action)) {
             const counts = telemetry.actions ??= {}
@@ -557,8 +593,9 @@ async function runSmoke(options, telemetry) {
       if (map && event.type === 'agent.upsert' && event.agent.id !== 'root') fail('map-report-refused')
       if (options.provider === 'mock') return
       if (event.type === 'agent.upsert' && event.agent.outputTokens > 0) {
-        const accept = id => trial && event.agent.id !== 'root'
-          ? trial.allowed.has(normalizeModelId(id))
+        if (adaptive && event.agent.id !== 'root' && !adaptive.ownsWorker(event.agent.id)) fail('unexpected-adaptive-worker')
+        const accept = id => staffingTrial && event.agent.id !== 'root'
+          ? staffingTrial.allowed.has(normalizeModelId(id))
           : normalizeModelId(id) === normalizeModelId(options.model)
         if (event.agent.model && !accept(event.agent.model)) fail('unexpected-model-usage')
         if (event.agent.usage?.models.some(m => m.tokens.output > 0 && !accept(m.model))) fail('unexpected-model-usage')
@@ -591,11 +628,17 @@ async function runSmoke(options, telemetry) {
             map.bind(ctx)
           } else {
             check((worker || (ctx.sessionLoop && ctx.project.roles.length === 2)) &&
-              ctx.project.staffing === (trial ? 'auto' : 'fixed') && ctx.roles.every(r =>
-                (trial ? trial.allowed.has(r.model) : r.model === options.model) && r.tools.length === 0) &&
+              ctx.project.staffing === (staffingTrial ? 'auto' : 'fixed') && ctx.roles.every(r =>
+                (staffingTrial ? staffingTrial.allowed.has(r.model) : r.model === options.model) && r.tools.length === 0) &&
               ctx.mcpServers().length === 0, 'invalid-smoke-context')
           }
           if (trial && !worker) trial.bind(ctx)
+          if (adaptive) {
+            check(ctx.project.path === cwd && ctx.project.permissionMode === 'dontAsk' && !ctx.resumeSessionId &&
+              !ctx.project.isolateWriters && (worker || (!ctx.bridgedChild && ctx.run.kind === 'work' && !ctx.run.quick && !ctx.run.team)),
+              'invalid-adaptive-context')
+            try { adaptive.bindContext(ctx) } catch (error) { fail('adaptive-context-bound-refused'); throw error }
+          }
           const cap = worker ? ctx.project.maxBudgetUsd : ctx.budgetUsd
           check(options.provider === 'mock' || (cap > 0 && cap <= options.budget), 'budget-guard-unavailable')
           ctx.requestPermission = async () => {
@@ -608,18 +651,35 @@ async function runSmoke(options, telemetry) {
         }
       }
     }, observe, store, {}, () => 5, { dataDir: data, noWaitPolicy: true,
-      ...(trial ? { resolveConnection: () => trial.connection } : {}),
+      ...(staffingTrial ? { resolveConnection: () => staffingTrial.connection } : {}),
       ...(mapProjects ? { resolveProject: id => mapProjects.get(id), engagementNotes: map.engagementNotes } : {}) })
-    const prompt = map?.prompt ?? (options.provider === 'mock' ? 'Smoke check two arithmetic totals.' : trial?.prompt ?? livePrompt(options))
+    const prompt = map?.prompt ?? (options.provider === 'mock' ? 'Smoke check two arithmetic totals.' : staffingTrial?.prompt ?? livePrompt(options))
     const startedAt = performance.now()
+    adaptive?.markStarted()
     const run = await Promise.race([manager.start({
-      project: trial ? trial.setup(project) : project, prompt, title: map ? 'Project map smoke' : 'Session loop smoke',
+      project: staffingTrial ? staffingTrial.setup(project) : project, prompt, title: map ? 'Project map smoke' : 'Session loop smoke',
       ...(options.budget !== undefined ? { conversationBudgetUsd: options.budget } : {})
     }), aborted])
 
     let live
+    let sentUpdate = false
     while (!failure) {
       live = manager.get(run.id)
+      if (adaptive) {
+        adaptive.snapshot(live)
+        const state = leadSession?.settlement?.()
+        if (live?.summary.status === 'finished') break
+        if (live?.summary.status === 'idle' && state?.rootIdle && state.rootTurnGen > 0) {
+          if (!sentUpdate) {
+            adaptive.beginUpdate(live)
+            await Promise.race([manager.send(run.id, adaptive.update), aborted])
+            adaptive.markUpdateSent()
+            sentUpdate = true
+          } else if (state.quiescent && state.continuationSettled) break
+        }
+        await Promise.race([sleep(75), aborted])
+        continue
+      }
       if ((map || options.trial === 'goal') && live?.summary.status === 'idle') {
         const state = leadSession?.settlement?.()
         if (state && (!state.rootIdle || !state.continuationSettled || !state.quiescent)) {
@@ -636,6 +696,18 @@ async function runSmoke(options, telemetry) {
       await Promise.race([sleep(100), aborted])
     }
     if (failure) throw failure
+    if (adaptive) {
+      const measuredAt = Date.now()
+      await stop()
+      const saved = store.getRecord(run.id)
+      account(saved?.summary.usage)
+      if (failure) throw failure
+      check(sawPositiveUsage, 'missing-adaptive-usage')
+      telemetry.tokens = saved?.summary.usage?.tokens
+      telemetry.wallMs = saved?.summary.usage?.wallMs
+      adaptive.snapshot(live, measuredAt)
+      return { provider: options.provider, result: 'adaptive-measured', ...telemetry }
+    }
     if (map) {
       telemetry.elapsedMs = Math.round(performance.now() - startedAt)
       await stop()
@@ -713,6 +785,9 @@ async function runSmoke(options, telemetry) {
       provider: options.provider, kind: options.kind, result: 'passed', steps: live.plan.steps.length, accepted: 2, reuses: loop.reuses,
       ...telemetry
     }
+  } catch (error) {
+    if (adaptive) adaptive.snapshot(measuredRunId && manager ? manager.get(measuredRunId) : null)
+    throw error
   } finally {
     clearTimeout(clock)
     process.removeListener('SIGINT', signal)
