@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { specialistInput } from './sessionLoop'
+import { MAP_MODES } from '../projectMap/contracts'
 import { prepareCiWatch } from './ciWatch'
 import { constants as fsConstants, promises as fsp } from 'node:fs'
 import path from 'node:path'
@@ -181,6 +182,7 @@ export type HarnessToolAudience = 'root' | 'spawners' | 'all'
 /** Harness tools that return at once; every other harness tool waits on the user (the node shows "waiting"). */
 const NON_BLOCKING_TOOLS = new Set<string>([
   'specialist',
+  'project_map',
   PLAN_TOOLS.set,
   PLAN_TOOLS.update,
   PLAN_TOOLS.complete,
@@ -1481,10 +1483,29 @@ const watchCi = defineTool({
   }
 })
 
+export const projectMapTool = defineTool({
+  name: 'project_map',
+  audience: 'root',
+  ownDescription: true,
+  description: 'Locate declarations, dependencies and tests, or active engagement notes, charter and knowledge. Use query, mode impact for changes or outline for orientation. Follow a result with ref or file and optional line. Budget is characters. Use fresh for a full repeat. Verify source data before acting.',
+  inputSchema: z.object({
+    query: z.string().trim().min(1).max(500).optional(), mode: z.enum(MAP_MODES).optional(),
+    file: z.string().trim().min(1).max(1024).optional(), budget: z.number().int().min(480).max(6200).optional(),
+    ref: z.string().regex(/^m[1-9]\d{0,7}$/).optional(), line: z.number().int().min(1).max(300000).optional(),
+    fresh: z.boolean().optional()
+  }).strict(),
+  async handler(ctx, args, _hooks, caller) {
+    if (!ctx.projectMap || ctx.bridgedChild || caller.agentId !== ROOT_AGENT_ID ||
+        (caller.roleId && !ctx.roles.some(r => r.reportsTo === null && r.id === caller.roleId)))
+      return 'REFUSED: only the identified project lead can navigate this project.'
+    return ctx.projectMap.lookup(args)
+  }
+})
+
 export const specialistTool = defineTool({
   name: 'specialist',
   audience: 'root',
-  description: 'Prepare a worker with name, role (access slug), objective, method or reuse (source id), check and complexity (sets tier and effort). Pass private facts by handoff or inputLines (1-based user lines, same connection). Optional step, after step IDs, when, model or tier, effort. With versioned id, revise, release with evidence, guide with facts or a revised method, accept or retire with evidence, or retry with evidence and corrected inputs or method. Summary is public. status lists versions. models with role lists eligible IDs.',
+  description: 'Prepare with name, role slug, objective, method or reuse, check and complexity for automatic staffing. Optional procedure steps, sources (project_map refs checked at dispatch and acceptance), handoff or inputLines (1-based user lines), step, after IDs, when, model or tier, effort. With versioned id revise, release with evidence, guide, accept or retire with evidence, or retry with evidence and changed inputs or method. For edited sources accept with refreshed refs and evidence. Summary is public. status lists versions. models lists eligible IDs for role.',
   inputSchema: specialistInput,
   async handler(ctx, args, _hooks, caller) {
     if (!ctx.sessionLoop || ctx.bridgedChild || caller.agentId !== ROOT_AGENT_ID ||
@@ -1492,7 +1513,7 @@ export const specialistTool = defineTool({
       return 'REFUSED: only the identified team lead can manage specialists.'
     }
     if (args.action === 'guide') return await ctx.sessionLoop.guide?.(args) ?? 'REFUSED: this worker cannot receive a correction.'
-    return ctx.sessionLoop.command(args)
+    return ctx.sessionLoop.checkedCommand?.(args) ?? ctx.sessionLoop.command(args)
   }
 })
 
@@ -3494,10 +3515,12 @@ export function harnessToolsFor(ctx: RuntimeContext, hooks: HarnessToolHooks = {
   // Codex-style skill tools are offered even when the run starts with no skills: a skill approved mid-run through
   // propose_skills is in effect at once, and an adapter fixes its tool list when a thread starts.
   const skillTools = options.nativeSkills ? [] : skillToolDefs()
-  if (ctx.run.kind === 'work' && ctx.run.team === 'single') return bind([...singleToolDefs(engagement), ...(engagement ? [knowledgeRecallTool] : []), ...skillTools, ...selfKnowledgeDefsFor('single'), ...todoDefs(ctx)], ctx, hooks)
+  const navigation = ctx.projectMap && !ctx.bridgedChild ? [projectMapTool] : []
+  if (ctx.run.kind === 'work' && ctx.run.team === 'single') return bind([...singleToolDefs(engagement), ...navigation, ...(engagement ? [knowledgeRecallTool] : []), ...skillTools, ...selfKnowledgeDefsFor('single'), ...todoDefs(ctx)], ctx, hooks)
   // Engagement work runs: the context notes and the knowledge graph (every role); never single, quick or setup-like runs.
   const defs = [...WORK_TOOL_DEFS, ...(engagement ? [engagementContextTool, knowledgeRecallTool, knowledgeTool] : []), ...skillTools, ...selfKnowledgeDefsFor('work'), ...todoDefs(ctx)]
   if (ctx.sessionLoop && !ctx.bridgedChild) defs.push(specialistTool)
+  defs.push(...navigation)
   // Bridged reports: delegate_agent only when the run has bridged roles and the adapter does not route them through its own spawn tool.
   if (ctx.bridge && !ctx.bridgedChild && !options.bridgeThroughSpawn && ctx.bridge.roles().length) defs.push(delegateAgentTool)
   // A bridged child session's root is a report: no 'root'-audience tools (plan, proposals, org change, messaging, ask_user).
@@ -3526,9 +3549,9 @@ export interface HarnessToolCatalogEntry {
  */
 export function harnessToolCatalog(): HarnessToolCatalogEntry[] {
   const kinds: [HarnessToolRunKind, HarnessToolDef[]][] = [
-    ['work', [...WORK_TOOL_DEFS, ...skillToolDefs(), ...selfKnowledgeDefsFor('work'), todoListTool, specialistTool]],
+    ['work', [...WORK_TOOL_DEFS, ...skillToolDefs(), ...selfKnowledgeDefsFor('work'), todoListTool, specialistTool, projectMapTool]],
     ['engagement-work', [engagementContextTool, knowledgeRecallTool, knowledgeTool]],
-    ['single', [...SINGLE_TOOL_DEFS, knowledgeRecallTool, ...skillToolDefs(), ...selfKnowledgeDefsFor('single'), todoListTool]],
+    ['single', [...SINGLE_TOOL_DEFS, projectMapTool, knowledgeRecallTool, ...skillToolDefs(), ...selfKnowledgeDefsFor('single'), todoListTool]],
     ['quick', [...QUICK_TOOL_DEFS, ...selfKnowledgeDefsFor('quick'), todoListTool]],
     ['setup', [...SETUP_TOOL_DEFS, ...selfKnowledgeDefsFor('setup')]],
     ['mcp-assist', [...MCP_ASSIST_TOOL_DEFS, ...selfKnowledgeDefsFor('mcp-assist')]],

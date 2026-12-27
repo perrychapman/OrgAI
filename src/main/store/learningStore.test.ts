@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_LEARNING, type LearningPolicy, type LearningRequest, type Observation } from '../../shared/learning'
-import { learningRequest, recordLearning, sharedLearning } from './learningStore'
+import type { ProjectMemory } from '../../shared/projectMemory'
+import { canRecordLearning, learningRequest, recordLearning, sharedLearning } from './learningStore'
 
 const now = Date.UTC(2026, 11, 19)
 const day = 24 * 60 * 60 * 1000
@@ -26,6 +27,17 @@ function sample(runId: string, extra: Partial<Observation> = {}): Observation {
     task: { kind: 'implementation', complexity: 'standard', risky: false, ambiguous: false, parallel: true },
     tier: 'everyday', effort: 'medium', goal: 'speed', outcome: 'passed',
     agents: 2, retries: 0, interventions: 0, wait: 125, ...extra
+  }
+}
+
+function digest(index: number) {
+  return index.toString(16).padStart(32, '0')
+}
+
+function practice(extra: Partial<ProjectMemory> = {}): ProjectMemory {
+  return {
+    kind: 'code', complexity: 'standard', scope: 'ab'.repeat(16), topics: [digest(1)],
+    anchors: [digest(2) + ':' + digest(3)], steps: ['trace', 'verify'], result: 'accepted', applied: true, ...extra
   }
 }
 
@@ -91,6 +103,7 @@ describe('learning request validation', () => {
     for (const dir of [dataDir, cliData]) {
       expect(() => learningRequest(dir, { projectId: 'project', action: 'read' })).toThrow('desktop app only')
       recordLearning(dir, 'project', [sample('run')])
+      expect(canRecordLearning(dir, 'project', now - 1)).toBe(false)
       expect(sharedLearning(dir, 'project')).toEqual([])
       expect(existsSync(join(dir, 'learning'))).toBe(false)
     }
@@ -143,6 +156,56 @@ describe('local learning', () => {
     expect(read().entries[0].outcome).toBe('unknown')
     expect(change('accept','old').entries[0].outcome).toBe('passed')
   })
+
+  it('round-trips bounded project memory alongside historical metric rows', () => {
+    const old = sample('old')
+    const entry = sample('procedure', { memory: practice({
+      kind: 'engagement', complexity: 'critical', result: 'revised', applied: false,
+      topics: Array.from({ length: 16 }, (_, i) => digest(i)),
+      anchors: Array.from({ length: 6 }, (_, i) => digest(i) + ':' + digest(i + 1)),
+      steps: ['locate', 'compare', 'reconcile', 'exceptions', 'cite']
+    }) })
+    const minimal = sample('minimal', { memory: practice({ anchors: [], steps: ['verify'], result: 'rejected' }) })
+    recordLearning(dataDir, 'project', [old])
+    recordLearning(dataDir, 'project', [entry])
+    recordLearning(dataDir, 'project', [minimal])
+    expect(read().entries).toEqual([minimal, entry, old])
+    expect(JSON.parse(readFileSync(file(), 'utf8')).runs[1].entries[0].memory).toEqual(entry.memory)
+    expect(read('another-project').entries).toEqual([])
+  })
+
+  it('rejects malformed memory at ingestion and on disk without evaluating getters', () => {
+    recordLearning(dataDir, 'project', [sample('run', { memory: practice() })])
+    const previous = readFileSync(file(), 'utf8')
+    const valid = practice()
+    const getter = vi.fn(() => digest(1))
+    const accessor = Object.defineProperty({ ...valid }, 'scope', { get: getter })
+    const arrayAccessor = Object.defineProperty([digest(1)], '0', { get: getter })
+    const invalid: unknown[] = [
+      null, { ...valid, command: 'run arbitrary code' }, accessor, Object.create(valid),
+      { ...valid, kind: 'assistant' }, { ...valid, complexity: 'small' }, { ...valid, applied: 1 },
+      { ...valid, result: 'corrected' }, { ...valid, scope: 'AB'.repeat(16) }, { ...valid, scope: valid.scope + '\n' },
+      { ...valid, topics: [] }, { ...valid, topics: new Array(1) }, { ...valid, topics: arrayAccessor },
+      { ...valid, topics: Object.assign([digest(1)], { text: 'private text' }) },
+      { ...valid, topics: [digest(1), digest(1)] }, { ...valid, topics: ['README.md'] },
+      { ...valid, topics: Array.from({ length: 17 }, (_, i) => digest(i)) },
+      { ...valid, anchors: [digest(1)] }, { ...valid, anchors: [valid.anchors[0], valid.anchors[0]] },
+      { ...valid, anchors: Array.from({ length: 7 }, (_, i) => digest(i) + ':' + digest(i + 1)) },
+      { ...valid, steps: [] }, { ...valid, steps: ['locate', 'locate'] }, { ...valid, steps: ['arbitrary command'] },
+      { ...valid, steps: ['locate', 'trace', 'compare', 'isolate', 'verify', 'cite'] }
+    ]
+    for (const memory of invalid) {
+      recordLearning(dataDir, 'project', [sample('run'), sample('run', { roleId: 'helper', memory: memory as ProjectMemory })])
+      expect(readFileSync(file(), 'utf8')).toBe(previous)
+    }
+    expect(getter).not.toHaveBeenCalled()
+    const stored = JSON.parse(previous)
+    stored.runs[0].entries[0].memory.steps = ['hidden instructions']
+    writeFileSync(file(), JSON.stringify(stored))
+    expect(read()).toMatchObject({ policy: { mode: 'off' }, entries: [] })
+    expect(canRecordLearning(dataDir, 'project', now - 1)).toBe(false)
+  })
+
   it('refuses redirected staffing history before mutating learning',()=>{
     recordLearning(dataDir,'project',[sample('run')])
     const target=join(dataDir,'unrelated')
@@ -154,7 +217,8 @@ describe('local learning', () => {
   })
   it('retains review decisions across retries, accepts only unknown run totals, and forgets the whole run', () => {
     const root = sample('run', { outcome: 'unknown' })
-    const assignment = sample('run', { roleId: 'helper', outcome: 'unknown' })
+    const memory = practice({ result: 'revised' })
+    const assignment = sample('run', { roleId: 'helper', outcome: 'unknown', memory })
     recordLearning(dataDir, 'project', [root, assignment])
     expect(change('accept', 'run').entries.map((entry) => entry.outcome)).toEqual(['passed', 'unknown'])
     recordLearning(dataDir, 'project', [root, assignment])
@@ -162,9 +226,12 @@ describe('local learning', () => {
     expect(change('correct', 'run').entries.map((entry) => entry.outcome)).toEqual(['corrected', 'corrected'])
     recordLearning(dataDir, 'project', [root, assignment])
     expect(read().entries[0].outcome).toBe('corrected')
+    expect(read().entries[1]).toMatchObject({ outcome: 'corrected', memory })
     expect(change('forget', 'run').entries).toEqual([])
     expect(readFileSync(file(), 'utf8')).not.toContain(root.model)
-    recordLearning(dataDir, 'project', [root])
+    expect(readFileSync(file(), 'utf8')).not.toContain(memory.scope)
+    expect(canRecordLearning(dataDir, 'project', now - 1, 'run')).toBe(false)
+    recordLearning(dataDir, 'project', [root, assignment], now - 1)
     expect(read().entries).toEqual([])
     recordLearning(dataDir, 'project', [sample('failed', { outcome: 'failed', failure: 'reasoning' })])
     expect(change('accept', 'failed').entries[0].outcome).toBe('failed')
@@ -172,17 +239,23 @@ describe('local learning', () => {
 
   it('keeps the latest bounded history, expires old runs, and resets history without changing a valid policy', () => {
     const policy = setPolicy('project', { mode: 'adaptive' }).policy
+    const forgotten = sample('forgotten', { at: now - 400, memory: practice() })
+    recordLearning(dataDir, 'project', [forgotten])
+    change('forget', forgotten.runId)
     for (let n = 1; n <= 203; n++) {
-      recordLearning(dataDir, 'project', [sample('run-' + n, { at: now - 300 + n })])
+      recordLearning(dataDir, 'project', [sample('run-' + n, { at: now - 300 + n, memory: practice() })])
     }
     expect(read().entries).toHaveLength(200)
-    expect(read().entries[0].runId).toBe('run-203')
+    expect(read().entries[0]).toMatchObject({ runId: 'run-203', memory: practice() })
     expect(read().entries.at(-1)?.runId).toBe('run-4')
+    recordLearning(dataDir, 'project', [{ ...forgotten, at: now }], forgotten.at - 1)
+    expect(read().entries.some((entry) => entry.runId === forgotten.runId)).toBe(false)
     vi.setSystemTime(now + 91 * day)
     expect(read().entries).toEqual([])
     const entry = sample('next', { at: Date.now() })
     recordLearning(dataDir, 'project', [entry])
     expect(read().entries).toEqual([entry])
+    expect(readFileSync(file(), 'utf8')).not.toContain(practice().scope)
     expect(learningRequest(dataDir, { projectId: 'project', action: 'reset' })).toEqual({
       policy, entries: [], lessons: [], shared: 0
     })
@@ -192,6 +265,35 @@ describe('local learning', () => {
     const newer = sample('newer', { at: Date.now() })
     recordLearning(dataDir, 'project', [newer])
     expect(read().entries).toEqual([newer])
+  })
+
+  it('ignores late writes from runs invalidated by Off or Reset', () => {
+    const memory = practice()
+    const prior = sample('prior', { memory })
+    recordLearning(dataDir, 'project', [prior], now - 10)
+    expect(setPolicy('project', { mode: 'off' }).entries).toEqual([prior])
+    vi.setSystemTime(now + 1)
+    expect(canRecordLearning(dataDir, 'project', Date.now())).toBe(false)
+    recordLearning(dataDir, 'project', [sample('off', { at: Date.now(), memory: practice() })], now - 1)
+    vi.setSystemTime(now + 2)
+    expect(setPolicy('project', { mode: 'adaptive' }).entries).toEqual([prior])
+    vi.setSystemTime(now + 3)
+    for (const startedAt of [now - 1, now, now + 1, now + 2]) {
+      expect(canRecordLearning(dataDir, 'project', startedAt)).toBe(false)
+      recordLearning(dataDir, 'project', [sample('late', { at: Date.now(), memory: practice() })], startedAt)
+    }
+    expect(read().entries).toEqual([prior])
+    const startedAt = Date.now()
+    expect(canRecordLearning(dataDir, 'project', startedAt)).toBe(true)
+    learningRequest(dataDir, { projectId: 'project', action: 'reset' })
+    vi.setSystemTime(now + 4)
+    const afterReset = sample('after-reset', { at: Date.now(), memory: practice() })
+    recordLearning(dataDir, 'project', [afterReset], startedAt)
+    expect(canRecordLearning(dataDir, 'project', startedAt)).toBe(false)
+    expect(read().entries).toEqual([])
+    expect(readFileSync(file(), 'utf8')).not.toContain(memory.scope)
+    recordLearning(dataDir, 'project', [afterReset], Date.now())
+    expect(read().entries).toEqual([afterReset])
   })
 
   it('fails closed for corrupt, foreign and oversized state and permits an explicit reset', () => {
@@ -241,7 +343,7 @@ describe('local learning', () => {
 describe('shared learning', () => {
   it('requires opt-in on both sides, shares only anonymized run totals, and excludes the requesting project', () => {
     recordLearning(dataDir, 'source-private', [
-      sample('run-private', { cost: 2.5, failure: 'transient', recovered: true, shadow: 'private text' }),
+      sample('run-private', { cost: 2.5, failure: 'transient', recovered: true, shadow: 'private text', memory: practice() }),
       sample('run-private', { roleId: 'private-role', wait: 9999 })
     ])
     recordLearning(dataDir, 'recipient', [sample('own', { wait: 9999 })])
@@ -254,6 +356,7 @@ describe('shared learning', () => {
       outcome: 'unknown', agents: 2, retries: 0, interventions: 0, effort: 'medium', tier: 'everyday', wait: 125, cost: 2.5
     }])
     expect(read('recipient').shared).toBe(1)
+    expect(read('recipient').entries.every((entry) => entry.memory === undefined)).toBe(true)
     expect(sharedLearning(dataDir, 'unregistered')).toEqual([])
     setPolicy('source-private', { mode: 'off', shareStats: true })
     expect(sharedLearning(dataDir, 'recipient')).toEqual([])

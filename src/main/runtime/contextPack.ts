@@ -2,6 +2,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, read
 import { isAbsolute, join, resolve } from 'node:path'
 import { canonicalDeep, isInside, isInsideEither, isNetworkPath, isTrustRestrictedRun } from '../quick/scratch'
 import { checkSelfControlDenial, vaultPrefixProtections } from './selfControlGate'
+import { searchReaches } from './referenceDirectories'
 
 /**
  * Context pack on spawn (docs/design/split-execution.md 3.2): the lead names files on its spawn call, and the harness
@@ -400,6 +401,8 @@ function firstChecks(pack: ContextPack, paths: unknown[], index: number, callerC
 
 /** What openGuardedFile needs: the folders a file may be in and the protected set, prepared once per build or call. */
 export interface GuardedReadOptions {
+  /** A bounded synchronous batch under one physical project root. */
+  batch?: boolean
   /** Relative paths given to the self-control gate resolve here. */
   callerCwd: string
   readRoots: readonly string[]
@@ -410,6 +413,9 @@ export interface GuardedReadOptions {
 }
 
 export interface GuardedReadState {
+  /** Proves the entire physical tree disjoint from protected roots, for
+   * one synchronous stretch only. Does not authorize following a link. */
+  separateTree?: () => boolean
   roots: string[]
   lexicallyInside: (abs: string) => boolean
   protectedPaths: readonly string[]
@@ -448,7 +454,28 @@ export function guardedReadState(opts: GuardedReadOptions): GuardedReadState {
     return deepKeys
   }
   if (!pinned && shallowKeys !== null) deepSet()
-  return { roots, lexicallyInside, protectedPaths: opts.protectedPaths, callerCwd: opts.callerCwd, platform, openFlags: contextPackOpenFlags(platform), pinned, shallowKeys, deepSet }
+  const state:GuardedReadState = { roots, lexicallyInside, protectedPaths: opts.protectedPaths,
+    callerCwd: opts.callerCwd, platform, openFlags: contextPackOpenFlags(platform), pinned, shallowKeys, deepSet }
+  if (opts.batch && roots.length === 1 && roots[0] === opts.callerCwd && platform === process.platform &&
+      !opts.pathsUnavailable && opts.protectedPaths.every(p=>isAbsolute(p) && !isNetworkPath(p))) {
+    // Same protection set and realPathTurn lifetime as the per-file gate.
+    // A recursive search checks both directions including protected files
+    // below the project and any prefix-protected vault. Always use the
+    // ordinary gate for overlaps or aliases. Handle and inode checks apply
+    // independently to every file, even in a disjoint tree.
+    const refs = state.protectedPaths = Object.freeze([...opts.protectedPaths])
+    const root = roots[0]
+    let separate:boolean|undefined
+    state.separateTree = () => {
+      if (separate !== undefined) return separate
+      queueMicrotask(()=>{ separate = undefined })
+      try {
+        return separate = realpathSync.native(root) === root &&
+          searchReaches(root,undefined,refs,root,{platform,prefixed:vaultPrefixProtections(refs,platform)}) === null
+      } catch { return separate = false }
+    }
+  }
+  return state
 }
 
 /** An open, checked regular file (the caller reads from `fd` and closes it), or why it was not opened. */
@@ -485,7 +512,9 @@ export function openGuardedFile(abs: string, s: GuardedReadState, beforeOpen?: (
   }
   // Outside first: a link that leaves the roots must not say whether its target is a control file.
   if (outsideRoots(real, s.roots)) return { reason: OUTSIDE }
-  if (gate(abs) || gate(real)) return { reason: CONTROL }
+  if (abs !== real || !s.separateTree?.()) {
+    if (gate(abs) || (abs !== real && gate(real))) return { reason: CONTROL }
+  }
   const refused = beforeOpen?.(real)
   if (refused) return { reason: refused }
   try {

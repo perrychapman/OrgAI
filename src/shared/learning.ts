@@ -29,6 +29,8 @@ export const failures = ['transient','context','dependency','workspace','permiss
 export type Failure = typeof failures[number]
 export type Outcome = 'passed' | 'failed' | 'unknown' | 'corrected'
 export interface Observation {
+  /** Project-local procedures and opaque source identities. Never pooled. */
+  memory?: import('./projectMemory').ProjectMemory
   runId: string
   at: number
   task: TaskShape

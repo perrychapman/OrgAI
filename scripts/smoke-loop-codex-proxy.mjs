@@ -2,7 +2,7 @@
 // Add --capped to verify that an everyday/medium worker ceiling constrains critical work.
 // The bundled app-server sends real Responses requests through OrgAI's proxy relay to a finite local fixture.
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
@@ -23,8 +23,14 @@ const assignments = [
   { step: 'p1', name: 'First check', complexity: 'simple', tier: 'fast', effort: 'low', marker: 'OFFLINE-FIRST-CHECK', result: 'CHECK 17' },
   { step: 'p2', name: 'Second check', complexity: 'critical', ...workerLimit, marker: 'OFFLINE-SECOND-CHECK', result: 'CHECK 26' }
 ]
-const tools = new Set(['set_plan', 'specialist', 'orgai_update_plan', 'complete_plan'])
-const observations = { stage: 'setup', workerLimit, requests: 0, rootRequests: 0, workers: [] }
+const tools = new Set(['set_plan', 'project_map', 'specialist', 'orgai_update_plan', 'complete_plan'])
+const mapRoleTools = ['Read', 'Glob', 'Grep']
+const sourceFile = 'loop-total.ts'
+const sourceLine = 'export const LOOPBACK_TOTAL = 17'
+const procedure = ['trace', 'verify']
+const procedureText = 'Trace dependencies → Verify the result.'
+const observations = { stage: 'setup', workerLimit, requests: 0, rootRequests: 0, workers: [],
+  mapLookup: false, invalidRefRejected: false, transcriptRedacted: false }
 const jiti = createJiti(import.meta.url, { fsCache: false, alias: { '@shared': fileURLToPath(new URL('../src/shared', import.meta.url)) } })
 const load = (path) => jiti.import(fileURLToPath(new URL('../src/main/' + path, import.meta.url)))
 
@@ -88,7 +94,45 @@ function call(body, name, args) {
   }
 }
 
-function fixtureOutput(body, record) {
+function toolResult(body, id) {
+  const item = body.input?.find(item => item.type === 'function_call_output' && item.call_id === id)
+  check(item, 'missing-responses-tool-result')
+  return typeof item.output === 'string' ? item.output : item.output?.map(part => part.text ?? '').join('') ?? ''
+}
+
+function prepare(body, item, ref) {
+  return call(body, 'specialist', {
+    action: 'prepare', name: item.name, role: 'checker', step: item.step,
+    objective: `Check the total marked ${item.marker}.`, complexity: item.complexity,
+    method: 'Compute the supplied arithmetic total.', check: `Return ${item.result}.`, sources: [ref], procedure
+  })
+}
+
+function verifyTranscript(record) {
+  const transcript = record?.transcript ?? []
+  const mapTool = 'mcp__orgai__project_map'
+  const specialistTool = 'mcp__orgai__specialist'
+  const uses = transcript.filter(({ block }) => block.kind === 'tool_use' && [mapTool, specialistTool].includes(block.name))
+  check(uses.filter(({ block }) => block.name === mapTool).length === 1 &&
+    uses.filter(({ block }) => block.name === specialistTool).length === 2 * assignments.length + 1, 'missing-persisted-tool-calls')
+  let refusals = 0
+  for (const { agentId, block } of uses) {
+    const lookup = block.name === mapTool
+    const input = block.input
+    check(agentId === 'root' && (lookup ? JSON.stringify(input) === '{"mode":"find"}' :
+      JSON.stringify(input) === '{"action":"prepare"}' ||
+      (input?.action === 'accept' && /^s\d+\.\d+$/.test(input.id) && Object.keys(input).length === 2)), 'private-tool-input-persisted')
+    const result = transcript.find(({ agentId, block: entry }) =>
+      agentId === 'root' && entry.kind === 'tool_result' && entry.toolUseId === block.id)?.block
+    if (result?.isError) refusals++
+    check(result?.content === (lookup ? 'Project map consulted.' : result?.isError ? 'Specialist request declined.' :
+      'Specialist request recorded. See Plan for details.') && !result.parts, 'private-tool-result-persisted')
+  }
+  const saved = JSON.stringify(record)
+  check(refusals === 1 && !saved.includes(fakeToken) && !saved.includes(sourceLine) && !saved.includes(sourceFile), 'private-source-persisted')
+}
+
+function fixtureOutput(body, wire, record, state) {
   const candidates = assignments.filter(item => body.input?.some(input => input.role === 'user' &&
     input.content?.some(part => typeof part.text === 'string' && part.text.includes(item.marker))))
   check(candidates.length < 2, 'responses-worker-identity-ambiguous')
@@ -101,6 +145,9 @@ function fixtureOutput(body, record) {
     check(body.model === models[item.tier], 'wrong-worker-model-on-wire')
     check(body.reasoning?.effort === item.effort, 'wrong-worker-effort-on-wire')
     check(body.tools?.length === 0, 'worker-tools-on-wire')
+    const brief = JSON.stringify(body.input)
+    check(observations.invalidRefRejected && brief.includes(procedureText) && !wire.includes(sourceLine) && !wire.includes(sourceFile),
+      'wrong-specialist-brief')
     return message(item.result)
   }
 
@@ -108,16 +155,36 @@ function fixtureOutput(body, record) {
   check(body.model === models.everyday, 'wrong-root-model-on-wire')
   check(body.tools?.length > 0 && body.tools.every(item => item.type === 'function' && tools.has(item.name)), 'unexpected-root-tools-on-wire')
   if (observations.rootRequests === 1) {
+    check(body.tools.find(tool => tool.name === 'project_map')?.parameters?.properties?.file?.type === 'string',
+      'missing-responses-map-schema')
+    const lookup = call(body, 'project_map', { file: sourceFile, line: 2 })
+    state.lookupId = lookup.call_id
+    return lookup
+  }
+  if (!observations.mapLookup) {
+    const text = toolResult(body, state.lookupId)
+    check(text.trim().startsWith('{'), 'responses-map-lookup-refused')
+    const { results } = JSON.parse(text)
+    check(results?.length === 1 && results[0].ref === 'm1' && results[0].file === sourceFile &&
+      results[0].lines?.some(line => line.includes(sourceLine)), 'wrong-responses-map-result')
+    observations.mapLookup = true
     return call(body, 'set_plan', { goal: 'Check two fixture totals', steps: assignments.map(item => ({ title: item.name })) })
   }
-  const item = assignments.find(item => !record?.sessionLoop?.specialists.some(row => row.stepId === item.step))
-  if (item) {
-    return call(body, 'specialist', {
-      action: 'prepare', name: item.name, role: 'checker', step: item.step,
-      objective: `Check the total marked ${item.marker}.`, complexity: item.complexity,
-      method: 'Compute the supplied arithmetic total.', check: `Return ${item.result}.`
-    })
+  if (!state.invalidRefId) {
+    const properties = body.tools.find(tool => tool.name === 'specialist')?.parameters?.properties
+    check(properties?.sources?.items?.type === 'string' &&
+      procedure.every(step => properties?.procedure?.items?.enum?.includes(step)), 'missing-responses-specialist-schema')
+    const invalid = prepare(body, assignments[0], 'm99')
+    state.invalidRefId = invalid.call_id
+    return invalid
   }
+  if (!observations.invalidRefRejected) {
+    check(toolResult(body, state.invalidRefId).startsWith('REFUSED: look up the current project evidence'), 'unissued-source-accepted')
+    check((record?.sessionLoop?.specialists.length ?? 0) === 0, 'unissued-source-prepared-specialist')
+    observations.invalidRefRejected = true
+  }
+  const item = assignments.find(item => !record?.sessionLoop?.specialists.some(row => row.stepId === item.step))
+  if (item) return prepare(body, item, 'm1')
   const checking = record.sessionLoop.specialists.find(item => item.phase === 'checking')
   if (checking) {
     const item = assignments.find(item => item.step === checking.stepId)
@@ -138,7 +205,7 @@ function fixtureOutput(body, record) {
 function projectFor(cwd) {
   const role = (id, name, reportsTo, tier, effort) => ({
     id, slug: id, name, reportsTo, prompt: 'Use the supplied synthetic text only.', description: name,
-    responsibilities: [], tools: [], model: models[tier], tier, effort,
+    responsibilities: [], tools: id === 'lead' ? mapRoleTools : [], model: models[tier], tier, effort,
     canSpawn: id === 'lead', spawnable: id === 'lead' ? ['checker'] : [], position: { x: 0, y: 0 }, color: '#555555'
   })
   const now = new Date().toISOString()
@@ -172,7 +239,9 @@ async function run() {
   const scratch = mkdtempSync(join(tmpdir(), 'orgai-codex-loopback-'))
   const env = isolateEnvironment(scratch)
   let manager
+  let store
   let runId
+  let verifiedRunId
   let fixture
   let rejected
   let reject
@@ -191,11 +260,12 @@ async function run() {
     const { log } = await load('log.ts')
     for (const level of Object.keys(log)) log[level] = () => {}
     console.log = console.info = console.warn = console.error = console.debug = () => {}
-    const [{ RunManager }, { RunStore }, { CodexAdapter }, { CodexAppServer }, binary] = await Promise.all([
-      load('runtime/runManager.ts'), load('store/runs.ts'), load('runtime/codex.ts'),
+    const [{ RunManager }, { RunStore }, { ProjectStore }, { CodexAdapter }, { CodexAppServer }, binary] = await Promise.all([
+      load('runtime/runManager.ts'), load('store/runs.ts'), load('store/projects.ts'), load('runtime/codex.ts'),
       load('runtime/codexAppServer.ts'), bundledBinary()
     ])
 
+    const state = {}
     fixture = createServer(async (request, response) => {
       try {
         check(request.socket.remoteAddress === '127.0.0.1' && request.method === 'POST' && request.url === '/v1/responses', 'unexpected-fixture-route')
@@ -203,7 +273,9 @@ async function run() {
         check(++observations.requests <= 25, 'too-many-fixture-requests')
         const body = await readResponsesBody(request)
         check(body.stream === true, 'responses-stream-required')
-        respond(response, fixtureOutput(body, runId ? manager.get(runId) : undefined))
+        const wire = JSON.stringify(body)
+        check(!wire.includes(fakeToken), 'fixture-token-in-responses-body')
+        respond(response, fixtureOutput(body, wire, runId ? manager.get(runId) : undefined, state))
       } catch (error) {
         fail(error instanceof Failure ? error.message : 'fixture-response-failed')
         response.writeHead(400).end()
@@ -281,10 +353,13 @@ async function run() {
       openaiBaseUrl: origin + '/v1', tierModels: models, models: Object.values(models), env,
       pricing: Object.fromEntries(catalog.map(item => [item.id, item.price]))
     }
-    const cwd = join(scratch, 'project')
+    const cwd = join(realpathSync.native(scratch), 'project')
     const dataDir = join(scratch, 'data')
     mkdirSync(cwd)
-    const store = new RunStore(dataDir)
+    writeFileSync(join(cwd, sourceFile), `// ${fakeToken}\n${sourceLine}\n`)
+    store = new RunStore(dataDir)
+    const projects = new ProjectStore(dataDir, { home: scratch })
+    const project = projects.save(projectFor(cwd))
     const observe = (event) => {
       if (event.type.endsWith('.request')) fail('unexpected-orgai-interaction')
       if (event.type === 'run.status' && ['error', 'paused'].includes(event.status)) {
@@ -298,16 +373,18 @@ async function run() {
     manager = new RunManager({ codex: {
       id: 'codex', complete: async () => { throw new Failure('unexpected-helper-completion') },
       start(ctx) {
-        check(ctx.sessionLoop && ctx.connection === connection && ctx.roles.length === 2 && ctx.mcpServers().length === 0,
+        check(ctx.sessionLoop && ctx.projectMap && ctx.project.path === cwd && ctx.connection === connection &&
+          ctx.roles.length === 2 && ctx.roles.every(role => role.id === 'lead' ? role.tools.length === mapRoleTools.length &&
+            mapRoleTools.every(tool => role.tools.includes(tool)) : role.tools.length === 0) && ctx.mcpServers().length === 0,
           'unsafe-or-invalid-runtime-context')
         runId = ctx.run.id
         return adapter.start(ctx)
       }
     } }, observe, store, {}, () => 5, {
-      dataDir, noWaitPolicy: true, catalog: () => catalog, resolveConnection: () => connection
+      dataDir, noWaitPolicy: true, catalog: () => catalog, resolveConnection: () => connection, resolveProject: id => projects.get(id)
     })
     observations.stage = 'orgai-start'
-    const run = await Promise.race([manager.start({ project: projectFor(cwd), prompt: 'Run the two local arithmetic checks.' }), failure])
+    const run = await Promise.race([manager.start({ project, prompt: 'Run the two local arithmetic checks.' }), failure])
     let saved
     for (;;) {
       saved = manager.get(run.id)
@@ -326,9 +403,11 @@ async function run() {
         agent?.result === assignment.result && agent.model === models[assignment.tier], 'accepted-specialist-mismatch')
       check(staffing?.model === agent.model && staffing?.tier === assignment.tier && staffing?.effort === assignment.effort,
         'staffing-record-mismatch')
+      check(item.practice?.sources === 1 && JSON.stringify(item.practice.steps) === JSON.stringify(procedure), 'unbound-specialist-practice')
     }
     check(observations.workers.length === assignments.length && saved.plan.steps.every(step => step.status === 'done'), 'incomplete-fixture')
-    observations.stage = 'verified'
+    check(observations.mapLookup && observations.invalidRefRejected, 'incomplete-project-map-fixture')
+    verifiedRunId = run.id
   } finally {
     clearTimeout(timer)
     process.removeListener('SIGINT', stopOnSignal)
@@ -337,6 +416,12 @@ async function run() {
     try {
       if (manager) await Promise.race([manager.stopAll({ reason: 'quit' }),
         sleep(5_000, undefined, { signal: stop.signal }).then(() => { throw new Failure('runtime-cleanup-timeout') })])
+      if (verifiedRunId) {
+        observations.stage = 'transcript'
+        verifyTranscript(store.getRecord(verifiedRunId))
+        observations.transcriptRedacted = true
+        observations.stage = 'verified'
+      }
     } finally {
       stop.abort()
       for (const client of clients) client.close()

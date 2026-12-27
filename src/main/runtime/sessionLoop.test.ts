@@ -7,6 +7,9 @@ import { ContinuationDriver } from './continuation'
 import { StaffingBook } from './staffingBook'
 import { emptyAgentUsage } from './runUsage'
 import type { RunConnection } from './types'
+import type { LearningSnapshot, Observation } from '@shared/learning'
+import { classifyTask } from '@shared/learningRouter'
+import { chooseProcedure } from './projectMemory'
 
 const route: RunConnection = {
   connection: 'proxy-a', adapter: 'codex',
@@ -22,7 +25,7 @@ const worker = (over: Partial<AgentInstance> = {}): AgentInstance => ({
   costUsd: 0, startedAt: 1234, ...over
 })
 
-function fixture(priced = false, prompt = 'Do it') {
+function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
   const p = project({ maxConcurrentSubagents: 3 })
   p.roles[1].model = 'service/expert'
   p.roles[1].tier = 'deep'
@@ -37,6 +40,7 @@ function fixture(priced = false, prompt = 'Do it') {
   const limits = { available: true, cards: 0, fastInput: 1 }
   ctx.pendingInteractions = () => limits.cards
   const loop = new SessionLoop({ ctx, record, route: r => r.connection ? { ...route, connection: r.connection } : route, available: () => limits.available,
+    history:()=>history,
     models: () => priced ? [
       { tier: 'fast', id: 'service/lookup-1', inputPerMillion: limits.fastInput, outputPerMillion: 3 },
       { tier: 'everyday', id: 'service/writer-a', inputPerMillion: 2, outputPerMillion: 8 },
@@ -58,6 +62,71 @@ function fixture(priced = false, prompt = 'Do it') {
 }
 
 describe('session-owned specialists', () => {
+  it('binds a relevant lookup without forwarding source contents, then checks the same identity again on review',async()=>{
+    const {ctx,call,loop,last,finish}=fixture()
+    const id='a'.repeat(32), other='c'.repeat(32)
+    const versions:Record<string,string>={m1:id+':'+id,m2:id+':'+other,m3:other+':'+other}
+    let current='m1'
+    ctx.projectMap={
+      lookup:async()=>'private source text',modes:()=>['impact'],clear:()=>{},suggest:()=>['m1'],
+      check:async refs=>refs.every(r=>r===current || r==='m3'),signatures:refs=>refs.map(r=>versions[r])
+    }
+    expect(await call('specialist',draft)).toContain('sources m1')
+    expect(last().practice?.sources).toBe(1)
+    const ticket=loop.reserve(spawn)!
+    expect(await ticket.verifyEvidence?.()).toBe(true)
+    expect(ticket.brief).not.toMatch(/private source text|m1|a{32}/)
+    ticket.started('agent')
+    finish()
+    expect(loop.command(check)).toMatch(/^REFUSED/)
+    current='m2'
+    expect(await call('specialist',check)).toMatch(/REFUSED.*refresh/)
+    expect(await call('specialist',{...check,sources:['m3']})).toMatch(/REFUSED.*same sources/)
+    expect(await call('specialist',{...check,sources:['m2']})).toContain('accepted')
+    loop.dispose()
+    expect(loop.experience('agent')).toMatchObject({anchors:[versions.m2],result:'accepted'})
+    expect(JSON.stringify(loop.experience('agent'))).not.toMatch(/private|totals|Reconcile|checksum/)
+  })
+
+  it('does not dispatch a prepared successor after its evidence changes',async()=>{
+    const {ctx,call,loop,last,plan}=fixture()
+    let enabled=true
+    ctx.projectMap={lookup:async()=>'',clear:()=>{},modes:()=>['find'],signatures:()=>['a'.repeat(32)+':'+'b'.repeat(32)],
+      check:async()=>enabled}
+    const start=vi.fn(async()=>{})
+    loop.connect(start)
+    expect(await call('specialist',{...draft,sources:['m1'],after:['p1']})).toContain('preparing')
+    enabled=false
+    plan.steps[0].status='done'
+    loop.changed()
+    await vi.waitFor(()=>expect(last().phase).toBe('blocked'))
+    expect(start).not.toHaveBeenCalled()
+    expect(last().note).toContain('evidence changed')
+  })
+
+  it('rechecks project feedback and staffing before releasing a reservation',async()=>{
+    const history:LearningSnapshot={entries:[],policy:{mode:'adaptive',autonomy:'guided',shareStats:false},shared:0,lessons:[]}
+    const {ctx,loop,last}=fixture(true,'Reconcile charges.',history)
+    const request={...draft,tier:undefined,effort:undefined,complexity:'standard' as const}
+    const procedure=chooseProcedure({ctx,role:ctx.roles[1],route,objective:request.objective,check:request.check,
+      steps:['reconcile','verify'],anchors:[],modes:[],revised:false,complexity:request.complexity})
+    const example=(n:number, cheaper:boolean):Observation=>({
+      runId:'old-'+n, at:Date.now()-5000+n, roleId:'r-eng', task:classifyTask(request.objective),outcome:'passed',
+      connection:route.connection, model:cheaper?'service/lookup-1':'service/writer-a',tier:cheaper?'fast':'everyday',
+      effort:cheaper?'low':'medium',cost:cheaper?0.01:0.04,duration:200,agents:2,interventions:0,retries:0,
+      memory:{...procedure.record,result:'accepted'},goal:'balanced'
+    })
+    for(let i=0;i<5;i++) history.entries.push(example(i,i>=2))
+    expect(loop.command(request)).toContain('Project checks')
+    const ticket=loop.reserve(spawn)!
+    expect(ticket.brief).toContain('Reconcile totals')
+    expect(last()).toMatchObject({projectSamples:5,effort:'low',model:'service/lookup-1',tier:'fast'})
+    expect(ticket.current()).toBe(true)
+    history.entries=[]
+    expect(ticket.current()).toBe(false)
+    expect(ticket.modelRefusal?.('service/lookup-1')).toMatch(/no longer ready/)
+    ticket.cancel()
+  })
   it('prepares an unknown successor during a report, launches it once and transfers only a checked method', async () => {
     const { ctx, loop, plan, last, snapshots, set, call, finish } = fixture()
     const roster = structuredClone(ctx.roles)

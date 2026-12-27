@@ -218,6 +218,19 @@
 .hist-detail .ui-list {
   margin: 0 calc(-1 * var(--space-4));
 }
+.hist-learning-body {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.hist-learning-body [role='status']:empty { display: none; }
+.hist-learning-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
 .hist-steps {
   margin: 0;
   padding: 0;

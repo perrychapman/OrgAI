@@ -1,5 +1,6 @@
 import type { RunRecord, TokenUsage } from '../../shared/types'
 import type { Observation } from '../../shared/learning'
+import type { ProjectMemory } from '../../shared/projectMemory'
 import { classifyTask } from '../../shared/learningRouter'
 import { classifyFailure } from './recoveryPolicy'
 
@@ -7,7 +8,7 @@ const valid = (n: unknown): n is number => typeof n === 'number' && Number.isFin
 const total = (t: TokenUsage): number => t.input + t.output + t.cacheRead + t.cacheWrite
 
 /** Extract bounded, structured evidence without retaining prompts, reports or error text. */
-export function runObservations(record: RunRecord, at: number): Observation[] {
+export function runObservations(record: RunRecord, at: number, experience?: (id:string) => ProjectMemory | undefined): Observation[] {
   const { summary } = record
   const agents = Object.values(record.agents ?? {})
   const root = agents.find((a) => a.id === 'root') ?? agents.find((a) => a.parentId === null)
@@ -83,6 +84,11 @@ export function runObservations(record: RunRecord, at: number): Observation[] {
       rootEntry.recovered = true
     }
     if (failed) entry.failure = classifyFailure(agent.result || agent.activity || '')
+    // A lead review is a procedural signal. Independent receipts still
+    // determine whether an assignment qualifies as a staffing success.
+    const memory = experience?.(agent.id)
+    if (memory && (memory.result === 'rejected' || !failed && summary.status !== 'error' &&
+        (!assignment.stepId || step?.status === 'done'))) entry.memory = memory
     out.push(entry)
   }
   return out

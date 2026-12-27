@@ -11,6 +11,16 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const all = loadChain()
 const sel = (...changedFiles) => selectE2e({ changedFiles, allScripts: all })
 
+test('project learning and navigation select the multi-run desktop check', () => {
+  for (const path of ['src/main/projectMap/service.ts','src/main/runtime/projectMemory.ts','src/main/store/learningStore.ts',
+    'src/renderer/src/components/history/HistoryLearning.tsx','src/shared/projectMemory.ts','scripts/lib/map-bench/evolution.mjs']) {
+    const plan = sel(path)
+    assert.equal(plan.mode,'selected')
+    assert.ok(plan.scripts.includes('project-memory'),path)
+    assert.ok(plan.scripts.includes('engagement'),path)
+  }
+})
+
 test('session specialist changes select the offline team and engagement walks', () => {
   for (const file of ['src/main/runtime/sessionLoop.ts', 'src/main/runtime/sessionLoopTranscript.ts', 'src/main/store/runSessionLoop.ts',
     'src/renderer/src/components/live/SessionSpecialists.tsx', 'src/renderer/src/lib/sessionSpecialists.ts',

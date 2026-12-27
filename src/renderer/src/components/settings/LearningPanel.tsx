@@ -126,8 +126,8 @@ type Destructive =
   | { action: 'reset' | 'forgetShared' }
 
 const confirmations = {
-  correct: { title: 'Mark this outcome as corrected?', body: 'Records a correction to this run’s outcome for performance comparisons and learning.', label: 'Mark corrected' },
-  forget: { title: 'Forget learning for this run?', body: 'Removes this run’s observations from learning history.', label: 'Forget run' },
+  correct: { title: 'Mark this outcome as corrected?', body: 'This run will count as corrected. The lead will reassess similar assignments before reusing past checks.', label: 'Mark corrected' },
+  forget: { title: 'Forget learning for this run?', body: 'Removes the checks and performance data learned from this run. You can still open the session in History.', label: 'Forget run' },
   reset: { title: 'Reset project learning?', body: 'Clears the observations and lessons learned from this project.', label: 'Reset learning' },
   forgetShared: { title: 'Forget shared statistics?', body: 'Clears the shared anonymized statistics used by learning.', label: 'Forget shared statistics' }
 }
@@ -303,9 +303,9 @@ function ProjectLearningPanel({ projectId }: { projectId: string }): ReactElemen
             id={row('mode')}
             title="Learn from runs"
             description={policy.mode === 'adaptive'
-              ? 'Use successful runs to choose a team and avoid repeating mistakes. Your model choices, approvals and spending limits still apply.'
-              : policy.mode === 'shadow' ? 'Keep project results for comparison without changing how new runs start.'
-              : 'Stop recording and using results. Existing history stays available.'}
+              ? 'Uses up to 90 days of local history automatically.'
+              : policy.mode === 'shadow' ? 'Keeps results without using them.'
+              : 'New results won’t be saved. Past results stay here.'}
             width="select"
             control={<Select label="Learn from runs" describedBy={settingDescId(row('mode'))} options={modes} value={policy.mode} disabled={busy}
               onChange={value => {
@@ -361,7 +361,7 @@ function ProjectLearningPanel({ projectId }: { projectId: string }): ReactElemen
           {draft && <SettingRow title="Unsaved changes" description={snapshot.policy.approved && policy.mode !== 'adaptive' ? 'Clear the model approval under Approvals and data sharing before saving.' : undefined}
             control={<Button variant="primary" inert={busy || !draft} onClick={save}>Save learning settings</Button>} />}
 
-          <details className="setting-row-more">
+          <details className="setting-row-more" data-testid="learning-results-history">
             <summary>Results and history</summary>
             <div className="setting-row-more-body">
           <div className="settings-rows-group">
@@ -424,7 +424,7 @@ function ProjectLearningPanel({ projectId }: { projectId: string }): ReactElemen
             </div>
           </details>
           <SettingRow title="Project learning history" control={
-            <Button inert={busy} onClick={() => setConfirmation({ action: 'reset' })}>Reset learning</Button>
+            <Button testId="learning-reset" inert={busy} onClick={() => setConfirmation({ action: 'reset' })}>Reset learning</Button>
           } />
           <SettingRow title="Shared learning history" control={
             <Button inert={busy} onClick={() => setConfirmation({ action: 'forgetShared' })}>Forget shared statistics</Button>

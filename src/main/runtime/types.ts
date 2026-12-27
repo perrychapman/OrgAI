@@ -340,6 +340,8 @@ export interface PeerMessage {
 export interface RuntimeContext {
   /** Run-scoped specialist definitions and feedback, accessible to the team lead only. */
   sessionLoop?: import('./sessionLoopApi').SessionLoopPort
+  /** On-demand, lead-only navigation for this run's own project. */
+  projectMap?: import('../projectMap/contracts').MapPort
   /** Claude can start a separate, scoped query for a specialist without
    * restarting the lead. The same bridge also handles other connections. */
   dispatchSpecialist?(input: BridgeSpawnInput, planGuard?: () => boolean): Promise<BridgeSpawnResult>

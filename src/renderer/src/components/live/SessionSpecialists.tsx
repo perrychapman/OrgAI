@@ -5,6 +5,7 @@ import type { SessionSpecialist, SpecialistComplexity } from '@shared/types'
 import { MODEL_TIER_OPTIONS } from '@shared/types'
 import { EFFORT_LABEL } from '../../lib/runSettings'
 import { specialistStatus } from '../../lib/sessionSpecialists'
+import { practiceEvidence } from '../../lib/projectMemoryView'
 import { useAppStore } from '../../store/useAppStore'
 import { Button } from '../ui/Button'
 import { Disclosure } from '../ui/Disclosure'
@@ -62,7 +63,11 @@ function PlanSpecialist({ runId, item, role, prerequisites, methodSource, staffi
   const agent = useAppStore((s) => item.agentId ? s.runs[runId]?.agents[item.agentId] : undefined)
   const model = agent?.model ?? item.model
   const staffing = staffingText({ model, tier: item.tier, effort: item.effort })
-  const asked = item.requested && staffingText(item.requested)
+  const requested = item.requested
+  const asked = requested && ((requested.tier && requested.tier !== item.tier) ||
+    (requested.effort && requested.effort !== item.effort) || (requested.model && requested.model !== model))
+    ? staffingText(requested) : ''
+  const adaptation = practiceEvidence(item.practice, item.phase === 'accepted')
   const reuse = item.reusedFrom ? (item.agentId ? 'Method reused' : 'Reuse planned') : ''
   const attempts = item.workers ?? []
   const meta = [role, attempts.length > 1 && `${attempts.length} attempts`, reuse].filter(Boolean).join(' · ')
@@ -97,8 +102,11 @@ function PlanSpecialist({ runId, item, role, prerequisites, methodSource, staffi
             {item.change && <><dt>What changed</dt><dd>{item.change}</dd></>}
             {asked && asked !== staffing && <><dt>Requested</dt><dd title={item.requested?.model}>{asked}</dd></>}
             {staffing && <><dt>{item.agentId ? 'Used' : 'Planned'}</dt><dd title={model}>{staffing}</dd></>}
-            {staffingSource && <><dt>Why this model</dt><dd>{staffingSource} passed the same check at a lower cost.</dd></>}
+            {staffingSource && <><dt>Why this model</dt><dd>Lower cost on {staffingSource}</dd></>}
+            {item.projectSamples && <><dt>Why this choice</dt><dd>Lower cost across {item.projectSamples} runs</dd></>}
             {methodSource && <><dt>Method from</dt><dd>{methodSource}</dd></>}
+            {adaptation && !item.projectSamples && <><dt>Adapted</dt>
+              <dd data-testid="session-specialist-practice-evidence">{adaptation}</dd></>}
           </dl>
           {attempts.length > 1 ? (
             <div className="live-specialist-attempts">

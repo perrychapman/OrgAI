@@ -132,6 +132,8 @@ const coarseWhat = (change: HostProjectChange): LiveChangeWhat[] =>
   change.kind === 'mcp' ? ['mcpServers'] : change.kind === 'skills' ? ['skills'] : change.kind === 'orgChart' ? ['orgChart'] : ['orgChart', 'grants']
 import { BridgedSessions, bridgeKey, connectionSecrets, redactText } from './bridge'
 import { SessionLoop } from './sessionLoop'
+import { createProjectMap, mapRole } from '../projectMap/service'
+import { ProjectMapPool } from '../projectMap/pool'
 import { specialistTranscript } from './sessionLoopTranscript'
 import { TeamGatewayBudget } from './proxyBudget'
 import { MODEL_TIERS } from '@shared/types'
@@ -231,7 +233,9 @@ import { newFolderOfferState, recordAndOffer, recordDecline, type FolderOfferSta
 import { projectRulesFile, readEngagementDocument } from '../store/projectData'
 import { allowCountKey, allowCountOf, bumpAllowCount } from './allowCounter'
 import { readStaffingProfile, recordRunInStaffingProfile, staffingProfileApplies } from '../store/staffingProfile'
-import { learningRequest, recordLearning, sharedLearning } from '../store/learningStore'
+import { canRecordLearning, learningRequest, recordLearning, sharedLearning } from '../store/learningStore'
+import { storeSyncFor } from '../store/shared/storeSync'
+import { previouslyUsed, procedureScope } from './projectMemory'
 import { runObservations } from './learningObservations'
 import { AssignmentGuard, classifyFailure, recoveryMemory, StopUnconfirmed } from './recoveryPolicy'
 import { approvedModel, type LearningRequest, type LearningSnapshot } from '@shared/learning'
@@ -1594,9 +1598,14 @@ export function refreshRoleGrants(running: Role[], saved: readonly Role[]): void
 const EVOLVE_PASSES_KEPT = 50
 
 export class RunManager {
+  private projectMaps = new ProjectMapPool()
+  private learningRevision = 0
   learning(request:LearningRequest):LearningSnapshot {
     if (!this.options.dataDir) throw new Error('Local learning is unavailable.')
-    return learningRequest(this.options.dataDir, request)
+    const snapshot = learningRequest(this.options.dataDir, request)
+    if (request.action !== 'read') this.learningRevision++
+    if (request.action !== 'read') this.projectMaps.clear(request.projectId)
+    return snapshot
   }
   private runs = new Map<string, ActiveRun>()
   /** Run id -> its post-run evolve pass (bounded; startEvolvePass / awaitEvolvePass). */
@@ -1656,6 +1665,7 @@ export class RunManager {
    * too; resolves with the number deleted (0 when kept).
    */
   async removeProject(projectId: string, { removeRuns = true }: { removeRuns?: boolean } = {}): Promise<number> {
+    this.projectMaps.clear(projectId)
     // Pending titles of the project's runs, live or already ended, are cancelled.
     for (const [a, pid] of this.titleAborts) if (pid === projectId) a.abort()
     for (const r of this.runs.values()) {
@@ -3294,7 +3304,20 @@ export class RunManager {
       active.bridge = bridge
       const gate = kind === 'work' && !summary.quick && summary.team !== 'single' ? this.createDelegation(active, project, choice.adapter, bridging.bridged.map((b) => b.roleId)) : undefined
       // The project's staffing profile, read once: a snapshot for the life of the run (spec 4.5).
-      const staffingProfile = this.options.dataDir && learning?.policy.mode !== 'off' && staffingProfileApplies(summary, runProject) ? readStaffingProfile(this.options.dataDir, summary.projectId) : undefined
+      let latest = learning, revision = this.learningRevision
+      // Invalidate recommendations on every review, opt-out or run end.
+      // Re-read at a dispatch boundary, never on each streamed token.
+      const history = () => {
+        if (!learning) return
+        if (revision !== this.learningRevision) {
+          try { latest = this.learning({projectId:summary.projectId,action:'read'}) }
+          catch { latest = undefined }
+          revision = this.learningRevision
+        }
+        return latest
+      }
+      const profileRevision = this.learningRevision
+      const staffingProfile = this.options.dataDir && learning?.policy.mode === 'adaptive' && staffingProfileApplies(summary, runProject) ? readStaffingProfile(this.options.dataDir, summary.projectId) : undefined
       let lastWatchAt = 0
       const callerCurrent = (id:string=ROOT_AGENT_ID) => id===ROOT_AGENT_ID ||
         (!active.callerStops?.get(id)?.pending && !active.stoppedCallers?.has(id) && !!active.record.agents[id] && isLiveAgent(active.record.agents[id]))
@@ -3340,7 +3363,7 @@ export class RunManager {
           this.recordEvent(active, event)
           this.broadcast(event)
         },
-        ...(staffingProfile ? { staffingProfile: () => staffingProfile } : {}),
+        ...(staffingProfile ? { staffingProfile: () => profileRevision === this.learningRevision ? staffingProfile : undefined } : {}),
         callerCurrent,
         ...(guard ? { prepareAssignment: (input) => guard.prepare(input) } : {}),
         ...(guard ? { retryEscalation: (agentId:string) => {
@@ -3350,7 +3373,9 @@ export class RunManager {
         } } : {}),
         ...(learning?.policy.mode === 'adaptive' && staffingProfileApplies(summary,runProject) ? {
           learnedStaffing: (roleId,title,models) => {
-            const pick = learnedPick(learning.entries,classifyTask(title || prompt),roleId,effectiveConnection,
+            const current = history()
+            if (current?.policy.mode !== 'adaptive') return undefined
+            const pick = learnedPick(current.entries,classifyTask(title || prompt),roleId,effectiveConnection,
               ctx.staffingGoal ?? 'balanced',Date.now(),Object.values(models))
             if (!pick || models[pick.tier] !== pick.model || pick.tier === 'top') return undefined
             return {tier:pick.tier,effort:pick.effort}
@@ -3643,6 +3668,40 @@ export class RunManager {
         this.store.upsert(summary)
       }
       active.ctx = ctx
+      const routeFor = (role: Role) => {
+        const spec = bridging.bridged.find(b => b.roleId === role.id)
+        return spec ? bridging.connections.get(bridgeKey(spec.connection, spec.adapter)) : ctx.connection
+      }
+      if (kind === 'work' && !bare && !restricted && !quick && !buildWorkspace && mapRole(root)) {
+        const initialPath = ctx.project.path
+        const secrets = connectionSecrets(routes)
+        let permissionCurrent: boolean | undefined
+        ctx.projectMap = createProjectMap(ctx, {
+          cache: root && history()?.policy.mode === 'adaptive' && projectKindOf(project) === 'code'
+            ? this.projectMaps.lease(project.id,procedureScope(ctx,root,ctx.connection)) : undefined,
+          current: () => {
+            if (this.quitting || this.runs.get(summary.id) !== active || this.delegationHold(active) ||
+                active.modelChanging || active.applyingPreferences || active.tornDown || active.spendStopped ||
+                active.limited || active.permissionModeChanging || active.outcome) return false
+            if (!this.options.resolveProject) return true
+            // The project registry is backed by disk. Keep all active
+            // session gates live, and refresh the saved grants after every
+            // cooperative yield rather than once per identifier.
+            if (permissionCurrent !== undefined) return permissionCurrent
+            const latest = this.options.resolveProject(project.id)
+            queueMicrotask(()=>{ permissionCurrent=undefined })
+            return permissionCurrent = !!latest && latest.path === initialPath &&
+                projectKindOf(latest) === projectKindOf(project) && latest.folderConfigTrust?.state !== 'untrusted' &&
+                mapRole(latest.roles.find(r => r.reportsTo === null && r.id === root?.id))
+          },
+          generation: () => (active.userTurn ?? 0) + active.holdRevision,
+          remembered: () => previouslyUsed(history(), new Set(ctx.roles
+            .filter(role => root?.spawnable.includes(role.id))
+            .map(role => procedureScope(ctx,role,routeFor(role))))),
+          readCharter: () => this.options.dataDir ? readEngagementDocument(this.options.dataDir, project.id) : ctx.engagementDocument?.(),
+          redact: text => redactText(text, secrets)
+        })
+      }
       if (canSpecialize && ctx.autoContinue && root?.canSpawn &&
           ctx.roles.some(r => r !== root && root.spawnable.includes(r.id))) {
         if (bridge) {
@@ -3654,12 +3713,9 @@ export class RunManager {
           ctx.dispatchSpecialist = (request, guard) => bridge.dispatchSpecialist(request, on, guard)
         }
         const secrets = connectionSecrets(routes)
-        const route = (role: Role) => {
-          const spec = bridging.bridged.find(b => b.roleId === role.id)
-          return spec ? bridging.connections.get(bridgeKey(spec.connection, spec.adapter)) : ctx.connection
-        }
+        const route = routeFor
         const loop = new SessionLoop({
-          ctx, record: active.record, route,
+          ctx, record: active.record, route, history,
           redact: text => redactText(text, secrets),
           models: role => {
             const rc = route(role)
@@ -5442,6 +5498,7 @@ export class RunManager {
       return
     }
     active.tornDown = true
+    active.ctx?.projectMap?.clear()
     active.sessionLoop?.dispose()
     const runId = active.summary.id
     this.endAcceptEditsGrant(active)
@@ -5480,7 +5537,7 @@ export class RunManager {
       try {
         const snapshot = this.learning({action:'read',projectId:active.summary.projectId})
         if (snapshot.policy.mode !== 'off') {
-          const rows = runObservations(active.record, Date.now())
+          const rows = runObservations(active.record, Date.now(), id => active.sessionLoop?.experience(id))
           const models = active.ctx.connection?.tierModels ?? {}
           for (const row of rows) {
             row.goal = active.ctx.staffingGoal ?? row.goal
@@ -5494,8 +5551,13 @@ export class RunManager {
               row.task,row.roleId,row.connection,row.goal,active.summary.startedAt)
             if (pick) row.shadow = pick.tier + ' / ' + pick.effort
           }
-          recordLearning(this.options.dataDir,active.summary.projectId,rows)
-          recordRunInStaffingProfile(this.options.dataDir, active.record, active.ctx.project, (m) => log.warn(m))
+          const dir = this.options.dataDir, summary = active.summary, ctx = active.ctx
+          storeSyncFor(dir).locked(() => {
+            if (!canRecordLearning(dir,summary.projectId,summary.startedAt,summary.id)) return
+            recordLearning(dir,summary.projectId,rows,summary.startedAt)
+            recordRunInStaffingProfile(dir, active.record, ctx.project, (m) => log.warn(m))
+            this.learningRevision++
+          })
         }
       } catch { log.warn('Local learning could not be updated.') }
     } else if (active.ctx) recordRunInStaffingProfile(this.options.dataDir, active.record, active.ctx.project, (m) => log.warn(m))
@@ -8269,6 +8331,7 @@ export class RunManager {
    * app (an End session already under way keeps 'user') and writes each summary and record. Safe to call again.
    */
   markQuit(): void {
+    this.projectMaps.clear()
     this.quitting = true
     for (const runId of [...this.resumeTimers.keys()]) this.clearResume(runId)
     for (const a of this.titleAborts.keys()) a.abort()

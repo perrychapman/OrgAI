@@ -32,6 +32,7 @@ import {
   type SubagentStartHookInput,
   type SubagentStopHookInput,
   type SDKMessage,
+  type SDKPartialAssistantMessage,
   type SDKPermissionDeniedMessage,
   type SDKUserMessage,
   type Query
@@ -296,6 +297,20 @@ function executableOption(): { pathToClaudeCodeExecutable: string } {
 }
 
 const ROOT_ID = ROOT_AGENT_ID
+
+type ClaudeTokenFields = Partial<Record<'input_tokens' | 'output_tokens' | 'cache_read_input_tokens' | 'cache_creation_input_tokens', number | null>>
+type ClaudeTokenSample = { model?: string; mix: TokenMix }
+
+function claudeTokenMix(usage: ClaudeTokenFields, earlier?: TokenMix): TokenMix {
+  const cumulative = (tokens: number | null | undefined, previous = 0): number =>
+    typeof tokens === 'number' && Number.isFinite(tokens) ? Math.max(tokens, previous) : previous
+  return {
+    input: cumulative(usage.input_tokens, earlier?.input),
+    output: cumulative(usage.output_tokens, earlier?.output),
+    cacheRead: cumulative(usage.cache_read_input_tokens, earlier?.cacheRead),
+    cacheCreation: cumulative(usage.cache_creation_input_tokens, earlier?.cacheCreation)
+  }
+}
 /** MCP server name for the harness's own tools; tool names surface as mcp__orgai__<name>. */
 const ORGAI_MCP = 'orgai'
 const ORGAI_TOOL_PREFIX = `mcp__${ORGAI_MCP}__`
@@ -1130,6 +1145,7 @@ export function buildAgents(
       prompt: buildRolePrompt(role, ctx.roles, ctx.project, {
         isSetup,
         sessionLoop: isRoot && !!ctx.sessionLoop && !!ctx.dispatchSpecialist,
+        projectMap: isRoot && !!ctx.projectMap,
         isolation,
         // The orgai read allowance, the same value the session's self-control gate checks with.
         ...(extra.cliReads === true ? { cliReads: true } : {}),
@@ -1579,7 +1595,7 @@ export function buildHarnessServer(
         // without a template it is resolved as before.
         const doc = t.name === READ_DOCUMENT_TOOL || t.name === EDIT_DOCUMENT_TOOL || (t.name === OUTPUT_TOOLS.produce && hasTemplateArg(args))
         const specialistDelegate = t.name === BRIDGE_HARNESS_TOOLS.delegate && isSpecialistBrief(args)
-        const known = t.name === KNOWLEDGE_RECALL_TOOL || t.name === SPECIALIST_TOOL || specialistDelegate || doc
+        const known = t.name === KNOWLEDGE_RECALL_TOOL || t.name === SPECIALIST_TOOL || t.name === 'project_map' || specialistDelegate || doc
         const agentId = known ? callers.resolveKnown(ORGAI_TOOL_PREFIX + t.name, meta, reportsLive()) : callers.resolve(ORGAI_TOOL_PREFIX + t.name, meta)
         if (specialistDelegate && agentId !== ROOT_ID) {
           return { content: [{ type: 'text' as const, text: 'REFUSED: only the identified run lead can launch specialists.' }] }
@@ -1762,8 +1778,13 @@ export class ClaudeSession implements RuntimeSession {
   private specialistHandles = new Set<string>()
   /** Native spawns this session let through and how many the hook rewrote, by reason (countSpawn). */
   private spawnStats = { spawns: 0, rewritten: 0, reasons: new Map<SpawnRewriteReason, number>(), summarized: false }
-  /** agent id -> message id -> latest usage, so streamed and re-sent messages are counted once. */
-  private usageByMessage = new Map<string, Map<string, { input: number; output: number; model?: string; mix: TokenMix }>>()
+  /** Agent id -> distinct SDK message id (or root result adjustment) -> observed usage. */
+  private usageByMessage = new Map<string, Map<string, ClaudeTokenSample>>()
+  /** Root response ids since the last result. Sealed root samples ignore replay after reconciliation. */
+  private rootUsageMessages = new Set<string>()
+  private usageResults = new Set<string>()
+  /** Anthropic message_delta has no message id. Join it to message_start within the same stream lane. */
+  private usageStreams = new Map<string, { messageId: string; model: string; mix: TokenMix }>()
   /** Per-model USD rates from the latest result message; applied to new tokens until the next result. */
   private costRates: CostRates | null = null
   private lastPricedTotal = -1
@@ -3431,21 +3452,84 @@ export class ClaudeSession implements RuntimeSession {
     this.upsert(a)
   }
 
-  /**
-   * Split the run's cost across agents: per-model rates come from the result's cumulative modelUsage,
-   * each agent pays for its own token mix at those rates. Emits agent.upsert for every agent whose cost moved.
-   */
+  private recordMessageUsage(a: AgentInstance, id: string, model: string | undefined, usage: ClaudeTokenFields): boolean {
+    const samples = this.usageByMessage.get(a.id) ?? new Map<string, ClaudeTokenSample>()
+    const previous = samples.get(id)
+    if (a.id === ROOT_ID) {
+      if (previous && !this.rootUsageMessages.has(id)) return false
+      this.rootUsageMessages.add(id)
+    }
+    const mix = claudeTokenMix(usage, previous?.mix)
+    const sampleModel = model || previous?.model || a.model
+    if (previous && sampleModel === previous.model &&
+      mix.input === previous.mix.input && mix.output === previous.mix.output &&
+      mix.cacheRead === previous.mix.cacheRead && mix.cacheCreation === previous.mix.cacheCreation) return false
+    samples.set(id, { model: sampleModel, mix })
+    this.usageByMessage.set(a.id, samples)
+    this.syncModelUsage(a, samples)
+    if (this.costRates || this.litellmPricing()) a.costUsd = this.agentCost(samples.values())
+    if (this.litellmPricing()) this.emitPricedTotal()
+    return true
+  }
+
+  private recordStreamUsage(msg: SDKPartialAssistantMessage, agentId: string | undefined): void {
+    const event = msg.event
+    const lane = msg.parent_tool_use_id ?? agentId ?? ROOT_ID
+    if (event.type === 'message_start') {
+      this.usageStreams.set(lane, { messageId: event.message.id, model: event.message.model, mix: claudeTokenMix(event.message.usage ?? {}) })
+    } else if (event.type === 'message_delta') {
+      const current = this.usageStreams.get(lane)
+      if (!current) return
+      current.mix = claudeTokenMix(event.usage, current.mix)
+      if (!agentId) return
+      const a = this.agents.get(agentId)
+      if (!a) return
+      const changed = this.recordMessageUsage(a, current.messageId, current.model, {
+        input_tokens: current.mix.input,
+        output_tokens: current.mix.output,
+        cache_read_input_tokens: current.mix.cacheRead,
+        cache_creation_input_tokens: current.mix.cacheCreation
+      })
+      if (changed) this.upsert(a)
+    } else if (event.type === 'message_stop') {
+      this.usageStreams.delete(lane)
+    }
+  }
+
+  /** The result's per-turn main-loop usage can fill missing root tokens when the turn used one known model. */
+  private reconcileRootUsage(usage: ClaudeTokenFields | undefined, resultId: string): void {
+    if (this.usageResults.has(resultId)) return
+    this.usageResults.add(resultId)
+    const samples = this.usageByMessage.get(ROOT_ID)
+    const turn = samples ? sumByModel([...this.rootUsageMessages].map((id) => samples.get(id)!), null) : undefined
+    this.rootUsageMessages.clear()
+    this.usageStreams.delete(ROOT_ID)
+    if (!samples || !turn || turn.size !== 1 || !usage) return
+    const entry = turn.entries().next()
+    if (entry.done) return
+    const [model, observed] = entry.value
+    if (model === 'unknown') return
+    const total = claudeTokenMix(usage, observed.mix)
+    const mix: TokenMix = {
+      input: total.input - observed.mix.input,
+      output: total.output - observed.mix.output,
+      cacheRead: total.cacheRead - observed.mix.cacheRead,
+      cacheCreation: total.cacheCreation - observed.mix.cacheCreation
+    }
+    if (weighted(mix) > 0) samples.set(`result:${resultId}`, { model, mix })
+  }
+
+  /** Refresh token totals and split SDK cost using the cumulative result's per-model effective rates. */
   private apportionCost(modelUsage: Record<string, ModelUsage> | undefined): void {
     const rates = ratesFromModelUsage(modelUsage)
-    if (!rates) return
-    this.costRates = rates
+    if (rates) this.costRates = rates
     for (const [agentId, perAgent] of this.usageByMessage) {
       const a = this.agents.get(agentId)
       if (!a) continue
       const cost = this.agentCost(perAgent.values())
-      const before = JSON.stringify(a.usage?.models.map((m) => m.providerCostUsd))
+      const before = JSON.stringify(a.usage?.models)
       this.syncModelUsage(a, perAgent)
-      if (Math.abs(cost - a.costUsd) < 1e-9 && before === JSON.stringify(a.usage?.models.map((m) => m.providerCostUsd))) continue
+      if (Math.abs(cost - a.costUsd) < 1e-9 && before === JSON.stringify(a.usage?.models)) continue
       a.costUsd = cost
       this.upsert(a)
     }
@@ -3455,7 +3539,7 @@ export class ClaudeSession implements RuntimeSession {
    * Report the agent's per-model token sums. providerCostUsd is only the CLI/SDK-derived cost (costRates); a model
    * priced from LiteLLM's catalog gets none, RunManager prices it from RunConnection.pricing.
    */
-  private syncModelUsage(a: AgentInstance, perAgent: Map<string, { model?: string; mix: TokenMix }>): void {
+  private syncModelUsage(a: AgentInstance, perAgent: Map<string, ClaudeTokenSample>): void {
     const pricing = this.litellmPricing()
     for (const [model, e] of sumByModel(perAgent.values(), this.costRates, a.model)) {
       const cost = pricing && priceFor(pricing, model) ? undefined : e.costUsd ?? undefined
@@ -3473,7 +3557,7 @@ export class ClaudeSession implements RuntimeSession {
    * Cost of an agent's messages. With LiteLLM pricing each message is priced from its model's per-token price;
    * a model without a price falls back to the CLI-derived rates, else 0. Otherwise the CLI rates apply.
    */
-  private agentCost(messages: Iterable<{ model?: string; mix: TokenMix }>): number {
+  private agentCost(messages: Iterable<ClaudeTokenSample>): number {
     const pricing = this.litellmPricing()
     if (!pricing) return this.costRates ? costOf(messages, this.costRates) : 0
     let usd = 0
@@ -3489,7 +3573,7 @@ export class ClaudeSession implements RuntimeSession {
   private emitPricedTotal(): number {
     let total = 0
     for (const perAgent of this.usageByMessage.values()) total += this.agentCost(perAgent.values())
-    if (Math.abs(total - this.lastPricedTotal) > 1e-12) {
+    if (total > this.lastPricedTotal + 1e-12) {
       this.lastPricedTotal = total
       this.emit({ type: 'run.cost', runId: this.ctx.run.id, totalCostUsd: total })
     }
@@ -4008,6 +4092,8 @@ export class ClaudeSession implements RuntimeSession {
             ? { model: this.liveRootModel(), ...(rootTier ? { tier: rootTier } : {}) }
             : { model: 'inherit', ...(resolved.tier ? { tier: resolved.tier } : {}) }
     if (runEffort) ran.effort = runEffort
+    if (specialist?.verifyEvidence && !await specialist.verifyEvidence())
+      throw new Error('Project evidence changed before dispatch. Reassess the assignment.')
     const refusal = specialist?.modelRefusal?.(ran.model)
     if (refusal) throw new Error(refusal)
     if (this.staffingRan.size >= 100) this.staffingRan.delete(this.staffingRan.keys().next().value!)
@@ -4590,6 +4676,9 @@ export class ClaudeSession implements RuntimeSession {
     const preToolUse: HookCallback = async (raw, _toolUseId, options) => {
       const input = raw as PreToolUseHookInput
       const agentId = input.agent_id ?? ROOT_ID
+      if (input.tool_name === `${ORGAI_TOOL_PREFIX}project_map` && (input.agent_id || this.ctx.bridgedChild)) {
+        return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Only the project lead may access the project map.' } }
+      }
       if (input.tool_name === `${ORGAI_TOOL_PREFIX}${SPECIALIST_TOOL}` && input.agent_id) {
         return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Only the run lead can manage session specialists.' } }
       }
@@ -5297,6 +5386,8 @@ export class ClaudeSession implements RuntimeSession {
    * the earlier run's cost, the SDK evidently did not carry the old total, so nothing is subtracted.
    */
   private runCost(sdkTotal: number): number {
+    // Startup/crash results can omit accumulated spend. Preserve the last positive snapshot for this query.
+    if (!Number.isFinite(sdkTotal) || sdkTotal <= 0 || (this.resumeCostBase !== null && sdkTotal <= this.lastSdkTotal)) return this.lastRunCost
     if (this.resumeCostBase === null) {
       // A restarted query resumes this run's own session: whether its total carries the earlier query's is unverified,
       // so the earlier total is subtracted only when the new one is at least that large.
@@ -6380,6 +6471,8 @@ export class ClaudeSession implements RuntimeSession {
     this.priorQueriesCost = this.lastRunCost
     this.prevQuerySdkTotal = this.lastSdkTotal
     this.resumeCostBase = null
+    this.usageStreams.clear()
+    this.rootUsageMessages.clear()
     this.harnessServer = harnessServerOf(next.options)
     // The plugin this query loads becomes the session's (the gate's names); the replaced one is removed at its init.
     if (next.plugin !== undefined) this.skillPlugin = next.plugin ?? undefined
@@ -7303,43 +7396,14 @@ export class ClaudeSession implements RuntimeSession {
         const agentId = this.resolveAgentId(msg)
         if (agentId === ROOT_ID) this.lastRootAssistantError = msg.error ?? undefined
         const a = this.ensureAgent(agentId)
-        const usage = msg.message.usage
         const messageId = msg.message.id || msg.uuid
         if (!this.turnIds.has(`${agentId}:${messageId}`)) {
           this.turnIds.add(`${agentId}:${messageId}`)
           countUsage(a, 'turns')
         }
-        if (usage) {
-          // Streaming emits one message per content block and the CLI may re-send a message after a
-          // permission answer, all sharing message.id. Count each message id once, using its latest usage.
-          const perAgent = this.usageByMessage.get(agentId) ?? new Map<string, { input: number; output: number; model?: string; mix: TokenMix }>()
-          const mix: TokenMix = {
-            input: usage.input_tokens ?? 0,
-            output: usage.output_tokens ?? 0,
-            cacheRead: usage.cache_read_input_tokens ?? 0,
-            cacheCreation: usage.cache_creation_input_tokens ?? 0
-          }
-          perAgent.set(messageId, {
-            input: mix.input + mix.cacheRead + mix.cacheCreation,
-            output: mix.output,
-            model: msg.message.model || perAgent.get(messageId)?.model || a.model,
-            mix
-          })
-          this.usageByMessage.set(agentId, perAgent)
-          let input = 0
-          let output = 0
-          for (const u of perAgent.values()) {
-            input += u.input
-            output += u.output
-          }
-          a.inputTokens = input
-          a.outputTokens = output
-          this.syncModelUsage(a, perAgent)
-          // Live estimate at the last known per-model rates; the next result message reconciles it.
-          if (this.litellmPricing()) {
-            a.costUsd = this.agentCost(perAgent.values())
-            this.emitPricedTotal()
-          } else if (this.costRates) a.costUsd = costOf(perAgent.values(), this.costRates)
+        // A subagent stream can arrive before its task mapping. Its usage cannot yet be assigned to an agent.
+        if (msg.message.usage && (agentId !== ROOT_ID || !msg.parent_tool_use_id)) {
+          this.recordMessageUsage(a, messageId, msg.message.model, msg.message.usage)
         }
         if (msg.message.model) a.model = msg.message.model
         // A background report can wake an idle orchestrator into a new turn. A report that stopped stays shown as stopped:
@@ -7351,9 +7415,9 @@ export class ClaudeSession implements RuntimeSession {
           if (agentId === ROOT_ID) this.emit({ type: 'run.status', runId: this.ctx.run.id, status: 'running' })
         }
         for (const [index, block] of msg.message.content.entries()) {
-          // A re-sent message repeats blocks already shown; skip anything seen under this message id.
-          const blockKey = `${messageId}:${index}:${block.type}`
-          if (this.seenBlocks.has(blockKey)) continue
+          // Streamed tool blocks can share a message id and all arrive at index zero. Their tool ids also survive replay.
+          const blockKey = `${agentId}:${messageId}:${index}:${block.type}`
+          if (block.type !== 'tool_use' && this.seenBlocks.has(blockKey)) continue
           if (block.type === 'text' && block.text.trim()) {
             this.seenBlocks.add(blockKey)
             // Only an errored message (msg.error) is checked, so a reply quoting the CLI's wording is shown as written.
@@ -7372,7 +7436,6 @@ export class ClaudeSession implements RuntimeSession {
             this.seenToolUses.add(block.id)
             countUsage(a, 'toolCalls')
             if (agentId === ROOT_ID) this.rootToolCalls++
-            this.seenBlocks.add(blockKey)
             this.toolUseIssuer.set(block.id, agentId)
             // A root foreground shell call holds back queued input until it returns (backgroundRootShells).
             // Only the root's own calls: a subagent's message names its Agent call even before its task is known.
@@ -7386,7 +7449,7 @@ export class ClaudeSession implements RuntimeSession {
         // unverified live) is kept with what was streamed. Its text is shown as written, once, then one harness row says
         // it was cut off, so a retry's full answer (a new message id) that follows reads as a new reply, not a duplicate.
         if ((msg as { aborted?: unknown }).aborted === true && msg.message.content.some((b) => b.type === 'text' && b.text.trim())) {
-          const cutKey = `${messageId}:aborted`
+          const cutKey = `${agentId}:${messageId}:aborted`
           if (!this.seenBlocks.has(cutKey)) {
             this.seenBlocks.add(cutKey)
             this.transcript(agentId, { kind: 'system', text: ABORTED_REPLY_NOTE }, { source: 'harness' })
@@ -7405,7 +7468,9 @@ export class ClaudeSession implements RuntimeSession {
         break
       }
       case 'stream_event': {
-        this.partial.onEvent(this.resolveAgentId(msg), msg.event)
+        const agentId = this.resolveAgentId(msg)
+        this.partial.onEvent(agentId, msg.event)
+        this.recordStreamUsage(msg, agentId === ROOT_ID && msg.parent_tool_use_id ? undefined : agentId)
         break
       }
       case 'user': {
@@ -7440,17 +7505,18 @@ export class ClaudeSession implements RuntimeSession {
       }
       case 'result': {
         const cliCost = this.runCost(msg.total_cost_usd)
-        if (this.litellmPricing()) {
+        const proxyPricing = this.litellmPricing()
+        if (!proxyPricing) this.emit({ type: 'run.cost', runId, totalCostUsd: cliCost })
+        this.reconcileRootUsage(msg.usage, msg.uuid ?? `${this.rootTurnGen}`)
+        // modelUsage includes sidechains and previous turns. Use it for rates after reconciling attributed tokens.
+        this.apportionCost(msg.modelUsage)
+        if (proxyPricing) {
           // Pricing-derived total; the CLI total only stands in when pricing priced nothing.
-          this.apportionCost(msg.modelUsage)
           const priced = this.emitPricedTotal()
-          if (!(priced > 0) && cliCost > 0) {
+          if (!(priced > 0) && cliCost > this.lastPricedTotal) {
             this.lastPricedTotal = cliCost
             this.emit({ type: 'run.cost', runId, totalCostUsd: cliCost })
           }
-        } else {
-          this.emit({ type: 'run.cost', runId, totalCostUsd: cliCost })
-          this.apportionCost(msg.modelUsage)
         }
         this.partial.clear(ROOT_ID, true)
         // Read once per result: the next turn starts without the error of this one.
@@ -7545,6 +7611,15 @@ export class ClaudeSession implements RuntimeSession {
           this.log('info', 'Ending the session at the usage limit; it continues when the window resets.')
           void this.stop()
         }
+        break
+      }
+      case 'conversation_reset': {
+        // The SDK starts a new cumulative cost counter. Prior spend still belongs to the OrgAI run.
+        this.priorQueriesCost = this.lastRunCost
+        this.lastSdkTotal = 0
+        this.resumeCostBase = 0
+        this.rootUsageMessages.clear()
+        this.usageStreams.clear()
         break
       }
       case 'rate_limit_event': {

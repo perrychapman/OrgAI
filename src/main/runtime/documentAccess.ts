@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync, type BigIntStats } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { OUTPUT_PPTX_TOTAL_MAX_BYTES, READ_DOCUMENT_PATH_MAX_CHARS, type Role } from '@shared/types'
@@ -8,7 +8,7 @@ import type { DocumentText, DocumentWindow } from '../outputs/readDocument'
 import { neutraliseUserMarker, splitLines } from '../outputs/revise'
 import { DOCUMENT_HEAD_BYTES, documentReadPlan } from '../outputs/sniff'
 import { isNetworkPath } from '../quick/scratch'
-import { contextPackRoots, GUARDED_REASONS, guardedReadState, openGuardedFile, readHandleFrom, type ProtectedDeepCache } from './contextPack'
+import { contextPackOpenFlags, contextPackRoots, GUARDED_REASONS, guardedReadState, handlePointsAt, openGuardedFile, readHandleFrom, type ProtectedDeepCache } from './contextPack'
 import { readControlProtectedPaths } from './selfControlGate'
 import { ROOT_AGENT_ID, isSetupLikeRun, type RuntimeContext } from './types'
 
@@ -122,26 +122,30 @@ function settingsFiles(src: ReadRuleSources): string[] {
   return [...own, src.managedFile ?? managedSettingsPath(src.platform)]
 }
 
-/**
- * The text of one settings file through ONE handle: opened read-only, without blocking (a FIFO opens at once) and without
- * following a final link, then a regular file of at most SETTINGS_MAX_BYTES (a device such as /dev/zero is not regular)
- * is read from that handle. A link, a non-regular file or an oversized file is a problem. A missing file is { text: null }.
- */
-function readSettingsText(file: string): { text: string | null } | { problem: string } {
+function settingsFileStamp(st: BigIntStats): string {
+  return `${st.dev}:${st.ino}:${st.mode}:${st.ctimeNs}:${st.mtimeNs}:${st.size}:${st.nlink}`
+}
+
+/** Read bounded text through one regular-file handle without blocking or following a final link. */
+function readSettingsText(file: string, expected?: string): { text: string | null } | { problem: string } {
   let fd: number
   try {
     // Windows has no O_NOFOLLOW: a link is found with lstat there (and on every platform, before the open).
     if (lstatSync(file).isSymbolicLink()) return { problem: 'a link' }
-    fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0))
+    const flags = expected ? contextPackOpenFlags() : constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0)
+    fd = openSync(file, flags)
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code
-    return code === 'ENOENT' || code === 'ENOTDIR' ? { text: null } : { problem: 'unreadable' }
+    return !expected && (code === 'ENOENT' || code === 'ENOTDIR') ? { text: null } : { problem: 'unreadable' }
   }
   try {
-    const st = fstatSync(fd)
+    const st = fstatSync(fd, { bigint: true })
     if (!st.isFile()) return { problem: 'not a regular file' }
     if (st.size > SETTINGS_MAX_BYTES) return { problem: 'too large' }
-    return { text: readHandleFrom(fd, st.size).toString('utf8').replace(/^\uFEFF/, '') }
+    if (expected && (settingsFileStamp(st) !== expected || !handlePointsAt(fd, file))) return { problem: 'changed' }
+    const bytes = readHandleFrom(fd, Number(st.size))
+    if (expected && (BigInt(bytes.length) !== st.size || settingsFileStamp(fstatSync(fd, { bigint: true })) !== expected)) return { problem: 'changed' }
+    return { text: bytes.toString('utf8').replace(/^\uFEFF/, '') }
   } catch {
     return { problem: 'unreadable' }
   } finally {
@@ -154,8 +158,8 @@ function readSettingsText(file: string): { text: string | null } | { problem: st
 }
 
 /** Deny and ask rules for `tools` (default Read) of one settings file: the rule bodies ('' = every file), or a problem. Missing file = none. */
-function readRulesOf(file: string, tools: readonly string[] = ['Read']): { bodies: string[] } | { problem: string } {
-  const got = readSettingsText(file)
+function readRulesOf(file: string, tools: readonly string[] = ['Read'], expected?: string): { bodies: string[] } | { problem: string } {
+  const got = readSettingsText(file, expected)
   if ('problem' in got) return got
   const text = got.text
   if (text === null || !text.trim()) return { bodies: [] }
@@ -223,9 +227,15 @@ function globBody(glob: string): string | null {
  * null = a body OrgAI does not fully understand, so the caller fails closed: `[ ] { } !` in the rule, a `..` segment, a
  * backslash off Windows (an escape there), a drive-relative `C:x` on Windows. Never false for those.
  */
-export function readRuleCovers(body: string, target: string, opts: { projectPath: string; settingsDir: string; home: string; platform: NodeJS.Platform; canon?: (p: string) => string | null }): boolean | null {
+type RuleMatchOptions = { projectPath: string; settingsDir: string; home: string; platform: NodeJS.Platform; canon?: (p: string) => string | null }
+
+export function readRuleCovers(body: string, target: string, opts: RuleMatchOptions): boolean | null {
+  return compilePathRule(body, opts)?.(target) ?? null
+}
+
+function compilePathRule(body: string, opts: RuleMatchOptions): ((target: string) => boolean) | null {
   let b = body.trim()
-  if (b === '' || b === '*' || b === '**' || b === '/**' || b === '//**') return true
+  if (b === '' || b === '*' || b === '**' || b === '/**' || b === '//**') return () => true
   const win = opts.platform === 'win32'
   if (b.includes('\\')) {
     if (!win) return null
@@ -238,7 +248,7 @@ export function readRuleCovers(body: string, target: string, opts: { projectPath
   const cleaned = segs.filter((s) => s !== '.').join('/')
   b = cleaned === '' && b.startsWith('/') ? '/' : cleaned
 
-  const t = fold(path.resolve(target), opts.platform)
+  const targetPath = (target: string): string => fold(path.resolve(target), opts.platform)
   const lit = (s: string): string => fold(s, opts.platform).replace(/\/+$/, '')
   const trim = (s: string): string => s.replace(/\/+$/, '')
   // One candidate is a literal base plus the rule's own glob part below it.
@@ -273,7 +283,7 @@ export function readRuleCovers(body: string, target: string, opts: { projectPath
       const body1 = globBody(fold(r, opts.platform))
       if (body1 === null) return null
       const re = new RegExp(`^${body1}$`)
-      return t.split('/').some((seg) => re.test(seg))
+      return (target) => targetPath(target).split('/').some((seg) => re.test(seg))
     }
     base(opts.projectPath, r)
   }
@@ -294,12 +304,16 @@ export function readRuleCovers(body: string, target: string, opts: { projectPath
       cands.push({ lit: lit(real), raw: real, glob: rest })
     }
   }
+  const patterns: RegExp[] = []
   for (const c of cands) {
     const body1 = c.glob === '' ? '' : globBody(fold(c.glob, opts.platform))
     if (body1 === null) return null
-    if (new RegExp(`^${escapeLiteral(c.lit)}${body1 === '' ? '' : `/${body1}`}(?:/.*)?$`).test(t)) return true
+    patterns.push(new RegExp(`^${escapeLiteral(c.lit)}${body1 === '' ? '' : `/${body1}`}(?:/.*)?$`))
   }
-  return false
+  return (target) => {
+    const t = targetPath(target)
+    return patterns.some((re) => re.test(t))
+  }
 }
 
 /**
@@ -365,6 +379,108 @@ export function toolRuleDenial(targets: readonly string[], src: ReadRuleSources,
     }
   }
   return null
+}
+
+export interface PreparedReadGlobCheck {
+  allows(target: string): boolean
+  current(): boolean
+}
+
+/** Prepared deny/ask rules for a bounded scan. A failed, changed, or uncheckable policy refuses the scan. */
+export function prepareReadGlobCheck(src: ReadRuleSources): PreparedReadGlobCheck | undefined {
+  const files = settingsFiles(src)
+  const home = src.home ?? homedir()
+  const platform = src.platform ?? process.platform
+  const checks: Array<(target: string) => boolean> = []
+  const watched = new Map<string, { st: BigIntStats | undefined; settings: boolean }>()
+  const leaves = new Map<string, string>()
+  const statAt = (abs: string): BigIntStats | undefined => lstatSync(abs, { bigint: true, throwIfNoEntry: false })
+  const watch = (abs: string, settings: boolean): BigIntStats | undefined => {
+    const known = watched.get(abs)
+    if (known) {
+      known.settings ||= settings
+      return known.st
+    }
+    const st = statAt(abs)
+    if (st && (st.ino === 0n || st.isSymbolicLink())) throw new Error()
+    watched.set(abs, { st, settings })
+    return st
+  }
+  try {
+    for (const file of files) {
+      if (!path.isAbsolute(file) || isNetworkPath(file) || pathProblem(file)) return
+      let prefix = path.parse(file).root
+      const parts = path.relative(prefix, file).split(path.sep)
+      for (let index = 0; index < parts.length; index++) {
+        prefix = path.join(prefix, parts[index]!)
+        const leaf = index === parts.length - 1
+        const st = watch(prefix, leaf)
+        if (!st) break
+        if (leaf ? !st.isFile() || st.nlink !== 1n : !st.isDirectory()) return
+        if (leaf) leaves.set(file, settingsFileStamp(st))
+      }
+    }
+  } catch {
+    return undefined
+  }
+  const aliases = new Map<string, string | null>()
+  let uncheckable = false
+  const canon = (written: string): string | null => {
+    const abs = path.resolve(written)
+    let fixed: string | null = null
+    try {
+      if (isNetworkPath(written) || isNetworkPath(abs) || pathProblem(abs)) throw new Error()
+      if (aliases.has(abs)) return aliases.get(abs)!
+      // Rule aliases are part of the snapshot. A missing component could become a link during a scan.
+      let prefix = path.parse(abs).root
+      for (const part of path.relative(prefix, abs).split(path.sep)) {
+        prefix = path.join(prefix, part)
+        if (!watch(prefix, false)) break
+      }
+      fixed = canonicalPath(abs)
+    } catch {
+      uncheckable = true
+    }
+    aliases.set(abs, fixed)
+    return fixed
+  }
+  for (const file of files) {
+    const expected = leaves.get(file)
+    if (!expected) continue
+    const r = readRulesOf(file, ['Read', 'Glob', 'Grep'], expected)
+    if ('problem' in r) return
+    for (const body of r.bodies) {
+      // Reject patterns whose repeated wildcards can cause unbounded regex backtracking.
+      if (checks.length >= 256 || body.length > 512 || /[*?][^/]*[*?][^/]*[*?]/.test(body) || (body.match(/\*/g)?.length ?? 0) > 6) return
+      const check = compilePathRule(body, { projectPath: src.projectPath, settingsDir: path.dirname(file), home, platform, canon })
+      if (!check || uncheckable) return
+      checks.push(check)
+    }
+  }
+  // Keep the stat plan rather than reconstructing paths and serializing a fingerprint for every file read.
+  const plan = [...watched].map(([abs, { st, settings }]) => ({ abs, st, stamp: settings && st ? settingsFileStamp(st) : undefined }))
+  let revoked = false
+  const current = (): boolean => {
+    if (revoked) return false
+    try {
+      revoked = !plan.every(({ abs, st, stamp }) => {
+        const now = statAt(abs)
+        if (!now || !st) return now === st
+        if (stamp !== undefined) return settingsFileStamp(now) === stamp
+        return now.dev === st.dev && now.ino === st.ino && now.mode === st.mode
+      })
+      // Windows short names can resolve to a different long spelling after an in-place rename.
+      if (!revoked && process.platform === 'win32') {
+        for (const [abs, canonical] of aliases) {
+          if (canonicalPath(abs) !== canonical) { revoked = true; break }
+        }
+      }
+    } catch {
+      revoked = true
+    }
+    return !revoked
+  }
+  return current() ? { current, allows: (target) => !revoked && checks.every((check) => !check(target)) } : undefined
 }
 
 // ---------- the tool ----------

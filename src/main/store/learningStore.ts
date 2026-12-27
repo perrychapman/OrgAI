@@ -5,7 +5,8 @@ import {
   DEFAULT_LEARNING, failures, tasks,
   type LearningPolicy, type LearningRequest, type LearningSnapshot, type Observation, type TaskShape
 } from '../../shared/learning'
-import { EFFORTS, isModelTier, isVirtualProjectId } from '../../shared/types'
+import { PROCEDURE_STEPS, type ProjectMemory } from '../../shared/projectMemory'
+import { EFFORTS, SPECIALIST_COMPLEXITIES, isModelTier, isProjectKind, isVirtualProjectId } from '../../shared/types'
 import { writeFileDurable } from './durableFs'
 import { readProductMarker } from './productMarker'
 import { storeSyncFor } from './shared/storeSync'
@@ -34,6 +35,8 @@ interface State {
   runs: RunBatch[]
   resetAt: number
   shareAfter: number
+  /** Older runs may not record after an Off transition or after a forgotten run's tombstone ages out. */
+  recordAfter?: number
 }
 
 const reviews = ['correct', 'accept', 'forget'] as const
@@ -115,9 +118,43 @@ function parseTask(value: unknown): TaskShape | undefined {
   return { kind: task.kind, complexity: task.complexity, risky: task.risky, ambiguous: task.ambiguous, parallel: task.parallel }
 }
 
+/** Read bounded, dense arrays of own data properties and copy only validated values. */
+function uniqueList<T>(value: unknown, min: number, max: number, valid: (item: unknown) => item is T): T[] | undefined {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype ||
+      value.length < min || value.length > max || Reflect.ownKeys(value).length !== value.length + 1) return
+  const items = new Set<T>()
+  for (let i = 0; i < value.length; i++) {
+    const prop = Object.getOwnPropertyDescriptor(value, String(i))
+    if (!prop || !('value' in prop) || !valid(prop.value) || items.has(prop.value)) return
+    items.add(prop.value)
+  }
+  return [...items]
+}
+
+function digest(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 32 && /^[a-f0-9]{32}$/.test(value)
+}
+
+function anchor(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 65 && /^[a-f0-9]{32}:[a-f0-9]{32}$/.test(value)
+}
+
+function parseMemory(value: unknown): ProjectMemory | undefined {
+  const memory = fields(value, ['kind', 'complexity', 'scope', 'topics', 'anchors', 'steps', 'result', 'applied'])
+  if (!memory || !isProjectKind(memory.kind) || !oneOf(memory.complexity, SPECIALIST_COMPLEXITIES) ||
+      !digest(memory.scope) || !oneOf(memory.result, ['accepted', 'revised', 'rejected'] as const) ||
+      typeof memory.applied !== 'boolean') return
+  const topics = uniqueList(memory.topics, 1, 16, digest)
+  const anchors = uniqueList(memory.anchors, 0, 6, anchor)
+  const steps = uniqueList(memory.steps, 1, 5, (step) => oneOf(step, PROCEDURE_STEPS))
+  if (!topics || !anchors || !steps) return
+  return { kind: memory.kind, complexity: memory.complexity, scope: memory.scope, topics, anchors, steps,
+    result: memory.result, applied: memory.applied }
+}
+
 function parseEntry(value: unknown, now: number): Observation | undefined {
   const entry = fields(value, ['runId', 'at', 'task', 'roleId', 'model', 'connection', 'goal', 'outcome', 'agents', 'retries', 'interventions'],
-    ['tier', 'effort', ...measurements, ...counts, 'failure', 'recovered', 'shadow'])
+    ['tier', 'effort', ...measurements, ...counts, 'failure', 'recovered', 'shadow', 'memory'])
   if (!entry || !isSafeId(entry.runId) || !count(entry.at) || entry.at > now || !isSafeId(entry.roleId) ||
       (entry.model !== '' && !modelId(entry.model)) || (entry.connection !== '' && !isSafeId(entry.connection)) ||
       !oneOf(entry.goal, ['balanced', 'speed', 'cost'] as const) ||
@@ -128,6 +165,11 @@ function parseEntry(value: unknown, now: number): Observation | undefined {
   const result: Observation = {
     runId: entry.runId, at: entry.at, task, roleId: entry.roleId, model: entry.model, connection: entry.connection,
     goal: entry.goal, outcome: entry.outcome, agents: entry.agents, retries: entry.retries, interventions: entry.interventions
+  }
+  if (entry.memory !== undefined) {
+    const memory = parseMemory(entry.memory)
+    if (!memory) return
+    result.memory = memory
   }
   if (entry.tier !== undefined) {
     if (!isModelTier(entry.tier)) return
@@ -208,12 +250,14 @@ function readState(dir: string, projectId: string, now: number): State | undefin
     if (!info.isFile() || info.nlink !== 1 || info.size > MAX_FILE_BYTES) return
     const content = readFileSync(file)
     if (content.length > MAX_FILE_BYTES) return
-    const body = fields(JSON.parse(content.toString('utf8')), ['version', 'projectId', 'policy', 'runs', 'resetAt', 'shareAfter'])
+    const body = fields(JSON.parse(content.toString('utf8')), ['version', 'projectId', 'policy', 'runs', 'resetAt', 'shareAfter'], ['recordAfter'])
     if (!body || (body.version !== 1 && body.version !== 2) || body.projectId !== projectId || !count(body.resetAt) || !count(body.shareAfter) ||
+        (body.recordAfter !== undefined && !count(body.recordAfter)) ||
         !Array.isArray(body.runs) || body.runs.length > MAX_RUNS) return
     const policy = parsePolicy(body.policy)
     if (!policy) return
-    const runs: RunBatch[] = []
+    const state: State = { version: 2, projectId, policy, runs: [], resetAt: body.resetAt,
+      shareAfter: body.shareAfter, recordAfter: body.recordAfter }
     const seen = new Set<string>()
     let total = 0
     for (const value of body.runs) {
@@ -235,9 +279,10 @@ function readState(dir: string, projectId: string, now: number): State | undefin
       total += batch.entries.length
       if (total > MAX_ENTRIES) return
       seen.add(run.runId)
-      if (run.at > body.resetAt && run.at >= now - RETENTION_MS) runs.push(batch)
+      if (run.at > body.resetAt && run.at >= now - RETENTION_MS) state.runs.push(batch)
+      else if (run.review === 'forget') advanceRecordingCutoff(state, run.at)
     }
-    return { version: 2, projectId, policy, runs, resetAt: body.resetAt, shareAfter: body.shareAfter }
+    return state
   } catch {
     return
   }
@@ -287,6 +332,15 @@ function lessonsFrom(entries: Observation[]): string[] {
 
 function shares(state: State | undefined): state is State {
   return !!state && state.policy.mode !== 'off' && state.policy.shareStats
+}
+
+function advanceRecordingCutoff(state: State, at: number): void {
+  state.recordAfter = Math.max(state.recordAfter ?? 0, at)
+}
+
+function allowsRecording(state: State, startedAt: number, now: number): boolean {
+  return state.policy.mode !== 'off' && count(startedAt) && startedAt <= now &&
+    startedAt > Math.max(state.resetAt, state.recordAfter ?? 0)
 }
 
 /** Observation's required metadata gets fixed placeholders. Shared rows are exclusively overhead samples. */
@@ -358,6 +412,7 @@ function applyRequest(dataDir: string, req: LearningRequest): LearningSnapshot {
     case 'read':
       return snapshot(dir, state, now)
     case 'save':
+      if ((state.policy.mode === 'off') !== (request.policy.mode === 'off')) advanceRecordingCutoff(state, now)
       state.policy = request.policy
       break
     case 'reset':
@@ -399,12 +454,26 @@ function applyRequest(dataDir: string, req: LearningRequest): LearningSnapshot {
 }
 
 /** Desktop run-end recording is best effort. A batch replaces the run as a unit and retains user review. */
-export function recordLearning(dataDir: string, projectId: string, entries: Observation[]): void {
-  try { storeSyncFor(dataDir).locked(() => recordBatch(dataDir,projectId,entries)) }
+export function recordLearning(dataDir: string, projectId: string, entries: Observation[], startedAt?: number): void {
+  try { storeSyncFor(dataDir).locked(() => recordBatch(dataDir, projectId, entries, startedAt)) }
   catch { /* A failed learning write never blocks run teardown. */ }
 }
 
-function recordBatch(dataDir: string, projectId: string, entries: Observation[]): void {
+/** Check run eligibility without scanning peers or deriving a learning snapshot. */
+export function canRecordLearning(dataDir: string, projectId: string, startedAt: number, runId?: string): boolean {
+  if (!projectKey(projectId) || (runId !== undefined && !isSafeId(runId))) return false
+  try {
+    if (!desktopData(dataDir)) return false
+    const now = Date.now()
+    const state = readState(learningDir(dataDir), projectId, now)
+    return !!state && allowsRecording(state, startedAt, now) &&
+      !state.runs.some((run) => run.runId === runId && run.review === 'forget')
+  } catch {
+    return false
+  }
+}
+
+function recordBatch(dataDir: string, projectId: string, entries: Observation[], startedAt?: number): void {
   if (!projectKey(projectId)) return
   try {
     if (!desktopData(dataDir)) return
@@ -412,15 +481,19 @@ function recordBatch(dataDir: string, projectId: string, entries: Observation[])
     const state = readState(learningDir(dataDir), projectId, now)
     if (!state || state.policy.mode === 'off') return
     const batch = parseBatch(entries, now)
-    if (!batch || batch.at <= state.resetAt || batch.at < now - RETENTION_MS) return
+    if (!batch || batch.at < now - RETENTION_MS) return
+    const started = startedAt === undefined ? batch.at : startedAt
+    if (!allowsRecording(state, started, now) || started > batch.at) return
     const previous = state.runs.find((run) => run.runId === batch.runId)
     if (previous?.review === 'forget' || (previous && previous.at > batch.at)) return
     if (previous?.review) batch.review = previous.review
     const runs = [batch, ...state.runs.filter((run) => run.runId !== batch.runId)].sort((a, b) => b.at - a.at)
     let total = 0
-    state.runs = runs.slice(0, MAX_RUNS).filter((run) => {
+    state.runs = runs.filter((run, index) => {
       total += run.entries.length
-      return total <= MAX_ENTRIES
+      const retained = index < MAX_RUNS && total <= MAX_ENTRIES
+      if (!retained && run.review === 'forget') advanceRecordingCutoff(state, run.at)
+      return retained
     })
     saveState(dataDir, state)
   } catch {

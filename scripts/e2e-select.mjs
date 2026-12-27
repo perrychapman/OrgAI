@@ -79,6 +79,11 @@ export const RULES = [
   { match: ['scripts/ci-jobs.mjs'], kind: 'none', scripts: [], why: 'CI job-decision script (the plan job); no e2e runs it, its node:test runs in test:scripts' },
 
   // Session-scoped specialists also run for engagement teams.
+  { match: ['src/main/projectMap/**','src/main/runtime/projectMemory*','src/main/runtime/learningObservations*',
+    'src/main/store/learningStore*','src/shared/projectMemory*','src/shared/learning.ts',
+    `${C}history/HistoryLearning.tsx`, `${C}settings/LearningPanel.tsx`, `${L}projectMemoryView*`,
+    'scripts/bench-project-map*.mjs','scripts/bench-project-memory.mjs','scripts/summarize-map-trials.mjs','scripts/lib/map-bench/**'],
+    scripts:['project-memory','session-loops','engagement','maintenance'], why:'project evidence, feedback and learning controls' },
   { match: ['src/main/runtime/sessionLoop*', 'src/main/store/runSessionLoop*', `${C}live/SessionSpecialists.tsx`, `${L}sessionSpecialists*`,
     'scripts/bench-session-loops.mjs', 'scripts/lib/loop-bench/**'], scripts: ['session-loops', 'engagement'], why: 'proactive team assignments, review and reuse' },
 

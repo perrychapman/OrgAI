@@ -17,6 +17,8 @@ export interface SpecialistReservation {
   readonly stepId?: string
   /** Recheck after any asynchronous approval, before starting the worker. */
   current(): boolean
+  /** Refresh any explicitly cited project evidence after async approvals. */
+  verifyEvidence?(): Promise<boolean>
   /** Last check against the adapter's effective model, after staffing and approvals. */
   modelRefusal?(model: string | undefined): string | undefined
   started(agentId: string): void
@@ -49,6 +51,7 @@ export interface SessionLoopPort {
   /** Ordinary assignments return undefined. A refused specialist throws. */
   reserve(spawn: SpecialistSpawn): SpecialistReservation | undefined
   command(input: unknown): string
+  checkedCommand?(input: unknown): Promise<string>
   completionRefusal(closingPlan?: boolean): string | undefined
   /** A limited, tool-free first reply may warrant the existing plan reminder. */
   directReview?(): string | undefined

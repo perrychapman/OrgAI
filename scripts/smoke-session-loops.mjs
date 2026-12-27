@@ -4,6 +4,8 @@
 //   node scripts/smoke-session-loops.mjs --mock
 //   node scripts/smoke-session-loops.mjs --yes --provider claude --model claude-haiku-4-5 --budget 0.25
 //   node scripts/smoke-session-loops.mjs --yes --provider codex --model gpt-6-luna --budget 0.25
+//   node scripts/smoke-session-loops.mjs --map-dry-run mapped [--engagement] [--revision 2]
+//   node scripts/smoke-session-loops.mjs --yes --provider codex --model gpt-6-luna --budget 0.65 --map-trial lexical
 // Codex's dollar estimate is based on reported usage. It can lag the current turn and is not a provider-side cap.
 
 import { spawn, spawnSync } from 'node:child_process'
@@ -14,10 +16,15 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { tierTrial } from './lib/loop-bench/tier-trial.mjs'
+import {
+  createLiveMapTrial, mapClaudeMaxTurns, mapLiveModels, mapMaxBudget, mapMaxCalls, mapProjectId, mapRoleTools,
+  mapTools, readClaudeResultUsage, validateMapOptions
+} from './lib/map-bench/live-trial.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const maxBudget = 1.25
 const planTools = new Set(['set_plan', 'update_plan', 'orgai_update_plan', 'complete_plan', 'specialist'])
+const mapMaxToolCalls = mapMaxCalls + 4
 
 class Refusal extends Error {}
 
@@ -34,10 +41,14 @@ function parse(args) {
     check(!values.has(flag), 'invalid-arguments')
     if (flag === '--yes' || flag === '--objective' || flag === '--engagement') values.set(flag, true)
     else {
-      check(['--provider', '--model', '--budget', '--tier-trial', '--lead-effort'].includes(flag) && args[i + 1] && !args[i + 1].startsWith('--'), 'invalid-arguments')
+      check(['--provider', '--model', '--budget', '--tier-trial', '--lead-effort', '--map-trial', '--map-dry-run', '--revision'].includes(flag) && args[i + 1] && !args[i + 1].startsWith('--'), 'invalid-arguments')
       values.set(flag, args[++i])
     }
   }
+  const kind = values.has('--engagement') ? 'engagement' : 'code'
+  const map = values.has('--map-trial') || values.has('--map-dry-run') ? validateMapOptions(values, check) : undefined
+  check(map || !values.has('--revision'), 'revision-requires-map-trial')
+  if (map?.dry) return { provider: 'mock', model: 'mock', kind, map }
   const provider = values.get('--provider')
   const model = values.get('--model')
   const rawBudget = values.get('--budget') ?? ''
@@ -46,11 +57,12 @@ function parse(args) {
     typeof model === 'string' && /^[a-z0-9][a-z0-9.-]{1,80}$/.test(model) &&
     /^[0-9]+(?:\.[0-9]{1,3})?$/.test(rawBudget) && budget > 0 && budget <= maxBudget, 'consent-and-explicit-priced-budget-required')
   check(process.env.CI !== 'true' && process.env.GITHUB_ACTIONS !== 'true', 'live-smoke-refused-in-ci')
+  if (map) check(model === mapLiveModels[provider] && budget <= mapMaxBudget, 'map-model-or-budget-refused')
   const trial = values.get('--tier-trial')
   check(!trial || !values.has('--objective'), 'choose-one-live-test')
   const leadEffort = values.get('--lead-effort')
   check(!leadEffort || (trial === 'goal' && ['low','medium','high'].includes(leadEffort)), 'invalid-lead-effort')
-  return { provider, model, budget, trial, leadEffort, objective: values.has('--objective'), kind: values.has('--engagement') ? 'engagement' : 'code' }
+  return { provider, model, budget, trial, leadEffort, objective: values.has('--objective'), kind, map }
 }
 
 const task = {
@@ -116,12 +128,24 @@ function livePrompt({ objective, kind }) {
   ].join('\n')
 }
 
-function projectFor(cwd, { provider, model, budget, kind }) {
+function projectFor(cwd, { provider, model, budget, kind, map }) {
   const role = (id, slug, name, prompt, reportsTo) => ({
     id, slug, name, prompt, description: name, responsibilities: [],
     tools: [], model, effort: 'low', reportsTo, canSpawn: false, spawnable: [],
     position: { x: 0, y: 0 }, color: '#555555'
   })
+  if (map) {
+    const lead = role('lead', 'lead', 'Lead', 'Answer succinctly from the synthetic fixture using only project_map. Return the requested JSON object.', null)
+    lead.tools = [...mapRoleTools]
+    const now = new Date().toISOString()
+    return {
+      id: mapProjectId, name: 'Project map smoke', path: cwd, brief: '', kind,
+      provider: { id: provider, label: provider, auth: { kind: 'subscription' } },
+      permissionMode: 'dontAsk', roles: [lead], maxBudgetUsd: budget, maxAgentsPerRun: 1,
+      staffing: 'fixed', isolateWriters: false, maxSubagentDepth: 0, maxConcurrentSubagents: 0, maxAutoContinues: 0,
+      autoContinue: false, createdAt: now, updatedAt: now
+    }
+  }
   const lead = role('lead', 'lead', 'Lead', 'Own the result and use only the supplied data. No files or external actions.', null)
   lead.canSpawn = true
   lead.spawnable.push('checker')
@@ -138,16 +162,38 @@ function projectFor(cwd, { provider, model, budget, kind }) {
   }
 }
 
-function validTool(name) {
+function validTool(name, allowed) {
   if (typeof name !== 'string') return false
   const tool = name.replace(/^mcp__orgai__/, '')
-  return planTools.has(tool)
+  return allowed.has(tool)
 }
 
-function guardClaude({ ClaudeAdapter, ClaudeSession }, fail, trackChildProcess, trial) {
+function guardClaude({ ClaudeAdapter, ClaudeSession }, fail, trackChildProcess, trial, map, telemetry, captureUsage) {
   // The production adapter builds these options. Wrap its narrow SDK boundary for this standalone process.
   const build = ClaudeSession.prototype.buildOptions
+  const allowed = map ? mapTools : planTools
+  let launches = 0
+  let requests = 0
   check(typeof build === 'function', 'claude-sdk-guard-unavailable')
+  if (map) {
+    const handle = ClaudeSession.prototype.handle
+    check(typeof handle === 'function', 'claude-result-telemetry-unavailable')
+    ClaudeSession.prototype.handle = function (message) {
+      if (message?.type === 'result') {
+        captureUsage(message)
+        telemetry.sdkOutcome = ['success','error_max_turns','error_max_budget_usd','error_during_execution'].includes(message.subtype)
+          ? message.subtype : 'other'
+        const turn = message.usage
+        if (turn) {
+          const counts = [turn.input_tokens, turn.output_tokens, turn.cache_read_input_tokens ?? 0, turn.cache_creation_input_tokens ?? 0]
+          if (counts.every(n => Number.isSafeInteger(n) && n >= 0)) telemetry.resultUsage = {
+            input: counts[0], output: counts[1], cacheRead: counts[2], cacheWrite: counts[3]
+          }
+        }
+      }
+      return handle.call(this, message)
+    }
+  }
   ClaudeSession.prototype.buildOptions = async function (...args) {
     const options = await build.apply(this, args)
     check(options.mcpServers && Object.keys(options.mcpServers).join() === 'orgai' &&
@@ -156,19 +202,40 @@ function guardClaude({ ClaudeAdapter, ClaudeSession }, fail, trackChildProcess, 
     options.settingSources = []
     trial?.claude(this.ctx, options)
     options.persistSession = false
-    options.maxTurns = 20
-    options.allowedTools = [...planTools].map(name => 'mcp__orgai__' + name)
+    options.maxTurns = map ? mapClaudeMaxTurns : 20
+    options.allowedTools = [...allowed].map(name => 'mcp__orgai__' + name)
     options.tools = []
     // The test allows only the in-process plan and specialist tools. Reduce
     // discovery as well as enforcing the restriction in PreToolUse.
     const server = options.mcpServers.orgai.instance
+    if (map) {
+      check(server._registeredTools?.project_map && options.model === mapLiveModels.claude &&
+        !options.resume && !options.allowDangerouslySkipPermissions &&
+        options.strictMcpConfig === true && Object.keys(options.agents).length === 1, 'claude-map-guard-unavailable')
+      const permission = options.canUseTool
+      options.canUseTool = async (name, ...rest) => {
+        if (validTool(name, allowed)) return permission(name, ...rest)
+        fail('unexpected-tool-refused')
+        return { behavior: 'deny', message: 'Tool outside smoke scope.' }
+      }
+      // Native Windows has no Claude command sandbox. No native tools are registered
+      // for this trial, and both tool permission boundaries fail closed.
+      if (process.platform !== 'win32') options.sandbox = {
+        enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false,
+        network: { allowedDomains: [], strictAllowlist: true, allowLocalBinding: false, allowAllUnixSockets: false }
+      }
+    }
     for (const [name, entry] of Object.entries(server._registeredTools ?? {})) {
-      if (!planTools.has(name)) entry.disable()
+      if (!allowed.has(name)) entry.disable()
     }
     for (const a of Object.values(options.agents)) {
       a.tools = a.tools.filter(name => options.allowedTools.includes(name))
     }
     options.spawnClaudeCodeProcess = ({ command, args, cwd, env, signal }) => {
+      if (map && ++launches !== 1) {
+        fail('claude-process-limit')
+        throw new Refusal('claude-process-limit')
+      }
       const child = spawn(command, args, { cwd, env, signal, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
       trackChildProcess(child, 'claude smoke')
       return child
@@ -176,8 +243,15 @@ function guardClaude({ ClaudeAdapter, ClaudeSession }, fail, trackChildProcess, 
     options.hooks.PreToolUse = options.hooks.PreToolUse.map((row) => ({
       ...row,
       hooks: row.hooks.map((hook) => async (input, ...rest) => {
-        if (validTool(input.tool_name)) return hook(input, ...rest)
-        fail('unexpected-tool-refused')
+        const overLimit = map && ++requests > mapMaxToolCalls
+        if (!overLimit && validTool(input.tool_name, allowed)) {
+          if (map) {
+            telemetry.toolCalls++
+            if (input.tool_name.replace(/^mcp__orgai__/, '') === 'project_map') telemetry.mapGuardCalls++
+          }
+          return hook(input, ...rest)
+        }
+        fail(overLimit ? 'map-tool-call-limit' : 'unexpected-tool-refused')
         return { hookSpecificOutput: {
           hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'Tool outside smoke scope.'
         } }
@@ -188,7 +262,7 @@ function guardClaude({ ClaudeAdapter, ClaudeSession }, fail, trackChildProcess, 
   return new ClaudeAdapter()
 }
 
-function guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry, trial) {
+function guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry, trial, map) {
   const config = [
     'model_provider="openai"',
     'forced_login_method="chatgpt"',
@@ -198,7 +272,10 @@ function guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry, tria
     'features.apps=false',
     'web_search="disabled"'
   ]
+  const allowed = map ? mapTools : planTools
   let turns = 0
+  let threads = 0
+  let requests = 0
   class SmokeServer extends CodexAppServer {
     async start(...args) {
       telemetry.stage = 'start'
@@ -231,11 +308,13 @@ function guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry, tria
       check(!method.startsWith('skills/') && !method.startsWith('config/write') &&
         method !== 'thread/resume', 'codex-request-refused')
       if (method === 'thread/start') {
+        if (map) check(++threads === 1 && params.model === mapLiveModels.codex &&
+          params.dynamicTools?.some(({ name }) => name === 'project_map'), 'codex-map-thread-refused')
         const isolated = {
           ...params, ephemeral: true, isolatedDynamicTools: true, environments: [],
           config: this.scope, baseInstructions: 'Follow the task using the supplied text and OrgAI tools only.',
           approvalPolicy: 'never', sandbox: 'read-only', approvalsReviewer: 'user',
-          dynamicTools: params.dynamicTools.filter(({ name }) => planTools.has(name))
+          dynamicTools: params.dynamicTools.filter(({ name }) => allowed.has(name))
         }
         const result = await super.request(method, isolated, timeoutMs)
         const confirmed = result?.isolatedDynamicTools === true && result.thread?.ephemeral === true &&
@@ -250,15 +329,25 @@ function guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry, tria
         return result
       }
       if (method === 'turn/start') {
-        check(++turns <= 10, 'turn-limit')
+        check(++turns <= (map ? 1 : 10), 'turn-limit')
+        if (map) check(!('sandboxPolicy' in params) && !('approvalPolicy' in params) && !('model' in params), 'codex-map-turn-refused')
         try { trial?.codexTurn(params) } catch (e) { fail('invalid-turn-envelope'); throw e }
       }
+      if (map) check(method !== 'turn/steer' && method !== 'thread/fork', 'codex-map-request-refused')
       return super.request(method, params, timeoutMs)
     }
 
     onServerRequest(handler) {
       super.onServerRequest(async (method, params) => {
-        if (method === 'item/tool/call' && !params?.namespace && validTool(params?.tool)) {
+        if (method === 'item/tool/call' && !params?.namespace && validTool(params?.tool, allowed)) {
+          if (map && ++requests > mapMaxToolCalls) {
+            fail('map-tool-call-limit')
+            throw new Refusal('map-tool-call-limit')
+          }
+          if (map) {
+            telemetry.toolCalls++
+            if (params.tool.replace(/^mcp__orgai__/, '') === 'project_map') telemetry.mapGuardCalls++
+          }
           return handler(method, params)
         }
         fail('unexpected-tool-or-approval-refused')
@@ -294,7 +383,7 @@ async function runSmoke(options, telemetry) {
   const { createJiti } = await import('jiti')
   const jiti = createJiti(import.meta.url, { alias: { '@shared': join(root, 'src/shared') } })
   const load = (path) => jiti.import(join(root, 'src/main', path))
-  const { builtinPrice, normalizeModelId } = await load('runtime/pricing.ts')
+  const { builtinPrice, costFor, normalizeModelId } = await load('runtime/pricing.ts')
   const trial = options.trial ? tierTrial(options, telemetry, check) : null
   if (trial) check([...trial.allowed].every(id => builtinPrice(id)), 'unknown-trial-price')
   if (options.provider !== 'mock') {
@@ -310,6 +399,7 @@ async function runSmoke(options, telemetry) {
   let activePlan = false
   let charged = 0
   let sawPositiveUsage = false
+  let claudeUsage
   let failure
   let rejectFailure
   const aborted = new Promise((_, reject) => { rejectFailure = reject })
@@ -319,6 +409,7 @@ async function runSmoke(options, telemetry) {
     failure = new Refusal(code)
     rejectFailure(failure)
   }
+  const map = options.map ? createLiveMapTrial(options, telemetry, check, fail) : null
   const signal = () => fail('interrupted')
   const stop = () => {
     if (!manager) return Promise.resolve()
@@ -342,6 +433,7 @@ async function runSmoke(options, telemetry) {
   process.once('SIGINT', signal)
   process.once('SIGTERM', signal)
   try {
+    if (map) Object.assign(telemetry, { toolCalls: 0, mapGuardCalls: 0, transcriptToolCalls: 0 })
     const cwd = join(scratch, 'repo')
     const data = join(scratch, 'data')
     const gitConfig = join(scratch, 'empty.gitconfig')
@@ -362,7 +454,15 @@ async function runSmoke(options, telemetry) {
     const shutdown = await load('host/shutdown.ts')
     killTrackedChildren = shutdown.killTrackedChildren
     const store = new RunStore(data)
-    if (options.kind === 'engagement') {
+    let project = projectFor(cwd, options)
+    let mapProjects
+    if (map) {
+      const { ProjectStore } = await load('store/projects.ts')
+      const { engagementDocumentFile } = await load('store/projectData.ts')
+      map.writeFixture(cwd, engagementDocumentFile(data, project.id))
+      mapProjects = new ProjectStore(data, { home: scratch })
+      project = mapProjects.save(project)
+    } else if (options.kind === 'engagement') {
       const { engagementDocumentFile } = await load('store/projectData.ts')
       const { dirname } = await import('node:path')
       const agreement = engagementDocumentFile(data, 'session-loop-smoke')
@@ -374,13 +474,17 @@ async function runSmoke(options, telemetry) {
     let adapter
     if (options.provider === 'mock') {
       const { MockAdapter } = await load('runtime/mock.ts')
-      adapter = new MockAdapter({ script: { delayMs: 0, work: mockWork() } })
+      adapter = new MockAdapter({ script: { delayMs: 0, work: map ? map.dryWork() : mockWork() } })
     } else if (options.provider === 'claude') {
-      adapter = guardClaude(await load('runtime/claude.ts'), fail, shutdown.trackChildProcess, trial)
+      adapter = guardClaude(await load('runtime/claude.ts'), fail, shutdown.trackChildProcess, trial, map, telemetry, message => {
+        const usage = readClaudeResultUsage(message, model => normalizeModelId(model) === normalizeModelId(options.model))
+        if (usage?.unexpectedModel) fail('unexpected-model-usage')
+        else if (usage) claudeUsage = usage
+      })
     } else {
       const { CodexAdapter } = await load('runtime/codex.ts')
       const { CodexAppServer } = await load('runtime/codexAppServer.ts')
-      adapter = guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry, trial)
+      adapter = guardCodex(CodexAdapter, CodexAppServer, scratch, fail, telemetry, trial, map)
     }
 
     const account = (usage) => {
@@ -416,15 +520,22 @@ async function runSmoke(options, telemetry) {
         if (/401|403|unauthorized|not supported|unknown model/i.test(why)) fail('provider-refused')
       }
       if (event.type === 'run.status' && ['error', 'paused'].includes(event.status)) fail('provider-session-unavailable')
-      if (options.provider === 'mock') return
+      if (options.provider === 'mock' && !map) return
       if (event.type === 'transcript' && event.entry.block.kind === 'tool_use') {
         const name = event.entry.block.name.replace(/^mcp__orgai__/, '')
-        if (!planTools.has(name)) {
+        if (!(map ? mapTools : planTools).has(name)) {
           telemetry.blockedTool = ['Agent','spawn_report','Bash','Read','Task','list_team','ListAgents','ToolSearch','TodoWrite','SendMessage','ask_user','mark_blocked','produce_output','register_output','list_runs','knowledge_recall','engagement_context','complete_setup','SubagentHandback','Write','Edit','propose_org_change','list_mcp_servers'].includes(name) ? name : 'other'
           fail('unexpected-tool-refused')
         }
         else {
-          telemetry.toolCalls = (telemetry.toolCalls ?? 0) + 1
+          if (map) {
+            telemetry.transcriptToolCalls++
+            if (options.provider === 'mock') {
+              telemetry.toolCalls++
+              if (name === 'project_map') telemetry.mapGuardCalls++
+            }
+            if (event.entry.agentId !== 'root') fail('map-report-refused')
+          } else telemetry.toolCalls = (telemetry.toolCalls ?? 0) + 1
           const action = event.entry.block.input?.action
           if (name === 'specialist' && ['prepare','release','revise','guide','retry','accept','retire','status','models'].includes(action)) {
             const counts = telemetry.actions ??= {}
@@ -432,6 +543,8 @@ async function runSmoke(options, telemetry) {
           }
         }
       }
+      if (map && event.type === 'agent.upsert' && event.agent.id !== 'root') fail('map-report-refused')
+      if (options.provider === 'mock') return
       if (event.type === 'agent.upsert' && event.agent.outputTokens > 0) {
         const accept = id => trial && event.agent.id !== 'root'
           ? trial.allowed.has(normalizeModelId(id))
@@ -455,10 +568,22 @@ async function runSmoke(options, telemetry) {
         start: async (ctx) => {
           if (failure) throw failure
           const worker = ctx.bridgedChild && ctx.beginAssignment && ctx.roles.length === 1 && ctx.roles[0].id === 'checker' && !ctx.roles[0].canSpawn
-          check((worker || (ctx.sessionLoop && ctx.project.roles.length === 2)) &&
-            ctx.project.staffing === (trial ? 'auto' : 'fixed') && ctx.roles.every(r =>
-              (trial ? trial.allowed.has(r.model) : r.model === options.model) && r.tools.length === 0) &&
-            ctx.mcpServers().length === 0, 'invalid-smoke-context')
+          if (map) {
+            const [lead] = ctx.roles
+            check(!ctx.bridgedChild && !ctx.run.quick && !ctx.run.team && ctx.run.kind === 'work' &&
+              ctx.project.id === mapProjectId && ctx.project.path === cwd && ctx.project.kind === options.kind &&
+              !ctx.resumeSessionId && ctx.project.permissionMode === 'dontAsk' &&
+              !ctx.sessionLoop && ctx.roles.length === 1 && ctx.project.roles.length === 1 &&
+              lead.id === 'lead' && lead.reportsTo === null && !lead.canSpawn && lead.spawnable.length === 0 &&
+              lead.model === options.model && lead.tools.length === mapRoleTools.length && mapRoleTools.every(tool => lead.tools.includes(tool)) &&
+              ctx.mcpServers().length === 0, 'invalid-map-context')
+            map.bind(ctx)
+          } else {
+            check((worker || (ctx.sessionLoop && ctx.project.roles.length === 2)) &&
+              ctx.project.staffing === (trial ? 'auto' : 'fixed') && ctx.roles.every(r =>
+                (trial ? trial.allowed.has(r.model) : r.model === options.model) && r.tools.length === 0) &&
+              ctx.mcpServers().length === 0, 'invalid-smoke-context')
+          }
           if (trial && !worker) trial.bind(ctx)
           const cap = worker ? ctx.project.maxBudgetUsd : ctx.budgetUsd
           check(options.provider === 'mock' || (cap > 0 && cap <= options.budget), 'budget-guard-unavailable')
@@ -472,24 +597,26 @@ async function runSmoke(options, telemetry) {
         }
       }
     }, observe, store, {}, () => 5, { dataDir: data, noWaitPolicy: true,
-      ...(trial ? { resolveConnection: () => trial.connection } : {}) })
-    const prompt = options.provider === 'mock' ? 'Smoke check two arithmetic totals.' : trial?.prompt ?? livePrompt(options)
-    const project = projectFor(cwd, options)
+      ...(trial ? { resolveConnection: () => trial.connection } : {}),
+      ...(mapProjects ? { resolveProject: id => mapProjects.get(id), engagementNotes: map.engagementNotes } : {}) })
+    const prompt = map?.prompt ?? (options.provider === 'mock' ? 'Smoke check two arithmetic totals.' : trial?.prompt ?? livePrompt(options))
+    const startedAt = performance.now()
     const run = await Promise.race([manager.start({
-      project: trial ? trial.setup(project) : project, prompt, title: 'Session loop smoke',
+      project: trial ? trial.setup(project) : project, prompt, title: map ? 'Project map smoke' : 'Session loop smoke',
       ...(options.budget !== undefined ? { conversationBudgetUsd: options.budget } : {})
     }), aborted])
 
     let live
     while (!failure) {
       live = manager.get(run.id)
-      if (options.trial === 'goal' && live?.summary.status === 'idle') {
+      if ((map || options.trial === 'goal') && live?.summary.status === 'idle') {
         const state = leadSession?.settlement?.()
         if (state && (!state.rootIdle || !state.continuationSettled || !state.quiescent)) {
           await Promise.race([sleep(100), aborted])
           continue
         }
       }
+      if (map && ['idle', 'finished'].includes(live?.summary.status)) break
       if (trial?.assess(live)) break
       if (trial && live?.summary.status === 'idle' && live?.plan?.autoContinues >= 5 &&
           !live.sessionLoop?.specialists.some(s => ['starting', 'running'].includes(s.phase))) throw new Refusal('trial-stalled')
@@ -498,6 +625,31 @@ async function runSmoke(options, telemetry) {
       await Promise.race([sleep(100), aborted])
     }
     if (failure) throw failure
+    if (map) {
+      telemetry.elapsedMs = Math.round(performance.now() - startedAt)
+      await stop()
+      if (failure) throw failure
+      if (map.dry) {
+        map.validateDry()
+        return { provider: 'mock', result: 'validated-offline', ...telemetry }
+      }
+      const saved = store.getRecord(run.id)
+      const usage = saved?.summary.usage
+      account(usage)
+      if (failure) throw failure
+      const tokens = claudeUsage?.tokens ?? usage?.tokens
+      check(options.provider !== 'claude' || !!claudeUsage, 'missing-claude-result-usage')
+      check((sawPositiveUsage || (claudeUsage && charged > 0)) && tokens?.output > 0 && usage?.agents === 1, 'missing-map-usage')
+      const estimate = costFor(tokens, builtinPrice(options.model))
+      return {
+        provider: options.provider, model: options.model, result: 'map-measured', ...telemetry,
+        ...map.grade(saved.transcript, saved.agents.root?.result), tokens, wallMs: usage.wallMs,
+        turns: usage.turns, retries: usage.retries, estimatedCostUsd: Number(estimate.toFixed(6)),
+        observedCostUsd: usage.costUsd, costSource: usage.costSource,
+        tokensSource: claudeUsage ? 'claude-sdk-result-model-usage' : 'codex-thread-token-usage',
+        ...(claudeUsage ? { sdkTurns: claudeUsage.sdkTurns, runtimeTokens: usage.tokens } : {})
+      }
+    }
     if (trial) {
       check(trial.assess(live), 'missing-worker-results')
       await stop()

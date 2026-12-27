@@ -1,0 +1,222 @@
+import { createHash } from 'node:crypto'
+import { compareEffort, compareTier, projectKindOf } from '@shared/defaults'
+import type { LearningSnapshot, Observation } from '@shared/learning'
+import { classifyTask } from '@shared/learningRouter'
+import { STEP_LABEL, type ProcedureStep, type ProjectMemory, type Practice } from '@shared/projectMemory'
+import type { Effort, ModelTier, Role, SpecialistComplexity, StaffingGoal } from '@shared/types'
+import type { MapMode } from '../projectMap/contracts'
+import type { RuntimeContext, RunConnection } from './types'
+
+const digest = (...parts: unknown[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0,32)
+const normalize = (s:string) => s.toLowerCase().trim().replace(/\s+/g,' ')
+const sorted = (values?: readonly string[]) => [...(values ?? [])].sort()
+const ignore = new Set(('and the use this that for from into with where about from should must using these there only do ' +
+  'what need have not will how all its our are verify check make sure show result results confirm please provide return').split(' '))
+
+function routeId(route: RunConnection | undefined, ctx: RuntimeContext) {
+  // Connection IDs can outlive edits to a proxy. Bind to the endpoint too.
+  // Never read an API key, token, login, or arbitrary environment setting.
+  return [route?.connection ?? ctx.run.connection, route?.adapter ?? ctx.project.provider.id,
+    route?.openaiBaseUrl, route?.env?.ANTHROPIC_BASE_URL]
+}
+
+function profile(role: Role | undefined) {
+  return role && [role.id, role.slug, role.prompt, role.responsibilities, sorted(role.tools), sorted(role.skills),
+    sorted(role.mcpServers), sorted(role.requiredReports), role.reportsTo]
+}
+
+export function procedureScope(ctx: RuntimeContext, role: Role, route?: RunConnection): string {
+  return digest('practice/v1',ctx.project.id,ctx.project.path,projectKindOf(ctx.project),
+    profile(ctx.roles.find(r => r.reportsTo === null)),profile(role),routeId(ctx.connection,ctx),routeId(route,ctx))
+}
+
+function topics(scope: string, objective: string, check: string) {
+  const keys = (field:string, text:string, max:number) => {
+    const terms = new Set<string>()
+    for (const word of normalize(text).match(/[\p{L}\p{N}_]+/gu) ?? []) {
+      if (word.length < 3 || word.length > 80 || ignore.has(word) || /^\d+$/.test(word)) continue
+      terms.add(digest(scope,field,word))
+      if (terms.size >= max) break
+    }
+    return [...terms]
+  }
+  const constraints = (s:string) => normalize(s).match(/\b(?:not|no|never|without|only|except|excluding|before|after|above|below|at least|at most|more|less)\b|[<>=]+/g) ?? []
+  const work = keys('subject',objective,8)
+  const checks = keys('criterion',check,5)
+  const guard = digest(scope,'constraints',constraints(objective),constraints(check),check.match(/\d+(?:\.\d+)?%?/g))
+  return { ids:[digest(scope,'job',normalize(objective)),digest(scope,'check',normalize(check)),guard,...work,...checks],
+    work,checks }
+}
+
+export interface Procedure {
+  record: Omit<ProjectMemory, 'result'>
+  practice: Practice
+  /** An opaque version for cancellation after reset, forget or correction. */
+  version: string
+}
+export interface ProcedureRequest {
+  ctx: RuntimeContext
+  role: Role
+  route?: RunConnection
+  history?: LearningSnapshot
+  objective: string
+  check: string
+  complexity?: SpecialistComplexity
+  steps?: ProcedureStep[]
+  anchors: string[]
+  modes: MapMode[]
+  revised: boolean
+}
+
+const matching = (entry: Observation, target: Omit<ProjectMemory,'steps'|'result'|'applied'>, keys: ReturnType<typeof topics>) => {
+  const row = entry.memory
+  if (!row || row.scope !== target.scope || row.complexity !== target.complexity || row.kind !== target.kind) return
+  if (row.anchors.length !== target.anchors.length) return
+  const ids = new Set(target.anchors.map(a => a.split(':')[0]))
+  if (row.anchors.some(a => !ids.has(a.split(':')[0]))) return
+  const sameJob = target.topics[0] === row.topics[0]
+  const sameCheck = target.topics[1] === row.topics[1]
+  if (!sameJob || !sameCheck) {
+    if (target.complexity === 'critical' || row.topics[2] !== target.topics[2]) return
+    const overlaps = (terms:string[], ratio:number) =>
+      terms.filter(x => row.topics.includes(x)).length >= Math.max(2,Math.ceil(terms.length * ratio))
+    if (!sameCheck && (!ids.size || !overlaps(keys.checks,0.75))) return
+    if (!sameJob && !overlaps(keys.work,sameCheck ? 0.65 : 0.8)) return
+  }
+  if (!row.anchors.every(a => target.anchors.includes(a))) return 'changed'
+  if (entry.outcome === 'failed' || entry.outcome === 'corrected' || row.result === 'rejected') return 'repair'
+  // A lead review can suggest a sequence of checks. It cannot promote a
+  // model, count as a user endorsement or mark a run as passed.
+  if (entry.outcome === 'passed' || sameJob && sameCheck) return 'reviewed'
+}
+
+function defaults(input: ProcedureRequest, kind: ProjectMemory['kind'], complexity: SpecialistComplexity) {
+  const steps: ProcedureStep[] = []
+  const objective = input.objective + ' ' + input.check
+  if (input.anchors.length) steps.push('locate')
+  if (kind === 'engagement') {
+    if (/\b(?:reconcile|totals?|invoice|budget|variance|balance|amount|revenue|sum|ratio|quota)\b/i.test(objective)) steps.push('reconcile')
+    if (complexity === 'complex' || complexity === 'critical') steps.push('exceptions')
+    steps.push('verify','cite')
+  } else {
+    if (classifyTask(objective).kind === 'debugging') steps.push('reproduce')
+    if (input.modes.includes('impact') || complexity === 'complex' || complexity === 'critical') steps.push('trace')
+    if (complexity === 'critical') steps.push('exceptions')
+    steps.push('verify')
+  }
+  return steps
+}
+
+/** Only host-written verbs survive the run. A change of revision or a
+ * negative result supersedes older successes and produces a new check,
+ * never an attempt to retrieve stale client facts or replay a prompt. */
+export function chooseProcedure(input: ProcedureRequest): Procedure {
+  const { ctx, role, route, history } = input
+  const kind = projectKindOf(ctx.project)
+  const complexity = input.complexity ?? 'standard'
+  const scope = procedureScope(ctx,role,route)
+  const fields = topics(scope,input.objective,input.check)
+  const target = { kind, complexity, scope, topics:fields.ids, anchors:sorted(input.anchors) }
+  const rows = history?.policy.mode === 'adaptive' && !input.steps ? history.entries
+    .filter(e => e.roleId === role.id && e.runId !== ctx.run.id && e.memory)
+    .map(e => ({e, status:matching(e,target,fields)})).filter(x => x.status)
+    .reverse().sort((a,b) => b.e.at - a.e.at) : []
+  const examples = new Set<string>(), corrections = new Set<string>()
+  const evidence: string[] = []
+  const recent = rows[0]
+  let plan = input.steps ?? defaults(input,kind,complexity)
+  if (recent) {
+    const best = recent.e.memory!
+    if (recent.status === 'reviewed') plan = best.steps
+    else plan = [recent.status === 'changed' ? 'compare' : 'isolate', ...plan, 'verify']
+    for (const row of rows) {
+      if (row.status !== recent.status || examples.size >= 8) break
+      if (recent.status === 'reviewed' && row.e.memory!.steps.join() !== best.steps.join()) break
+      examples.add(row.e.runId)
+      evidence.push(digest(row.e.runId,row.e.at,row.status,row.e.memory!.result))
+      if (row.status === 'repair' || row.e.memory!.result === 'revised') corrections.add(row.e.runId)
+    }
+  }
+  if (input.revised && !input.steps) plan = ['isolate', ...plan, 'verify']
+  const unique = [...new Set(plan)]
+  const steps = unique.length <= 5 ? unique : [...unique.slice(0,3),...unique.slice(-2)]
+  return {
+    record:{ ...target, steps, applied:!!examples.size },
+    practice:{ steps, sources:input.anchors.length, examples:examples.size, corrections:corrections.size,
+      ...(recent ? { reason:recent.status === 'changed' ? 'changed' : recent.status === 'repair' ? 'feedback' : 'reuse' } : {}) },
+    version:digest(steps,evidence)
+  }
+}
+
+export function procedureText(steps: readonly ProcedureStep[]) {
+  return steps.map(s => STEP_LABEL[s]).join(' → ') + '.'
+}
+
+interface Worker { model: string; tier: ModelTier; effort: Effort }
+
+/** Look for a cheaper, independently confirmed configuration for the
+ * identical task. Never run a paid exploration or pool comparable-looking
+ * roles across projects. The caller still checks current unit prices,
+ * the approved route, the exact eligible model, role limits and budget. */
+export function measuredWorkers(history: LearningSnapshot | undefined, procedure: Procedure | undefined,
+  baseline: Worker, connection: string, goal: StaffingGoal, now: number) {
+  const choices: { request: Worker; source: string; examples: number; cost: number }[] = []
+  const target = procedure?.record
+  if (history?.policy.mode !== 'adaptive' || !target || target.complexity === 'critical' || goal === 'speed') return choices
+  const groups = new Map<string,Map<string,Observation>>()
+  const veto = new Set<string>()
+  const key = (e:Worker) => JSON.stringify([e.model,e.tier,e.effort])
+  for (const e of history.entries) {
+    const m = e.memory
+    if (!m || e.connection !== connection || e.goal !== goal || m.scope !== target.scope ||
+        m.kind !== target.kind || m.complexity !== target.complexity ||
+        m.topics[0] !== target.topics[0] || m.topics[1] !== target.topics[1] ||
+        sorted(m.anchors).join() !== target.anchors.join() ||
+        !e.tier || !e.effort || !e.model || e.at > now || now-e.at > 90*86400000) continue
+    const id = key({ model:e.model,tier:e.tier,effort:e.effort })
+    if (e.outcome === 'corrected' || m.result !== 'accepted' || e.outcome === 'failed') veto.add(id)
+    if (e.outcome !== 'passed' || e.interventions || e.recovered || e.retries || e.failure ||
+        e.task.risky || e.task.ambiguous || m.steps.join() !== target.steps.join() ||
+        !e.cost || e.cost <= 0 || !Number.isFinite(e.cost) || !e.duration || e.duration < 0 || !Number.isFinite(e.duration)) continue
+    const rows = groups.get(id) ?? new Map()
+    if (!rows.has(e.runId)) rows.set(e.runId,e)
+    groups.set(id,rows)
+  }
+  const origin = key(baseline)
+  const authors = groups.get(origin)
+  if (!authors || authors.size < 2 || veto.has(origin)) return choices
+  const refs = [...authors.values()]
+  for (const [id,group] of groups) {
+    if (id === origin || veto.has(id)) continue
+    const trials = [...group.values()].filter(e => !authors.has(e.runId))
+    if (trials.length < 3) continue
+    const {tier,effort,model} = trials[0]
+    if (!tier || !effort || compareTier(tier,baseline.tier) > 0 || compareEffort(effort,baseline.effort) > 0 ||
+        (tier === baseline.tier && model !== baseline.model) ||
+        (target.complexity === 'complex' && effort === 'low')) continue
+    const cost = Math.max(...trials.map(e => e.cost!))
+    if (cost >= Math.min(...refs.map(e => e.cost!)) ||
+        (goal === 'balanced' && Math.max(...trials.map(e => e.duration!)) > Math.max(...refs.map(e => e.duration!)))) continue
+    choices.push({ request:{model,tier,effort},cost,examples:refs.length + trials.length,
+      source:digest(id,refs.map(e => e.runId),trials.map(e => e.runId)) })
+  }
+  return choices.sort((a,b) => a.cost-b.cost)
+}
+
+/** Only license a small relevance boost for previously reviewed source
+ * versions. The index never opens a source by a remembered location. */
+export function previouslyUsed(history: LearningSnapshot | undefined, scopes: ReadonlySet<string>): string[] {
+  if (history?.policy.mode !== 'adaptive') return []
+  const found = new Map<string, string>()
+  for (const entry of [...history.entries].reverse().sort((a,b) => b.at-a.at)) {
+    const m = entry.memory
+    if (!m || !scopes.has(m.scope)) continue
+    const use = m.result !== 'rejected' && entry.outcome !== 'failed' && entry.outcome !== 'corrected'
+    for (const pair of m.anchors) {
+      const id = pair.split(':')[0]
+      if (!found.has(id)) found.set(id, use ? pair : '')
+      if (found.size >= 96) return [...found.values()].filter(Boolean)
+    }
+  }
+  return [...found.values()].filter(Boolean)
+}

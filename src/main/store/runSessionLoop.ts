@@ -1,5 +1,6 @@
 import type { SessionLoopSnapshot, SessionSpecialist } from '@shared/types'
 import { isEffort, isModelTier, SPECIALIST_COMPLEXITIES } from '@shared/types'
+import { PROCEDURE_STEPS, type ProcedureStep } from '@shared/projectMemory'
 
 const phases: readonly SessionSpecialist['phase'][] = [
   'preparing', 'ready', 'starting', 'running', 'checking', 'retry', 'accepted', 'retired', 'blocked'
@@ -30,7 +31,15 @@ export function readSessionLoop(raw: unknown): SessionLoopSnapshot | undefined {
       updatedAt: count(candidate.updatedAt, Number.MAX_SAFE_INTEGER)
     }
     if (isModelTier(candidate.tier)) row.tier = candidate.tier
+    const p = candidate.practice
+    if (p && Array.isArray(p.steps) && p.steps.length > 0 && p.steps.length <= 5 &&
+        new Set(p.steps).size === p.steps.length && [...p.steps].every((s:ProcedureStep) => PROCEDURE_STEPS.includes(s))) {
+      const examples = count(p.examples,8)
+      row.practice = { steps:[...p.steps], examples, corrections:count(p.corrections,examples), sources:count(p.sources,6) }
+      if (examples && ['reuse','changed','feedback'].includes(p.reason)) row.practice.reason = p.reason
+    }
     if (isEffort(candidate.effort)) row.effort = candidate.effort
+    if (count(candidate.projectSamples,200) >= 5) row.projectSamples = count(candidate.projectSamples,200)
     if (candidate.conditional === true) row.conditional = true
     if (SPECIALIST_COMPLEXITIES.includes(candidate.complexity)) row.complexity = candidate.complexity
     if (typeof candidate.staffedFrom === 'string' && /^s[1-9]\d{0,2}$/.test(candidate.staffedFrom)) row.staffedFrom = candidate.staffedFrom

@@ -4125,6 +4125,8 @@ export type SpecialistPhase = 'preparing' | 'ready' | 'starting' | 'running' | '
 export const SPECIALIST_COMPLEXITIES = ['simple', 'standard', 'complex', 'critical'] as const
 export type SpecialistComplexity = (typeof SPECIALIST_COMPLEXITIES)[number]
 export interface SessionSpecialist {
+  /** The current typed procedure. Examples count only earlier project runs. */
+  practice?: import('./projectMemory').Practice
   id: string
   name: string
   /** The existing role whose grants and staffing limits govern this specialist. */
@@ -4146,6 +4148,8 @@ export interface SessionSpecialist {
   requested?: { tier?: ModelTier; model?: string; effort?: Effort }
   /** A prior checked assignment whose lower-cost staffing was applied at dispatch. */
   staffedFrom?: string
+  /** Independent project runs supporting a measured staffing change. */
+  projectSamples?: number
   /** Attempts already launched. */
   attempts: number
   revision: number

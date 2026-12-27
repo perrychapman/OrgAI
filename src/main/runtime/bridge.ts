@@ -559,6 +559,8 @@ export class BridgedSessions {
     const liveModel = () => parent.specialistRootModel?.() ?? parent.run.modelSelection?.model ?? rootRole?.model
     const effective = inherited ? liveModel() : staffed.model
     if (inherited && (!effective || effective === 'inherit')) throw new Error('Could not determine the live model to inherit.')
+    if (specialist?.verifyEvidence && !await specialist.verifyEvidence())
+      throw new Error('Project evidence changed before dispatch. Reassess the assignment.')
     const denied = specialist?.modelRefusal?.(effective)
     if (denied) throw new Error(denied)
     const childRoles = this.childRoles(staffed, choice, parent.roles, !!specialist || childDepthBudget <= 0 || allowance.agentsLeft === 0)

@@ -22,6 +22,7 @@ import { kindLabel, outputsCountLabel } from '../../lib/outputs'
 import { formatDateTime } from '../../lib/dates'
 import { agentTally, agentsLabel, branchFacts, branchLines, chainFacts, filesNote, refusalText, rerunPlan, retryPlan, runSummaryText, RERUN_NOT_CARRIED, STEP_WORD, stepTone, tallyText, MARK_WORD, type AgentMark, type OutputsPhase } from '../../lib/runHistory'
 import { useRunRecord } from './useRunRecord'
+import { HistoryLearning } from './HistoryLearning'
 import { CostText, Unknown } from './HistoryRow'
 import { outcomeMarkOf, statusState } from './historyView'
 
@@ -317,6 +318,10 @@ export function HistoryDetail({
                 .join(' · ')}
               {members.length > 1 ? ' (latest session)' : ''}
             </p>
+            {newest.kind === 'work' && !newest.quick && !isVirtualProjectId(newest.projectId) &&
+              newest.projectId === selectedProjectId && record?.summary.id === newest.id &&
+              (newest.status === 'finished' || newest.status === 'error') && record.sessionLoop?.specialists.some(s=>s.practice) &&
+              <HistoryLearning key={newest.id} projectId={newest.projectId} runId={newest.id} latest={members.length > 1}/>}
           </section>
         )}
 

@@ -3862,12 +3862,17 @@ export class MockSession implements RuntimeSession {
           log: (level, text) => this.log(level, text)
         })
       : undefined
-    if (cancelled?.() || (specialist && !specialist.current())) {
+    if (specialist?.verifyEvidence && !await specialist.verifyEvidence() ||
+        cancelled?.() || (specialist && !specialist.current())) {
       this.staffing.cancel(step.id)
       return false
     }
-    const staffedModel = decision?.resolved.tierChanged && decision.resolved.model && decision.resolved.model !== 'inherit' ? decision.resolved.model : undefined
-    if (decision?.resolved.overrides) this.staffed.set(step.id, { ...(staffedModel ? { model: staffedModel } : {}), ...(decision.resolved.effortChanged && decision.resolved.effort ? { effort: decision.resolved.effort } : {}) })
+    // Keep the same-tier specialist model as well. Falling back to the mock
+    // report default here would train project learning on a different worker.
+    const staffedModel = decision && (specialist || decision.resolved.tierChanged) &&
+      decision.resolved.model && decision.resolved.model !== 'inherit' ? decision.resolved.model : undefined
+    if (decision && (decision.resolved.overrides || specialist && staffedModel))
+      this.staffed.set(step.id, { ...(staffedModel ? { model: staffedModel } : {}), ...((specialist || decision.resolved.effortChanged) && decision.resolved.effort ? { effort: decision.resolved.effort } : {}) })
     else this.staffed.delete(step.id)
     const agentParent = resolveParent(this.agents, step.id, parentId, ROOT_AGENT_ID)
     // AgentInstance.brief: set once, when the agent is first created.

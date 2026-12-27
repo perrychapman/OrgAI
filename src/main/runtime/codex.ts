@@ -1812,7 +1812,7 @@ class CodexSession implements RuntimeSession {
     // Constant for the run (RunManager computes it once), so every thread's instructions carry the same index.
     const knowledgeBrief = this.ctx.knowledgeBrief?.()
     // spawnFiles: spawn_report takes `files` (contextPack.ts); only where a pack can be inlined (contextPackRefusal).
-    const base = buildRolePrompt(role, this.ctx.roles, this.ctx.project, { isSetup, sessionLoop: isRoot && !!this.ctx.sessionLoop, isolation: this.isolation, ...(this.cliReads ? { cliReads: true } : {}),...(this.ctx.run.overrides?.strictDelegation ? { strictDelegation: true } : {}), ...(this.ctx.staffingGoal ? { staffingGoal: this.ctx.staffingGoal } : {}), ...(this.ctx.run.quick ? { quick: this.ctx.run.quick } : {}), ...(this.ctx.run.team ? { team: this.ctx.run.team } : {}), ...(this.ctx.allowedDirectories?.().length ? { allowedDirectories: this.ctx.allowedDirectories() } : {}), ...(this.ctx.referenceDirectories?.().length ? { referenceDirectories: this.ctx.referenceDirectories() } : {}), ...(engagementDocument ? { engagementDocument } : {}), ...(knowledgeBrief ? { knowledgeBrief } : {}), ...(this.ctx.todos && !this.ctx.bridgedChild ? { todos: true } : {}), ...(skills.length ? { skills, skillTool: 'load_skill' as const } : {}), ...this.bridgeFlags(), ...(contextPackRefusal(this.ctx.run, isSetup) ? {} : { spawnFiles: true }) })
+    const base = buildRolePrompt(role, this.ctx.roles, this.ctx.project, { isSetup, projectMap: isRoot && !!this.ctx.projectMap, sessionLoop: isRoot && !!this.ctx.sessionLoop, isolation: this.isolation, ...(this.cliReads ? { cliReads: true } : {}),...(this.ctx.run.overrides?.strictDelegation ? { strictDelegation: true } : {}), ...(this.ctx.staffingGoal ? { staffingGoal: this.ctx.staffingGoal } : {}), ...(this.ctx.run.quick ? { quick: this.ctx.run.quick } : {}), ...(this.ctx.run.team ? { team: this.ctx.run.team } : {}), ...(this.ctx.allowedDirectories?.().length ? { allowedDirectories: this.ctx.allowedDirectories() } : {}), ...(this.ctx.referenceDirectories?.().length ? { referenceDirectories: this.ctx.referenceDirectories() } : {}), ...(engagementDocument ? { engagementDocument } : {}), ...(knowledgeBrief ? { knowledgeBrief } : {}), ...(this.ctx.todos && !this.ctx.bridgedChild ? { todos: true } : {}), ...(skills.length ? { skills, skillTool: 'load_skill' as const } : {}), ...this.bridgeFlags(), ...(contextPackRefusal(this.ctx.run, isSetup) ? {} : { spawnFiles: true }) })
     const { names } = this.toolsFor(role, isRoot)
     const notes = codexToolNotes(names, { renamedPlanTool: names.includes('orgai_update_plan'), nativeRule: !this.nativeAgentsOff })
     const parts = [base]
@@ -2886,7 +2886,7 @@ class CodexSession implements RuntimeSession {
       // The role id is passed only when the thread resolves to a role (or is the root): skills never fall back to the root's.
       const resolved = agentId === ROOT_AGENT_ID ? this.root : this.net.roleOf(agentId)
       // knowledge_recall dedupes per agent, so a thread OrgAI never bound reads as unknown (no agentId), not as the root.
-      const unknownCaller = tool.name === KNOWLEDGE_RECALL_TOOL && !this.threads.has(call.threadId)
+      const unknownCaller = (tool.name === KNOWLEDGE_RECALL_TOOL || tool.name === 'project_map') && !this.threads.has(call.threadId)
       // read_document and edit_document also get the folder the thread runs in (its worktree when isolated, else the
       // project folder; the same value the thread was started with), only to resolve a relative path.
       // produce_output gets it only when it carries a template (read like read_document).
@@ -3840,6 +3840,8 @@ class CodexSession implements RuntimeSession {
       this.startRoles.set(req.id, structuredClone(req.role))
       const started = await this.startThread(params, METHOD.threadStart, req.specialist ? authorize : undefined)
       startedThreadId = started.threadId
+      if (req.specialist?.verifyEvidence && !await req.specialist.verifyEvidence())
+        throw new Error('Project evidence changed before dispatch. Reassess the assignment.')
       authorize()
       const resolvedRefusal = req.specialist?.modelRefusal?.(started.model ?? (typeof params.model === 'string' ? params.model : undefined))
       if (resolvedRefusal) throw new Error(resolvedRefusal)
