@@ -840,6 +840,8 @@ The live specialist's version and next action travel with its existing report to
 
 `scripts/smoke-session-loops.mjs --transfer` selects a separate evaluation. It requires the existing named live account, consent and caps. The optional benchmark-only `--lead-tier` flag also requires the exact configured model and confirmation from the provider. Neither setting changes app defaults. Offline regression coverage is in `deliveryIntent.test.ts`, `sessionLoop.test.ts` and the adaptive benchmark tests.
 
+The optional post-answer review has a higher threshold than the staffing estimate. A size adjective alone can inform staffing without buying another provider turn. Risk, explicit verification, substantial scope and independent work still trigger the existing checks. A review cue can preserve an explicit JSON-only instruction. Avoid inferring a request for new reviews from a description of people who already reviewed the work.
+
 ### Unchanged blockers and pending CI
 
 Only a current interactive user promise can suppress a reminder on an explicitly blocked step. Check the entire dependency graph. A runnable or in-progress sibling, a returned report, a changed condition or a new user message must still get through. A blocked step without an evidence classification gets one clarification. Normal recovery continues for missing or conflicting evidence and for headless execution.

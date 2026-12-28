@@ -5,8 +5,8 @@ import { checkFields, deliveryNote, matchingFields, type DeliveryIntent } from '
  * Anything ambiguous is left for the lead. No worker or file can set this. */
 export function requestedReviewers(request: string): number | undefined {
   const text = request.slice(0, 4096)
-  if (/\b(?:work (?:alone|solo)|handle (?:it|this) yourself|no (?:more |additional |extra )?(?:reviews?|reviewers?|workers?|agents?|subagents?|delegation)|(?:do not|don't|never) (?:delegate|spawn|(?:use|ask|require|need|assign) (?:\w+ ){0,3}(?:reviewers?|agents?|subagents?|workers?))|skip (?:the )?(?:review|checks?))\b/i.test(text)) return 0
-  const explicit = /\b(?:use|assign|engage|ask|require|get|have|need)\s+(?:at least\s+)?(two|three|four|[2-8])\s+(?:(?:separate|independent|different|distinct)\s+){0,3}(?:reviewers|verifiers)\b/i.exec(text) ??
+  if (/\b(?:work (?:alone|solo)|handle (?:it|this) yourself|no need (?:to (?:use|ask|assign)|for) (?:\w+ ){0,3}(?:reviewers?|agents?|workers?)|no (?:more |additional |extra )?(?:reviews?|reviewers?|workers?|agents?|subagents?|delegation)|(?:do not|don't|never) (?:delegate|spawn|(?:use|ask|require|need|assign) (?:\w+ ){0,3}(?:reviewers?|agents?|subagents?|workers?))|skip (?:the )?(?:review|checks?))\b/i.test(text)) return 0
+  const explicit = /(?:\b(?:use|assign|engage|ask|require|get|need)|(?:^|[.!?\n])\s*(?:please\s+)?have)\s+(?:at least\s+)?(two|three|four|[2-8])\s+(?:(?:separate|independent|different|distinct)\s+){0,3}(?:reviewers|verifiers)\b/i.exec(text) ??
     /\b(two|three|four|[2-8])\s+(?:(?:separate|independent|different|distinct)\s+){0,3}(?:reviewers|verifiers)\s+(?:must|should|shall|are required to)\b/i.exec(text)
   if (explicit) {
     const n = explicit[1].toLowerCase()

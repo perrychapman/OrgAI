@@ -1,6 +1,22 @@
 import { describe, expect, it } from 'vitest'
 import type { Observation, TaskShape } from './learning'
-import { classifyTask, learnedPick, teamAdvice } from './learningRouter'
+import { classifyTask, directReviewSignal, learnedPick, teamAdvice } from './learningRouter'
+
+describe('scope of a paid follow-up to a direct answer',()=>{
+  it('keeps staffing estimates but treats relative size alone as weak evidence',()=>{
+    for (const text of ['What is the ID of the large parcel?', 'Find the large-format version.', 'Which label says LARGE?']) {
+      expect(classifyTask(text).complexity).toBe('complex')
+      expect(directReviewSignal(text)).toBe(false)
+    }
+    expect(classifyTask('Choose the small part.').complexity).toBe('small')
+  })
+  it('keeps checks for risk, significant scope, explicit parallel work and stateful calculations',()=>{
+    for (const text of ['Review the large file.', 'Coordinate a large-scale move.', 'What permissions apply?',
+      'Compare across two periods.', 'Find multiple defects.', 'Fix a large input problem.', 'x'.repeat(1201)])
+      expect(directReviewSignal(text)).toBe(true)
+    expect(directReviewSignal('One large sequence',true)).toBe(true)
+  })
+})
 
 const now = 1_800_000_000_000
 const task: TaskShape = { kind: 'implementation', complexity: 'standard', risky: false, ambiguous: false, parallel: true }

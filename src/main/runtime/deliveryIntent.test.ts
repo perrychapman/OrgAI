@@ -3,6 +3,18 @@ import { checkFields, deliveryIntent, deliveryNote, expectsUserUpdate, isFollowu
 import { reviewHandoff } from './specialistReview'
 
 describe('structured delivery requirements',()=>{
+  it('preserves an explicit bare object request without imposing it on mixed formats',()=>{
+    for (const prompt of ['Return only one bare JSON object.', 'Provide only a raw JSON object.', 'Output a JSON object only.']) {
+      const format=deliveryIntent(prompt)
+      expect(format?.objectOnly).toBe(true)
+      expect(deliveryNote(format!)).toContain('without commentary or code fences')
+    }
+    for (const prompt of ['Return a JSON object and explain it.', 'Provide only one JSON object then describe it.',
+      'Do not return only a JSON object.', 'Read a file containing a bare JSON object.',
+      'Return a raw JSON object followed by an explanation.', 'Give a bare JSON object and a table.',
+      'Return one JSON object only, then explain your reasoning in prose.'])
+      expect(deliveryIntent(prompt)?.objectOnly).toBeFalsy()
+  })
   it('limits continuity to the user’s own promise and a matching follow-up, never an outside wait',()=>{
     for (const request of [
       'I will send the definition after your initial reply.',

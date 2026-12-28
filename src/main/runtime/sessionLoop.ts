@@ -7,7 +7,7 @@ import { assessWork, assessmentRequest, evidenceState, needsReplay, workEvidence
 import { classifyFailure } from './recoveryPolicy'
 import { requestedReviewers, reviewHandoff, fields } from './specialistReview'
 import { checkFields, deliveryIntent, deliveryNote, expectsUserUpdate, isFollowupDecision, replacesTask, type DeliveryIntent } from './deliveryIntent'
-import { classifyTask } from '@shared/learningRouter'
+import { classifyTask, directReviewSignal } from '@shared/learningRouter'
 import { PROCEDURE_STEPS, type ProjectMemory } from '@shared/projectMemory'
 import type { LearningSnapshot } from '@shared/learning'
 import { chooseProcedure, measuredMinutes, measuredWorkers, orderedWork, procedureText, suggestedComplexity, uncheckedSequences, type Procedure } from './projectMemory'
@@ -1804,12 +1804,12 @@ export class SessionLoop implements SessionLoopPort {
 
   directReview(): string | undefined {
     if (!this.userOrigin || !this.requestText || this.plan || !this.canCheck()) return
-    const task = classifyTask(this.requestText)
     if (!this.ctx.run.overrides?.extraVerification && !(this.lightLead() &&
-        (task.risky || task.parallel || task.complexity === 'complex'))) return
+        directReviewSignal(this.requestText, orderedWork(this.requestText.slice(0,24000))))) return
     return 'The first response has no verification. Call set_plan and independently check the error-prone parts before finishing. ' +
       'Use specialist prepare with complexity, method, check and original facts in inputLines or handoff. ' +
-      'Honor limits on delegation. Check the findings and give the final answer, correcting earlier errors.'
+      'Honor limits on delegation. Check the findings and give the final answer, correcting earlier errors.' +
+      (this.format?.objectOnly ? ' Return just the requested JSON object without commentary or code fences.' : '')
   }
 
   /** Plan bookkeeping alone is a weak signal of verification. Use the

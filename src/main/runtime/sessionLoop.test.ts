@@ -2159,6 +2159,28 @@ describe('session-owned specialists', () => {
     expect(loop.command({ ...draft, objective: 'Next', method: undefined, reuse: 's1' })).toMatch(/^REFUSED/)
   })
 
+  it('avoids an optional post-answer worker for a size label but retains mandatory and requested checks',()=>{
+    const request='Which large panel fits? Return only one bare JSON object.'
+    const {loop,ctx}=fixture(false,request)
+    ctx.roles[0].effort='low'
+    ctx.getPlan=()=>undefined
+    loop.connect(vi.fn())
+    expect(loop.directReview()).toBeUndefined()
+    ctx.run.overrides={...ctx.run.overrides,extraVerification:true}
+    expect(loop.directReview()).toContain('without commentary or code fences')
+    ctx.run.overrides.extraVerification=false
+    loop.steer()
+    loop.bindInput('We already have two reviewers. Summarize their comments.')
+    expect(loop.directReview()).toBeUndefined()
+    loop.steer()
+    loop.bindInput('Use two independent reviewers. '+request)
+    expect(loop.directReview()).toContain('independently check')
+    loop.steer()
+    loop.bindInput('Work alone. '+request)
+    expect(loop.directReview()).toBeUndefined()
+    loop.dispose()
+  })
+
   it('uses the single plan reminder to recheck an unverified direct answer only for work that warrants it', async () => {
     const { ctx, loop, limits } = fixture(false, 'Investigate a complex calculation across two ledgers.')
     ctx.roles[0].effort = 'low'

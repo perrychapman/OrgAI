@@ -35,6 +35,7 @@ export function isFollowupDecision(text: string): boolean {
  * A document, previous worker or provider reply can never set this shape. */
 type ValueType = 'string' | 'integer' | 'number' | 'boolean' | 'object' | 'array' | 'unknown'
 export interface DeliveryIntent {
+  objectOnly?: boolean
   count?: number
   types: Map<string, ValueType>
   namedSections: boolean
@@ -69,13 +70,17 @@ export function deliveryIntent(request: string, prior?: DeliveryIntent): Deliver
       /\b(?:answer|output|respond|reply|deliver|give|write|return|provide)\b[^.!?\n]{0,45}\b(?:as|in|using|with) (?:a |an )?(?:markdown(?: table)?|plain text|csv|prose|table|paragraph|bullet list)\b/i.test(text)) return
   if (!/\bjson\b/i.test(text))
     return /\b(?:change|replace) (?:the )?(?:output |response )?format\b/i.test(text) ? undefined : prior
-  const directive = /\b(?:return|output|reply|respond|deliver|send|provide|give|format|produce)\b(?:\s+(?:me|the|answer|final|result|results|your|their|its|data|a|an|as|in|only|one|single|valid|strict|exact|named|structured|each|using|with)){0,9}\s+json\b/i
+  const directive = /\b(?:return|output|reply|respond|deliver|send|provide|give|format|produce)\b(?:\s+(?:me|the|answer|final|result|results|your|their|its|data|a|an|as|in|only|one|single|valid|strict|exact|exactly|raw|bare|named|structured|each|using|with)){0,9}\s+json\b/i
   const declared = /\b(?:required|exact|following|these|output|return|include|use)\s+(?:top[- ]level\s+)?json\s+(?:keys|fields)\b/i
   const worker = /\b(?:reviewers?|specialists?|workers?|checks?)\b[^.\n]{0,125}\b(?:keyed by|under (?:the|its)|named (?:field|key|section))\b/i
   const namedSections = worker.test(text)
   const count = requestedCount(text)
   if (!directive.test(text) && !declared.test(text) && !namedSections &&
       !(count && /\b(?:in|as|using) (?:a |an |one |a single |your |the )?json\b/i.test(text))) return prior
+  // "Raw" or "bare" can describe one part of a mixed deliverable.
+  // Only promote an explicit, unambiguous exclusivity instruction.
+  const objectOnly = /\b(?:return|output|respond|deliver|reply|send|give|provide|produce)\s+only\s+(?:(?:a|the|one|valid|single|strict|raw|bare)\s+){0,4}json\s+object\b|\bjson object only\b/i.test(text) &&
+    !/\b(?:also|then|and|plus|with|followed by)\s+(?:(?:a|an|the|short|brief|separate)\s+){0,3}(?:explain|explanation|describe|description|include|provide|summari[zs]e|summary|commentary|prose|write|table|paragraph|notes?)\b|\b(?:do not|don['’]t|never) (?:return|give|send|provide|output|produce)\b/i.test(text)
   const types = new Map<string,ValueType>()
   // Limit extraction to a declaration. A sample object in source data
   // can have unrelated names, so arbitrary JSON in the brief is ignored.
@@ -99,7 +104,7 @@ export function deliveryIntent(request: string, prior?: DeliveryIntent): Deliver
   if (!count && !types.size && !namedSections && !/\bjson (?:only|object|response|answer|output)\b/i.test(text)) return prior
   const separateSections = namedSections &&
     /\b(?:one (?:reviewer |specialist |check )?per (?:section|result|part|field)|(?:distinct|different|separate) (?:sections|results|parts|fields))\b/i.test(text)
-  return { count:count ?? (types.size || undefined), types, namedSections, separateSections }
+  return { count:count ?? (types.size || undefined), types, namedSections, separateSections, ...(objectOnly ? {objectOnly:true} : {}) }
 }
 
 function matches(value: unknown, type: ValueType) {
@@ -133,6 +138,8 @@ export function checkFields(intent: DeliveryIntent, value: Record<string, unknow
 }
 
 export function deliveryNote(intent: DeliveryIntent) {
-  return (intent.count ? 'Include all ' + intent.count + ' requested fields in one JSON object. ' : 'Follow the requested JSON format. ') +
+  return (intent.objectOnly ? 'Return just the requested JSON object without commentary or code fences. ' : '') +
+    (intent.count ? 'Include all ' + intent.count + ' requested fields in one JSON object. ' :
+      intent.objectOnly ? '' : 'Follow the requested JSON format. ') +
     'Copy exact names, identifiers and casing from the controlling input. Keep units and descriptions out of short labels unless requested.'
 }
