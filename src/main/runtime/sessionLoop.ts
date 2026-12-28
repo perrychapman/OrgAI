@@ -1566,16 +1566,24 @@ export class SessionLoop implements SessionLoopPort {
     const covered = new Set(items.map(i => i.view.stepId))
     const next = rankWork(unfinishedWork(plan),Date.now()).find(({task}) =>
       task.step.status === 'pending' && task.work?.evidence !== 'pending' && !covered.has(task.id))
-    if (!next || items.some(i => i.view.phase === 'preparing') && next.reason === 'plan-order') return
-    const target = /^p[1-9]\d{0,6}$/.test(next.task.id) ? next.task.id : undefined
+    if (items.some(i => i.view.phase === 'preparing') && (!next || next.reason === 'plan-order')) return
+    // When every known step is already staffed the successor may not
+    // exist in the plan yet. Leave one discovery opportunity in this wave.
+    if (!next && (!plan.steps.some(s => s.status === 'in_progress') ||
+        plan.steps.some(s => s.status === 'blocked' || (s.status === 'pending' && s.work?.evidence === 'pending')))) return
+    const target = next && /^p[1-9]\d{0,6}$/.test(next.task.id) ? next.task.id : undefined
     // A different leading opportunity can matter before any worker finishes.
     // Repeated estimates of the same opportunity cannot consume more turns.
-    const key = 'ahead-' + this.inputRevision + '-' + (target ?? plan.steps.indexOf(next.task.step))
+    const opportunity = next ? (target ?? plan.steps.indexOf(next.task.step)) :
+      'discover-' + plan.steps.filter(s => s.status === 'done').length
+    const key = 'ahead-' + this.inputRevision + '-' + opportunity
     if (this.sent.has(key)) return
     return {
       key, summary: 'Looking ahead while the team works.', activity: 'Preparing the next assignment…',
-      text: 'Harness: while reports run, examine ' + (target ?? 'the next dependency') +
-        ' for missing inputs or a check that could prevent rework. Use specialist prepare for useful conditional work. Otherwise end this turn without polling.'
+      text: (next ? 'Harness: while reports run, examine ' + (target ?? 'the next dependency') +
+        ' for missing inputs or a check that could prevent rework.' :
+        'Harness: while reports run, research likely follow-ups that are not in the plan yet.') +
+        ' Use specialist prepare for useful conditional work. Otherwise end this turn without polling.'
     }
   }
 

@@ -63,6 +63,41 @@ function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
 }
 
 describe('session-owned specialists', () => {
+  it('does not treat a priced deep run as a reference for an unmeasured everyday worker',()=>{
+    const {loop,set,snapshots}=fixture(true)
+    for(const [id,tier,effort,model,cost] of [
+      ['s1','deep','high','service/expert',0.03],['s2','fast','low','service/lookup-1',0.01]
+    ] as const){
+      loop.command({...draft,tier,effort,complexity:'standard',objective:'Prepare result '+id})
+      const ticket=loop.reserve({...spawn,brief:'@specialist '+id+'.1'})!
+      ticket.started(id)
+      set({id,state:'done',model,result:'Verified',usage:{...emptyAgentUsage(),costUsd:cost,costSource:'computed'}})
+      expect(loop.command({...check,id:id+'.1'})).toContain('accepted')
+    }
+    loop.command({...draft,tier:undefined,effort:undefined,complexity:'standard',objective:'Prepare another result',reuse:'s1'})
+    const unpriced=loop.reserve({...spawn,brief:'@specialist s3.1'})!
+    expect(unpriced).toMatchObject({tier:'everyday',effort:'medium'})
+    expect(snapshots.at(-1)?.specialists[2].staffedFrom).toBeUndefined()
+    unpriced.cancel()
+  })
+
+  it('can discover an unplanned successor when all known steps are already running',()=>{
+    const {loop,plan,set}=fixture()
+    for(const step of plan.steps)step.status='in_progress'
+    set({id:'a'})
+    set({id:'b'})
+    const first=loop.next()!
+    expect(first.text).toContain('not in the plan yet')
+    loop.delivered(first.key)
+    expect(loop.next()).toBeUndefined()
+    plan.steps[0].work={minutes:4}
+    expect(loop.next()).toBeUndefined()
+    loop.command({...draft,after:['p1','p2'],when:'Only if both results show impact.'})
+    expect(loop.next()).toBeUndefined()
+    expect(plan.steps.length).toBe(2)
+    expect(loop.context()).toContain('preparing')
+  })
+
   it('does not carry provisional facts onto a different pending step',()=>{
     const {loop,plan,last}=fixture(true)
     plan.steps[0].status='done'

@@ -291,9 +291,11 @@ export async function runAdaptiveStaffing(kind, dir) {
   const rt = makeRuntime(kind, fixture, dir, 2)
   try {
     await rt.plan()
-    const base = { action: 'prepare', role: 'specialist', check: fixture.check }
+    // The reference must be the configuration an unpinned task would use.
+    // A manually pinned deep example cannot price an everyday baseline.
+    const base = { action: 'prepare', role: 'specialist', check: fixture.check, complexity: 'standard' }
     const batches = [
-      { name: 'Reference case', tier: 'deep', effort: 'high', method: fixture.revised },
+      { name: 'Reference case', method: fixture.revised },
       { name: 'Lower-cost comparison', tier: 'fast', effort: 'low', reuse: 's1' },
       { name: 'First unstaffed case', reuse: 's1' },
       { name: 'Changed input', reuse: 's1' },
@@ -322,9 +324,10 @@ export async function runAdaptiveStaffing(kind, dir) {
       if (index === 3) await supply(index, true)
       await supply(index)
     }
-    assert.deepEqual(observed.map(s => s.model), ['fixture/expert', 'fixture/lookup', 'fixture/lookup', 'fixture/lookup', 'fixture/expert', 'fixture/expert'])
-    assert.deepEqual(observed.map(s => s.effort), ['high', 'low', 'low', 'low', 'high', 'high'])
-    assert.equal(observed[2].staffedFrom, 's2')
+    assert.deepEqual(observed.map(s => s.model), ['fixture/general', 'fixture/lookup', 'fixture/lookup', 'fixture/lookup', 'fixture/general', 'fixture/general'])
+    assert.deepEqual(observed.map(s => s.effort), ['medium', 'low', 'low', 'low', 'medium', 'medium'])
+    assert.deepEqual(observed.map(s => s.staffedFrom), [undefined,undefined,'s2','s2',undefined,undefined])
+    assert.deepEqual(observed.map(s => s.accepted), [true,true,true,false,true,true])
     await rt.call('update_plan', { steps: [status('p1', 'done'), status('p2', 'done')] })
     assert.match(await rt.call('complete_plan', { summary: 'Five checked outputs with one corrected regression.' }), /^Plan marked complete/)
     return { kind, simulatedCosts: true, observed }
