@@ -332,7 +332,17 @@ describe('session-owned specialists', () => {
       liveReports:()=>0,pendingInteractions:ctx.pendingInteractions,rateLimited:()=>false,
       stopping:()=>false,orchestratorBusy:()=>false,log:vi.fn(),maxAutoContinues:7
     })
-    for(let i=0;i<5;i++)await driver.evaluate()
+    await driver.evaluate()
+    await driver.evaluate()
+    expect(nudge).toHaveBeenCalledTimes(1)
+    expect(driver.isSettledForTurn(0)).toBe(false)
+    driver.turnEnded(1)
+    await driver.evaluate()
+    await driver.evaluate()
+    expect(tellUser).not.toHaveBeenCalled()
+    driver.turnEnded(2)
+    await driver.evaluate()
+    await driver.evaluate()
     expect(nudge).toHaveBeenCalledTimes(2)
     expect(nudge.mock.calls[1][0]).toContain('outstanding checks')
     expect(tellUser).toHaveBeenCalledTimes(1)
@@ -415,7 +425,17 @@ describe('session-owned specialists', () => {
       liveReports:()=>0,pendingInteractions:ctx.pendingInteractions,rateLimited:()=>false,
       stopping:()=>false,orchestratorBusy:()=>false,log:vi.fn(),tellUser,maxAutoContinues:8
     })
-    for(let i=0;i<5;i++)await driver.evaluate()
+    await Promise.all([driver.evaluate(),driver.evaluate()])
+    await driver.evaluate()
+    expect(nudge).toHaveBeenCalledTimes(1)
+    expect(plan.autoContinues).toBe(1)
+    driver.turnEnded(1)
+    await Promise.all([driver.evaluate(),driver.evaluate()])
+    await driver.evaluate()
+    expect(tellUser).not.toHaveBeenCalled()
+    driver.turnEnded(2)
+    await driver.evaluate()
+    await driver.evaluate()
     expect(nudge).toHaveBeenCalledTimes(2)
     expect(nudge.mock.calls[0][0]).toContain('checking')
     expect(nudge.mock.calls[1][0]).toMatch(/outstanding checks.*s1\.1.*accept/)
@@ -434,8 +454,52 @@ describe('session-owned specialists', () => {
     expect(nudge.mock.calls[3][0]).toContain('checking')
     expect(loop.command(check)).toMatch(/^Lead accepted/)
     expect(loop.reportHint('agent')).toBeUndefined()
+    driver.turnEnded(3)
     await driver.evaluate()
     expect(nudge.mock.calls[4][0]).toContain('p1')
+    driver.dispose()
+    loop.dispose()
+  })
+
+  it.each([1,5])('combines handbacks during a plan write even with independent work and a cap of %s',async maxAutoContinues=>{
+    const {loop,ctx,plan,set,finish}=fixture()
+    plan.steps=[{id:'p1',title:'Review',status:'pending'}, {id:'p2',title:'Independent task',status:'pending'}]
+    loop.command({...draft,step:'p1'})
+    loop.reserve(spawn)!.started('agent')
+    loop.command({...draft,objective:'Check the second input',name:'Second'})
+    loop.reserve({...spawn,brief:'@specialist s2.1'})!.started('second')
+    set({id:'second'})
+    finish()
+    let release!:()=>void
+    const nudge=vi.fn(),tellUser=vi.fn()
+    const updatePlan=vi.fn(async(next:RunPlan)=>{
+      Object.assign(plan,next)
+      await new Promise<void>(resolve=>{release=resolve})
+    })
+    const driver=new ContinuationDriver({
+      kind:'work',sessionLoop:loop,getPlan:ctx.getPlan,updatePlan,nudge,tellUser,
+      liveReports:()=>0,pendingInteractions:ctx.pendingInteractions,rateLimited:()=>false,
+      stopping:()=>false,orchestratorBusy:()=>false,log:vi.fn(),maxAutoContinues
+    })
+    const pending=driver.evaluate()
+    finish('second')
+    await driver.evaluate()
+    expect(driver.isSettledForTurn(0)).toBe(false)
+    expect(updatePlan).toHaveBeenCalledTimes(1)
+    expect(nudge).not.toHaveBeenCalled()
+    expect(tellUser).not.toHaveBeenCalled()
+    release()
+    await pending
+    await driver.evaluate()
+    driver.turnEnded(0)
+    await driver.evaluate()
+    expect(driver.isSettledForTurn(0)).toBe(false)
+    expect(updatePlan).toHaveBeenCalledTimes(1)
+    expect(nudge).toHaveBeenCalledTimes(1)
+    expect(nudge.mock.calls[0][0]).toContain('s1.1')
+    expect(nudge.mock.calls[0][0]).toContain('s2.1')
+    expect(tellUser).not.toHaveBeenCalled()
+    expect(plan.autoContinues).toBe(1)
     driver.dispose()
     loop.dispose()
   })
@@ -455,6 +519,7 @@ describe('session-owned specialists', () => {
       stopping:()=>false,orchestratorBusy:()=>false,log:vi.fn(),tellUser:vi.fn(),maxAutoContinues:6
     })
     await driver.evaluate()
+    driver.turnEnded(1)
     limits.cards=1
     await driver.evaluate()
     expect(nudge).toHaveBeenCalledTimes(1)

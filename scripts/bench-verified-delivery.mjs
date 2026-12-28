@@ -33,7 +33,7 @@ async function measure(runtime, kind, name) {
   let writes = 0
   const driver = new runtime.ContinuationDriver({
     kind: 'work', projectKind: kind, sessionLoop: h.loop, getPlan: () => h.plan,
-    maxAutoContinues: name === 'ci-card' ? 1 : 8,
+    maxAutoContinues: name === 'ci-card' ? 1 : 8, delayMs: 60_000,
     updatePlan: async p => {
       writes++
       Object.assign(h.plan,p)
@@ -48,6 +48,15 @@ async function measure(runtime, kind, name) {
     rateLimited: () => false, stopping: () => false, orchestratorBusy: () => false,
     log: () => {}, tellUser: () => {}
   })
+  // Model a completed lead turn only after an actual wake. All evaluations
+  // are advanced manually, including redundant events within an idle turn.
+  async function unchangedWork() {
+    for (let n=0; n<6; n++) {
+      const count = wakes.length
+      await driver.evaluate()
+      if (wakes.length > count) driver.turnEnded()
+    }
+  }
   const result = (pass, before = wakes.length) => ({
     kind, name, pass: !!pass, nudgesBeforeEvent: before, nudgesAfterEvent: wakes.length - before,
     launched: h.launches.length, early, writes
@@ -75,7 +84,7 @@ async function measure(runtime, kind, name) {
     if (name === 'review') {
       await h.prepare('p1',{ complexity:'simple' })
       h.completeWorker('p1')
-      for (let n=0; n<6; n++) await driver.evaluate()
+      await unchangedWork()
       const before = wakes.length
       const stayedOpen = h.item('p1').phase === 'checking' && h.plan.status === 'active'
       await h.accept('p1')
@@ -92,7 +101,7 @@ async function measure(runtime, kind, name) {
       await driver.evaluate()
       return result(wakes.length === 1 && wakes[0].includes('p2'))
     }
-    for (let n=0; n<6; n++) await driver.evaluate()
+    await unchangedWork()
     const before = wakes.length
     const update = 'We confirm the decision.'
     driver.userMessage()

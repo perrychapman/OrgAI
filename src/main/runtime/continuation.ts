@@ -684,6 +684,9 @@ export class ContinuationDriver {
   private unwatchHandoff?: () => void
   /** Recovery sent and notice shown for one unchanged group of reviews. */
   private reviewRecovery?: { key: string; paused: boolean }
+  /** A handback already being saved or delivered owns this turn until
+   * the lead responds, a user intervenes or the send is cancelled. */
+  private handoffEpoch?: number
   /** One clarification per unchanged set of blockers while outside input is expected. */
   private decisionCheck?: string
   /** Invalidate asynchronous sends even when the provider reuses a turn id. */
@@ -762,7 +765,8 @@ export class ContinuationDriver {
 
   /** No timer, no evaluation in flight, and `gen` was evaluated without a nudge (or skipped, or the driver is off). */
   isSettledForTurn(gen: number): boolean {
-    return !this.watch && !this.unwatchHandoff && !this.timer && !this.evaluating && this.lastEvaluatedTurnGen === gen
+    return this.handoffEpoch !== this.deliveryEpoch && !this.watch && !this.unwatchHandoff &&
+      !this.timer && !this.evaluating && this.lastEvaluatedTurnGen === gen
   }
 
   private markSettled(gen: number): void {
@@ -779,6 +783,7 @@ export class ContinuationDriver {
    * the delay, re-checking every condition then. A disabled or disposed driver settles the generation at once.
    */
   turnEnded(turnGen?: number): void {
+    if (turnGen === this.currentTurnGen && this.handoffEpoch === this.deliveryEpoch) return
     this.currentTurnGen = turnGen ?? this.currentTurnGen + 1
     this.cancel(true)
     // A turn that ended well ends a provider failure streak.
@@ -998,6 +1003,9 @@ export class ContinuationDriver {
   async evaluate(): Promise<NudgeDecision> {
     const gen = this.currentTurnGen
     const epoch = this.deliveryEpoch
+    // A duplicate idle event must not settle the original turn, spend a
+    // second slot or announce a limit before the first send is delivered.
+    if (this.handoffEpoch === epoch) return { kind: 'none' }
     this.cancelHandoff()
     this.evaluating = true
     let sent = false
@@ -1151,17 +1159,28 @@ export class ContinuationDriver {
     if (!opportunity && decision.kind === 'continue' && plan && !remainingSteps(plan).length &&
         this.host.sessionLoop?.completionRefusal()) return { decision: { kind: 'none' }, sent: false }
     if (opportunity && plan && (decision.kind !== 'ready' || !opportunity.key.startsWith('ahead-'))) {
-      const gen = this.currentTurnGen
-      const updated: RunPlan = { ...plan, autoContinues: plan.autoContinues + 1, updatedAt: Date.now() }
-      await this.host.updatePlan(updated)
-      if (cancelled() || gen !== this.currentTurnGen || !this.host.sessionLoop) return { decision: { kind: 'none' }, sent: false }
-      const current = this.host.sessionLoop.next() ?? (recovery && this.host.sessionLoop.reviewRecovery?.())
-      if (current?.key !== opportunity.key) return { decision: { kind: 'none' }, sent: false }
-      decision = { kind: 'continue', text: current.text, summary: current.summary }
-      if (recovery) this.reviewRecovery = {key:recovery.key,paused:false}
-      this.host.sessionLoop.delivered(current.key)
-      this.host.nudge(current.text, current.activity, current.summary)
-      return { decision, sent: true }
+      this.handoffEpoch = epoch
+      let awaitingLead = false
+      try {
+        await this.host.updatePlan({ ...plan, autoContinues: reserved, updatedAt: Date.now() })
+        if (cancelled() || !this.host.sessionLoop || this.watch ||
+            drivablePlan(this.host.planning, this.host.getPlan())?.status !== 'active')
+          return { decision: { kind: 'none' }, sent: false }
+        // Reports can arrive during the write. Fold them into this delivery.
+        // Never repurpose it for a different lookahead or an obsolete retry.
+        const fresh = this.host.sessionLoop.next()
+        const current = fresh ?? (recovery && this.host.sessionLoop.reviewRecovery?.())
+        if (!current || (current.key !== opportunity.key && (!fresh || current.key.startsWith('ahead-'))))
+          return { decision: { kind: 'none' }, sent: false }
+        decision = { kind: 'continue', text: current.text, summary: current.summary }
+        if (!fresh) this.reviewRecovery = { key: current.key, paused: false }
+        this.host.sessionLoop.delivered(current.key)
+        this.host.nudge(current.text, current.activity, current.summary)
+        awaitingLead = !current.key.startsWith('ahead-')
+        return { decision, sent: true }
+      } finally {
+        if (!awaitingLead && this.handoffEpoch === epoch) this.handoffEpoch = undefined
+      }
     }
     if (!plan && input.directAnswerOnly && decision.kind === 'none' && input.turnsWithoutPlan === 1) {
       const review = !watch && !stored && input.maxAutoContinues > 0 && !nudgeBlocked(input) &&
