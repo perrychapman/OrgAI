@@ -1071,6 +1071,7 @@ export class SessionLoop implements SessionLoopPort {
     // evidence first, then the lead's last deliberate estimate if the new
     // facts alone say nothing about difficulty. Never transfer across tasks.
     const sameTask = prior && prior.roleId === role.id && old?.stepId === stepId &&
+      prior.planGoal === plan.goal && prior.taskScope === (step && scopeOf(step)) &&
       objective === old?.objective && check === old?.check
     const sameInputs = sameTask && handoff === prior.handoff
     const explicit = {

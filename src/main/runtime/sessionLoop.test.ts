@@ -63,6 +63,22 @@ function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
 }
 
 describe('session-owned specialists', () => {
+  it.each(['goal','title','paths'] as const)('never inherits a prior estimate across a replaced %s with the same step ID',edit=>{
+    const {loop,last,plan}=fixture(true)
+    plan.steps=[{id:'p1',title:'One work item',status:'pending'}]
+    loop.command({...draft,step:'p1',objective:'Read the row',check:'Return the label',
+      complexity:'simple',tier:undefined,effort:undefined,when:'On confirmation'})
+    expect(last().tier).toBe('fast')
+    if(edit==='goal') plan.goal='A different project outcome'
+    if(edit==='title') plan.steps[0].title='A different item'
+    if(edit==='paths') plan.steps[0].paths=['other']
+    loop.changed()
+    expect(last().phase).toBe('blocked')
+    expect(loop.command({action:'revise',id:'s1.1',handoff:'New row'})).toContain('s1.2')
+    expect(last().complexity).toBeUndefined()
+    expect(last().tier).toBe('deep')
+  })
+
   it('keeps a deliberate estimate when a routine handoff adds facts but no new difficulty signal',()=>{
     const {loop,last}=fixture(true)
     loop.command({...draft,objective:'Read the row',check:'Return the label',complexity:'simple',
