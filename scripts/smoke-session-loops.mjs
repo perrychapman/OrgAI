@@ -9,7 +9,7 @@
 // A separate --tier-trial goal --goal-retry probe permits four worker turns.
 // --explicit-values clarifies one ambiguous answer type per map fixture.
 //   node scripts/smoke-session-loops.mjs --yes --provider codex --model gpt-6-luna --budget 0.65 --adaptive-trial change --lead-effort medium
-// For a matched baseline, run this script and lib/adaptive-bench/live-*.mjs
+// For a matched baseline, run this script and lib/adaptive-bench/*.mjs
 // with the same flags in an isolated db74a34f source checkout.
 // --adaptive-trial stable|change sends one synthetic follow-up. Add --holdout for alternate unseen fixtures.
 // Codex's dollar estimate is based on reported usage. It can lag the current turn and is not a provider-side cap.
@@ -23,6 +23,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { tierTrial } from './lib/loop-bench/tier-trial.mjs'
 import { createLiveAdaptiveTrial, validateAdaptiveOptions } from './lib/adaptive-bench/live-trial.mjs'
+import { followupSettlement } from './lib/adaptive-bench/settlement.mjs'
 import {
   createLiveMapTrial, mapClaudeMaxTurns, mapLiveModels, mapMaxBudget, mapMaxCalls, mapProjectId, mapRoleTools,
   mapTools, readClaudeResultUsage, validateMapOptions
@@ -424,6 +425,7 @@ async function runSmoke(options, telemetry) {
   const { builtinPrice, costFor, normalizeModelId } = await load('runtime/pricing.ts')
   const trial = options.trial ? tierTrial(options, telemetry, check) : null
   const adaptive = options.adaptive ? createLiveAdaptiveTrial(options, telemetry, check, normalizeModelId) : null
+  const settled = adaptive ? followupSettlement((await load('runtime/execSettle.ts')).isWorkingReport) : null
   const staffingTrial = trial ?? adaptive
   if (staffingTrial) check([...staffingTrial.allowed].every(id => builtinPrice(id)), 'unknown-trial-price')
   if (options.provider !== 'mock') {
@@ -672,14 +674,13 @@ async function runSmoke(options, telemetry) {
         adaptive.snapshot(live)
         const state = leadSession?.settlement?.()
         if (live?.summary.status === 'finished') break
-        if (live?.summary.status === 'idle' && state?.rootIdle && state.rootTurnGen > 0) {
-          if (!sentUpdate) {
-            adaptive.beginUpdate(live)
-            await Promise.race([manager.send(run.id, adaptive.update), aborted])
-            adaptive.markUpdateSent()
-            sentUpdate = true
-          } else if (state.quiescent && state.continuationSettled) break
-        }
+        if (!sentUpdate && live?.summary.status === 'idle' && state?.rootIdle && state.rootTurnGen > 0) {
+          settled.markUpdate(state)
+          adaptive.beginUpdate(live)
+          await Promise.race([manager.send(run.id, adaptive.update), aborted])
+          adaptive.markUpdateSent()
+          sentUpdate = true
+        } else if (sentUpdate && settled.ready(live,state,Date.now())) break
         await Promise.race([sleep(75), aborted])
         continue
       }
@@ -701,6 +702,10 @@ async function runSmoke(options, telemetry) {
     if (failure) throw failure
     if (adaptive) {
       const measuredAt = Date.now()
+      // Stopping cleans up native threads and can retire outstanding drafts.
+      // Only the pre-cleanup record can establish a successful handoff.
+      const finalRecord = structuredClone(live)
+      Object.assign(telemetry,settled.metrics())
       await stop()
       const saved = store.getRecord(run.id)
       account(saved?.summary.usage)
@@ -708,7 +713,7 @@ async function runSmoke(options, telemetry) {
       check(sawPositiveUsage, 'missing-adaptive-usage')
       telemetry.tokens = saved?.summary.usage?.tokens
       telemetry.wallMs = saved?.summary.usage?.wallMs
-      adaptive.snapshot(live, measuredAt)
+      adaptive.snapshot(finalRecord, measuredAt)
       check(!telemetry.usageMismatches, 'adaptive-worker-usage-mismatch')
       return { provider: options.provider, result: 'adaptive-measured', ...telemetry }
     }
@@ -790,7 +795,10 @@ async function runSmoke(options, telemetry) {
       ...telemetry
     }
   } catch (error) {
-    if (adaptive) adaptive.snapshot(measuredRunId && manager ? manager.get(measuredRunId) : null)
+    if (adaptive) {
+      Object.assign(telemetry,settled.metrics())
+      adaptive.snapshot(measuredRunId && manager ? manager.get(measuredRunId) : null)
+    }
     throw error
   } finally {
     clearTimeout(clock)
