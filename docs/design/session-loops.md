@@ -29,6 +29,10 @@ The lead continues independent work while a specialist starts, works or finishes
 
 Before closing a plan, the lead can receive one reminder about missing independent checks or conflicting values. For a structured summary, the harness compares shared top-level fields with current accepted JSON reports. The reminder names the assignments to compare without copying field names or values. A later user update calls for reviewing what changed. The comparison cannot judge free text or prove the final message correct. Existing review requirements still apply.
 
+The lead receives the assignment ID and the next review action with the report. If every available step still depends on the same review, one targeted recovery message replaces repeated reminders. The plan stays open if the check is unresolved. A different report, new instructions or independent work can move it forward.
+
+For a requested JSON response, the lead can also compare a structured plan summary with simple field and type declarations. If separate reviewers were requested for named sections, two reviewers returning the same section do not establish separate coverage. These are reminders to check the answer. The harness leaves the final wording to the lead.
+
 ## Changing priorities
 
 The lead revisits priorities during a team run. Say what changed in the conversation. No setup is required. When one slot is free, a two-minute check that unblocks a decision can move ahead of a long analysis. **Live → Plan** can show why the order or effort changed inside the assignment.

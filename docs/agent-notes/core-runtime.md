@@ -830,6 +830,16 @@ live provider script spends tokens and requires explicit consent, a named model,
 - A native adapter failure alone cannot raise the model. A configured worktree check must return a concrete assertion failure on a returned attempt for a native automatic escalation. Re-evaluate changed plan estimates and explicit choices. A transition between native work and a specialist never transfers an escalation. The lead’s acceptance or correction of specialist work drives its separate, bounded reassessment.
 - Tested with the real controller in `sessionLoop.test.ts`, `sessionLoopHost.test.ts`, `staffingBook.test.ts` and adapter tests. The two HTTP gateway fixtures hold the first worker until the lead observes a waiting receipt. They use dummy credentials and local Databricks-style paths. They do not test enterprise transport, account entitlements or a deployed gateway.
 
+### Review recovery and delivery evidence (issue #120 follow-up)
+
+The live specialist's version and next action travel with its existing report to the lead. The adapter preserves the report receipt at the end. A model cannot obtain a new version or permissions by quoting a handoff. Late text for a previously empty report triggers a fresh review round. Do not apply observations from the empty report or an asynchronous source check across a replacement.
+
+`SessionLoop.reviewRecovery` replaces an ordinary continue only when a review was already requested and all actionable work depends on it. The lead gets one different recovery instruction. The controller suppresses further identical nudges and gives one status line while the review stays unchanged. Independent work, newly returned reports, resumed input, plan holds, CI watches and remaining budget keep their usual paths. A pending review never becomes accepted through this rule.
+
+`deliveryIntent.ts` reads explicit structure requirements from the user's request. It keeps bounded key fingerprints and primitive type hints in the live session. No field names or values are published in review guidance. `specialistReview.ts` can match distinct workers to separate valid fields when the user explicitly requests this. Structured comparisons apply before plan closure. The final prose is never edited by this check. Session data is discarded on disposal.
+
+`scripts/smoke-session-loops.mjs --transfer` selects a separate evaluation. It requires the existing named live account, consent and caps. The optional benchmark-only `--lead-tier` flag also requires the exact configured model and confirmation from the provider. Neither setting changes app defaults. Offline regression coverage is in `deliveryIntent.test.ts`, `sessionLoop.test.ts` and the adaptive benchmark tests.
+
 ## Parallel-first runs and Plan first (2026-11-30)
 
 Spec: `docs/design/orchestration-efficiency.md` 4.2 "Parallel-first additions" and 4.2a "Plan first".

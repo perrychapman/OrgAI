@@ -10,6 +10,8 @@
 - A pending handoff can outlive the lead turn. The continuation driver listens once for the state change and rechecks holds, cards and limits before waking the lead. An early acceptance has no effect. `runtime/specialistReview.ts` compares a proposed structured summary with current accepted results during completion. Receipts expose fixed messages and version IDs only.
 - The native staffing book distinguishes a failed delivery from a verified failure. An ordinary retry can advance under the existing cap only after evidence from the project's test gate. Keep specialist and native retry history separate. An explicit decision to keep the cheaper model always reaches the resolver.
 
+- The adapter can attach a safe version and review action to the original report. The continuation driver replaces repeated reminders for identical unresolved reviews with one recovery action. User and provider updates can reopen a review. `runtime/deliveryIntent.ts` infers bounded structured output requirements from user instructions. `runtime/specialistReview.ts` compares evidence from separate reviewers with named sections before the plan closes.
+
 ### Project navigation and specialist feedback
 
 - `src/main/projectMap` serves the lead-only `project_map` tool on work runs with Read, Glob and Grep. The registered code workspace uses guarded files, local term positions and bounded structural parsing. Engagements use the current full charter, notes and active knowledge with provenance. Source fragments are untrusted data. Only the lead sees a packet. Map calls and results are reduced to receipts in OrgAI transcripts.
