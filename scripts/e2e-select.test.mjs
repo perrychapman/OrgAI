@@ -43,6 +43,9 @@ test('a voice canvas change exercises both hands-free and dictation walks', () =
   assert.ok(result.scripts.includes('voice-orchestrator'))
   assert.ok(result.scripts.includes('voice-startup'))
   assert.ok(sel('src/main/voice/studioClient.ts').scripts.includes('voice-startup'))
+  for (const file of ['src/main/runtime/voiceDelivery.ts', 'e2e/voice-loopback.mjs']) {
+    assert.deepEqual(sel(file).scripts, result.scripts, file)
+  }
   for (const file of ['src/renderer/src/styles/voice-network.css', 'src/renderer/src/components/NewRunPage.tsx']) {
     assert.ok(sel(file).scripts.includes('voice-orchestrator'))
   }

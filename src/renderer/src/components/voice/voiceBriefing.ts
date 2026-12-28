@@ -1,8 +1,8 @@
 import { readySteps } from '@shared/planGraph'
-import type { AgentInstance, PlanStep, RunPlan, RunStatus, SessionSpecialist, TranscriptEntry } from '@shared/types'
+import type { ActivityKind, AgentInstance, PlanStep, RunPlan, RunStatus, SessionSpecialist, TranscriptEntry } from '@shared/types'
 import { isWorkingAgent } from '../../lib/agentActivity'
-import type { Briefing } from './voiceRun'
-import { latestLead } from './voiceText'
+import { lastReply, type Briefing } from './voiceRun'
+import { latestLead, type ReplyReader } from './voiceText'
 
 type Agent = Pick<AgentInstance, 'id' | 'parentId' | 'state' | 'name' | 'activityKind'>
 type Plan = Pick<RunPlan, 'status' | 'steps'>
@@ -35,6 +35,21 @@ export function namesOf(agents: Agent[]): string {
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 const say = (parts: string[]) => parts.filter(Boolean).join(' ')
 
+const activity: Partial<Record<ActivityKind, string>> = {
+  read: 'looking through the files', edit: 'working on the changes',
+  run: 'running a command', search: 'searching the project', knowledge: 'checking the project notes',
+  plan: 'working through the plan', message: 'coordinating with the team'
+}
+
+function workingOn(agent?: Agent): string {
+  return agent?.state === 'tool' && agent.activityKind ? activity[agent.activityKind] ?? '' : ''
+}
+
+export function leadActivity(agent?: Agent): string {
+  const work = workingOn(agent)
+  return work ? 'I’m ' + work + ' now.' : ''
+}
+
 export function blockedSteps(plan?: Plan): string {
   const blocked = plan?.steps.filter(step => step.status === 'blocked') ?? []
   if (!blocked.length) return plan?.status === 'blocked' ? 'There’s a blocker in the plan.' : ''
@@ -51,13 +66,13 @@ export function currentSteps(plan?: Plan): string {
 }
 
 function workAhead(plan?: Plan): string {
+  if (plan?.status === 'blocked') return say([blockedSteps(plan), currentSteps(plan)])
   if (!plan?.steps.length) return 'There isn’t a step-by-step plan yet.'
   if (plan.status === 'done' || plan.steps.every(s => s.status === 'done' || s.status === 'skipped')) {
     return 'There are no remaining steps in the plan.'
   }
   const now = currentSteps(plan)
   const blocked = blockedSteps(plan)
-  if (plan.status === 'blocked') return say([blocked, now])
   const ready = readySteps(plan)
   const name = stepName(ready[0])
   const next = name ? '“' + name + '” is ready to start.'
@@ -66,11 +81,14 @@ function workAhead(plan?: Plan): string {
   return say([blocked, now, next]) || 'The remaining steps are waiting on other work.'
 }
 
-function team(agents: Agent[], running: boolean): string {
+function team(agents: Agent[], running: boolean, details = false): string {
   const reports = agents.filter(agent => agent.parentId !== null)
   const active = reports.filter(agent => isWorkingAgent(agent.state))
   if (!active.length) return running ? 'It’s just me working on this right now.' : 'No specialists are working right now.'
   const names = namesOf(active)
+  if (details && names && active.some(workingOn)) {
+    return say(active.map(a => sentence(namesOf([a]) + ' is ' + (workingOn(a) || 'working on it') + '.')))
+  }
   if (names) return sentence(names + (active.length === 1 ? ' is' : ' are') + ' working on it.')
   return active.length === 1 ? 'One specialist is working.' : active.length + ' specialists are working.'
 }
@@ -90,13 +108,13 @@ function blockers(run: Snapshot): string {
 export function runBriefing(action: Briefing, run: Snapshot, root: string): string {
   const running = run.summary.status === 'running'
   const agents = Object.values(run.agents)
-  if (action === 'team') return team(agents, running)
+  if (action === 'team') return team(agents, running, true)
   const latest = action !== 'status' && latestLead(run.transcript, root)
   const reply = latest && !latest.previousTurn ? latest : undefined
   if (action === 'blockers') return blockers(run) || (reply?.restriction
     ? 'The latest reply says, “' + reply.restriction + '”' : 'I don’t see any reported blockers.')
   if (action === 'next') {
-    if (reply?.next && (!run.plan?.steps.length || run.plan.status === 'done')) return reply.next
+    if (reply?.next && run.plan?.status !== 'blocked' && (!run.plan?.steps.length || run.plan.status === 'done')) return reply.next
     return workAhead(run.plan)
   }
   const steps = run.plan?.steps ?? []
@@ -104,7 +122,7 @@ export function runBriefing(action: Briefing, run: Snapshot, root: string): stri
   const skipped = steps.filter(step => step.status === 'skipped').length
   const progress = steps.length ? done + ' of ' + steps.length + (steps.length === 1 ? ' step' : ' steps') + ' complete.' : ''
   const hasReports = agents.some(agent => agent.parentId !== null && isWorkingAgent(agent.state))
-  const state = running ? hasReports ? team(agents, true) : 'I’m still working on it.' : 'I’m ready for your next message.'
+  const state = running ? hasReports ? team(agents, true) : leadActivity(run.agents[root]) || 'I’m still working on it.' : 'I’m ready for your next message.'
   const facts = say([progress, skipped ? skipped + ' skipped.' : '', blockers(run), currentSteps(run.plan)])
   if (action === 'status') return say([facts, state])
   const update = reply?.brief ?? (running ? 'I don’t have a new reply yet.' : '')
@@ -123,4 +141,27 @@ export function runProgress(run: Pick<Snapshot, 'summary' | 'plan' | 'agents'>):
     blocked ? blocked + ' blocked' : run.plan?.status === 'blocked' ? 'Plan blocked' : '',
     active ? active + (active === 1 ? ' specialist working' : ' specialists working') : ''
   ].filter(Boolean).join(' · ')
+}
+
+/** Local speech can take seconds to synthesize. Recheck the turn and facts
+ * before sound starts. An unrelated tool or log entry can arrive meanwhile. */
+export function prepareReading(action: Briefing | 'repeat' | 'more' | 'full', run: Snapshot, root: string, reader: ReplyReader) {
+  const anchor = (snapshot: Snapshot) => snapshot.transcript.findLast(e =>
+    e.agentId === root && e.source !== 'harness' && e.block.kind === 'user')?.id
+  const user = anchor(run)
+  const sameTurn = (latest: Snapshot) => user === anchor(latest)
+  if (action === 'more' || action === 'repeat' || action === 'full') {
+    const lead = latestLead(run.transcript, root)
+    const passage = action === 'full' ? { text: lastReply(run.transcript, root), delivered: undefined }
+      : reader.prepare(lead, action === 'more')
+    return {
+      ...passage, update: false,
+      current: (latest: Snapshot) => sameTurn(latest) && latestLead(latest.transcript, root)?.id === lead?.id
+    }
+  }
+  const text = runBriefing(action, run, root)
+  return {
+    text, update: true, delivered: undefined,
+    current: (latest: Snapshot) => sameTurn(latest) && runBriefing(action, latest, root) === text
+  }
 }

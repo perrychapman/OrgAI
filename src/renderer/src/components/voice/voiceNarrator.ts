@@ -1,8 +1,8 @@
-import type { ActivityKind, AgentInstance, RunPlan, TranscriptEntry } from '@shared/types'
+import type { AgentInstance, RunPlan, TranscriptEntry } from '@shared/types'
 import { STUDIO_LINES } from '@shared/voiceCues'
 import { isWorkingAgent } from '../../lib/agentActivity'
 import { conversationText, streamOpening } from './conversationText'
-import { blockedSteps, currentSteps, namesOf } from './voiceBriefing'
+import { blockedSteps, currentSteps, leadActivity, namesOf } from './voiceBriefing'
 
 type Agent = Pick<AgentInstance, 'id' | 'name' | 'parentId' | 'state' | 'activityKind'>
 export type SpokenReply = { id: string; text: string }
@@ -13,16 +13,6 @@ interface Snapshot {
   agents: Record<string, Agent>
   partial: Record<string, string>
   plan?: Pick<RunPlan, 'steps' | 'status'>
-}
-
-const activity: Partial<Record<ActivityKind, string>> = {
-  read: 'I’m looking through the files now.',
-  edit: 'I’m working on the changes now.',
-  run: 'I’m running a command now.',
-  search: 'I’m searching the project now.',
-  knowledge: 'I’m checking the project notes.',
-  plan: 'I’m working through the plan.',
-  message: 'I’m coordinating with the team.'
 }
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
@@ -53,8 +43,8 @@ export function teamUpdate(agents: Agent[], rootId: string, plan?: Pick<RunPlan,
       (example ? ', including ' + example : '') + '.'
   }
   if (steps.length && finished === steps.length) return 'All the steps are done. I’m waiting for the final response.'
-  const root = agents.find(a => a.id === rootId)
-  if (root?.state === 'tool' && root.activityKind) return activity[root.activityKind] ?? ''
+  const work = leadActivity(agents.find(a => a.id === rootId))
+  if (work) return work
   if (reports.length && done.length === reports.length) return 'The specialists have finished their part.'
   if (steps.length && plan?.status === 'active') return 'I’m working through a plan with ' + steps.length + (steps.length === 1 ? ' step.' : ' steps.')
   return ''

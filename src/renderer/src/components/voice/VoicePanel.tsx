@@ -11,9 +11,9 @@ import { useStudio } from './useStudio'
 import { speakerStyle, voiceAddress, voiceName } from './voiceIdentity'
 import { VoiceNetwork } from './VoiceNetwork'
 import { VoiceSetup } from './VoiceSetup'
-import { lastReply, phaseLabel, voiceBrief, type VoiceCommand, type VoicePhase } from './voiceRun'
+import { phaseLabel, voiceBrief, type VoiceCommand, type VoicePhase } from './voiceRun'
 import { latestLead, replyOutline, type ReplyReader } from './voiceText'
-import { blockedSteps, currentSteps, runBriefing, runProgress } from './voiceBriefing'
+import { blockedSteps, currentSteps, prepareReading, runProgress } from './voiceBriefing'
 import { VoiceNarrator } from './voiceNarrator'
 import { decisionCue } from './voiceAttention'
 import { readVoice, voicePreferences } from './voicePlayback'
@@ -84,11 +84,33 @@ export function VoicePanel({ box, runId, lead, reader, typed, hasDraft, opening,
   const latest = useMemo(() => current && latestLead(current, root?.id ?? 'root'), [current, root?.id])
   const progress = useAppStore(s => s.runs[runId] ? runProgress(s.runs[runId]) : '')
   const [readingUpdate, setReadingUpdate] = useState(false)
-  const audition = (text: string, update = false, current?: () => boolean, fixedPrompt = false) => {
+  const returnTo = useRef('')
+  const primary = () => box.current?.querySelector<HTMLButtonElement>('[data-voice-primary] button')
+  const focusPlayback = () => {
+    const focused = document.activeElement
+    if (!(focused instanceof HTMLElement) || !box.current?.contains(focused)) return
+    if (focused.closest('.voice-shortcuts') || focused.dataset.testid === 'voice-cancel-follow-up') {
+      returnTo.current = focused.dataset.testid ?? ''
+      primary()?.focus({ preventScroll: true })
+    }
+  }
+  useLayoutEffect(() => {
+    if (reading || onSkip || busy || !returnTo.current) return
+    // Do not steal focus back from someone who has moved on during playback.
+    if (document.activeElement === primary()) {
+      const buttons = box.current?.querySelectorAll<HTMLButtonElement>('.voice-shortcuts button')
+      Array.from(buttons ?? []).find(b => b.dataset.testid === returnTo.current)?.focus({ preventScroll: true })
+    }
+    returnTo.current = ''
+  }, [reading, onSkip, busy, stage])
+  const audition = (text: string, update = false, current?: () => boolean, fixedPrompt = false, delivered?: () => void) => {
+    focusPlayback()
     setReadError('')
     setPreview('')
     setReadingUpdate(update)
-    return readVoice(player, text, prefs, setReadError, { meters, phrase: setPreview, current, fixedPrompt })
+    return readVoice(player, text, prefs, setReadError, {
+      meters, phrase: value => { delivered?.(); setPreview(value) }, current, fixedPrompt
+    })
   }
   // Following an existing session is an explicit, foreground-only opt-in.
   // Start at the current position and never read a backlog on re-entry.
@@ -105,11 +127,13 @@ export function VoicePanel({ box, runId, lead, reader, typed, hasDraft, opening,
   const listen = (action: 'recap' | 'full' | 'more') => {
     const run = activeRun(useAppStore.getState())
     if (!run || run.summary.id !== runId || run.summary.hold || pendingDecisionCount(run)) return
-    const leadId = root?.id ?? 'root'
-    const text = action === 'recap' ? runBriefing('recap', run, leadId)
-      : action === 'more' ? reader.read(latestLead(run.transcript, leadId), true)
-        : lastReply(run.transcript, leadId)
-    void audition(text, action === 'recap')
+    const item = prepareReading(action, run, root?.id ?? 'root', reader)
+    const valid = () => {
+      const now = activeRun(useAppStore.getState())
+      return document.hasFocus() && !document.hidden && !document.querySelector('dialog[open], [aria-modal="true"]') &&
+        now?.summary.id === runId && !now.summary.hold && !pendingDecisionCount(now) && item.current(now)
+    }
+    void audition(item.text, item.update, valid, false, item.delivered)
   }
   // Automatic playback never acquires a microphone or forwards content.
   const typedReplies = useMemo(() => {
@@ -200,7 +224,7 @@ export function VoicePanel({ box, runId, lead, reader, typed, hasDraft, opening,
   const name = voiceAddress(speaker, prefs)
   const startHint = prefs.requireAddress ? 'Say “' + name + '” before each request. ' : ''
   const instructions = !runId ? 'After ' + delay + ' of silence, your first request starts a run with the settings below. It can cost money. The mic stays on for replies.'
-    : 'The mic stays on. After ' + delay + ' of silence, your words go to the provider and may cost money.'
+    : 'Starting turns on the mic. After ' + delay + ' of silence, speech goes to the provider and may cost money.'
   const detail = reading ? preview || 'Preparing audio…'
     : decision ? phrase || (active
       ? 'Answer the card to continue. Your mic stays on for voice controls.'
@@ -240,7 +264,7 @@ export function VoicePanel({ box, runId, lead, reader, typed, hasDraft, opening,
       </span>
       {onSkip && <Button icon={SkipForward} size="sm" testId="voice-skip" onClick={onSkip}>Skip reply</Button>}
       {mic && phase === 'queued' && <Button icon={X} size="sm" testId="voice-cancel-follow-up"
-        onClick={() => command('cancelFollowUp')}>Cancel follow-up</Button>}
+        onClick={() => { focusPlayback(); command('cancelFollowUp') }}>Cancel follow-up</Button>}
       {mic && <IconButton icon={muted || !volume ? VolumeX : Volume2} testId="voice-mute"
         label={!volume ? 'Voice volume is zero' : muted ? 'Turn on spoken replies' : 'Mute spoken replies'}
         inert={!volume} onClick={onMute} />}
@@ -298,7 +322,7 @@ export function VoicePanel({ box, runId, lead, reader, typed, hasDraft, opening,
               <Button variant="ghost" size="sm" icon={RotateCcw} testId="voice-repeat" inert={!canPlay || !latest}
                 title="Say “Repeat reply” to hear the latest response" onClick={() => command('repeat')}>Repeat reply</Button>
               {remaining > 0 && <Button variant="ghost" size="sm" icon={BookOpen} testId="voice-more" inert={!canPlay}
-                title="Say “Read the next part” for the rest in short sections" onClick={() => command('more')}>Read next part</Button>}
+                title="Say “Read the next part” for the rest in short sections" onClick={() => { focusPlayback(); command('more') }}>Read next part</Button>}
             </div>}
             {!active && !reading && <div className="voice-shortcuts" role="group" aria-label="Playback without microphone">
               {!!volume && (hasDraft || !!runId) && <label className="voice-read-typed">

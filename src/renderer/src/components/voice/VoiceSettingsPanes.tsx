@@ -190,7 +190,7 @@ const phrases = [
   ['Cancel follow-up', 'Clear words still waiting to send. Work already started continues.'],
   ['Quiet updates', 'Pause check-ins. Say “Resume updates” to bring them back.'],
   ['Skip reply', 'Stop the current reply and keep listening.'],
-  ['Never mind', 'Drop a request during clarification.'],
+  ['Never mind', 'Drop a request during clarification or clear a queued follow-up.'],
   ['Mute replies', 'Switch to captions. Say “Unmute replies” to hear replies again.'],
   ['Pause microphone', 'Pause speech and listening until you resume.'],
   ['Stop listening', 'Close voice mode and leave the run active.']

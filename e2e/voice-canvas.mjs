@@ -106,10 +106,12 @@ try {
     (await voice('progress').innerText()).includes('2 of 2 steps done'), 'An existing run opens with progress visible and automatic speech off')
   await voice('recap').press('Enter')
   await phase('speaking').filter({ hasText: /Both steps are done/ }).waitFor()
+  check(await voice('stop-sample').evaluate(el => el === document.activeElement), 'Keyboard focus follows the playback control')
   check(!(await report()).armed && !await captured() && (await turns()).length === initial.length,
     'Keyboard catch-up reads the plan and latest answer with no microphone or provider turn')
   await voice('stop-sample').click()
   await voice('turn-start').waitFor()
+  await page.waitForFunction(() => document.activeElement?.dataset.testid === 'voice-recap')
   await shot('run-ready')
   if (process.env.ORGAI_VOICE_LAYOUT === '1') {
     // The production window has a desktop minimum. Stress the same stage below it in this isolated mock window.
@@ -435,6 +437,7 @@ try {
   await shot('follow-up')
   await voice('cancel-follow-up').click()
   await phase('speaking').filter({ hasText: /cleared your follow-up/ }).waitFor()
+  check(await voice('turn-stop').evaluate(el => el === document.activeElement), 'Cancelling the queue leaves keyboard focus on Stop voice')
   await voice('skip').click()
   await phase('waiting').waitFor()
   await leadText('decision', 'The shortlist is ready.\n\nThe backup bid is not final. We haven’t agreed on dates. ' +

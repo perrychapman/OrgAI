@@ -50,11 +50,12 @@ function localCommand({ addressed, command }: ReturnType<typeof localPhrase>): V
   // Only standalone questions are local. "What's next for the launch?" and
   // "Continue" are still requests for the lead, with the original wording.
   const request = command.replace(/^please /, '').replace(/ please$/, '')
-  if (/^(?:(?:can|could|would) you )?(?:catch me up|give me a recap|recap (?:the|this) (?:run|session))$|^what did i miss$/.test(request)) return 'recap'
+  if (/^(?:(?:can|could|would) you )?(?:catch me up|give me a recap|recap (?:the|this) (?:run|session))$|^(?:what did i miss|where did we leave off)$/.test(request)) return 'recap'
+  if (/^(?:(?:(?:could|can|would) you )?give me an update|how far along are (?:you|we)|status update)$/.test(request)) return 'status'
   if (/^(?:what(?: s| is) (?:blocked|blocking (?:us|you)|holding (?:us|you) up)|(?:are there )?any blockers|(?:is )?anything blocked|are (?:we|you) (?:stuck|blocked))$/.test(request)) return 'blockers'
   if (/^(?:what(?: s| is) (?:next|left|the next step|left to do)|what comes next|what remains)$/.test(request)) return 'next'
   if (/^who(?: s| is) (?:still )?working(?: on (?:it|this|what))?$/.test(request)) return 'team'
-  if (/^(?:(?:can|could|would) you )?(?:keep reading|read (?:me )?(?:the )?next (?:part|section)|next part|read (?:the )?rest of (?:the )?conditions)$/.test(request)) return 'more'
+  if (/^(?:(?:can|could|would) you )?(?:keep reading|read more|read (?:me )?(?:the )?next (?:part|section)|next part|read (?:the )?(?:remaining|rest of the) conditions)$/.test(request)) return 'more'
   if (/^(?:cancel|clear|discard) (?:the |my )?(?:queued )?(?:follow ?up|queued message)$/.test(request)) return 'cancelFollowUp'
   if ((addressed !== undefined && command === 'status') || /^(?:how(?: s| is) it going|what(?: s| is) the status|any updates|where are we|what are you working on|are you still there)$/.test(command)) return 'status'
   if ((addressed !== undefined && /^(?:repeat that|repeat|read that again)$/.test(command)) || /^(?:can|could) you (?:repeat|say) that(?: again)?$/.test(command)) return 'repeat'
@@ -115,7 +116,7 @@ function responseOnly(text: string): boolean {
 
 /** Interpret the complete utterance once. An uncertain first block taints all
  * later blocks. Never keep a candidate that a subsequent "yes" could send. */
-export function voiceTurn(words: string, review: StartReview, clarifying: boolean, interrupted: boolean, requireAddress = false, speaker = 'Assistant'): VoiceTurn {
+export function voiceTurn(words: string, review: StartReview, clarifying: boolean, interrupted: boolean, requireAddress = false, speaker = 'Assistant', queued = false): VoiceTurn {
   // This is a local transcript filter within an explicitly started session.
   // No command opens the microphone. Stop/pause remain available at all times.
   const interpreted = localPhrase(requireAddress ? words : words.replace(/^\s*["“]/, ''), speaker)
@@ -141,6 +142,9 @@ export function voiceTurn(words: string, review: StartReview, clarifying: boolea
   }
   if (empty) return { kind: 'ignore' }
   if (action) return { kind: 'command', action }
+  if (queued && !clarifying && /^(?:no )?(?:never ?mind|cancel that|scratch that)$/.test(reply)) {
+    return { kind: 'command', action: 'cancelFollowUp' }
+  }
   if ((addressed !== undefined && !command) || heard === 'hi ' + tokens(speaker) || heard === 'hello ' + tokens(speaker) ||
       (interrupted && /^(?:wait|one moment|hold on|hang on|just a second)$/.test(command))) {
     return { kind: 'clarify', prompt: 'Sure. I’m listening.' }

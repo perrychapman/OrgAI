@@ -40,27 +40,37 @@ const join = (parts: string[]) => parts.map((part, i) => i === parts.length - 1 
 // Turn a result table into short statements. Do not read column delimiters,
 // identifiers, paths or unrelated columns just because a cell says "failed".
 function cellsOf(line: string): string[] {
-  return line.replace(/^\||\|$/g, '').split('|').map(cell => spokenLine(cell.trim()))
+  return line.replace(/^\||\|$/g, '').split('|').map(cell => cell.trim())
 }
+
+// A row may contain unrelated credentials or customer data. Match headers
+// before rewriting markdown, including the first column, and never guess
+// cell alignment if the grid is malformed or contains escaped pipes.
+const topicColumn = /^(?:area|service|check|item|task|step|test|component|option|vendor|supplier|choice|product|plan|feature|stage|platform)s?$/i
+const resultColumn = /^(?:status|result|outcome|decision|blocker|risk|condition|limitation|warning)s?$/i
+const comparisonColumn = /^(?:cost|price|total|budget|delivery|deadline|duration|date|due date|time|estimate|quantity)$/i
 
 function tablePoint(line: string, headers: string[]): string {
   const cells = cellsOf(line)
-  const plain = (text: string) => useful(text) && !technical.test(text) &&
-    !/^(?:[\w-]+\.[a-z]+|(?:npm|git|node|python|pnpm|yarn|curl|powershell)\s.*)$/i.test(text)
-  const subject = plain(cells[0]) ? cells[0] : ''
+  if (!headers.length || cells.length !== headers.length || line.includes('\\|')) return ''
+  let subject = ''
   const facts: string[] = []
-  for (let i = 1; i < cells.length; i++) {
-    const text = cells[i]
-    const label = headers[i] ?? ''
-    if (!plain(text) || /^(?:log|file|link|source|path|command|id|reference|url)s?$/i.test(label)) continue
-    if (priority(text) || /^(?:status|result|outcome|decision|blocker|risk|condition)s?$/i.test(label) ||
-        /^(?:yes|no|pass(?:ed)?|done|ready|complete|pending|waiting)$/i.test(text)) {
+  for (let i = 0; i < cells.length; i++) {
+    const label = headers[i].replace(/^\*\*(.+)\*\*$/, '$1')
+    if (!topicColumn.test(label) && !resultColumn.test(label) && !comparisonColumn.test(label)) continue
+    const text = spokenLine(cells[i])
+    if (!useful(text) || technical.test(text) || /[\x60@=]|[\w-]{24,}/.test(cells[i]) ||
+        /\b(?:password|passcode|secret|token|credential|api key|private key|bearer)\b/i.test(text) ||
+        /^(?:[\w-]+\.[a-z]+|(?:npm|git|node|python|pnpm|yarn|curl|powershell)\s.*)$/i.test(text)) continue
+    if (topicColumn.test(label)) {
+      if (!subject && text.length <= 65) subject = text
+    } else if (resultColumn.test(label)) {
       facts.push(text)
-    } else if (subject && text.length <= 70 && /^[\p{L} ]{1,25}$/u.test(label)) {
+    } else if (subject && text.length <= 70) {
       facts.push(label.toLowerCase() + ' is ' + text)
     }
   }
-  if (!facts.length && !priority(subject)) return ''
+  if (!facts.length) return ''
   return [subject, ...facts].filter(Boolean).join(', ')
 }
 
@@ -93,7 +103,7 @@ function pointsOf(source: string): Point[] {
   const lines = source.split(/\r?\n/)
   for (const [i, raw] of lines.entries()) {
     const line = raw.trim()
-    if (headers.length && line.includes('|') && /^[|\s:-]+$/.test(line)) continue
+    if (line.includes('|') && /^[|\s:-]+$/.test(line)) continue
     if (!line || /^(?:---|===|!\[)/.test(line)) {
       flush()
       headers = []
@@ -113,15 +123,18 @@ function pointsOf(source: string): Point[] {
     if (line.includes('|') && /^\s*\|?\s*:?-{2,}:?\s*\|/.test(lines[i + 1] ?? '')) {
       flush()
       headers = cellsOf(line)
+      const separator = cellsOf(lines[i + 1].trim())
+      if (line.includes('\\|') || headers.length !== separator.length || separator.some(cell => !/^:?-{2,}:?$/.test(cell))) headers = []
       continue
     }
-    if (line.startsWith('|') || (headers.length && line.includes('|'))) {
+    if (line.includes('|')) {
       flush()
       paragraph = tablePoint(line, headers)
       list = true
       flush()
       continue
     }
+    headers = []
     if (bullet.test(line)) {
       flush()
       list = true

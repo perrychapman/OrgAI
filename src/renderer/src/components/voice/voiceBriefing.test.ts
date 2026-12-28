@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PlanStep, TranscriptEntry } from '@shared/types'
-import { runBriefing, runProgress } from './voiceBriefing'
+import { prepareReading, runBriefing, runProgress } from './voiceBriefing'
 import { voiceCommand, voiceTurn } from './voiceRun'
 import { latestLead, ReplyReader, replyOutline, spokenPhrases, turnReplies } from './voiceText'
 import { conversationOutline, conversationText } from './conversationText'
@@ -17,7 +17,7 @@ const run = {
   summary: { status: 'running' as const },
   agents: {
     root: { id: 'root', parentId: null, name: 'Lead', state: 'delegating' as const },
-    a: { id: 'a', parentId: 'root', name: 'Researcher', state: 'tool' as const, activity: 'private log' },
+    a: { id: 'a', parentId: 'root', name: 'Researcher', state: 'tool' as const, activityKind: 'search' as const, activity: 'private log' },
     b: { id: 'b', parentId: 'a', name: 'Writer', state: 'done' as const, result: 'private result' }
   },
   plan: { status: 'active' as const, steps },
@@ -53,6 +53,27 @@ describe('long and complex voice answers', () => {
     expect([brief, ...parts].join(' ')).not.toMatch(/private|secret123|---|\|/)
   })
 
+  it.each([
+    ['Service | Status | Password', 'Billing | Blocked | marigold7'],
+    ['Password | Service | Status', 'marigold7 | Billing | Blocked'],
+    ['Service | Arbitrary | Status', 'Billing | secret marigold7 failed | Blocked'],
+    ['Service | Status | Token', 'Billing | Blocked | not marigold7']
+  ])('filters every column by its heading before narrating %s', (header, row) => {
+    const { brief, parts } = conversationOutline('The review is ready.\n\n| ' + header + ' |\n|---|---|---|\n| ' + row + ' |')
+    expect(brief).toContain('Billing, Blocked')
+    expect([brief, ...parts].join(' ')).not.toContain('marigold7')
+  })
+
+  it('keeps ambiguous or malformed table data out of all automatic passages', () => {
+    for (const table of ['| Notes | Owner |\n|---|---|\n| private | marigold7 |',
+      '| Service | Status |\n|---|---|\n| extra | marigold7 | blocked |',
+      'Service | Status\n---|---|---\nmarigold7 | blocked',
+      '| marigold7 | blocked |', '| Status | Password |\n|---|---|\n| token marigold7 | marigold7 |']) {
+      const result = conversationOutline('I checked it.\n\n' + table)
+      expect([result.brief, ...result.parts].join(' ')).not.toContain('marigold7')
+    }
+  })
+
   it('keeps long sentences complete through safe synthesis boundaries', () => {
     const long = 'The team checked ' + 'the release, '.repeat(55) + 'but we cannot sign it yet.'
     expect(conversationText(long)).toBe(long)
@@ -78,14 +99,22 @@ describe('long and complex voice answers', () => {
     const latest = latestLead([entry, { ...lead('staff', 'Private'), agentId: 'other' },
       { ...lead('nudge', 'Nudge'), source: 'harness' }], 'root')
     expect(latest?.parts.length).toBeGreaterThan(2)
-    expect(reader.read(latest, true)).toBe(outline.parts[0])
-    expect(reader.read(latest, true)).toBe(outline.parts[1])
-    expect(reader.read(latest, false)).toBe(outline.brief)
-    expect(reader.read(latest, true)).toBe(outline.parts[0])
+    const first = reader.prepare(latest, true)
+    expect(first.text).toBe(outline.parts[0])
+    expect(reader.prepare(latest, true).text).toBe(first.text)
+    first.delivered?.()
+    first.delivered?.()
+    expect(reader.prepare(latest, true).text).toBe(outline.parts[1])
+    const repeat = reader.prepare(latest, false)
+    expect(repeat.text).toBe(outline.brief)
+    repeat.delivered?.()
+    expect(reader.prepare(latest, true).text).toBe(outline.parts[0])
     const newer = latestLead([entry, lead('new', 'A different answer.\n\nA different detail.')], 'root')
-    expect(reader.read(newer, true)).toBe('A different detail.')
+    const detail = reader.prepare(newer, true)
+    expect(detail.text).toBe('A different detail.')
+    detail.delivered?.()
     expect(reader.remaining(newer)).toBe(0)
-    expect(reader.read(newer, true)).toMatch(/end of the spoken reply/)
+    expect(reader.prepare(newer, true).text).toMatch(/end of the spoken reply/)
     expect(entry.block).toEqual({ kind: 'text', text: copy })
   })
 
@@ -100,10 +129,23 @@ describe('long and complex voice answers', () => {
 })
 
 describe('local run briefings', () => {
+  it('rechecks the turn, lead and actual facts after synthesis, ignoring incidental activity', () => {
+    const reader = new ReplyReader()
+    for (const action of ['status', 'next', 'blockers', 'team', 'recap', 'repeat', 'more', 'full'] as const) {
+      const item = prepareReading(action, run, 'root', reader)
+      expect(item.current(run)).toBe(true)
+      expect(item.current({ ...run, transcript: [...run.transcript, { ...user, id: 'another' }] })).toBe(false)
+      expect(item.current({ ...run, transcript: [...run.transcript, { ...lead('staff', 'Hidden'), agentId: 'a' }] })).toBe(true)
+      const changed = { ...run, plan: { status: 'blocked' as const, steps: [] }, agents: { root: run.agents.root },
+        transcript: [...run.transcript, lead('new', 'The situation changed.')] }
+      expect(item.current(changed)).toBe(false)
+      expect(runBriefing('next', changed, 'root')).toContain('blocker')
+    }
+  })
   it('uses the same dependencies as the plan and never speaks raw agent activity or private details', () => {
     expect(runBriefing('next', run, 'root')).toMatch(/Check the delivery dates.*Draft the budget/)
     expect(runBriefing('next', run, 'root')).not.toContain('Send the proposal')
-    expect(runBriefing('team', run, 'root')).toMatch(/researcher/i)
+    expect(runBriefing('team', run, 'root')).toMatch(/researcher is searching the project/i)
     expect(runBriefing('team', run, 'root')).not.toMatch(/writer/i)
     const recap = runBriefing('recap', run, 'root')
     expect(recap).toMatch(/1 of 4 steps.*Check the delivery dates.*second bid/)
@@ -169,5 +211,15 @@ describe('local run briefings', () => {
       'Keep reading the delivery numbers.', 'Cancel my follow up meeting.', 'Continue.', 'Please run the tests.']) {
       expect(voiceTurn(words, undefined, false, false)).toEqual({ kind: 'message', text: words })
     }
+  })
+
+  it('understands a change of mind while a follow-up is still queued, with the same speech guards', () => {
+    const queued = (words: string) => voiceTurn(words, undefined, false, false, true, 'Nora', true)
+    expect(queued('Nora, never mind.')).toEqual({ kind: 'command', action: 'cancelFollowUp' })
+    expect(queued('Never mind.')).toEqual({ kind: 'ignore' })
+    expect(queued('Nora, cancel that meeting.')).toEqual({ kind: 'message', text: 'cancel that meeting.' })
+    expect(voiceTurn('Never mind.', 'clipped', false, true, false, 'Nora', true).kind).toBe('clarify')
+    expect(voiceTurn('Cancel that.', undefined, true, false).kind).toBe('dismiss')
+    expect(voiceTurn('Never mind.', undefined, false, false).kind).toBe('message')
   })
 })

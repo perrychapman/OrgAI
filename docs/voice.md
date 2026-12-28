@@ -39,7 +39,7 @@ For example, suppose you leave a team comparing supplier bids. When you come bac
 1. Choose **Catch me up** to hear current progress and the lead’s latest update for this turn. The microphone stays off. The canvas shows how many steps are done, how many are blocked and how many specialists are working.
 2. Turn on **Read replies aloud** to follow new replies with the microphone off. Joining an existing run skips past messages. Keep the app in front. Switching away stops playback and turns off automatic reading.
 3. Choose **Start conversation** if you want to talk. Ask “What’s blocked?” or “What’s next?” to check the plan locally. Ready steps use the same dependencies as the Plan tab. A ready step is eligible to start, with no guarantee about when it will run.
-4. Say “Compare the delivery dates, too” to give the lead more work. If the team is busy, the words appear as a queued follow-up. Choose **Cancel follow-up** or say it before the turn ends to clear the queue. Once sent, the request belongs to the run.
+4. Say “Compare the delivery dates, too” to give the lead more work. If the team is busy, the words appear as a queued follow-up. Choose **Cancel follow-up** or say “Never mind” before the turn ends to clear the queue. Once sent, the request belongs to the run.
 
 To hear more of a long answer, choose **Read next part** or say “Keep reading”. Each request advances one passage. **Repeat reply** starts again with the main points. **Hear last reply** plays the longer version with the microphone off. Playback controls and recognized status questions never start a provider turn. A longer question such as “What’s next for the supplier contract?” goes to the lead.
 

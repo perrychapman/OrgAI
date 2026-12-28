@@ -6,7 +6,7 @@ import { STUDIO_LINES, VOICE_CUES } from '@shared/voiceCues'
 import { activeRun, pendingDecisionCount, useAppStore } from '../../store/useAppStore'
 import { cleanIpcError } from '../../lib/ipcError'
 import { VoicePanel } from './VoicePanel'
-import { compareInterruption, lastReply, voiceTurn, type StartReview, type VoiceCommand, type VoicePhase } from './voiceRun'
+import { compareInterruption, voiceTurn, type StartReview, type VoiceCommand, type VoicePhase } from './voiceRun'
 import { speechOnly } from './voiceNoise'
 import type { VoiceMeters } from './voiceSignal'
 import type { VoiceLaunch } from './voiceLaunch'
@@ -15,10 +15,10 @@ import { captureVoice } from './voiceAudio'
 import { speakTurn, voicePreferences } from './voicePlayback'
 import { playbackGate } from './playbackGate'
 import { claimVoice, discardVoice, useVoiceActivity, useVoiceOwner, useVoiceState } from './voiceSession'
-import { echoOfReply, latestLead, ReplyReader, restoreDraft, turnReplies } from './voiceText'
+import { echoOfReply, ReplyReader, restoreDraft, turnReplies } from './voiceText'
 import { VoiceNarrator } from './voiceNarrator'
 import { announceAttention, decisionCue, needsAttention } from './voiceAttention'
-import { runBriefing } from './voiceBriefing'
+import { prepareReading } from './voiceBriefing'
 import { pronunciations } from './pronunciations'
 
 const REPLY_INACTIVITY = 3 * 60 * 1000
@@ -280,7 +280,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
       }).catch(fail)
       return true
     })
-    const play = async (reply: string, current?: () => boolean, fixedPrompt = false) => {
+    const play = async (reply: string, current?: () => boolean, fixedPrompt = false, delivered?: () => void) => {
       const interrupt = new AbortController()
       speaking = interrupt
       echo = question === reply || fixedPrompt ? reply : dictionary.apply(reply)
@@ -298,6 +298,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
           checkEcho: state?.activityDetection === true && prefs.noiseFilter !== false && prefs.interruptible !== false,
           phrase(text) {
             if (interrupt.signal.aborted || signal.aborted) return
+            delivered?.()
             setStage('speaking')
             setPhrase(text)
           }
@@ -319,8 +320,8 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         if (!hearing && !signal.aborted) setStage(listeningPhase())
       }
     }
-    const narrate = (text: string, current?: () => boolean, fixedPrompt = false) => {
-      playback = play(text, current, fixedPrompt).catch(fail)
+    const narrate = (text: string, current?: () => boolean, fixedPrompt = false, delivered?: () => void) => {
+      playback = play(text, current, fixedPrompt, delivered).catch(fail)
     }
     const askAgain = (prompt: string) => {
       question = prompt
@@ -378,17 +379,22 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         else setStage(listeningPhase())
         return
       }
+      const waiting = sending && latest?.summary.status === 'idle' && action === 'status'
+      const reading = latest && !waiting ? prepareReading(action, latest, root, reader) : undefined
       const answer = !latest ? 'No run has started yet. Tell me what you want the team to do.'
-        : action === 'full' ? lastReply(latest.transcript, root) || STUDIO_LINES.noReply
-        : action === 'repeat' || action === 'more' ? reader.read(latestLead(latest.transcript, root), action === 'more') || STUDIO_LINES.noReply
-        : sending && latest.summary.status === 'idle' ? 'I’m waiting for the run to accept your message.'
-        : runBriefing(action, latest, root)
+        : waiting ? 'I’m waiting for the run to accept your message.' : reading?.text || STUDIO_LINES.noReply
       if (quiet.current || !prefs.volume) {
+        reading?.delivered?.()
         setPhrase(answer)
         setStage(listeningPhase())
       } else {
-        setUpdating(action !== 'full' && action !== 'repeat' && action !== 'more')
-        narrate(answer, undefined, answer === STUDIO_LINES.noReply)
+        setUpdating(reading?.update ?? true)
+        const valid = () => {
+          if (!runId) return !latest && foreground()
+          const now = currentRun(runId, draftKey)
+          return !!now && !pendingDecisionCount(now) && (waiting ? sending : !!reading?.current(now))
+        }
+        narrate(answer, valid, answer === STUDIO_LINES.noReply, reading?.delivered)
       }
     }
     shortcut.current = action => {
@@ -601,7 +607,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
           hearing = false
           const speech = decision ? localWords : words
           const review = speech && checkEcho && echoOfReply(speech, echo) ? 'echo' : reviewStart
-          const turn = voiceTurn(speech, review, !!question, interrupted, prefs.requireAddress, name)
+          const turn = voiceTurn(speech, review, !!question, interrupted, prefs.requireAddress, name, !!queued)
           words = provisional = localWords = ''
           if (decision || changing || (current && pendingDecisionCount(current))) {
             setHeard('')

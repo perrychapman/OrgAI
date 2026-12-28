@@ -40,15 +40,19 @@ export class ReplyReader {
     return reply ? reply.parts.length - (reply.id === this.entry ? this.offset : 0) : 0
   }
 
-  read(reply: ReturnType<typeof latestLead>, more: boolean): string {
-    if (!reply) return ''
-    if (reply.id !== this.entry || !more) {
-      this.entry = reply.id
-      this.offset = 0
+  prepare(reply: ReturnType<typeof latestLead>, more: boolean): { text: string; delivered?: () => void } {
+    if (!reply) return { text: '' }
+    const offset = this.entry === reply.id ? this.offset : 0
+    if (more && !reply.parts[offset]) return { text: 'That’s the end of the spoken reply.' }
+    return {
+      text: more ? reply.parts[offset] : reply.brief,
+      // Synthesis can fail or be cancelled. Advance only on delivery, once
+      // even if the passage is played in several phrases.
+      delivered: () => {
+        this.entry = reply.id
+        this.offset = more ? offset + 1 : 0
+      }
     }
-    if (!more) return reply.brief
-    if (!this.remaining(reply)) return 'That’s the end of the spoken reply.'
-    return reply.parts[this.offset++]
   }
 }
 
