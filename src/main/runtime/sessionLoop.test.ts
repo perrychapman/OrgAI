@@ -63,6 +63,33 @@ function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
 }
 
 describe('session-owned specialists', () => {
+  it('recognizes interacting state in a fresh handoff, then sizes the narrower remaining task',()=>{
+    const {loop,last,plan}=fixture(true)
+    plan.steps[0].status='done'
+    delete plan.steps[1].staff
+    const task={...draft,step:'p2',tier:undefined,effort:undefined,objective:'Find the final label',
+      check:'Report its exact value',complexity:'simple',when:'On receipt'}
+    loop.command(task)
+    expect(last()).toMatchObject({complexity:'simple',tier:'fast'})
+    loop.command({action:'revise',id:'s1.1',complexity:'simple',
+      handoff:'Apply the state transitions in order. Each update can reverse a previous change.'})
+    expect(last()).toMatchObject({complexity:'complex',tier:'everyday',effort:'high'})
+    plan.steps[1].work={evidence:'narrowed'}
+    loop.changed()
+    expect(last()).toMatchObject({complexity:'simple',tier:'fast',effort:'low'})
+  })
+  it('tells the lead once to replace superseded checks without leaking message content',()=>{
+    const {loop}=fixture(true)
+    loop.command({...draft,when:'When the inputs arrive'})
+    loop.steer()
+    expect(loop.planHint()).toBeUndefined()
+    loop.bindInput('Updated secret facts')
+    const hint=loop.planHint()
+    expect(hint).toContain('superseded inputs')
+    expect(hint).not.toContain('secret facts')
+    expect(loop.planHint()).toBeUndefined()
+  })
+
   it('does not treat a priced deep run as a reference for an unmeasured everyday worker',()=>{
     const {loop,set,snapshots}=fixture(true)
     for(const [id,tier,effort,model,cost] of [

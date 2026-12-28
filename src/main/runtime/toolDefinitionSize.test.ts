@@ -103,7 +103,7 @@ const BUDGET: Record<string, { claude: number; codex: number }> = {
   // creation, revision and append so leads can adapt without extra calls.
   // Measured 23,892 / 26,186. A six-step tool replay (plan, update and
   // specialist definitions, loop guidance, seven receipts) dropped from
-  // 1,932 to 1,741 o200k tokens on Claude. Worker and single budgets stand.
+  // 1,932 to 1,746 o200k tokens on Claude. Worker and single budgets stand.
   orchestrator: { claude: 23_900, codex: 26_200 },
   implementer: { claude: 1_000, codex: 1_500 },
   single: { claude: 14_150, codex: 14_750 }

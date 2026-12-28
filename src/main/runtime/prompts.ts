@@ -468,7 +468,7 @@ export function orgChangeText(): string {
 
 /** Cache with the lead's instructions, never in a report or a user's message. */
 export const SESSION_LOOP_GUIDANCE =
-  'Design specialists as work unfolds. After set_plan, specialist prepare starts a worker. Never duplicate a launch. For an independent check use a separate worker. ' +
+  'Design specialists as work unfolds. Bind specialist prepare to its plan step when known. It starts the worker. Never duplicate a launch. For an independent check use a separate worker. ' +
   'For a promised input set work.evidence=pending on dependent steps. Draft with when, work independently, then end your turn. Do not poll. Release with confirmed facts. ' +
   'Workers see only their assignment. Include the required output format and exact handoff or inputLines (current user message, 1-based including blank lines). ' +
   'On each change, keep useful work, guide active workers and revise or retire stale drafts. Update step work with progress: focus on the user priority, flag conflicting or narrowed evidence. Cross-check high impact results. ' +

@@ -1,7 +1,7 @@
 import type { WorkAdjustment } from '@shared/adaptiveWork'
 import type { WorkSignals } from '@shared/workOrder'
 import type { PlanStep, RunPlan, SpecialistComplexity, StaffingGoal } from '@shared/types'
-import { suggestedComplexity } from './projectMemory'
+import { orderedWork, suggestedComplexity } from './projectMemory'
 
 type Difficulty = SpecialistComplexity | undefined
 export interface Assessment {
@@ -36,11 +36,19 @@ export function workEvidence(step: PlanStep | undefined, plan: RunPlan, after?: 
   return evidenceState(step,plan,after).evidence
 }
 
+/** Replaying state is a structural signal even when the requested result
+ * is only one value. A presentation order alone does not imply this work. */
+export function needsReplay(objective: string, check: string, handoff?: string) {
+  const text = [objective, check, handoff].join(' ')
+  return orderedWork(text) && /\b(?:replay|stateful|state transitions?|revisions?|running (?:balance|total)|prior|previous(?:ly)?|earlier|chronological(?:ly)?|reversal|reverse|undo|restore|rollback|carry forward|supersede[ds]?)\b/i.test(text)
+}
+
 export function assessWork(
   initial: Difficulty,
   work: WorkSignals | undefined,
   evidence = work?.evidence,
-  retryReasoning = false
+  retryReasoning = false,
+  stateful = false
 ): Assessment {
   const level = work?.complexity ?? initial
   if (evidence === 'conflicting' && level !== 'critical')
@@ -49,6 +57,8 @@ export function assessWork(
     return { complexity:'complex', adjustment:'retry' }
   if (evidence === 'narrowed' && level !== 'critical')
     return { complexity:'simple', adjustment:'narrowed' }
+  if (stateful && level !== 'critical' && level !== 'complex')
+    return { complexity:'complex', adjustment:'revised' }
   if (work?.complexity && level !== initial) return { complexity:level, adjustment:'revised' }
   return { complexity:level }
 }

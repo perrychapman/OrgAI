@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { compareTier, effectiveRoleStaffing, effectiveSubagentLimits, effortOptionsFor } from '@shared/defaults'
 import { stepViews, unfinishedWork } from '@shared/planGraph'
 import { rankWork, type WorkSignals } from '@shared/workOrder'
-import { assessWork, assessmentRequest, evidenceState, workEvidence } from './workAssessment'
+import { assessWork, assessmentRequest, evidenceState, needsReplay, workEvidence } from './workAssessment'
 import { classifyFailure } from './recoveryPolicy'
 import { classifyTask } from '@shared/learningRouter'
 import { PROCEDURE_STEPS, type ProjectMemory } from '@shared/projectMemory'
@@ -63,6 +63,7 @@ interface Item {
   explicitAfter: string[]
   taskScope?: string
   reasoningRetry: boolean
+  stateful: boolean
   /** A conditional draft suspended by a new user message can only be
    * released explicitly, with current evidence and a fresh handoff. */
   awaitingUpdate?: boolean
@@ -636,7 +637,7 @@ export class SessionLoop implements SessionLoopPort {
       item.when ??= 'The promised input is available.'
       this.change(item,{conditional:true})
     }
-    const next = assessWork(item.initialLevel, item.originalPlanLevel ? undefined : work, evidence, item.reasoningRetry)
+    const next = assessWork(item.initialLevel, item.originalPlanLevel ? undefined : work, evidence, item.reasoningRetry, item.stateful)
     const complexity = next.complexity
     if (v.complexity === complexity) return
     const role = this.profiles().find(r => r.id === item.roleId)
@@ -1086,10 +1087,11 @@ export class SessionLoop implements SessionLoopPort {
     if (args.action === 'release' && inputs.promised.size) {
       guard(args.handoff || args.inputLines, 'Supply confirmed facts for the pending inputs on the new step.')
     }
-    const assessment = assessWork(initialLevel, originalPlanLevel ? undefined : step?.work, inputs.evidence, reasoningRetry)
+    const chosenSteps = args.procedure ?? prior?.chosenSteps
+    const stateful = !!chosenSteps?.includes('replay') || needsReplay(objective,check,handoff)
+    const assessment = assessWork(initialLevel, originalPlanLevel ? undefined : step?.work, inputs.evidence, reasoningRetry, stateful)
     const complexity = assessment.complexity
     const refs = args.sources ?? prior?.refs ?? []
-    const chosenSteps = args.procedure ?? prior?.chosenSteps
     const revised = args.action === 'retry' || !!prior?.revised
     const learning = this.host.history?.()
     const procedure = refs.length || chosenSteps || learning || orderedWork(objective+' '+check+' '+(handoff??'')) ?
@@ -1154,7 +1156,7 @@ export class SessionLoop implements SessionLoopPort {
     }
     const item: Item = {
       refs, chosenSteps, procedure, revised, explicitComplexity, explicit, turn:this.inputRevision,
-      initialLevel, originalPlanLevel, reasoningRetry, explicitAfter, taskScope:step && scopeOf(step),
+      initialLevel, originalPlanLevel, reasoningRetry, stateful, explicitAfter, taskScope:step && scopeOf(step),
       releasedPending:args.action === 'release' ? inputs.promised : undefined,
       promisedInput:args.action !== 'release' && prior?.promisedInput,
       preparedAt:prior?.preparedAt ?? Date.now(),
@@ -1445,8 +1447,12 @@ export class SessionLoop implements SessionLoopPort {
   }
 
   planHint(): string | undefined {
-    if (!this.requestText || this.hintedAt === this.inputRevision || this.ended ||
-        !orderedWork(this.requestText.slice(0,24000)) || this.ctx.project.reviewPolicy === 'never') return
+    if (!this.requestText || this.hintedAt === this.inputRevision || this.ended || this.ctx.project.reviewPolicy === 'never') return
+    if (this.inputRevision > 1 && [...this.items.values()].some(i=>i.turn < this.inputRevision)) {
+      this.hintedAt=this.inputRevision
+      return 'Keep valid results. Replace checks that relied on superseded inputs. Include earlier facts in handoff, since inputLines now selects the latest message only. Deliver the complete updated result.'
+    }
+    if (!orderedWork(this.requestText.slice(0,24000))) return
     this.hintedAt=this.inputRevision
     return 'Prioritize ordered or versioned records for an independent check. Use complex for interacting state changes. Pass original inputLines and replay the updates independently before accepting totals.'
   }
