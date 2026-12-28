@@ -840,6 +840,12 @@ The live specialist's version and next action travel with its existing report to
 
 `scripts/smoke-session-loops.mjs --transfer` selects a separate evaluation. It requires the existing named live account, consent and caps. The optional benchmark-only `--lead-tier` flag also requires the exact configured model and confirmation from the provider. Neither setting changes app defaults. Offline regression coverage is in `deliveryIntent.test.ts`, `sessionLoop.test.ts` and the adaptive benchmark tests.
 
+### Decision updates in the same session
+
+`RunManager.sendTurn` distinguishes a primary typed message from a relay, control notification, review skip or voice delivery. All still invalidate prior input references before dispatch. When the user explicitly promised a follow-up and a matching decision arrives, the session can send a short reminder alongside the real message. The reminder is bound to that pending send. It introduces no earlier text, raw output fields, extra paid turn or new authority. The transcript, project knowledge lookup and `inputLines` selection use the actual user text.
+
+The host binds new input only after successful delivery. An interruption or a later send invalidates the pending reminder. Explicit task replacement clears advice for the old goal. Skip Review suppresses optional review suggestions only after acknowledgement. It cannot waive the required-delegation gate or merge review. A read-only status query may follow a known previous revision to its current version. Mutations still require the exact version.
+
 ## Parallel-first runs and Plan first (2026-11-30)
 
 Spec: `docs/design/orchestration-efficiency.md` 4.2 "Parallel-first additions" and 4.2a "Plan first".

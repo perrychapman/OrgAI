@@ -1,5 +1,35 @@
 import { createHash } from 'node:crypto'
 
+/** A promised update can arrive after the lead has sent a provisional
+ * answer. A cue is advisory only. It never supplies facts or grants access. */
+export function expectsUserUpdate(text: string): boolean {
+  const body = text.slice(0, 16_000)
+  const wait = /\b(?:wait|hold off)\b[^.!?\n]{0,45}\b(?:for|until)\s+(?:my|our)\s+(?:(?:next|final|updated)\s+)?(?:message|reply|decision|response|confirmation|update|approval)\b/i
+  const send = /\b(?:i|we)(?:['’]ll|\s+(?:will|shall))?\s+(?:send|supply|share|provide|give|confirm|post|specify)\b[^.!?\n]{0,88}\b(?:in (?:a |the |my |our )?(?:follow[- ]?up|next message|next turn|later message)|after (?:your|the) (?:first|initial|next) (?:turn|reply|answer|response)|next(?=[.,:;\s]*(?:controls?|determines?|sets?|supersedes?|[.!?\n]|$)))/i
+  if (/\b(?:do not|don't|no need to)\s+wait\b/i.test(body)) return false
+  if (wait.test(body)) return true
+  const match = send.exec(body)
+  if (!match) return false
+  // A message the user plans to send elsewhere isn't a handoff to the lead.
+  const context = body.slice(match.index,match.index + match[0].length + 24).split(/[.!?\n]/,1)[0]
+  return !/\b(?:email|e-mail|meeting|newsletter|webinar|mailing|invitation|call|text message|post)\b|\bto\s+(?!you\b)/i.test(context)
+}
+
+/** A new request or explicit cancellation wins over any earlier plan. */
+export function replacesTask(text: string): boolean {
+  return /\b(?:(?:new|unrelated|separate|different) (?:task|topic|request|question|project)|start (?:again|over|from scratch)|change (?:the )?subject|(?:cancel|forget|drop|ignore) (?:that|this|(?:the |my )?(?:earlier|previous|old|last) (?:task|request|instructions?|plan)))\b/i.test(text.slice(0, 1024))
+}
+
+export function isFollowupDecision(text: string): boolean {
+  const value = text.slice(0, 2048).trim()
+  if (!value || replacesTask(value) || /^(?:stop|cancel|pause|no thanks|hold off|don['’]t proceed|do not proceed)\b/i.test(value)) return false
+  if (/^(?:yes|ok(?:ay)?|confirmed|approved|go ahead|proceed)(?:[,.! ]+(?:as planned|as proposed|please|that's right))?[.! ]*$/i.test(value)) return true
+  if (/^(?:the |our |my )?(?:decision|update|correction|revision|choice|confirmation|sign[- ]?off)(?:\s+(?:is|now|confirms?|specifies)|\s*[:—-])/i.test(value)) return true
+  if (/^(?:please )?(?:use|take|choose|keep|apply)\b[^.!?\n]{0,80}\b(?:instead|as proposed|as discussed|as agreed|as before|the earlier|the revised|the (?:first|second|third) (?:one|option))\b/i.test(value)) return true
+  return /^(?:i|we)(?:['’]ve| have)?\s+(?:now\s+)?(?:confirm(?:ed)?|approve[ds]?|decided|chose|selected|settled on)\b/i.test(value) ||
+    /^(?:the|our|my)\s+[^.!?\n]{1,65}\b(?:confirms|confirmed|approved|specifies|has changed|is final|is unchanged|still applies)\b/i.test(value)
+}
+
 /** Bounded, advisory shape for explicitly requested structured answers.
  * Only field fingerprints and primitive types survive a change of turn.
  * A document, previous worker or provider reply can never set this shape. */

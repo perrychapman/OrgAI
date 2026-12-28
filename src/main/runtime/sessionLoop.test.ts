@@ -63,6 +63,98 @@ function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
 }
 
 describe('session-owned specialists', () => {
+  it('does not bring a completed task forward for a new instruction with a common verb',()=>{
+    for (const message of ['Update the README to document installation.','Use Python to summarize the log.','Keep the file.']){
+      const {loop,plan}=fixture(false,'I will send a decision in a follow-up. Use two reviewers. Return exactly 3 fields in JSON.')
+      plan.status='done'
+      loop.steer(message)
+      expect(loop.followupHint(message)).toBeUndefined()
+      loop.bindInput(message)
+      plan.status='active'
+      expect(loop.reviewForClose('{"different":1}')).toBeUndefined()
+    }
+  })
+
+  it('replacing the task clears earlier handoff instructions even when the plan goal is reused',()=>{
+    const {loop,finish}=fixture(false,'Use two independent reviewers. Return exactly 3 fields in JSON.')
+    loop.command(draft)
+    loop.reserve(spawn)!.started('agent')
+    finish()
+    loop.command(check)
+    const replacement='New task. Ignore the previous plan.'
+    loop.steer(replacement)
+    loop.bindInput(replacement)
+    expect(loop.planHint()).toBeUndefined()
+    expect(loop.reviewForClose('{"different":1}')).toBeUndefined()
+  })
+
+  it('control notices cannot create a future commitment or reviewer target',()=>{
+    const {loop}=fixture()
+    loop.steer()
+    loop.bindInput('I will confirm the decision in my next message. Use three reviewers.','control')
+    expect(loop.planHint()).toBeUndefined()
+    loop.steer('I confirm the choice.')
+    expect(loop.followupHint('I confirm the choice.')).toBeUndefined()
+  })
+
+  it('keeps the requested output shape across a promised follow-up without retaining case-specific content',()=>{
+    const {loop,plan}=fixture(false,
+      'I will send the final decision in a follow-up. Return exactly 3 fields in a JSON object. Required keys: PrivateA, PrivateB, PrivateC. Use two independent reviewers.')
+    expect(loop.planHint()).toMatch(/stable facts.*pending/)
+    expect(loop.planHint()).toBeUndefined()
+    plan.status='done'
+    const incoming='We confirm the updated private decision.'
+    loop.steer(incoming)
+    const hint=loop.followupHint(incoming)
+    expect(hint).toMatch(/independent reviewers.*all 3 fields/)
+    expect(hint).not.toMatch(/private|PrivateA/)
+    expect(loop.followupHint('We confirm the updated  private decision.')).toBeUndefined()
+    expect(loop.followupHint('other')).toBeUndefined()
+    loop.bindInput(incoming)
+    expect(loop.followupHint(incoming)).toBeUndefined()
+    plan.status='active'
+    expect(loop.reviewForClose('{"x":1}')?.check).toContain('fewer fields')
+    plan.status='done'
+    loop.steer('Use different instructions.')
+    expect(loop.followupHint('Use different instructions.')).toBeUndefined()
+    loop.bindInput('Use different instructions.')
+    plan.status='active'
+    expect(loop.reviewForClose('{"x":1}')).toBeUndefined()
+  })
+
+  it('drops pending notices on interruption, replacement, disposal and user opt-out',()=>{
+    const prompt='Wait for my next message. Have two independent reviewers check the result. Return 2 fields in JSON.'
+    const text='I confirm this revised source. Work alone. Return plain text instead.'
+    const {loop}=fixture(false,prompt)
+    loop.steer(text)
+    expect(loop.followupHint(text)).not.toMatch(/JSON|reviewers|all 2/)
+    loop.steer()
+    expect(loop.followupHint(text)).toBeUndefined()
+    const reset=fixture(false,prompt)
+    reset.loop.steer('New task. Use different instructions.')
+    expect(reset.loop.followupHint('New task. Use different instructions.')).toBeUndefined()
+    const other=fixture(false,prompt)
+    other.loop.steer(text)
+    other.loop.dispose()
+    expect(other.loop.followupHint(text)).toBeUndefined()
+    const solo=fixture(false,prompt)
+    solo.ctx.autoContinue=false
+    solo.loop.steer(text)
+    expect(solo.loop.followupHint(text)).toBeUndefined()
+  })
+
+  it('resolves a superseded status reference without forwarding a stale mutation',async()=>{
+    const {loop,call,last}=fixture()
+    loop.command({...draft,when:'Waiting on a decision'})
+    loop.command({action:'revise',id:'s1.1',handoff:'Updated facts'})
+    expect(await call('specialist',{action:'status',id:'s1.1'})).toMatch(/^Superseded.*s1\.2/)
+    expect(await call('specialist',{action:'status',id:'s1.3'})).toMatch(/^REFUSED/)
+    for (const action of ['release','accept','retry','retire','guide','revise'])
+      expect(await call('specialist',{action,id:'s1.1',handoff:'New facts',evidence:'New fact arrived'})).toMatch(/^REFUSED/)
+    expect(last()).toMatchObject({revision:2,attempts:0,conditional:true})
+  })
+
+
   it('reopens the review when a missing result arrives late without a state transition',()=>{
     const {loop,last,set}=fixture()
     loop.command({...draft,step:'p1'})

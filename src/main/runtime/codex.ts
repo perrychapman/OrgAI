@@ -818,7 +818,8 @@ class CodexSession implements RuntimeSession {
     const generation = this.interruptGeneration
     if (!beforeDispatch) this.transcript(ROOT_AGENT_ID, userBlock(text, images))
     // The transcript keeps what the user typed; the knowledge block goes only to the model.
-    const forModel = delivery === 'voice' ? composeFirstMessage(text, VOICE_CONVERSATION) : text
+    const forModel = composeFirstMessage(text,
+      delivery === 'voice' ? VOICE_CONVERSATION : this.ctx.sessionLoop?.followupHint?.(text))
     const typed = withUserMessageKnowledge(forModel, userMessageKnowledge(this.ctx, text, (m) => this.log('warn', m)))
     let recorded = false
     const checkDelivery = beforeDispatch && (() => {

@@ -2292,7 +2292,8 @@ export class ClaudeSession implements RuntimeSession {
     }
     // The transcript entry is what the user typed; the knowledge block's own row follows it.
     this.transcript(ROOT_ID, userBlock(text, images))
-    const forModel = delivery === 'voice' ? composeFirstMessage(text, VOICE_CONVERSATION) : text
+    const forModel = composeFirstMessage(text,
+      delivery === 'voice' ? VOICE_CONVERSATION : this.ctx.sessionLoop?.followupHint?.(text))
     const body = withUserMessageKnowledge(forModel, userMessageKnowledge(this.ctx, text, (m) => this.log('warn', m)))
     const compose = (parts: string[]) => {
       const n = parts.length ? parts.join('\n\n') : null

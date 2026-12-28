@@ -1,8 +1,37 @@
 import { describe, expect, it } from 'vitest'
-import { checkFields, deliveryIntent, deliveryNote } from './deliveryIntent'
+import { checkFields, deliveryIntent, deliveryNote, expectsUserUpdate, isFollowupDecision, replacesTask } from './deliveryIntent'
 import { reviewHandoff } from './specialistReview'
 
 describe('structured delivery requirements',()=>{
+  it('limits continuity to the user’s own promise and a matching follow-up, never an outside wait',()=>{
+    for (const request of [
+      'I will send the definition after your initial reply.',
+      'I’ll confirm requirements in a follow-up.',
+      'Use the number we provide next.',
+      'Please wait for our next message.'
+    ]) expect(expectsUserUpdate(request)).toBe(true)
+    for (const request of [
+      'The user guide says the client will send a new file next week.',
+      'I will send the deliverable to the vendor tomorrow.',
+      'I will send the report to the client in a follow-up email.',
+      'I will send the agenda in a follow-up meeting.',
+      'We will provide the notes to the committee in a follow-up.',
+      'Do not wait for my next message.',
+      'Research a pending decision.',
+      'Fill the next calendar entry.'
+    ]) expect(expectsUserUpdate(request)).toBe(false)
+    expect(isFollowupDecision('We confirm the amended schedule.')).toBe(true)
+    expect(isFollowupDecision('Use the second method instead.')).toBe(true)
+    expect(isFollowupDecision('The owner confirms the second option.')).toBe(true)
+    expect(isFollowupDecision('Proceed as planned.')).toBe(true)
+    for (const fresh of ['Update the README to document installation.', 'Use Python to summarize the log.',
+      'Confirm availability.', 'Change the image size.', 'Keep this version in the archive.', 'Can you explain the decision?'])
+      expect(isFollowupDecision(fresh)).toBe(false)
+    for (const command of ['Stop now','No thanks','Cancel that.','Pause for now.','Unrelated question: what is current?'])
+      expect(isFollowupDecision(command)).toBe(false)
+    expect(replacesTask('Start over, use a new project.')).toBe(true)
+  })
+
   it('keeps JSON source material distinct from instructions for the final answer',()=>{
     for (const text of [
       'Explain this JSON response in prose.',

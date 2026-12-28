@@ -33,6 +33,8 @@ The lead receives the assignment ID and the next review action with the report. 
 
 For a requested JSON response, the lead can also compare a structured plan summary with simple field and type declarations. If separate reviewers were requested for named sections, two reviewers returning the same section do not establish separate coverage. These are reminders to check the answer. The harness leaves the final wording to the lead.
 
+If you promise a decision in a later message, the lead can keep the original response requirements in mind when that decision arrives. A short reminder goes only to the lead. The latest instruction wins. Starting a new task clears the reminder. Relayed messages, settings changes and Skip Review do not create a new request.
+
 ## Changing priorities
 
 The lead revisits priorities during a team run. Say what changed in the conversation. No setup is required. When one slot is free, a two-minute check that unblocks a decision can move ahead of a long analysis. **Live → Plan** can show why the order or effort changed inside the assignment.

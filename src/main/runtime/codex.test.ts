@@ -1887,6 +1887,27 @@ describe('CodexAdapter session', () => {
       expect(JSON.stringify(ctx.events)).not.toContain(BLOCK)
     })
 
+    it('does not mix a decision reminder with knowledge queries or user transcript text', async () => {
+      const knowledgeContext = known()
+      const { adapter, servers } = setup()
+      const hint = 'Keep the earlier output requirements.'
+      const ctx = engagementCtx({knowledgeContext, prompt:'Start', sessionLoop: {
+        reserve: () => undefined, command: () => '', completionRefusal: () => undefined, context: () => '',
+        next: () => undefined, delivered: () => {}, followupHint: text => text === 'Acme confirmed.' ? hint : undefined
+      }})
+      session = await adapter.start(ctx)
+      const s = servers[0]!
+      await vi.waitFor(()=>expect(s.turnStarts('th-1')).toHaveLength(1))
+      await session.send('Acme confirmed.')
+      await vi.waitFor(()=>expect(s.of('turn/steer').length+s.turnStarts('th-1').length).toBe(2))
+      const second = inputText(s.of('turn/steer')[0] ?? s.turnStarts('th-1')[1]!)
+      expect(second).toContain(hint)
+      expect(second.indexOf(hint)).toBeLessThan(second.indexOf(BLOCK))
+      expect(knowledgeContext).toHaveBeenLastCalledWith('Acme confirmed.', {agentId:ROOT_AGENT_ID,purpose:'message'})
+      expect(userEntries(ctx,ROOT_AGENT_ID)).toEqual(['Start','Acme confirmed.'])
+      expect(JSON.stringify(ctx.events)).not.toContain(hint)
+    })
+
     it('a throwing context does not break a send; peer messages, harness messages and RESUME_TEXT get no block', async () => {
       const knowledgeContext = vi.fn<NonNullable<RuntimeContext['knowledgeContext']>>(() => {
         throw new Error('graph gone')

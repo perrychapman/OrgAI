@@ -41,6 +41,10 @@ describe('single-turn reconciliation of accepted checks', () => {
 
   it('derives a bounded hint only from express reviewer requests and honors opt-outs',()=>{
     expect(requestedReviewers('Please get two independent reviewers.')).toBe(2)
+    expect(requestedReviewers('Assign three different independent reviewers.')).toBe(3)
+    expect(requestedReviewers('Two separate independent reviewers should check the work.')).toBe(2)
+    expect(requestedReviewers('Do not use two separate independent reviewers.')).toBe(0)
+    expect(requestedReviewers('The notes are from two different independent reviewers.')).toBeUndefined()
     expect(requestedReviewers('Obtain independent checks by different reviewers, please.')).toBe(2)
     expect(requestedReviewers('Please use 3 separate reviewers.')).toBe(3)
     expect(requestedReviewers('Compare two submissions.')).toBeUndefined()

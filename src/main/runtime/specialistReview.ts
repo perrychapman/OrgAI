@@ -6,8 +6,8 @@ import { checkFields, deliveryNote, matchingFields, type DeliveryIntent } from '
 export function requestedReviewers(request: string): number | undefined {
   const text = request.slice(0, 4096)
   if (/\b(?:work (?:alone|solo)|handle (?:it|this) yourself|no (?:more |additional |extra )?(?:reviews?|reviewers?|workers?|agents?|subagents?|delegation)|(?:do not|don't|never) (?:delegate|spawn|(?:use|ask|require|need|assign) (?:\w+ ){0,3}(?:reviewers?|agents?|subagents?|workers?))|skip (?:the )?(?:review|checks?))\b/i.test(text)) return 0
-  const explicit = /\b(?:use|assign|engage|ask|require|get|have|need)\s+(?:at least\s+)?(two|three|four|[2-8])\s+(?:(?:separate|independent|different|distinct)\s+)?(?:reviewers|verifiers)\b/i.exec(text) ??
-    /\b(two|three|four|[2-8])\s+(?:(?:separate|independent|different|distinct)\s+)?(?:reviewers|verifiers)\s+(?:must|should|shall|are required to)\b/i.exec(text)
+  const explicit = /\b(?:use|assign|engage|ask|require|get|have|need)\s+(?:at least\s+)?(two|three|four|[2-8])\s+(?:(?:separate|independent|different|distinct)\s+){0,3}(?:reviewers|verifiers)\b/i.exec(text) ??
+    /\b(two|three|four|[2-8])\s+(?:(?:separate|independent|different|distinct)\s+){0,3}(?:reviewers|verifiers)\s+(?:must|should|shall|are required to)\b/i.exec(text)
   if (explicit) {
     const n = explicit[1].toLowerCase()
     return n === 'two' ? 2 : n === 'three' ? 3 : n === 'four' ? 4 : Number(n)

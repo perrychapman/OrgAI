@@ -6,7 +6,7 @@ import { rankWork, type WorkSignals } from '@shared/workOrder'
 import { assessWork, assessmentRequest, evidenceState, needsReplay, workEvidence } from './workAssessment'
 import { classifyFailure } from './recoveryPolicy'
 import { requestedReviewers, reviewHandoff, fields } from './specialistReview'
-import { checkFields, deliveryIntent, deliveryNote, type DeliveryIntent } from './deliveryIntent'
+import { checkFields, deliveryIntent, deliveryNote, expectsUserUpdate, isFollowupDecision, replacesTask, type DeliveryIntent } from './deliveryIntent'
 import { classifyTask } from '@shared/learningRouter'
 import { PROCEDURE_STEPS, type ProjectMemory } from '@shared/projectMemory'
 import type { LearningSnapshot } from '@shared/learning'
@@ -145,6 +145,7 @@ const CLOSED = new Set(['accepted', 'retired'])
 const briefMarker = /^@specialist\s+(s[1-9]\d*\.[1-9]\d*)(?:\/([a-f0-9-]+))?(?:\s+([\s\S]*))?$/i
 const operationKey = (args: Input) =>
   createHash('sha256').update(JSON.stringify(args)).digest('hex')
+const messageKey = (text: string) => createHash('sha256').update(text).digest('hex')
 const observationKey = (evidence: string) =>
   createHash('sha256').update(evidence.trim().replace(/\s+/g, ' ')).digest('hex')
 const normalize = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase()
@@ -190,11 +191,14 @@ export class SessionLoop implements SessionLoopPort {
   private askedForEvidence = false
   private reviewerTarget?: number
   private format?: DeliveryIntent
+  private followup?: { key: string; format?: DeliveryIntent; reviewers?: number }
   private reviewedClose = false
   private hintedAt = 0
   private inputRevision = 1
   private turnStart: number
   private requestText?: string
+  private userOrigin = true
+  private taskStart = 1
 
   constructor(private host: LoopHost) {
     this.requestText = host.ctx.prompt
@@ -805,14 +809,22 @@ export class SessionLoop implements SessionLoopPort {
   }
 
   /** A user steering the session invalidates prepared work. Never replay it on a late handoff. */
-  steer(): void {
+  steer(incoming?: string): void {
     if (this.ended) return
+    // Keep only ephemeral formatting and review expectations for the
+    // promised decision. Nothing here releases work or reuses a user line.
+    delete this.followup
+    if (incoming && this.requestText && this.userOrigin && this.ctx.autoContinue !== false &&
+        this.ctx.project.reviewPolicy !== 'never' && !this.ctx.bridgedChild &&
+        expectsUserUpdate(this.requestText) && isFollowupDecision(incoming)) {
+      this.followup = { key: messageKey(incoming), format: this.format, reviewers: this.reviewerTarget }
+    }
     delete this.requestText
     this.inputRevision++
     this.turnStart = this.host.record.transcript.length
     this.askedForEvidence=false
     this.reviewedClose=false
-    if (this.plan?.status !== 'active') {
+    if (this.plan?.status !== 'active' || (incoming && replacesTask(incoming))) {
       this.reviewerTarget = undefined
       this.format = undefined
     }
@@ -831,18 +843,46 @@ export class SessionLoop implements SessionLoopPort {
     this.publish()
   }
 
+  /** Keep this out of history and the user's line numbers. Cadence, access
+   * and actual facts remain controlled by the original message and plan. */
+  followupHint(text: string): string | undefined {
+    const prior = this.followup
+    if (!prior || this.ended || this.requestText !== undefined || prior.key !== messageKey(text) ||
+        this.ctx.autoContinue === false || this.ctx.project.reviewPolicy === 'never' || !this.host.available()) return
+    const format = deliveryIntent(text, prior.format)
+    const reviewers = requestedReviewers(text) ?? prior.reviewers
+    return [
+      'Apply this update to the original task. The latest request controls.',
+      reviewers ? 'Preserve unaffected checks. For changed inputs give independent reviewers the source and question without suggesting an answer.' : '',
+      format?.count ? 'Unless the requested format has changed, return all ' + format.count +
+        ' fields together in one object. Copy the exact names from the source.' :
+        'Deliver the complete requested answer, including any standing constraints. Omit superseded alternatives.'
+    ].filter(Boolean).join(' ')
+  }
+
   /** RunManager acknowledges the newest delivery only. */
-  bindInput(text: string) {
+  bindInput(text: string, origin: 'primary' | 'skip-review' | 'control' = 'primary') {
     if (this.ended) return
+    const carry = this.followup && this.followup.key === messageKey(text) ? this.followup : undefined
+    delete this.followup
     this.requestText = text
-    this.reviewerTarget = requestedReviewers(text) ?? this.reviewerTarget
-    this.format = deliveryIntent(text,this.format)
+    this.userOrigin = origin === 'primary'
+    if (origin === 'skip-review') this.reviewerTarget = 0
+    if (!this.userOrigin) return
+    if (replacesTask(text)) {
+      this.taskStart = this.inputRevision
+      this.reviewerTarget = undefined
+      this.format = undefined
+    }
+    this.reviewerTarget = requestedReviewers(text) ?? carry?.reviewers ?? this.reviewerTarget
+    this.format = deliveryIntent(text,carry?.format ?? this.format)
   }
 
   dispose(): void {
     if (this.ended) return
     this.ended = true
     delete this.handoffWatch
+    delete this.followup
     delete this.format
     delete this.requestText
     this.dispatch = undefined
@@ -1117,7 +1157,16 @@ export class SessionLoop implements SessionLoopPort {
         })
       }
       if (args.action === 'status') {
-        if (args.id) return this.describe(this.item(args.id))
+        // A lookup may follow a superseded ID. Only a read can resolve
+        // forward to the current version. Mutations must match exactly.
+        if (args.id) {
+          const match = /^(s[1-9]\d*)\.([1-9]\d*)$/.exec(args.id)
+          if (match) {
+            const current = this.items.get(match[1])
+            if (current && Number(match[2]) < current.view.revision) return 'Superseded. ' + this.describe(current)
+          }
+          return this.describe(this.item(args.id))
+        }
         return this.context() || 'No specialists in this run.'
       }
       if (args.action === 'guide') return 'REFUSED: use the active worker channel.'
@@ -1681,13 +1730,18 @@ export class SessionLoop implements SessionLoopPort {
   }
 
   planHint(): string | undefined {
-    if (!this.suggestSpecialists() || !this.requestText || this.hintedAt === this.inputRevision || this.ended || this.ctx.project.reviewPolicy === 'never') return
-    if (this.inputRevision > 1 && [...this.items.values()].some(i=>i.turn < this.inputRevision)) {
+    if (!this.userOrigin || !this.suggestSpecialists() || !this.requestText || this.hintedAt === this.inputRevision || this.ended || this.ctx.project.reviewPolicy === 'never') return
+    if (this.inputRevision > 1 && [...this.items.values()].some(i=>i.turn >= this.taskStart &&
+        i.turn < this.inputRevision && i.planGoal === this.plan?.goal && i.view.phase !== 'retired')) {
       this.hintedAt=this.inputRevision
-      const drafts = [...this.items.values()].filter(i => i.awaitingUpdate && i.when &&
+      const drafts = [...this.items.values()].filter(i => i.turn >= this.taskStart && i.awaitingUpdate && i.when &&
         i.view.phase === 'blocked' && i.planGoal === this.plan?.goal).map(i => version(i.view))
       const action = drafts.length ? ' Revisit ' + drafts.join(', ') + '. Release confirmed drafts with evidence. Do not duplicate them.' : ''
       return 'Keep valid work. Replace checks based on superseded inputs. Combine earlier rules via handoff with current facts via inputLines. Verify changed results independently.' + action
+    }
+    if (expectsUserUpdate(this.requestText)) {
+      this.hintedAt=this.inputRevision
+      return 'An update is expected. Check stable facts now. Draft dependent checks with when and mark their evidence pending. Leave the plan active and end this turn with the useful findings.'
     }
     if (!orderedWork(this.requestText.slice(0,24000))) return
     this.hintedAt=this.inputRevision
@@ -1695,7 +1749,7 @@ export class SessionLoop implements SessionLoopPort {
   }
 
   directReview(): string | undefined {
-    if (!this.requestText || this.plan || !this.canCheck()) return
+    if (!this.userOrigin || !this.requestText || this.plan || !this.canCheck()) return
     const task = classifyTask(this.requestText)
     if (!this.ctx.run.overrides?.extraVerification && !(this.lightLead() &&
         (task.risky || task.parallel || task.complexity === 'complex'))) return
@@ -1716,7 +1770,7 @@ export class SessionLoop implements SessionLoopPort {
   }
 
   private outstandingChecks():string|undefined {
-    if (!this.suggestSpecialists() || this.askedForEvidence || !this.requestText || this.ended || !this.lightLead() ||
+    if (!this.userOrigin || !this.suggestSpecialists() || this.askedForEvidence || !this.requestText || this.ended || !this.lightLead() ||
         this.plan?.status!=='active' || !this.dispatch || this.ctx.autoContinue===false ||
         this.ctx.run.planning==='approve' || this.ctx.project.reviewPolicy==='never' ||
         !this.host.available() || this.ctx.pendingInteractions() || this.ctx.planSpawnRefusal?.() ||
@@ -1773,7 +1827,7 @@ export class SessionLoop implements SessionLoopPort {
         this.ctx.pendingInteractions() || this.ctx.planSpawnRefusal?.()) return
     const checks = [...this.items.values()].flatMap(i => {
       const accepted = i.assessment
-      if (!accepted || i.view.phase !== 'accepted' || i.recheck || accepted.version !== version(i.view) ||
+      if (!accepted || i.turn < this.taskStart || i.view.phase !== 'accepted' || i.recheck || accepted.version !== version(i.view) ||
           i.planGoal !== this.plan?.goal || i.view.agentId !== accepted.agentId || this.invalid(i)) return []
       const agent = this.host.record.agents[accepted.agentId]
       if (!returned(agent) || agent?.result !== accepted.result) return []
