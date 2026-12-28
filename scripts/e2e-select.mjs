@@ -86,7 +86,7 @@ export const RULES = [
     scripts:['project-memory','session-loops','engagement','maintenance'], why:'project evidence, feedback and learning controls' },
   { match: ['src/main/runtime/sessionLoop*', 'src/main/runtime/workAssessment*', 'src/main/store/runSessionLoop*',
     'src/shared/workOrder*','src/shared/adaptiveWork*', `${C}live/SessionSpecialists.tsx`, `${L}sessionSpecialists*`,
-    'scripts/bench-adaptive-work.mjs','scripts/lib/adaptive-bench/**','scripts/bench-session-loops.mjs', 'scripts/lib/loop-bench/**'],
+    'scripts/bench-adaptive-*.mjs','scripts/lib/adaptive-bench/**','scripts/bench-session-loops.mjs', 'scripts/lib/loop-bench/**'],
     scripts: ['session-loops', 'adaptive-work', 'engagement'], why: 'adaptive team assignments, ordering, review and reuse' },
 
   // ---- Schedules: narrow shared files, ahead of the broad src/shared rule (first match wins) ----

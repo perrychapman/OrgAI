@@ -26,7 +26,7 @@ test('session specialist changes select the offline team and engagement walks', 
     'src/renderer/src/components/live/SessionSpecialists.tsx', 'src/renderer/src/lib/sessionSpecialists.ts',
     'scripts/bench-session-loops.mjs', 'scripts/lib/loop-bench/scenarios.mjs',
     'src/main/runtime/workAssessment.ts', 'src/shared/workOrder.ts','src/shared/adaptiveWork.ts',
-    'scripts/lib/adaptive-bench/live-trial.mjs','scripts/bench-adaptive-work.mjs']) {
+    'scripts/lib/adaptive-bench/live-trial.mjs','scripts/bench-adaptive-work.mjs','scripts/bench-adaptive-report.mjs']) {
     const chosen = sel(file)
     assert.equal(chosen.mode, 'selected')
     assert.ok(chosen.scripts.includes('session-loops'), file)
