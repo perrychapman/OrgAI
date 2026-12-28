@@ -286,7 +286,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
       echo = question === reply || fixedPrompt ? reply : dictionary.apply(reply)
       echoUntil = Infinity
       setStage('preparing')
-      setPhrase(reply.slice(0, 160))
+      setPhrase(reply)
       setSkip(interrupt)
       interrupt.signal.addEventListener('abort', () => {
         if (interrupt.signal.reason === 'skip') pending?.narrator.skipReply()
@@ -475,6 +475,11 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
             setUpdating(true)
             narrate(prompt, () => warming && (prompt === STUDIO_LINES.warming ||
               currentRun(runId, draftKey) === latest), true)
+          } else {
+            // The answer may arrive long before a cold Studio model loads.
+            // Show it now without consuming the pending spoken reply.
+            const reply = replies.at(-1)
+            if (reply && !spoken.has(reply.id)) setPhrase(reply.text)
           }
           // Only select an update after warming, when we can check it is still current.
           return

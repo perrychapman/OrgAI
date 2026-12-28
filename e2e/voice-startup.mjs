@@ -204,6 +204,8 @@ try {
   await speech(/got it.*give me a moment/i)
   check((await runs()).length === 1 && await app.evaluate(() => !globalThis.requests.length),
     'Cold speech starts exactly one run and acknowledges it without invoking the waiting model')
+  await phase('waiting').filter({ hasText: response }).waitFor()
+  check(!await app.evaluate(() => globalThis.requests.length), 'The answer is readable while the selected speaker warms up')
   await speech(/got a reply/i)
   await app.evaluate(() => globalThis.release())
   await speech(/tests passed/i)
@@ -221,6 +223,8 @@ try {
   await page.locator('.new-run .composer textarea').fill('Please check the tests again.')
   await by('new-run-start').click()
   await speech(/got it.*give me a moment/i)
+  await phase('ready').filter({ hasText: response }).waitFor()
+  check(await matches(1), 'A typed run shows the answer in the canvas before audio is ready')
   const runId = (await runs()).find(run => run.id !== firstRun).id
   const push = event => app.evaluate(({ BrowserWindow }, event) =>
     BrowserWindow.getAllWindows()[0].webContents.send('runs:event', event), event)

@@ -28,6 +28,8 @@ The center is the orchestrator. Subagents appear only when the run delegates wor
 - **Pronunciations** lets you teach the assistant up to 24 local spellings. Put the actual term in **Written as**, enter how it should sound in **Say it like**, then use the speaker beside the pair to listen. Match capitalization. Only the spoken copy changes. These hints do not train speech recognition or change text sent to the provider.
 - **Voice commands** lists examples you can use while speaking. The microphone stays off during previews.
 
+If the selected Studio voice is still loading, the answer can appear in the canvas before you hear it. You can read it right away or wait for that voice to finish preparing. For frequent conversations, **Voice & audio → Studio startup → Keep Studio ready** starts loading the model when you open OrgAI.
+
 The English speech pass distinguishes punctuation in names, titles, letter-by-letter abbreviations, times, version numbers, units and ordinary sentences. It also keeps name initials together when choosing where to pause. Some names, ambiguous abbreviations and text in other languages can still sound wrong. Use the preview and a local pronunciation if needed.
 
 ## Follow a long run

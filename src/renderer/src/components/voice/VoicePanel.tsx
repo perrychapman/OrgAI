@@ -73,6 +73,7 @@ export function VoicePanel({ box, runId, lead, reader, typed, hasDraft, opening,
   const [readError, setReadError] = useState('')
   const [tested, setTested] = useState(false)
   const [preview, setPreview] = useState('')
+  const [preparingText, setPreparingText] = useState('')
   const root = useAppStore(s => {
     const agents = s.runs[runId]?.agents
     return agents?.root ?? (agents && Object.values(agents).find(agent => agent.parentId === null))
@@ -107,6 +108,7 @@ export function VoicePanel({ box, runId, lead, reader, typed, hasDraft, opening,
     focusPlayback()
     setReadError('')
     setPreview('')
+    setPreparingText(text)
     setReadingUpdate(update)
     return readVoice(player, text, prefs, setReadError, {
       meters, phrase: value => { delivered?.(); setPreview(value) }, current, fixedPrompt
@@ -222,14 +224,17 @@ export function VoicePanel({ box, runId, lead, reader, typed, hasDraft, opening,
   const canListen = !busy && !!volume && !prefs.unavailable && !decision
   const remaining = reader.remaining(latest)
   const name = voiceAddress(speaker, prefs)
+  const waitingAnswer = !active && !reading && !decision && !hasDraft && !readError && !prefs.unavailable &&
+    typed.enabled && !!volume && studio === 'warming' && latest && !latest.previousTurn && !typed.spoken.has(latest.id)
+    ? latest.brief : ''
   const startHint = prefs.requireAddress ? 'Say “' + name + '” before each request. ' : ''
   const instructions = !runId ? 'After ' + delay + ' of silence, your first request starts a run with the settings below. It can cost money. The mic stays on for replies.'
     : 'Starting turns on the mic. After ' + delay + ' of silence, speech goes to the provider and may cost money.'
-  const detail = reading ? preview || 'Preparing audio…'
+  const detail = reading ? preview || preparingText || 'Preparing audio…'
     : decision ? phrase || (active
       ? 'Answer the card to continue. Your mic stays on for voice controls.'
       : 'Answer the card in OrgAI to continue.')
-    : !active ? readError || (prefs.unavailable ? 'Your saved voice is unavailable. Choose a voice before starting a conversation.'
+    : !active ? readError || waitingAnswer || (prefs.unavailable ? 'Your saved voice is unavailable. Choose a voice before starting a conversation.'
       : opening ? 'Your run is starting. Voice will be available shortly.'
       : hasDraft ? runId ? 'Send or clear your draft before talking.' : 'Start with your draft below, or clear it to speak first. Your microphone stays off when you type.'
         : !volume ? 'Your voice volume is zero. Open Voice preferences to turn it up.' : startHint + instructions)
@@ -276,6 +281,7 @@ export function VoicePanel({ box, runId, lead, reader, typed, hasDraft, opening,
     <div className="voice-turn-copy">
       <strong role="status" aria-atomic="true">
         {phase === 'ready' && !runId ? hasDraft ? 'Ready to start' : 'What should we work on?'
+          : waitingAnswer || (phase === 'preparing' && studio === 'warming') ? 'Preparing speech…'
           : phase === 'ready' && typed.enabled ? 'Reading new replies aloud'
           : clarifying && (phase === 'speaking' || phase === 'preparing') ? 'Asking for clarification'
             : (updating || reading && readingUpdate) && (phase === 'speaking' || phase === 'preparing') ? 'Run update' : phaseLabel[phase]}
