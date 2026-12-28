@@ -36,6 +36,7 @@ export function isFollowupDecision(text: string): boolean {
 type ValueType = 'string' | 'integer' | 'number' | 'boolean' | 'object' | 'array' | 'unknown'
 export interface DeliveryIntent {
   objectOnly?: boolean
+  combineSections?: boolean
   count?: number
   types: Map<string, ValueType>
   namedSections: boolean
@@ -64,6 +65,12 @@ function requestedCount(text: string) {
  * the format changes, forget the previous requirement. */
 export function deliveryIntent(request: string, prior?: DeliveryIntent): DeliveryIntent | undefined {
   const text = request.slice(0, 16_000)
+  // This advisory comparison assumes one answer object. A split or
+  // explicitly negated request overrides that assumption, even on a later
+  // turn that does not repeat the original format or fields.
+  const split = /\b(?:not|don['’]t|never|avoid|without|no need to)\s+(?:merge|merging|combine|combining|consolidate|consolidating)\s+(?:(?:the|these|those|both|all|separate|individual|reviewer|json)\s+){0,4}(?:them|sections?|keys?|fields?|reports?|responses?|objects?|outputs?|results?|answers?)\b|\b(?:not|never|avoid)\s+(?:a\s+)?(?:single|one)\s+(?:json\s+)?object\b/i
+  const apart = /\b(?:keep|leave|show|give|return|provide|report|deliver|present|write|output|use|send)\b[^.!?\n]{0,70}\b(?:(?:separate|individual|distinct)\s+(?:json\s+)?(?:objects|answers|reports|files)|(?:sections|reports|responses|objects|outputs|results|answers)\s+(?:separate|apart|separately|distinct)|(?:one|single)\s+(?:json\s+)?object\s+(?:per|for each))\b/i
+  if (split.test(text) || apart.test(text)) return
   // Source records can themselves be JSON. Only an output instruction or
   // explicit key declaration establishes a delivery requirement.
   if (/\b(?:no (?:more )?json|(?:avoid|skip|omit|do not (?:use|return|include)) (?:the )?json|(?:prose|text|table|markdown|csv) (?:only|instead))\b/i.test(text) ||
@@ -104,7 +111,12 @@ export function deliveryIntent(request: string, prior?: DeliveryIntent): Deliver
   if (!count && !types.size && !namedSections && !/\bjson (?:only|object|response|answer|output)\b/i.test(text)) return prior
   const separateSections = namedSections &&
     /\b(?:one (?:reviewer |specialist |check )?per (?:section|result|part|field)|(?:distinct|different|separate) (?:sections|results|parts|fields))\b/i.test(text)
-  return { count:count ?? (types.size || undefined), types, namedSections, separateSections, ...(objectOnly ? {objectOnly:true} : {}) }
+  // A format for each worker and a format for the complete answer can
+  // differ. Only combine on an explicit request for a single deliverable.
+  const combineSections = namedSections && !objectOnly &&
+    /\b(?:final|combined|all|together|consolidate|merge)\b[^.!?\n]{0,108}\b(?:one|single)\s+(?:json\s+)?object\b(?!\s+(?:per|each|for each)\b)/i.test(text)
+  return { count:count ?? (types.size || undefined), types, namedSections, separateSections,
+    ...(objectOnly ? {objectOnly:true} : {}), ...(combineSections ? {combineSections:true} : {}) }
 }
 
 function matches(value: unknown, type: ValueType) {
@@ -138,6 +150,10 @@ export function checkFields(intent: DeliveryIntent, value: Record<string, unknow
 }
 
 export function deliveryNote(intent: DeliveryIntent) {
+  if (intent.combineSections) {
+    const fields = intent.count ? 'all ' + intent.count + ' requested fields' : 'the checked sections'
+    return 'Merge ' + fields + ' into one final JSON object. Preserve exact names and types. Omit separate reviewer objects unless requested.'
+  }
   return (intent.objectOnly ? 'Return just the requested JSON object without commentary or code fences. ' : '') +
     (intent.count ? 'Include all ' + intent.count + ' requested fields in one JSON object. ' :
       intent.objectOnly ? '' : 'Follow the requested JSON format. ') +

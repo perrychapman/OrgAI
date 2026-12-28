@@ -59,6 +59,28 @@ describe('structured delivery requirements',()=>{
     expect(deliveryIntent('The source spreadsheet changed.',original)).toBe(original)
   })
 
+  it('separates per-worker formats from an explicitly combined answer, keeping individual reports when requested',()=>{
+    const request='Each specialist returns JSON keyed by its part.'
+    const intent=deliveryIntent(request+' Merge all three keys into a single JSON object. Required keys: Left, Middle, Right.')!
+    expect(intent.combineSections).toBe(true)
+    expect(deliveryNote(intent)).toMatch(/all 3 requested fields.*one final JSON object.*unless requested/)
+    expect(deliveryNote(intent)).not.toMatch(/Left|Middle|Right/)
+    const withAppendix=deliveryIntent(request+' Put the final answer in one object and append the source reports separately.')!
+    expect(deliveryNote(withAppendix)).toContain('unless requested')
+    expect(deliveryIntent(request+' For the final answer give one object per team.')?.combineSections).toBeFalsy()
+    expect(deliveryIntent('Do not merge the PR.',intent)).toBe(intent)
+    expect(deliveryIntent('Never combine the two projects.',intent)).toBe(intent)
+    for(const negative of ['Do not merge the reports into a single JSON object.',
+      'Give me separate JSON objects instead.',
+      'Never combine them.', 'Keep the reports separate.', 'Show the results separately.',
+      'Use two fields. Return individual JSON objects.', 'Please avoid merging the reports.']) {
+      expect(deliveryIntent(request+' '+negative)).toBeUndefined()
+      expect(deliveryIntent(negative,intent)).toBeUndefined()
+    }
+    expect(deliveryIntent('Return all three keys together in one JSON object.')?.combineSections).toBeFalsy()
+    expect(deliveryIntent('Return a table instead.',intent)).toBeUndefined()
+  })
+
   it('uses a complete typed declaration after a colon and requires distinct matching review sections',()=>{
     const spec=deliveryIntent('Use two independent reviewers, one per section. Each reviewer must return JSON keyed by its section. Required keys: origin is a string; visits is an integer; stops is an array.')!
     expect(spec.count).toBe(3)
