@@ -1,5 +1,12 @@
 # OrgAI architecture
 
+### Adaptive ordering and reassessment
+
+- `shared/workOrder.ts` ranks the unfinished graph after `planGraph.ts` derives dependencies and writer conflicts in the original plan order. An explicit focus propagates to its prerequisites. Time pressure, downstream uncertainty, useful fan-out and bounded waiting time refine selection. `PlanStep.work` holds optional estimates. `cleanWorkSignals` drops invalid values on restore. These fields confer no permissions.
+- `runtime/sessionLoop.ts`, `continuation.ts` and `staffingBook.ts` apply the same ordering to prepared work, lead guidance and ordinary step binding. `workAssessment.ts` separates the reasoning estimate from priority. Actual models and efforts still pass through `staffing.ts` and the existing adapter guards. A prior role-only binding leaves room for independently verified learning. Fixed choices and approval gates still win.
+- An outside input marked pending creates a conditional draft. Release requires a fresh handoff or current user lines. The controller tracks each dependency separately and checks the chosen slot again at the adapter boundary. A reservation can yield without spending an attempt. Running workers keep their staffing. Reordered reviews share the same continuation key, and no generic reminder fires for a plan waiting only for promised inputs.
+- `runtime/projectMemory.ts` can estimate an unspecified duration from matching reviewed observations when deadlines matter. It changes no stored plan or model. `SessionSpecialist.priorityReason` and `.adjustment` are bounded display codes. See `docs/design/session-loops.md`, `scripts/bench-adaptive-work.mjs` and `e2e/adaptive-work.mjs`.
+
 ### Project navigation and specialist feedback
 
 - `src/main/projectMap` serves the lead-only `project_map` tool on work runs with Read, Glob and Grep. The registered code workspace uses guarded files, local term positions and bounded structural parsing. Engagements use the current full charter, notes and active knowledge with provenance. Source fragments are untrusted data. Only the lead sees a packet. Map calls and results are reduced to receipts in OrgAI transcripts.

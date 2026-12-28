@@ -21,6 +21,18 @@ The **Plan** strip gives a short status. Open **Plan** for the work attached to 
 5. **Reuse.** A lead can send a previously accepted method to a current worker, refer to its ID on another assignment, or queue that reference while its source is still running. Deferred reuse waits for the verified result, including through retries. On the same route and role, the controller also recognizes a repeated method or a matching check when a method is omitted. It does not copy the earlier case's private inputs or failure notes.
 6. **Finish.** Open assignments must be resolved before the specialist plan completes. The controller keeps at most eight open assignments, 32 total definitions, three started attempts per objective and three distinct guidance sends per attempt. Project caps can be lower. The user can interrupt work and stop workers. The run retains bounded display history. Executable definitions and private method state are discarded on session end. Separate project learning settings continue to govern ordinary staffing history.
 
+## Changing priorities
+
+The lead revisits priorities during a team run. Say what changed in the conversation. No setup is required. When one slot is free, a two-minute check that unblocks a decision can move ahead of a long analysis. **Live → Plan** can show why the order or effort changed inside the assignment.
+
+The harness orders work that can start. It honors the current focus and what it depends on, then considers time remaining, uncertainty that could invalidate other work and the results each task unlocks. Time already waiting and the original order break close ties. An independent task can start while another waits for promised information.
+
+The lead can label missing evidence it should seek and pending evidence it expects to receive. A pending assignment can be drafted before the facts arrive. The lead releases it with fresh inputs, revises it or retires it. A new unresolved prerequisite can withdraw that release before launch. The harness does not spend additional lead turns polling a plan waiting only for promised inputs.
+
+A change of order leaves useful work running. The harness revisits pending assignments before the provider starts work. A new conflict can invalidate an earlier acceptance, even when the downstream task still calls its inputs confirmed. An active worker keeps its model. The lead can guide it or try another approach after checking its result.
+
+On a timed repeat assignment without a current estimate, project learning can use the median of three to seven successful runs on the same task, evidence, method, model, effort and connection. A correction resets this sample. The estimate is local to the run. Priorities and deadlines are never learned across projects.
+
 ## Model and reasoning effort
 
 The lead can request a supported tier or an exact catalog model, request effort separately, or classify the assignment. Classification uses the work involved. A short answer can still require following many state transitions.
@@ -53,6 +65,8 @@ Learning a procedure and choosing a cheaper worker require different evidence. A
 An authorized lead can call `project_map` to locate code, callers and tests or current engagement evidence. It can follow a result by reference and line number. The lead verifies cited versions before worker startup and acceptance. A source reference never grants a worker new access.
 
 ## Reproducing the checks
+
+Run `node scripts/bench-adaptive-work.mjs` for the offline dispatch comparison. Add `--baseline <trusted-checkout>` to compare against a second installed checkout. The replay runs code from both checkouts. Use `node e2e/adaptive-work.mjs` and `node e2e/adaptive-work.mjs --engagement` after building to inspect reassessment in the desktop app.
 
 `node scripts/bench-project-memory.mjs` exercises repeat runs, changed sources and corrections offline. For a desktop walkthrough after building, run `node e2e/project-memory.mjs` and then add `--engagement`. The opt-in goal comparison normally allows three worker turns. `--goal-retry` with `--tier-trial goal` allows the fixture's fourth worker turn. All live tests require prior approval.
 

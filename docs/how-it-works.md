@@ -148,18 +148,16 @@ the lead can delegate to. The lead can create temporary specialists as it learns
 this off for one run, open **Who works on it** and clear **Let the lead add specialists**. Ordinary team
 delegation still works. Choosing **Ask one assistant** keeps the run with one assistant.
 
-The lead can research a likely next step while a worker is busy. It can prepare a specialist with its own
-objective, method and check. A prepared assignment takes no worker slot. Once the prerequisites are met, the
-harness starts the worker automatically within the run's existing limits. If new evidence is needed to decide
-whether the work makes sense, the lead must resolve that condition first. It can also abandon the assignment.
+**Priorities adjust automatically.** A quick check can move first when other work depends on it. The lead
+can prepare follow-ups while a worker is busy. A draft uses no worker slot. If a decision is pending, the
+lead can defer work that needs it and continue with independent tasks. Tell the lead when priorities change.
 
-The lead chooses a permitted role, model or tier, and reasoning effort. The role controls access to tools and
-connections. A role with fixed staffing keeps its settings. An approved plan still controls its scope. The lead
-can correct a worker, check the returned result, and pass a successful method to another specialist in this same
-session. Approval, usage and budget limits still apply. Preparation and review by the lead can use tokens.
+Conflicting evidence can call for deeper reasoning. Simpler remaining work can use a lighter model.
+Active workers keep their model. A retry can use a different approach after a check fails. Role permissions,
+fixed choices, approvals and spending limits still apply. Planning and review can use tokens.
 
 Open **Live → Plan** to see waiting work, retries and the source of a reused method. Expand an assignment to see
-its check and staffing. **View agent** or **View attempt** opens the corresponding worker. **Accepted by lead**
+its check, staffing and any reason for a change. **View agent** or **View attempt** opens the corresponding worker. **Accepted by lead**
 means the lead reviewed the result. Separate required reviews and tests still have to pass. Ending a session
 keeps display history and discards the temporary definitions. The saved team stays unchanged.
 
