@@ -63,6 +63,29 @@ function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
 }
 
 describe('session-owned specialists', () => {
+  it('keeps a deliberate estimate when a routine handoff adds facts but no new difficulty signal',()=>{
+    const {loop,last}=fixture(true)
+    loop.command({...draft,objective:'Read the row',check:'Return the label',complexity:'simple',
+      tier:undefined,effort:undefined,when:'The row is available'})
+    expect(last()).toMatchObject({complexity:'simple',tier:'fast',effort:'low'})
+    expect(loop.command({action:'revise',id:'s1.1',handoff:'New row expected'})).toContain('s1.2')
+    const result=loop.command({action:'release',id:'s1.2',handoff:'Label 3',evidence:'Row available'})
+    expect(result).toContain('s1.3')
+    expect(last()).toMatchObject({complexity:'simple',tier:'fast',effort:'low'})
+    expect(loop.reserve({...spawn,brief:'@specialist s1.3'})).toMatchObject({tier:'fast',effort:'low'})
+  })
+
+  it('prefers a real change in the evidence and forgets a prior estimate when the objective changes',()=>{
+    const {loop,last}=fixture(true)
+    loop.command({...draft,objective:'Read the row',check:'Return the label',complexity:'simple',
+      tier:undefined,effort:undefined,when:'The row is available'})
+    loop.command({action:'revise',id:'s1.1',handoff:'Apply the sequence of state transitions in order.'})
+    expect(last()).toMatchObject({complexity:'complex',tier:'everyday',effort:'high'})
+    loop.command({action:'revise',id:'s1.2',objective:'A new question',handoff:'New evidence'})
+    expect(last().complexity).toBeUndefined()
+    expect(last().tier).toBe('deep')
+  })
+
   it('recognizes interacting state in a fresh handoff, then sizes the narrower remaining task',()=>{
     const {loop,last,plan}=fixture(true)
     plan.steps[0].status='done'

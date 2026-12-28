@@ -190,7 +190,9 @@ test('native Codex thread needs the current reservation and binds only the start
   const { trial, telemetry } = setup()
   const lead = { model: 'gpt-6-luna' }
   const wire = { model: 'gpt-6.2-sol', effort: 'high' }
-  const reservation = { id: 's1', revision: 2, attempts: 1, workers: ['old-attempt'], agentId: 'old-attempt',
+  trial.observe({type:'plan.updated',plan:{steps:[{id:'p2',staff:{tier:'everyday',role:'checker'}}]}})
+  const reservation = { id: 's1', stepId:'p2', complexity:'complex', requested:{tier:'everyday',effort:'high'},
+    revision: 2, attempts: 1, workers: ['old-attempt'], agentId: 'old-attempt',
     role: 'checker', phase: 'starting', waitingOn: [], ...wire }
   const loop = (...specialists) => trial.observe({ type: 'run.loop', loop: { specialists } })
   trial.codexThread(lead)
@@ -215,6 +217,11 @@ test('native Codex thread needs the current reservation and binds only the start
   assert.equal(telemetry.grades[0].wire, 'provider-confirmed')
   assert.equal(telemetry.grades[0].staffingMatches, true)
   assert.equal(telemetry.grades[0].route, 'native')
+  assert.equal(telemetry.grades[0].initialLevel, 'complex')
+  assert.equal(telemetry.grades[0].planPin,true)
+  assert.equal(telemetry.grades[0].stepBound,true)
+  assert.equal(telemetry.grades[0].tierRequested,'everyday')
+  assert.equal(telemetry.grades[0].effortRequested,'high')
   assert.doesNotMatch(JSON.stringify(telemetry), /native-id|old-attempt/)
 })
 

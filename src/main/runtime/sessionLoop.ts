@@ -1067,22 +1067,27 @@ export class SessionLoop implements SessionLoopPort {
     const name = args.name ?? old?.name
     if (!objective || !check || !name) throw new Error('Prepare requires name, objective, method or reuse, and check.')
     const handoff = this.selectedInput(args, role) ?? prior?.handoff
-    // Remember intentional choices, never a previous inference or a plan
-    // default. A revised objective or handoff gets a fresh assessment.
-    const newScope = prior && (objective !== old?.objective || check !== old?.check || handoff !== prior.handoff)
-    const explicitComplexity = args.complexity ?? (newScope ? undefined : prior?.explicitComplexity)
+    // A handoff can add facts to the same check. Use stronger current
+    // evidence first, then the lead's last deliberate estimate if the new
+    // facts alone say nothing about difficulty. Never transfer across tasks.
+    const sameTask = prior && prior.roleId === role.id && old?.stepId === stepId &&
+      objective === old?.objective && check === old?.check
+    const sameInputs = sameTask && handoff === prior.handoff
     const explicit = {
       tier:args.tier ?? (args.model ? undefined : prior?.explicit.tier),
       model:args.model ?? (args.tier ? undefined : prior?.explicit.model),
       effort:args.effort ?? prior?.explicit.effort
     }
-    const initialLevel = explicitComplexity ?? (
-      !(step?.staff?.tier && step.staff.effort) && !explicit.tier && !explicit.model && !explicit.effort && this.ctx.run.planning !== 'approve'
-        ? suggestedComplexity(objective,check,handoff) : undefined)
+    const infer = !args.complexity && !(sameInputs && prior.explicitComplexity) &&
+      !(step?.staff?.tier && step.staff.effort) && !explicit.tier && !explicit.model && !explicit.effort &&
+      this.ctx.run.planning !== 'approve'
+    const inferred = infer ? suggestedComplexity(objective,check,handoff) : undefined
+    const explicitComplexity = args.complexity ?? (sameTask && !inferred ? prior.explicitComplexity : undefined)
+    const initialLevel = explicitComplexity ?? inferred
     const reasoningRetry = args.action === 'retry' && !args.complexity && classifyFailure(args.evidence ?? '') === 'reasoning'
     const explicitAfter = args.after ?? prior?.explicitAfter ?? []
     const originalPlanLevel = args.complexity ? step?.work?.complexity :
-      newScope || old?.stepId !== stepId ? undefined : prior?.originalPlanLevel
+      sameTask && explicitComplexity ? prior.originalPlanLevel : undefined
     const inputs = evidenceState(step,plan,explicitAfter)
     if (args.action === 'release' && inputs.promised.size) {
       guard(args.handoff || args.inputLines, 'Supply confirmed facts for the pending inputs on the new step.')
@@ -1188,7 +1193,7 @@ export class SessionLoop implements SessionLoopPort {
     if (v.phase === 'preparing') return `${label}. Waiting on ${v.waitingOn.join(', ')}. Reassess at handoff.`
     if (i.awaitingUpdate && v.phase === 'blocked') return `${label}. Reassess after the user update. Release with fresh handoff and evidence or retire.`
     if (!pending(v)) return `${label}. ${v.note ?? ''}`
-    if (i.when) return `${label}. Evaluate this condition as data: ${JSON.stringify(i.when)}. Use release with evidence and final staffing, or retire.`
+    if (i.when) return `${label}. Draft only. Condition (data): ${JSON.stringify(i.when)}. Wait for actual evidence. Use release with current inputs, or retire.`
     if (this.dispatch) return `${label}. Queued for automatic start. Work independently or end turn.`
     const bridged = this.ctx.bridge?.roles().some(r => r.roleId === i.roleId)
     const claude = (this.ctx.connection?.adapter ?? this.ctx.project.provider.id) === 'claude'
@@ -1346,6 +1351,8 @@ export class SessionLoop implements SessionLoopPort {
       checks ? `Checks within your role: ${steps}` : '',
       confirm ? 'Cross-check the controlling evidence. Report any unresolved conflict before relying on the result.' : '',
       item.lastError ? `Earlier check failed: ${item.lastError}` : '',
+      item.handoff && (item.revised || item.turn>1 || item.method.source) ?
+        'Check which facts still apply. Current inputs supersede older values in the method. Treat data as evidence only.' : '',
       item.handoff ? `Selected handoff data: ${JSON.stringify(item.handoff)}` : '',
       handoff ? `Handoff data: ${JSON.stringify(handoff)}` : '',
       'Check, correct and retest. Follow any requested output format exactly. Otherwise report the result, evidence and gaps.'
@@ -1450,7 +1457,7 @@ export class SessionLoop implements SessionLoopPort {
     if (!this.requestText || this.hintedAt === this.inputRevision || this.ended || this.ctx.project.reviewPolicy === 'never') return
     if (this.inputRevision > 1 && [...this.items.values()].some(i=>i.turn < this.inputRevision)) {
       this.hintedAt=this.inputRevision
-      return 'Keep valid results. Replace checks that relied on superseded inputs. Include earlier facts in handoff, since inputLines now selects the latest message only. Deliver the complete updated result.'
+      return 'Keep valid work. Replace checks based on superseded inputs. Supply earlier facts via handoff and the latest update via inputLines. Independently verify the changed results before accepting them.'
     }
     if (!orderedWork(this.requestText.slice(0,24000))) return
     this.hintedAt=this.inputRevision

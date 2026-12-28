@@ -102,6 +102,7 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
   const rankedSpecialists = new Map()
   const adjustedSpecialists = new Map()
   const workerDecisions = new Map()
+  const plans = new Map(), prepared = new Map()
 
   Object.assign(telemetry, { scenario: kind, kind, variant, holdout, model, leadEffort, limits: { ...limits }, contract: 2,
     toolCalls: 0, workerStarts: 0, workerTurns: 0, userUpdates: 0, verifiedCompletion: false })
@@ -135,6 +136,7 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
     const waiting = new Set()
     const starting = []
     for (const s of loop.specialists) {
+      if(!prepared.has(s.id)) prepared.set(s.id, oneOf(s.complexity,knownTypes))
       if (s.conditional) conditional.add(s.id)
       if (knownRankReasons.includes(s.priorityReason)) rankedSpecialists.set(s.id, s.priorityReason)
       if (knownAdjustments.includes(s.adjustment)) adjustedSpecialists.set(s.id, s.adjustment)
@@ -152,7 +154,13 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
       }
       for (const id of ids) {
         if (workerDecisions.has(id)) continue
+        const binding=plans.get(s.stepId)
         workerDecisions.set(id, { complexity: oneOf(s.complexity, knownTypes),
+          initialLevel: prepared.get(s.id),
+          planPin: !!(binding?.tier || binding?.effort),
+          tierRequested:oneOf(s.requested?.tier,knownTiers),
+          effortRequested:oneOf(s.requested?.effort,efforts),
+          stepBound:!!s.stepId,
           priorityReason: oneOf(s.priorityReason, knownRankReasons), adjustment: oneOf(s.adjustment, knownAdjustments) })
       }
       if (!s.waitingOn.length || s.phase === 'retired' || s.phase === 'accepted') continue
@@ -247,6 +255,8 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
         complexity: decision?.complexity ?? null, tier: oneOf(row?.tier, knownTiers),
         priorityReason: decision?.priorityReason ?? null, adjustment: decision?.adjustment ?? null,
         staffingSource: oneOf(row?.source, knownSources),
+        initialLevel: decision?.initialLevel, planPin:decision?.planPin, stepBound:decision?.stepBound,
+        tierRequested:decision?.tierRequested, effortRequested:decision?.effortRequested,
         staffingMatches: !worker.usageMismatch && typeof row?.model === 'string' &&
           normalize(row.model) === normalize(worker.effectiveModel) && row.effort === worker.effectiveEffort,
         answerSource: answer.source, answerFormat: answer.format, checks, accepted: isAccepted, superseded,
@@ -406,6 +416,8 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
       if (updateAt !== undefined && event.type === 'transcript' && event.entry.agentId === 'root' &&
           event.entry.block.kind === 'user' && event.entry.block.text === fixture.update) updateRecorded = true
       if (event.type !== 'plan.updated') return
+      plans.clear()
+      for (const step of event.plan.steps) plans.set(step.id,{ tier:!!step.staff?.tier,effort:!!step.staff?.effort })
       const present = event.plan.steps.filter(step => step.work)
       planWorkSeen = Math.max(planWorkSeen, present.length)
       for (const step of present) {

@@ -469,10 +469,10 @@ export function orgChangeText(): string {
 /** Cache with the lead's instructions, never in a report or a user's message. */
 export const SESSION_LOOP_GUIDANCE =
   'Design specialists as work unfolds. Bind specialist prepare to its plan step when known. It starts the worker. Never duplicate a launch. For an independent check use a separate worker. ' +
-  'For a promised input set work.evidence=pending on dependent steps. Draft with when, work independently, then end your turn. Do not poll. Release with confirmed facts. ' +
-  'Workers see only their assignment. Include the required output format and exact handoff or inputLines (current user message, 1-based including blank lines). ' +
+  'While inputs are provisional, keep dependent checks as drafts with when. Mark work.evidence pending, finish independent work and end the turn. Never poll. Release only after actual confirmation. ' +
+  'Workers see only their assignment. Pass exact inputs via handoff or inputLines (1-based lines in the latest user message, including blanks). Give the requested output format. ' +
   'On each change, keep useful work, guide active workers and revise or retire stale drafts. Update step work with progress: focus on the user priority, flag conflicting or narrowed evidence. Cross-check high impact results. ' +
-  'Size remaining reasoning: simple lookup, standard procedure, complex interacting rules or revisions, critical high-stakes judgment. Fix inputs before raising effort. Accept only checked evidence. Verify the combined result before complete_plan. Required reports, approvals and limits apply.'
+  'Choose complexity only: simple lookup, standard procedure, complex interacting rules or revisions, critical high-stakes judgment. Omit model, tier and effort for automatic staffing. Pin only when necessary. Verify current inputs and requested fields before accepting or completing work. Required reports, approvals and limits apply.'
 
 /** unattendedText (plan nudges on): plan calls ride along with work, never a turn of their own (design 4.6). */
 export const PLAN_BATCHING_TEXT =
@@ -771,9 +771,9 @@ export function singleAssistantText(kind: ProjectKind = 'code'): string {
 }
 
 const recallGuidance =
-  `Before researching, delegating or drafting, call ${KNOWLEDGE_RECALL_TOOL} with the key names or topic from your task. ` +
-  'Use relevant prior decisions, constraints and open questions to guide the work and avoid asking for information already on file. ' +
-  'Skip the lookup for self-contained tasks or when the supplied graph context already answers the question. If nothing matches, continue with other sources.'
+  'Skip the lookup for self-contained tasks or when the supplied graph context suffices. For other tasks use this rule. ' +
+  `Before researching, delegating or drafting, call ${KNOWLEDGE_RECALL_TOOL} with key names or topics. ` +
+  'Use relevant prior decisions, constraints and open questions. If nothing matches, continue with other sources.'
 
 /**
  * The engagement paragraph of a work run (the orchestrator and every report): the context notes and the knowledge
