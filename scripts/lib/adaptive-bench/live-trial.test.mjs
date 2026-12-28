@@ -10,9 +10,9 @@ const record = (specialists = [], agents = {}, transcript = [], assignments = []
 const accepted = id => ({ id: 'specialist-' + id, agentId: id, workers: [id], phase: 'accepted', attempts: 1 })
 const reply = value => ({ agentId: 'root', block: { kind: 'text', text: 'Handoff\n```json\n' + JSON.stringify(value) + '\n```' } })
 const handback = result => ({ state: 'done', result: JSON.stringify(result), endedAt: Date.now() })
-const setup = (variant = 'change', leadEffort = 'medium') => {
+const setup = (variant = 'change', leadEffort = 'medium', kind = 'code') => {
   const telemetry = { estimatedCostUsd: 0.01 }
-  const trial = createLiveAdaptiveTrial({ kind: 'code', provider: 'codex', model: 'gpt-6-luna', adaptive: variant, leadEffort }, telemetry, check)
+  const trial = createLiveAdaptiveTrial({ kind, provider: 'codex', model: 'gpt-6-luna', adaptive: variant, leadEffort }, telemetry, check)
   trial.markStarted()
   return { trial, telemetry }
 }
@@ -84,6 +84,10 @@ test('changed scenario counts superseded and incomplete reports and requires ind
   assert.equal(telemetry.workerStarts, 4)
   assert.equal(telemetry.rank.firstVerifiedAssignmentStartedAfterUpdate, 'balances')
   assert.equal(telemetry.costPerVerifiedOutcomeUsd, 0.01)
+  assert.deepEqual(telemetry.handoff.evidence, {
+    selected: { comparableAccepted: 1, correctAccepted: 1, final: 'agrees' },
+    balances: { comparableAccepted: 1, correctAccepted: 1, final: 'agrees' }
+  })
   assert.doesNotMatch(JSON.stringify(telemetry), /private-|K2|Amber|Indigo/)
   trial.snapshot(record(specialists, agents, initial.transcript))
   assert.equal(telemetry.verifiedCompletion, false)
@@ -116,7 +120,99 @@ test('one report cannot serve as both independent reviewers', () => {
   trial.snapshot(record([accepted('one')], { one: handback(gold) }, [reply(gold)]))
   assert.equal(telemetry.verifiedCompletion, false)
   assert.equal(telemetry.independentChecks, false)
+  assert.equal(telemetry.handoff.distinctReviewers, false)
+  assert.equal(telemetry.handoff.evidence.selected.correctAccepted, 1)
+  assert.equal(telemetry.handoff.evidence.balances.correctAccepted, 1)
   assert.equal(telemetry.rank.matched, null)
+})
+
+test('diagnostics time launch, useful work and settlement and flag a final answer that omits accepted evidence', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 })
+  for (const kind of ['code', 'engagement']) {
+    const { trial, telemetry } = setup('change', 'medium', kind)
+    const { gold } = liveCase(kind, 'change')
+    t.mock.timers.tick(5)
+    trial.beginUpdate(record())
+    trial.markUpdateSent()
+    t.mock.timers.tick(4)
+    worker(trial, 'review-balances')
+    t.mock.timers.tick(4)
+    trial.claude({ bridgedChild: { agentId: 'review-balances' } }, { model: 'gpt-6-luna', effort: 'low' })
+    t.mock.timers.tick(2)
+    const interim = { ...reply({ health: gold.health }), at: Date.now() }
+    t.mock.timers.tick(5)
+    const balances = handback({ balances: gold.balances })
+    worker(trial, 'review-selection')
+    t.mock.timers.tick(10)
+    const selection = handback({ selected: gold.selected })
+    t.mock.timers.tick(10)
+    const final = { ...reply({ balances: gold.balances, health: gold.health, policy: gold.policy }), at: Date.now() }
+    t.mock.timers.tick(9)
+    trial.snapshot(record(['review-balances','review-selection'].map(accepted),
+      { 'review-balances': balances, 'review-selection': selection }, [interim, final]), Date.now(), true)
+    assert.deepEqual(telemetry.handoff.timing, {
+      firstWorkerLaunchMs: 9, firstWorkerRequestMs: 13, firstCorrectResultMs: 15, firstCorrectWorkerResultMs: 20,
+      firstCorrectWorkerToFinalMs: 20, firstCorrectResultToSettlementMs: 34
+    })
+    assert.deepEqual(telemetry.handoff.evidence.selected, { comparableAccepted: 1, correctAccepted: 1, final: 'missing' })
+    assert.equal(telemetry.handoff.evidence.balances.final, 'agrees')
+    assert.equal(telemetry.handoff.distinctReviewers, true)
+    assert.equal(telemetry.handoff.verifiedCompletion, false)
+  }
+})
+
+test('agreement and oracle accuracy distinguish an overwritten review and conflicting accepted reviews', () => {
+  const { trial, telemetry } = setup('change')
+  const { gold, draft } = liveCase('code', 'change')
+  trial.beginUpdate(record())
+  trial.markUpdateSent()
+  const ids = ['selection', 'ledger', 'incorrect-selection']
+  for (const id of ids) worker(trial, id)
+  const agents = {
+    selection: handback({ selected: gold.selected }),
+    ledger: handback({ balances: gold.balances }),
+    'incorrect-selection': handback({ selected: draft.selected })
+  }
+  trial.snapshot(record(ids.slice(0, 2).map(accepted), agents, [reply(draft)]))
+  assert.equal(telemetry.handoff.evidence.selected.final, 'disagrees')
+  assert.equal(telemetry.handoff.evidence.balances.final, 'disagrees')
+  trial.snapshot(record(ids.map(accepted), agents, [reply(gold)]))
+  assert.deepEqual(telemetry.handoff.evidence.selected, { comparableAccepted: 2, correctAccepted: 1, final: 'conflict' })
+  assert.equal(telemetry.handoff.verifiedCompletion, true)
+  assert.equal(telemetry.handoff.alignedCompletion, false)
+})
+
+test('specialist calls separate waiting and rechecks from refused and successful commands without retaining text', () => {
+  const { trial, telemetry } = setup()
+  const emit = (block, agentId = 'root') => trial.observeTool({ type: 'transcript', entry: { agentId, at: Date.now(), block } })
+  const tool = (id, action, content) => {
+    emit({ kind: 'tool_use', id, name: 'mcp__orgai__specialist', input: { action, method: 'private method' } })
+    if (content) emit({ kind: 'tool_result', toolUseId: id, content })
+  }
+  tool('private-active-id', 'accept', 'REFUSED: This specialist is active. Send a message or wait for its report.')
+  tool('private-stale-id', 'retry', 'REFUSED: Use the current version from status, for example s1.1.')
+  tool('private-obsolete-id', 'accept', 'REFUSED: Unknown or superseded specialist. Check status.')
+  tool('private-wait-id', 'accept', 'WAITING: private result')
+  tool('private-recheck-id', 'accept', 'RECHECK: private result')
+  tool('private-refuse-id', 'retry', 'REFUSED: invalid specialist fields.')
+  tool('private-ack-id', 'prepare', 'Prepared s2.1 for analysis.')
+  tool('private-accept-id', 'accept', 'Lead accepted s2.1.')
+  tool('private-pending-id', 'private invented-action')
+  emit({ kind: 'tool_result', toolUseId: 'private-wait-id', content: 'Lead accepted s1.1.' })
+  emit({ kind: 'tool_result', toolUseId: 'private-pending-id', content: 'Lead accepted s1.1.' }, 'reviewer')
+  emit({ kind: 'tool_use', id: 'private-unrelated', name: 'mcp__orgai__update_plan', input: {} })
+  trial.snapshot(record())
+  assert.equal(telemetry.handoff.calls.attempted, 9)
+  assert.equal(telemetry.handoff.calls.byAction.accept, 5)
+  assert.equal(telemetry.handoff.calls.byAction.unknown, 1)
+  assert.deepEqual(telemetry.handoff.calls.byOutcome, {
+    accepted: 1, recorded: 1, waiting: 1, recheck: 1, 'refused-active': 1, 'refused-stale': 2, 'refused-other': 1, 'no-result': 1
+  })
+  assert.deepEqual(telemetry.handoff.calls.refusedByAction,{
+    'accept/refused-active':1,'retry/refused-stale':1,'accept/refused-stale':1,'retry/definition':1
+  })
+  assert.equal(telemetry.handoff.calls.afterFirstCorrectWorker, 0)
+  assert.doesNotMatch(JSON.stringify(telemetry.handoff), /private|s[12]\.1/)
 })
 
 test('worker-grade diagnostics use attributed full text across truncation without credit for a different speaker', () => {

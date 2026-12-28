@@ -133,6 +133,18 @@ it('keeps specialist packets out of broadcasts, run history and handoffs from ol
     raw.push({ ...entry, id: 'out-' + name, block: { kind: 'tool_result', toolUseId: name, isError: false,
       content: 'PRIVATE_CONDITION', parts: [{ type: 'text', text: 'PRIVATE_PART' }] } })
   }
+  const statuses = [
+    ['WAITING',false,'Waiting for the specialist.'],
+    ['RECHECK',false,'Updated inputs need a fresh check.'],
+    ['REFUSED:',true,'Specialist request declined.']
+  ] as const
+  for (const [status] of statuses) {
+    const entry = {agentId:'root',at:Date.now()}
+    raw.push({...entry,id:'early-'+status,block:{kind:'tool_use',id:status,name:'mcp__orgai__specialist',
+      input:{action:'accept',id:'s1.2',evidence:'PRIVATE_EVIDENCE'}}})
+    raw.push({...entry,id:'receipt-'+status,block:{kind:'tool_result',toolUseId:status,isError:false,
+      content:status+' s1.2 PRIVATE_RESULT',parts:[{type:'text',text:'PRIVATE_PART'}]}})
+  }
   for (const entry of raw) ctx.emit({ type: 'transcript', runId: run.id, entry })
   await manager.stop(run.id)
   const record = store.getRecord(run.id)!
@@ -140,6 +152,11 @@ it('keeps specialist packets out of broadcasts, run history and handoffs from ol
   expect(JSON.stringify(record)).not.toContain('PRIVATE_')
   expect(JSON.stringify(record)).not.toContain('Apply corrections before comparing')
   expect(record.transcript.find(e => e.id === 'in-specialist')?.block).toMatchObject({ input: { action: 'guide', id: 's1.2' } })
+  for (const [status,isError,content] of statuses) {
+    expect(record.transcript.find(e=>e.id==='receipt-'+status)?.block).toEqual({
+      kind:'tool_result',toolUseId:status,isError,content
+    })
+  }
   const transferred = modelHandoff([{ ...record, transcript: raw }])
   expect(transferred).toContain('guide')
   expect(transferred).not.toContain('PRIVATE_')

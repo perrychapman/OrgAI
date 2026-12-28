@@ -63,6 +63,392 @@ function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
 }
 
 describe('session-owned specialists', () => {
+  it('drops obsolete drafts without requiring a fabricated report and preserves any open plan obligations',()=>{
+    const {loop,plan,last,finish}=fixture()
+    loop.command({...draft,when:'Pending source',step:'p1'})
+    const drop={action:'retire',id:'s1.1'}
+    expect(loop.command(drop)).toMatch(/^Retired/)
+    expect(loop.command(drop)).toMatch(/^Already retired/)
+    expect(loop.completionRefusal(true)).toContain('remaining plan')
+    expect(plan.steps[0].status).toBe('in_progress')
+    expect(last()).toMatchObject({phase:'retired',attempts:0})
+    loop.command({...draft,step:'p1'})
+    loop.reserve({...spawn,brief:'@specialist s2.1'})!.started('agent')
+    finish()
+    expect(loop.command({...drop,id:'s2.1'})).toMatch(/^REFUSED.*evidence/)
+    expect(loop.command({action:'revise',id:'s2.1',handoff:'Correction'})).toMatch(/^RECHECK.*retry/)
+    expect(loop.command({...check,id:'s2.1'})).toMatch(/^Lead accepted/)
+    expect(loop.command({...drop,id:'s2.1',evidence:'Changed my mind'})).toMatch(/^REFUSED/)
+  })
+
+  it('directs a premature retry to the prerequisite, draft or blocked step without weakening activation gates',async()=>{
+    const {loop,call,plan,last,finish}=fixture()
+    const condition='PRIVATELY_NAMED_CONDITION'
+    await call('specialist',{...draft,step:'p2',when:condition})
+    const retry={...check,action:'retry',method:'Unrequested alternative'}
+    expect(await call('specialist',retry)).toMatch(/^WAITING s1\.1.*p1.*No retry started/)
+    expect(last()).toMatchObject({phase:'preparing',attempts:0,revision:1})
+    plan.steps[0].status='done'
+    loop.changed()
+    const reply=await call('specialist',retry)
+    expect(reply).toMatch(/^RECHECK.*draft.*release.*handoff/)
+    expect(reply).not.toContain(condition)
+    expect(await call('complete_plan',{summary:'Done'})).not.toContain(condition)
+    expect(()=>loop.reserve(spawn)).toThrow(/conditional/)
+    loop.steer()
+    loop.bindInput('New instruction')
+    expect(await call('specialist',retry)).toMatch(/^RECHECK.*release/)
+    expect(last()).toMatchObject({phase:'blocked',attempts:0,revision:1})
+    expect(await call('specialist',{action:'release',id:'s1.1',evidence:'Received',inputLines:[1]})).toContain('s1.2')
+    const ticket=loop.reserve({...spawn,brief:'@specialist s1.2'})!
+    expect(ticket.brief).not.toContain(retry.method)
+    ticket.started('agent')
+    finish()
+    expect(loop.command({...check,id:'s1.2'})).toMatch(/^Lead accepted/)
+  })
+
+  it('cannot replay an accepted observation against a replacement result on the same version',()=>{
+    const {loop,last,set,finish}=fixture()
+    loop.command(draft)
+    loop.reserve(spawn)!.started('agent')
+    finish()
+    expect(loop.command(check)).toMatch(/^Lead accepted/)
+    set({state:'done',result:'A different report',endedAt:3000})
+    expect(last().phase).toBe('checking')
+    expect(loop.command(check)).toMatch(/^RECHECK.*fresh observation/)
+    expect(loop.command({...check,summary:'A different caption'})).toMatch(/^RECHECK/)
+    expect(last().phase).toBe('checking')
+    expect(loop.command({...check,evidence:'Reviewed the revised report against its sources'})).toMatch(/^Lead accepted/)
+  })
+
+  it.each(['blocked','held','disposed','capped','replaced','card','two cards','pre-registered','source'] as const)(
+    'wakes an idle lead exactly once after an unregistered gateway launch fails (%s)',async mode=>{
+      const {ctx,loop,plan,last,limits}=fixture()
+      plan.steps=[{id:'p1',title:'One',status:'pending'}]
+      let fail!:()=>void
+      let live=0
+      const dispatch=vi.fn((launch:{marker:string})=>new Promise<void>((_,reject)=>{
+        if(mode==='pre-registered'){
+          const ticket=loop.reserve({...spawn,brief:launch.marker})!
+          live=1
+          fail=()=>{live=0;ticket.cancel();reject(new Error('first turn rejected'))}
+        } else fail=()=>reject(new Error('gateway unavailable'))
+      }))
+      loop.connect(dispatch)
+      const nudge=vi.fn()
+      const driver=new ContinuationDriver({
+        kind:'work',sessionLoop:loop,getPlan:ctx.getPlan,updatePlan:async next=>{Object.assign(plan,next)},
+        nudge,liveReports:()=>live,pendingInteractions:ctx.pendingInteractions,rateLimited:()=>false,
+        stopping:()=>false,orchestratorBusy:()=>false,log:vi.fn(),tellUser:vi.fn(),maxAutoContinues:2,delayMs:0
+      })
+      if(mode==='source'){
+        let lookups=0
+        ctx.projectMap={lookup:async()=>'',modes:()=>['impact'],clear:()=>{},
+          check:async()=>++lookups===1 || new Promise<boolean>(resolve=>{fail=()=>resolve(false)}),
+          signatures:()=>['a'.repeat(32)+':'+'b'.repeat(32)]}
+        await loop.checkedCommand({...draft,step:'p1',sources:['m1']})
+      }else loop.command({...draft,step:'p1'})
+      await Promise.resolve()
+      expect(fail).toBeTypeOf('function')
+      if(mode==='card'||mode==='two cards')limits.cards=2
+      await driver.evaluate()
+      expect(nudge).not.toHaveBeenCalled()
+      expect(driver.isSettledForTurn(0)).toBe(false)
+      if(mode==='held') driver.hold()
+      if(mode==='disposed') driver.dispose()
+      if(mode==='replaced') driver.userMessage()
+      if(mode==='capped') plan.autoContinues=2
+      if(mode==='card'){limits.cards=0;loop.changed()}
+      fail()
+      await vi.waitFor(()=>expect(last().phase).toBe('blocked'))
+      loop.changed()
+      loop.changed()
+      if(mode==='two cards'){
+        limits.cards=1
+        loop.changed()
+        expect(driver.isSettledForTurn(0)).toBe(false)
+        expect(nudge).not.toHaveBeenCalled()
+        limits.cards=0
+        loop.changed()
+      }
+      if(mode==='source') expect(dispatch).not.toHaveBeenCalled()
+      if(['blocked','card','two cards','pre-registered','source'].includes(mode)){
+        await vi.waitFor(()=>expect(nudge).toHaveBeenCalledTimes(1))
+        expect(nudge.mock.calls[0][0]).toMatch(/s1\.1.*blocked/)
+        expect(plan.autoContinues).toBe(1)
+      }else{
+        if(mode!=='replaced')await vi.waitFor(()=>expect(driver.isSettledForTurn(0)).toBe(true))
+        expect(nudge).not.toHaveBeenCalled()
+      }
+      driver.dispose()
+      loop.dispose()
+    })
+
+  it('does not suggest new specialists for an explicit solo request',async()=>{
+    const {ctx,loop,call}=fixture(false,'Work alone. Evaluate these complex interdependent changes.')
+    loop.connect(vi.fn())
+    ctx.roles[0].effort='low'
+    const current=ctx.getPlan
+    ctx.getPlan=()=>undefined
+    expect(loop.directReview()).toBeUndefined()
+    ctx.getPlan=current
+    expect(loop.planHint()).toBeUndefined()
+    expect(await call('update_plan',{steps:[{id:'p1',status:'done'}]})).not.toContain('specialist prepare')
+    loop.dispose()
+  })
+
+
+  it('keeps the plan open for a discrepancy and compares only integrated accepted reports',async()=>{
+    const {loop,call,plan,set}=fixture()
+    loop.command(draft)
+    loop.reserve(spawn)!.started('agent')
+    set({result:'{"units":17,"context":"internal detail"}',state:'done',endedAt:2222})
+    expect(loop.command(check)).toMatch(/^Lead accepted/)
+    for (const step of plan.steps) step.status='done'
+    const close=await call('complete_plan',{summary:'{"units":19}'})
+    expect(close).toMatch(/^RECHECK Plan still active.*disagrees with s1\.1/)
+    expect(close).not.toMatch(/units|internal detail|17|19/)
+    expect(plan.status).toBe('active')
+    expect(await call('complete_plan',{summary:'{"units":17}'})).toContain('Plan marked complete')
+  })
+
+  it('offers one bounded reviewer count reminder with no extra dispatch or claim of verification',async()=>{
+    const {loop,plan,finish,call,snapshots}=fixture(false,'Use two independent reviewers.')
+    loop.command(draft)
+    loop.reserve(spawn)!.started('agent')
+    finish()
+    loop.command(check)
+    for (const step of plan.steps) step.status='done'
+    const reply=await call('complete_plan',{summary:'Ready'})
+    expect(reply).toMatch(/^RECHECK.*request for 2 reviewers/)
+    expect(plan.status).toBe('active')
+    const qualified=await call('complete_plan',{summary:'Only one review was available.'})
+    expect(qualified).toContain('Plan marked complete')
+    expect(qualified).toContain('report the gap')
+    expect(snapshots.at(-1)?.specialists).toHaveLength(1)
+    loop.dispose()
+    expect(loop.reviewForClose('test')).toBeUndefined()
+  })
+
+  it('keeps coverage tied to the latest instruction and respects a change to solo work or review opt-out',()=>{
+    const {loop,ctx,plan,finish}=fixture(false,'Use two separate reviewers.')
+    loop.command(draft)
+    loop.reserve(spawn)!.started('agent')
+    finish()
+    loop.command(check)
+    for(const step of plan.steps)step.status='done'
+    loop.steer()
+    loop.bindInput('Use the revised instructions for all changes.')
+    expect(loop.reviewForClose('Ready')?.check).toMatch(/0 of 2.*earlier checks/)
+    loop.steer()
+    loop.bindInput('Do not use reviewers now.')
+    expect(loop.reviewForClose('Ready')?.check).toBeUndefined()
+    ctx.project.reviewPolicy='never'
+    expect(loop.reviewForClose('Ready')).toBeUndefined()
+  })
+
+  it('skips duplicate lead turns during provider registration but still launches independent work',async()=>{
+    const {loop,ctx,plan,finish}=fixture()
+    plan.steps=[{id:'p1',title:'First',status:'pending'}]
+    loop.command({...draft,step:'p1'})
+    const ticket=loop.reserve(spawn)!
+    const nudge=vi.fn()
+    const driver=new ContinuationDriver({
+      kind:'work',sessionLoop:loop,getPlan:ctx.getPlan,updatePlan:async next=>{Object.assign(plan,next)},
+      nudge,liveReports:()=>0,pendingInteractions:ctx.pendingInteractions,rateLimited:()=>false,
+      stopping:()=>false,orchestratorBusy:()=>false,log:vi.fn(),tellUser:vi.fn(),maxAutoContinues:4,
+      slots:()=>({free:1,limit:2}),ownRoles:()=>['lead']
+    })
+    expect(loop.handoffPending()).toBe(true)
+    await driver.evaluate()
+    await driver.evaluate()
+    expect(nudge).not.toHaveBeenCalled()
+    expect(plan.autoContinues).toBe(0)
+    plan.steps.push({id:'p2',title:'Second',status:'pending',staff:{role:'engineer'}})
+    await driver.evaluate()
+    expect(nudge).toHaveBeenCalledTimes(1)
+    expect(nudge.mock.calls[0][0]).toContain('p2')
+    ticket.started('agent')
+    finish()
+    expect(loop.handoffPending()).toBe(false)
+    await driver.evaluate()
+    expect(nudge.mock.calls.at(-1)?.[0]).toContain('s1.1')
+    driver.dispose()
+    loop.dispose()
+  })
+
+  it('accepts after an unrelated update during a source read but never after a changed prerequisite',async()=>{
+    for(const relevant of [true,false]){
+      const {ctx,loop,plan,finish,call,last}=fixture()
+      plan.steps[0].status='done'
+      plan.steps.push({id:'p3',title:'Other work',status:'pending'})
+      const signature='a'.repeat(32)+':'+'b'.repeat(32)
+      ctx.projectMap={lookup:async()=>'',modes:()=>['impact'],clear:()=>{},check:async()=>true,signatures:()=>[signature]}
+      await call('specialist',{...draft,step:'p2',sources:['m1']})
+      loop.reserve(spawn)!.started('agent')
+      finish()
+      let release!:()=>void
+      ctx.projectMap.check=()=>new Promise<boolean>(resolve=>{ release=()=>resolve(true) })
+      const response=call('specialist',check)
+      plan.updatedAt++
+      plan.autoContinues++
+      plan.steps[relevant?0:2].note='Updated'
+      loop.changed()
+      release()
+      expect(await response).toMatch(relevant?/^REFUSED/:/^Lead accepted/)
+      expect(last().phase).toBe(relevant?'checking':'accepted')
+    }
+  })
+
+
+  it('waits on a slow gateway, rejects early evidence, and accepts exactly once after integration', async () => {
+    const { loop, call, plan, snapshots, last, set, finish } = fixture()
+    await call('specialist', { ...draft, step:'p1' })
+    const ticket = loop.reserve(spawn)!
+    expect(await call('specialist', check)).toMatch(/^WAITING s1\.1 is starting.*Nothing was accepted/)
+    expect(await call('complete_plan', {summary:'finished'})).toMatch(/^WAITING/)
+    expect(plan.status).toBe('active')
+    ticket.started('agent')
+    set({})
+    for (const action of ['retry','revise','accept','retire','release']) {
+      expect(await call('specialist',{...check, action})).toMatch(/^WAITING s1\.1/)
+    }
+    expect(await call('specialist', { ...draft, step:'p1' })).toMatch(/^WAITING s1\.1/)
+    expect(await call('specialist',{...check, id:'s1.2'})).toMatch(/^REFUSED/)
+    expect(await call('specialist',{...check, evidence:'private-key'})).toMatch(/^REFUSED/)
+    expect(await call('specialist',check,{agentId:'sub'})).toMatch(/^REFUSED/)
+    set({state:'done',result:'Pending',worktree:{status:'review',path:'/tmp',branch:'example'}})
+    expect(await call('specialist',check)).toMatch(/^WAITING s1\.1 is awaiting integration/)
+    expect(last()).toMatchObject({phase:'running',attempts:1,revision:1})
+    expect(snapshots.at(-1)?.methods).toBe(0)
+    finish()
+    expect(last().phase).toBe('checking')
+    expect(snapshots.at(-1)?.methods).toBe(0)
+    const current = { ...check,evidence:'Fresh result checked after delivery' }
+    expect(await call('specialist',current)).toMatch(/^Lead accepted/)
+    expect(await call('specialist',current)).toMatch(/^Already accepted/)
+    expect(await call('specialist',check)).toMatch(/^REFUSED/)
+    expect(last()).toMatchObject({phase:'accepted',attempts:1,revision:1})
+    expect(snapshots.at(-1)?.specialists).toHaveLength(1)
+    expect(snapshots.at(-1)?.methods).toBe(1)
+  })
+
+  it('does not launch or reread a mapped source to service an early check', async () => {
+    const {loop,call,ctx,set,finish,last}=fixture()
+    const checked=vi.fn(async()=>true)
+    ctx.projectMap={lookup:async()=>'',modes:()=>['impact'],clear:()=>{},check:checked,
+      signatures:()=>['a'.repeat(32)+':'+'b'.repeat(32)]}
+    await call('specialist',{...draft,sources:['m1']})
+    loop.reserve(spawn)!.started('agent')
+    set({})
+    checked.mockClear()
+    expect(await call('specialist',check)).toMatch(/^WAITING/)
+    expect(checked).not.toHaveBeenCalled()
+    finish()
+    checked.mockResolvedValue(false)
+    expect(await call('specialist',check)).toMatch(/^REFUSED.*refresh/)
+    expect(last().phase).toBe('checking')
+    checked.mockResolvedValue(true)
+    expect(await call('specialist',check)).toMatch(/^RECHECK.*fresh observation/)
+    expect(await call('specialist',{...check,evidence:'Checked after the current result arrived'})).toMatch(/^Lead accepted/)
+    expect(checked).toHaveBeenCalledTimes(3)
+  })
+
+  it('replays a release receipt without authorizing another launch or changing versions', async () => {
+    const {loop,call,last,finish}=fixture()
+    const create={...draft,when:'Once new figures arrive'}
+    expect(await call('specialist',create)).toContain('s1.1')
+    expect(await call('specialist',create)).toMatch(/^Already recorded.*s1\.1/)
+    const release={action:'release', id:'s1.1', handoff:'Confirmed figures',evidence:'Inputs arrived'}
+    expect(await call('specialist',release)).toContain('s1.2')
+    expect(await call('specialist',release)).toMatch(/^Already recorded.*s1\.2/)
+    expect(await call('specialist',{ ...release, handoff:'Different figures' })).toMatch(/^REFUSED/)
+    loop.reserve({...spawn,brief:'@specialist s1.2'})!.started('agent')
+    expect(await call('specialist',release)).toMatch(/^WAITING s1\.2/)
+    finish()
+    expect(await call('specialist',release)).toContain('checking')
+    expect(last()).toMatchObject({phase:'checking',revision:2,attempts:1})
+    expect(await call('specialist',{...check,id:'s1.2'})).toMatch(/^Lead accepted/)
+  })
+
+  it('routes only a facts-only revision to a working specialist through the guarded live channel',async()=>{
+    const {loop,call,last,set,finish}=fixture()
+    const guide=vi.fn(async(_id:string,_msg:string,current:()=>boolean)=>{expect(current()).toBe(true)})
+    loop.connect(async launch=>{
+      loop.reserve({...spawn,brief:launch.marker})!.started('agent')
+      set({})
+    },guide)
+    await call('specialist',draft)
+    await vi.waitFor(()=>expect(last().phase).toBe('running'))
+    const revise={action:'revise',id:'s1.1',handoff:'The amended source is now available.'}
+    expect(await call('specialist',{...revise,tier:'deep'})).toMatch(/^WAITING/)
+    expect(await call('specialist',{...revise,method:'Change the procedure'})).toMatch(/^WAITING/)
+    expect(await call('specialist',{...revise,handoff:'private-key'})).toMatch(/^REFUSED/)
+    expect(guide).not.toHaveBeenCalled()
+    expect(await call('specialist',revise)).toContain('Sent to the active worker')
+    expect(guide.mock.calls[0][0]).toBe('agent')
+    expect(guide.mock.calls[0][1]).toContain(revise.handoff)
+    expect(last()).toMatchObject({phase:'running',revision:1,attempts:1})
+    finish()
+    expect(await call('specialist',check)).toMatch(/^Lead accepted/)
+    expect(guide).toHaveBeenCalledTimes(1)
+    loop.dispose()
+  })
+
+  it('keeps the original ticket across progress and equivalent graph serialization, including an asynchronous reservation',()=>{
+    const {plan,loop,finish,last}=fixture()
+    plan.steps[0].status='done'
+    plan.steps.push({id:'p3',title:'Independent inputs',status:'done'})
+    plan.steps[1].after=['p1','p3']
+    plan.steps[1].paths=['a','b']
+    loop.command({...draft,step:'p2'})
+    const ticket=loop.reserve(spawn)!
+    plan.steps[1]={...plan.steps[1],status:'in_progress',paths:['b','a'],after:['p3','p1'],
+      staff:{effort:'low',tier:'fast',role:'engineer'},work:{minutes:9,focus:true}}
+    loop.changed()
+    expect(ticket.current()).toBe(true)
+    ticket.started('agent')
+    plan.steps[1].after=['p1','p3']
+    plan.steps[1].paths=['a','b']
+    loop.changed()
+    finish()
+    expect(loop.command(check)).toMatch(/^Lead accepted/)
+    expect(last().attempts).toBe(1)
+    plan.steps[1].paths=['a','c']
+    loop.changed()
+    expect(loop.command(check)).toMatch(/^RECHECK.*Retire/)
+    expect(last().phase).toBe('checking')
+  })
+
+  it('latches changed inputs, requests a fresh check once and lets a corrected attempt recover without tier escalation',()=>{
+    const {plan,loop,last,finish,snapshots}=fixture(true)
+    plan.steps[0].status='done'
+    delete plan.steps[1].staff
+    loop.command({...draft,step:'p2',tier:undefined,effort:undefined,complexity:'simple',handoff:'Input A'})
+    loop.reserve(spawn)!.started('agent')
+    finish()
+    loop.delivered(loop.next()!.key)
+    plan.steps[0].note='Input B'
+    loop.changed()
+    plan.steps[1].status='done'
+    const next=loop.next()!
+    expect(next.text).toMatch(/RECHECK s1\.1.*Reopen p2.*retry/)
+    loop.delivered(next.key)
+    expect(loop.next()).toBeUndefined()
+    expect(loop.command(check)).toMatch(/^RECHECK.*Nothing was accepted/)
+    expect(loop.completionRefusal(true)).toMatch(/^RECHECK/)
+    expect(snapshots.at(-1)?.methods).toBe(0)
+    plan.steps[1].status='in_progress'
+    loop.changed()
+    const retry={...check,action:'retry',evidence:'Incorrect result after a source correction',handoff:'Input B'}
+    expect(loop.command(retry)).toContain('s1.2')
+    expect(last()).toMatchObject({phase:'retry',complexity:'simple',tier:'fast',effort:'low'})
+    loop.reserve({...spawn,brief:'@specialist s1.2'})!.started('replacement')
+    finish('replacement')
+    expect(loop.command({...check,id:'s1.2'})).toMatch(/^Lead accepted/)
+    expect(last()).toMatchObject({phase:'accepted',revision:2,attempts:2})
+  })
+
   it.each(['goal','title','paths'] as const)('never inherits a prior estimate across a replaced %s with the same step ID',edit=>{
     const {loop,last,plan}=fixture(true)
     plan.steps=[{id:'p1',title:'One work item',status:'pending'}]
@@ -518,7 +904,7 @@ describe('session-owned specialists', () => {
       }else{
         if(phase==='running')finish()
         expect(last().phase).toBe('checking')
-        expect(loop.command(check)).toMatch(/REFUSED.*changed/)
+        expect(loop.command(check)).toMatch(/^RECHECK s1\.1.*evidence changed.*Nothing was accepted/)
         expect(loop.command({...draft,objective:'More work',reuse:'s1'})).toMatch(/^REFUSED/)
       }
       loop.dispose()
@@ -579,7 +965,7 @@ describe('session-owned specialists', () => {
     plan.steps[1].work.evidence='conflicting'
     loop.changed()
     expect(last()).toMatchObject({phase:'checking',attempts:1})
-    expect(loop.command(check)).toMatch(/REFUSED.*changed/)
+    expect(loop.command(check)).toMatch(/^RECHECK s1\.1.*evidence changed.*retry/)
   })
 
   it('refreshes a reservation before start, without consuming a second attempt or dropping pins', () => {
@@ -855,7 +1241,8 @@ describe('session-owned specialists', () => {
     expect(await call('specialist', { ...draft, after: ['p1'] })).toContain('preparing')
     expect(last()).toMatchObject({ attempts: 0, phase: 'preparing', waitingOn: ['p1'] })
     expect(() => loop.reserve(spawn)).toThrow(/not ready/)
-    expect(await call('complete_plan', { summary: 'done' })).toMatch(/^REFUSED/)
+    expect(await call('complete_plan', { summary: 'done' })).toMatch(/^WAITING Plan still active/)
+    expect(plan.status).toBe('active')
     finish('collecting')
     plan.steps[0].status = 'done'
     loop.changed()
@@ -871,12 +1258,13 @@ describe('session-owned specialists', () => {
     ticket.cancel()
     set({ model: 'service/lookup-1' })
     expect(last()).toMatchObject({ agentId: 'agent', attempts: 1, phase: 'running', model: 'service/lookup-1' })
-    expect(loop.command(check)).toMatch(/^REFUSED/)
+    expect(loop.command(check)).toMatch(/^WAITING s1\.1.*Nothing was accepted/)
     expect(loop.command({ ...draft, objective: 'Southern report', reuse: 's1' })).toMatch(/^REFUSED/)
     finish()
     expect(last().phase).toBe('checking')
     expect(loop.command({ ...check, evidence: undefined })).toMatch(/^REFUSED/)
-    expect(loop.command(check)).toMatch(/^Lead accepted/)
+    expect(loop.command(check)).toMatch(/^RECHECK.*fresh observation/)
+    expect(loop.command({...check,evidence:'Confirmed the result against fresh totals'})).toMatch(/^Lead accepted/)
     expect(loop.command({ ...draft, objective: 'Southern report', method: undefined, reuse: 's1' })).toContain('s2.1')
     const peer = loop.reserve({ ...spawn, brief: '@specialist s2.1' })!
     expect(peer.brief).toContain(draft.method)
@@ -1056,7 +1444,7 @@ describe('session-owned specialists', () => {
       plan.steps[0].status = 'done'
     } else plan.steps[1].status = 'skipped'
     finish()
-    expect(loop.command(check)).toMatch(/^REFUSED/)
+    expect(loop.command(check)).toMatch(/^RECHECK s1\.1.*Nothing was accepted/)
   })
 
   it('a conditional retry waits for the lead to release the revised scope', () => {
@@ -1265,7 +1653,7 @@ describe('session-owned specialists', () => {
     expect(loop.next()?.text).toContain('s1.1')
     if (change !== 'result') {
       plan.steps[0].status = plan.steps[1].status = 'done'
-      expect(loop.command(check)).toMatch(/^REFUSED/)
+      expect(loop.command(check)).toMatch(/^RECHECK s1\.1.*Nothing was accepted/)
     }
   })
 
@@ -1346,7 +1734,7 @@ describe('session-owned specialists', () => {
     acknowledge()
     await guide
     finish()
-    expect(loop.command(check)).toMatch(/^REFUSED/)
+    expect(loop.command(check)).toMatch(/^RECHECK s1\.1.*user input changed/)
     expect(loop.command({ ...draft, objective: 'Next', method: undefined, reuse: 's1' })).toMatch(/^REFUSED/)
   })
 
@@ -1516,7 +1904,8 @@ describe('session-owned specialists', () => {
     expect(guide).toHaveBeenCalledTimes(1)
     expect(guide.mock.calls[0][0]).toBe('specialist')
     finish('specialist')
-    expect(await call('specialist', correction)).toContain('REFUSED')
+    expect(await call('specialist', correction)).toMatch(/^RECHECK.*No guidance was sent/)
+    expect(guide).toHaveBeenCalledTimes(1)
     expect(await call('specialist', { ...check, id: 's1.2', evidence: 'Checked all three source locations.' })).toContain('accepted')
     expect(loop.completionRefusal()).toContain('remaining plan steps')
     plan.steps[2].status = 'done'

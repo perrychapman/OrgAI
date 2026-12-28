@@ -118,6 +118,44 @@ describe('Claude askBeforeStrongerModel', () => {
   const spawnInput = (id: string) => ({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_use_id: id, tool_input: { subagent_type: 'engineer', prompt: 'Do it' }, cwd: '/repo' })
   const opts = { signal: new AbortController().signal }
 
+  it.each([
+    { status: 'failed', summary: 'AssertionError: expected balance 20, got 10' },
+    { status: 'failed', summary: 'Permission denied' },
+    { status: 'stopped', summary: 'Interrupted' },
+    { status: 'completed', summary: '' }
+  ])('retains the proxy model and effort after a $status task ends', async ({ status, summary }) => {
+    const requestQuestion = vi.fn(async () => ({ selected: ['Use it'] }))
+    const { s, ctx } = session({
+      requestQuestion,
+      connection: {
+        connection: 'proxy-1234abcd', adapter: 'claude',
+        tierModels: { deep: 'proxy-large', everyday: 'proxy-medium', fast: 'proxy-small' },
+        env: { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'proxy-small' }
+      }
+    }, { askBeforeStrongerModel: true })
+    await ctx.updatePlan({
+      goal: 'Ship', status: 'active', autoContinues: 0, updatedAt: 0,
+      steps: [{ id: 'p1', title: 'Build', status: 'pending', staff: { role: 'engineer' } }]
+    })
+    const hook: Hook = s.buildHooks().PreToolUse[0].hooks[0]
+    const first = spawnInput('t1')
+    Object.assign(first.tool_input, { model: 'haiku', effort: 'low' })
+    await hook(first, 't1', opts)
+    s.handle({
+      type: 'system', subtype: 'task_started', task_id: 'a1', task_type: 'local_agent',
+      tool_use_id: 't1', subagent_type: 'engineer', description: 'work', session_id: 's1', uuid: 'start'
+    })
+    s.handle({
+      type: 'system', subtype: 'task_notification', task_id: 'a1', tool_use_id: 't1',
+      status, summary, session_id: 's1', uuid: 'end'
+    })
+    const retry = await hook(spawnInput('t2'), 't2', opts)
+    expect(retry.hookSpecificOutput?.updatedInput).toMatchObject({ model: 'haiku', effort: 'low' })
+    s.staffingStarted('t2', 'a2')
+    await vi.waitFor(() => expect(ctx.getStaffing()?.assignments[1]).toMatchObject({ model: 'proxy-small', effort: 'low' }))
+    expect(requestQuestion).not.toHaveBeenCalled()
+  })
+
   /** A first report of step p1 (staffed fast / high) failed; the next spawn of the step is an escalation to everyday. */
   async function afterFailedAttempt(answer: string[] | undefined, projectOver: Record<string, unknown>, custom?: RuntimeContext['requestQuestion'], secondCall?: (p: Promise<Record<string, any>>) => Promise<Record<string, any>>) {
     const requestQuestion = vi.fn(custom ?? (async (_req: unknown) => ({ selected: answer ?? [] })))
@@ -134,7 +172,8 @@ describe('Claude askBeforeStrongerModel', () => {
     const first = await hook(spawnInput('t1'), 't1', opts)
     expect(first.hookSpecificOutput?.updatedInput?.model).toBe('haiku')
     s.staffingStarted('t1', 'a1')
-    s.staffingBook.ended('a1', { failed: true })
+    s.staffingBook.ended('a1')
+    s.staffingBook.verifiedFailure('a1', true)
     const secondP = hook(spawnInput('t2'), 't2', opts)
     const second = await (secondCall ? secondCall(secondP) : secondP)
     return { requestQuestion, second, s, ctx }

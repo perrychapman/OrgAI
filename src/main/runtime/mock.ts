@@ -42,7 +42,7 @@ import { bridgedRolesOf, bridgedSpawnDenial } from './claude'
 import { BRIDGE_HARNESS_TOOLS, EDIT_DOCUMENT_TOOL, LIVE_RUN_CHANGE_WAIT_MS, READ_DOCUMENT_TOOL, TODO_TOOL, type DocumentEditOperation } from '@shared/types'
 import { buildRolePrompt } from './prompts'
 import { obligationsFor } from './delegation'
-import { StaffingBook } from './staffingBook'
+import { StaffingBook, staffingOutcome } from './staffingBook'
 import { decideWithStrongerGate, recordStaffing } from './staffing'
 import { buildContextPack, contextPackRefusal, contextPackResultLine, contextPackRoots, withContextPack, type ContextPack, type ProtectedDeepCache } from './contextPack'
 import { waitingNote, waitingNoteExcluded } from './waitingNote'
@@ -303,7 +303,7 @@ export type MockStep =
   /** An agent messages another by handle or role slug (SendMessage). `from` defaults to the root. */
   | { type: 'message'; from?: string; to: string; text: string }
   /** A report finishes and reports back to its parent. */
-  | { type: 'finish'; id: string; result: string; /** The report counts as failed for run staffing (the book escalates its plan step's next spawn). */ failed?: boolean; /** Steps run when the delegation gate corrects the agent (the agent complies), before it tries to finish again. */ comply?: MockStep[] }
+  | { type: 'finish'; id: string; result: string; failed?: boolean; verificationFailed?: boolean; /** Steps run when the delegation gate corrects the agent (the agent complies), before it tries to finish again. */ comply?: MockStep[] }
   /** Call one of the harness's own tools by bare name (propose_architecture, ask_user, complete_setup, ...). */
   | {
       type: 'harness'
@@ -1212,7 +1212,7 @@ export function strongerModelSteps(slug: string): MockStep[] {
     { type: 'text', text: 'Starting on the request: the first report runs on a light model.' },
     { type: 'plan', goal: 'Do the work', steps: [{ title: 'Do the work', staff: { role: slug, tier: 'fast', effort: 'high' } }] as never },
     { type: 'spawn', id: 'mock-stronger-1', role: slug, description: 'First attempt' },
-    { type: 'finish', id: 'mock-stronger-1', result: 'The first attempt did not work.', failed: true },
+    { type: 'finish', id: 'mock-stronger-1', result: 'The check found the first result was incorrect.', verificationFailed: true },
     { type: 'spawn', id: 'mock-stronger-2', role: slug, description: 'Second attempt' },
     { type: 'finish', id: 'mock-stronger-2', result: 'The second attempt worked.' },
     { type: 'text', text: 'Both attempts are done.' }
@@ -2170,7 +2170,7 @@ export class MockSession implements RuntimeSession {
       const a = this.agents.get(id)
       if (!a || a.state === 'done' || a.state === 'error') continue
       this.ctx.delegation?.ended(id)
-      this.staffing.ended(id, { failed: false })
+      this.staffing.ended(id, 'stopped')
       this.pendingFinish.delete(id)
       // The agent's remaining scripted steps (and its reports') are skipped, as for a refused spawn.
       this.deniedSpawns.add(id)
@@ -3727,7 +3727,8 @@ export class MockSession implements RuntimeSession {
       const receipt = gate.receiptText(step.id)
       if (receipt) text = `${receipt}\n\n${step.result}`
     }
-    this.staffing.ended(step.id, { failed })
+    this.staffing.ended(step.id, staffingOutcome(failed ? 'failed' : 'completed', step.result))
+    if (step.verificationFailed) this.staffing.verifiedFailure(step.id, true)
     const a = this.ensureAgent(step.id)
     a.result = step.result
     a.state = 'done'

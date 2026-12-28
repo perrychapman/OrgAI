@@ -11,9 +11,12 @@ import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { createJiti } from 'jiti'
+import { holdFirstReport } from './lib/loop-bench/delayed-report.mjs'
 
 const proxyId = 'offline-staffing-proxy'
 const fakeToken = 'offline-codex-fixture-token'
+const gatewayPath = '/ai-gateway/mlflow/v1'
+const prematureEvidence = 'PREMATURE FIXTURE CHECK'
 const models = {
   fast: 'fixture.services.lookup_v7', everyday: 'fixture.services.coordinator_v4', deep: 'fixture.services.analysis_v9'
 }
@@ -68,9 +71,9 @@ async function readResponsesBody(request) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
-function respond(response, item) {
+function respond(response, serial, item) {
   const completed = {
-    id: 'offline-response-' + observations.requests, object: 'response', status: 'completed', output: [item],
+    id: 'offline-response-' + serial, object: 'response', status: 'completed', output: [item],
     usage: { input_tokens: 7, output_tokens: 3, total_tokens: 10 }
   }
   const events = [
@@ -82,14 +85,14 @@ function respond(response, item) {
   response.end(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''))
 }
 
-function message(text) {
-  return { id: 'msg-' + observations.requests, type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }
+function message(serial, text) {
+  return { id: 'msg-' + serial, type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }
 }
 
-function call(body, name, args) {
+function toolCall(serial, body, name, args) {
   check(body.tools?.some(item => item.type === 'function' && item.name === name), 'expected-root-tool-missing-on-wire')
   return {
-    id: 'fc-' + observations.requests, call_id: 'call-' + observations.requests, type: 'function_call',
+    id: 'fc-' + serial, call_id: 'call-' + serial, type: 'function_call',
     name, arguments: JSON.stringify(args)
   }
 }
@@ -100,8 +103,13 @@ function toolResult(body, id) {
   return typeof item.output === 'string' ? item.output : item.output?.map(part => part.text ?? '').join('') ?? ''
 }
 
-function prepare(body, item, ref) {
-  return call(body, 'specialist', {
+function includesUserText(body, text) {
+  return body.input?.some(item => item.role === 'user' &&
+    item.content?.some(part => typeof part.text === 'string' && part.text.includes(text)))
+}
+
+function prepare(call, item, ref) {
+  return call('specialist', {
     action: 'prepare', name: item.name, role: 'checker', step: item.step,
     objective: `Check the total marked ${item.marker}.`, complexity: 'simple',
     method: 'Compute the supplied arithmetic total.', check: `Return ${item.result}.`, sources: [ref], procedure
@@ -118,8 +126,11 @@ function verifyTranscript(record) {
     const action=block.name===mapTool?'lookup':block.input?.action==='accept'?'accept':'prepare'
     return [action,receipt ? receipt.block.isError?'declined':'ok' : 'missing']
   })
+  const actions = uses.filter(({ block }) => block.name === specialistTool).map(({ block }) => block.input?.action)
   check(uses.filter(({ block }) => block.name === mapTool).length === 1 &&
-    uses.filter(({ block }) => block.name === specialistTool).length === 2 * assignments.length + 1, 'missing-persisted-tool-calls')
+    actions.filter(action => action === 'prepare').length === assignments.length + 1 &&
+    actions.filter(action => action === 'accept').length === assignments.length + 1, 'missing-persisted-tool-calls')
+  const early = uses.find(({block}) => block.input?.action === 'accept')?.block
   let refusals = 0
   for (const { agentId, block } of uses) {
     const lookup = block.name === mapTool
@@ -130,16 +141,21 @@ function verifyTranscript(record) {
     const result = transcript.find(({ agentId, block: entry }) =>
       agentId === 'root' && entry.kind === 'tool_result' && entry.toolUseId === block.id)?.block
     if (result?.isError) refusals++
-    check(result?.content === (lookup ? 'Project map consulted.' : result?.isError ? 'Specialist request declined.' :
-      'Specialist request recorded. See Plan for details.') && !result.parts, 'private-tool-result-persisted')
+    if (block === early) {
+      check(!result?.isError && result?.content === 'Waiting for the specialist.' && !result.parts, 'incorrect-waiting-receipt')
+    } else {
+      check(result?.content === (lookup ? 'Project map consulted.' : result?.isError ? 'Specialist request declined.' :
+        'Specialist request recorded. See Plan for details.') && !result.parts, 'private-tool-result-persisted')
+    }
   }
   const saved = JSON.stringify(record)
-  check(refusals === 1 && !saved.includes(fakeToken) && !saved.includes(sourceLine) && !saved.includes(sourceFile), 'private-source-persisted')
+  check(refusals === 1 && !saved.includes(fakeToken) && !saved.includes(sourceLine) && !saved.includes(sourceFile) &&
+    !saved.includes(prematureEvidence), 'private-source-persisted')
 }
 
-function fixtureOutput(body, wire, record, state) {
-  const candidates = assignments.filter(item => body.input?.some(input => input.role === 'user' &&
-    input.content?.some(part => typeof part.text === 'string' && part.text.includes(item.marker))))
+async function fixtureOutput(body, wire, serial, getRecord, state) {
+  const record = getRecord()
+  const candidates = assignments.filter(item => includesUserText(body, item.marker))
   check(candidates.length < 2, 'responses-worker-identity-ambiguous')
   if (candidates.length === 1) {
     const item = candidates[0]
@@ -158,16 +174,18 @@ function fixtureOutput(body, wire, record, state) {
     const brief = JSON.stringify(body.input)
     check(observations.invalidRefRejected && brief.includes(procedureText) && !wire.includes(sourceLine) && !wire.includes(sourceFile),
       'wrong-specialist-brief')
-    return message(item.result)
+    if (item.step === assignments[0].step) await state.firstReport.hold()
+    return message(serial, item.result)
   }
 
+  const call = (name, args) => toolCall(serial, body, name, args)
   observations.rootRequests++
   check(body.model === models.everyday, 'wrong-root-model-on-wire')
   check(body.tools?.length > 0 && body.tools.every(item => item.type === 'function' && tools.has(item.name)), 'unexpected-root-tools-on-wire')
   if (observations.rootRequests === 1) {
     check(body.tools.find(tool => tool.name === 'project_map')?.parameters?.properties?.file?.type === 'string',
       'missing-responses-map-schema')
-    const lookup = call(body, 'project_map', { file: sourceFile, line: 2 })
+    const lookup = call('project_map', { file: sourceFile, line: 2 })
     state.lookupId = lookup.call_id
     return lookup
   }
@@ -178,7 +196,7 @@ function fixtureOutput(body, wire, record, state) {
     check(results?.length === 1 && results[0].ref === 'm1' && results[0].file === sourceFile &&
       results[0].lines?.some(line => line.includes(sourceLine)), 'wrong-responses-map-result')
     observations.mapLookup = true
-    return call(body, 'set_plan', { goal: 'Check two fixture totals', steps: [
+    return call('set_plan', { goal: 'Check two fixture totals', steps: [
       { title: assignments[0].name }, { title: assignments[1].name, after: ['p1'] }
     ] })
   }
@@ -186,27 +204,30 @@ function fixtureOutput(body, wire, record, state) {
     const properties = body.tools.find(tool => tool.name === 'specialist')?.parameters?.properties
     check(properties?.sources?.items?.type === 'string' &&
       procedure.every(step => properties?.procedure?.items?.enum?.includes(step)), 'missing-responses-specialist-schema')
-    const invalid = prepare(body, assignments[0], 'm99')
+    const invalid = prepare(call, assignments[0], 'm99')
     state.invalidRefId = invalid.call_id
     return invalid
   }
   if (!observations.invalidRefRejected) {
-    const refusal=toolResult(body,state.invalidRefId)
-    check(/^REFUSED:/.test(refusal) && refusal.includes('m99') && refusal.includes('project_map'),'unissued-source-accepted')
+    const refusal = toolResult(body, state.invalidRefId)
+    check(/^REFUSED:/.test(refusal) && refusal.includes('m99') && refusal.includes('project_map'), 'unissued-source-accepted')
     check((record?.sessionLoop?.specialists.length ?? 0) === 0, 'unissued-source-prepared-specialist')
     observations.invalidRefRejected = true
   }
   const item = assignments.find(item => !record?.sessionLoop?.specialists.some(row => row.stepId === item.step))
-  if (item) return prepare(body, item, 'm1')
+  if (item) return prepare(call, item, 'm1')
   if (!observations.reassessment) {
     const pending = record.sessionLoop.specialists.find(row => row.stepId === 'p2')
     check(pending?.phase === 'preparing' && pending.attempts === 0 && pending.waitingOn?.join() === 'p1',
       'dependent-specialist-was-not-waiting')
     if (!state.baseline) {
+      await state.firstReport.waitForRequest()
+      check(getRecord()?.sessionLoop?.specialists.find(row => row.stepId === assignments[0].step)?.phase === 'running',
+        'worker-did-not-overlap-reassessment')
       check(pending.complexity === 'simple' && pending.model === models.fast && pending.tier === 'fast' && pending.effort === 'low',
         'wrong-staffing-before-reassessment')
       state.baseline = { id: pending.id, revision: pending.revision }
-      return call(body, 'orgai_update_plan', { steps: [{ id: 'p2', work: { complexity: 'critical' } }] })
+      return call('orgai_update_plan', { steps: [{ id: 'p2', work: { complexity: 'critical' } }] })
     }
     const expected = assignments[1]
     check(record.plan.steps.find(step => step.id === 'p2')?.work?.complexity === 'critical' &&
@@ -215,24 +236,56 @@ function fixtureOutput(body, wire, record, state) {
       pending.effort === expected.effort, 'waiting-draft-was-not-reassessed')
     observations.reassessment = { from: 'simple', to: pending.complexity, adjustment: pending.adjustment }
   }
-  const checking = record.sessionLoop.specialists.find(item => item.phase === 'checking')
-  if (checking) {
-    const item = assignments.find(item => item.step === checking.stepId)
-    check(record.agents[checking.agentId]?.result === item.result, 'unexpected-worker-result')
-    return call(body, 'specialist', { action: 'accept', id: checking.id + '.' + checking.revision, evidence: item.result })
+  const firstStep = assignments[0].step
+  if (!state.activeCheck) {
+    const current = getRecord()
+    const worker = current?.sessionLoop?.specialists.find(row => row.stepId === firstStep)
+    check(worker?.phase === 'running' && worker.attempts === 1 && worker.agentId && !current.agents[worker.agentId]?.result,
+      'early-acceptance-was-not-in-flight')
+    const version = `${worker.id}.${worker.revision}`
+    const probe = call('specialist', { action: 'accept', id: version, evidence: prematureEvidence })
+    state.activeCheck = { toolId: probe.call_id, version, agentId: worker.agentId }
+    return probe
+  }
+  const first = record.sessionLoop.specialists.find(row => row.stepId === firstStep)
+  if (!observations.inFlightRecheck) {
+    const { toolId, version, agentId } = state.activeCheck
+    const receipt = toolResult(body, toolId)
+    check(/^WAITING\b/.test(receipt) && receipt.includes(version) && /\bnothing was accepted\b/i.test(receipt),
+      'early-acceptance-did-not-wait')
+    check(first?.phase === 'running' && `${first.id}.${first.revision}` === version &&
+      first.agentId === agentId && first.attempts === 1, 'early-acceptance-changed-active-worker')
+    observations.inFlightRecheck = true
+    state.releaseAfterTurn = true
+    return message(serial, 'Waiting for the local check results.')
+  }
+  if (state.acceptance) {
+    const { toolId, version } = state.acceptance
+    check(toolResult(body, toolId).startsWith(`Lead accepted ${version}.`), 'worker-result-was-not-accepted')
+    delete state.acceptance
   }
   const plan = record.plan
-  if (plan.steps[0].status !== 'done' && record.sessionLoop.specialists.find(row => row.stepId === 'p1')?.phase === 'accepted') {
-    return call(body, 'orgai_update_plan', { steps: [{ id: 'p1', status: 'done' }] })
+  if (plan.steps[0].status !== 'done' && first?.phase === 'accepted') {
+    return call('orgai_update_plan', { steps: [{ id: firstStep, status: 'done' }] })
   }
-  if (record.sessionLoop.specialists.every(item => item.phase === 'accepted')) {
-    if (plan.steps.some(step => step.status !== 'done')) {
-      return call(body, 'orgai_update_plan', { steps: plan.steps.map(step => ({ id: step.id, status: 'done' })) })
+  const next = assignments.find(item => record.sessionLoop.specialists.some(row => row.stepId === item.step && row.phase !== 'accepted'))
+  if (next) {
+    const checking = record.sessionLoop.specialists.find(row => row.stepId === next.step)
+    if (checking?.phase !== 'checking' || !includesUserText(body, next.result)) {
+      return message(serial, 'Waiting for the local check results.')
     }
-    if (plan.status === 'active') return call(body, 'complete_plan', { summary: 'The two fixture checks passed.' })
-    return message('The two fixture checks passed.')
+    const version = `${checking.id}.${checking.revision}`
+    check(record.agents[checking.agentId]?.result === next.result && (next.step !== firstStep ||
+      (version === state.activeCheck.version && checking.agentId === state.activeCheck.agentId)), 'unexpected-worker-result')
+    const accepted = call('specialist', { action: 'accept', id: version, evidence: next.result })
+    state.acceptance = { toolId: accepted.call_id, version }
+    return accepted
   }
-  return message('Waiting for the local check results.')
+  if (plan.steps.some(step => step.status !== 'done')) {
+    return call('orgai_update_plan', { steps: plan.steps.map(step => ({ id: step.id, status: 'done' })) })
+  }
+  if (plan.status === 'active') return call('complete_plan', { summary: 'The two fixture checks passed.' })
+  return message(serial, 'The two fixture checks passed.')
 }
 
 function projectFor(cwd) {
@@ -298,17 +351,20 @@ async function run() {
       load('runtime/codexAppServer.ts'), bundledBinary()
     ])
 
-    const state = {}
+    const state = { firstReport: holdFirstReport(failure) }
     fixture = createServer(async (request, response) => {
       try {
-        check(request.socket.remoteAddress === '127.0.0.1' && request.method === 'POST' && request.url === '/v1/responses', 'unexpected-fixture-route')
+        check(request.socket.remoteAddress === '127.0.0.1' && request.method === 'POST' &&
+          request.url === gatewayPath + '/responses', 'unexpected-fixture-route')
         check(request.headers.authorization === 'Bearer ' + fakeToken, 'fixture-token-mismatch')
-        check(++observations.requests <= 25, 'too-many-fixture-requests')
+        const serial = ++observations.requests
+        check(serial <= 25, 'too-many-fixture-requests')
         const body = await readResponsesBody(request)
         check(body.stream === true, 'responses-stream-required')
         const wire = JSON.stringify(body)
         check(!wire.includes(fakeToken), 'fixture-token-in-responses-body')
-        respond(response, fixtureOutput(body, wire, runId ? manager.get(runId) : undefined, state))
+        const output = await fixtureOutput(body, wire, serial, () => runId && manager.get(runId), state)
+        respond(response, serial, output)
       } catch (error) {
         fail(error instanceof Failure ? error.message : 'fixture-response-failed')
         response.writeHead(400).end()
@@ -383,7 +439,7 @@ async function run() {
       source: 'discovered', price: { inputPerToken: 0.000001, outputPerToken: 0.000002 } }))
     const connection = {
       connection: proxyId, adapter: 'codex', name: 'Offline fixture', codexAuth: 'apiKey', apiKey: fakeToken,
-      openaiBaseUrl: origin + '/v1', tierModels: models, models: Object.values(models), env,
+      openaiBaseUrl: origin + gatewayPath, tierModels: models, models: Object.values(models), env,
       pricing: Object.fromEntries(catalog.map(item => [item.id, item.price]))
     }
     const cwd = join(realpathSync.native(scratch), 'project')
@@ -395,6 +451,11 @@ async function run() {
     const project = projects.save(projectFor(cwd))
     const observe = (event) => {
       if (event.type.endsWith('.request')) fail('unexpected-orgai-interaction')
+      // Let the lead yield before delivery steers its thread with the worker report.
+      if (state.releaseAfterTurn && event.type === 'run.status' && event.runId === runId && event.status === 'idle') {
+        delete state.releaseAfterTurn
+        state.firstReport.release()
+      }
       if (event.type === 'run.status' && ['error', 'paused'].includes(event.status)) {
         const text = String(event.error ?? '')
         observations.diagnostic = ['initialize', 'isolat', 'provider', 'thread/start', 'turn/start', 'sandbox', 'localhost',
@@ -440,6 +501,7 @@ async function run() {
     }
     check(observations.workers.length === assignments.length && saved.plan.steps.every(step => step.status === 'done'), 'incomplete-fixture')
     check(observations.reassessment, 'missing-adaptive-reassessment')
+    check(observations.inFlightRecheck, 'missing-in-flight-recheck')
     check(observations.mapLookup && observations.invalidRefRejected, 'incomplete-project-map-fixture')
     verifiedRunId = run.id
   } finally {

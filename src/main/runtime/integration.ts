@@ -3,7 +3,8 @@ import { ROOT_AGENT_ID, type RuntimeContext } from './types'
 import { INTEGRATE_TOOL } from './harnessTools'
 import type { ChangedFileStatFields } from './numstat'
 import { branchTip, commitLeftovers, diffWorktree, findWorktree, inspectPending, integrateWorktree, mergeCarriedConfigArgs, prepareRepo, type GateDecision, type IntegrateOptions, type IntegrateResult } from './worktrees'
-import { runTestGate, testGateCommand, testGateMissingCommand } from './testGate'
+import { runTestGate, TEST_GATE_DETAIL_CHARS, testGateCommand, testGateMissingCommand, type TestGateResult } from './testGate'
+import { classifyFailure } from './recoveryPolicy'
 import { attributeDirsOf, folderChangeNote, pinDriftMessage, pinRoot, rootDrift, rootVerdict, type RootPin } from './rootPin'
 import { withRepoLock } from './repoLock'
 import { orphanedAgentCopy } from './worktreeGuard'
@@ -47,6 +48,8 @@ export interface IntegratorHost {
   mayIntegrate?(): boolean
   /** The adapter's current snapshot of an agent (for its name and activity). */
   agent(id: string): AgentInstance | undefined
+  /** Only the boolean verdict crosses into staffing, after the user-configured check ran against this copy. */
+  verifiedFailure?(agentId: string, failed: boolean): void
   /** Put the worktree state on the agent and emit agent.upsert. */
   setWorktree(agentId: string, info: WorktreeInfo): void
   /** Deliver a harness message to the orchestrator (starting a new turn if it is idle). */
@@ -642,7 +645,7 @@ export class WorktreeIntegrator {
       }
       // Without a review the tests run now (no card is waiting on them).
       if (!this.ctx.project.reviewMerges) {
-        const gate = testCommand ? await this.runTests(ownerName ?? info.branch, info, testCommand, false, targetRoot, changedFiles, false) : undefined
+        const gate = testCommand ? await this.runTests(agentId, ownerName ?? info.branch, info, testCommand, false, targetRoot, changedFiles, false) : undefined
         return gate?.refusal ?? { behavior: 'merge', ...(gate?.verify ? { verify: gate.verify } : {}), ...(gate?.carried ? { carried: gate.carried } : {}) }
       }
       // With reviewMerges the gate runs repository code, so it waits for the user's approval: the card shows tests
@@ -677,7 +680,7 @@ export class WorktreeIntegrator {
         // runs (runTests); with no test command no repository code runs here, so they are read now, after the approval.
         let carried: readonly string[] | undefined
         if (testCommand) {
-          const gate = await this.runTests(ownerName ?? info.branch, info, testCommand, true, targetRoot, changedFiles, true, gateCarried)
+          const gate = await this.runTests(agentId, ownerName ?? info.branch, info, testCommand, true, targetRoot, changedFiles, true, gateCarried)
           if (gate.refusal) return gate.refusal
           verify = gate.verify
           carried = gate.carried
@@ -731,6 +734,7 @@ export class WorktreeIntegrator {
    * user already approved the merge on a card; the message and the log then say the approved merge was refused.
    */
   private async runTests(
+    agentId: string | null,
     ownerName: string,
     info: WorktreeInfo,
     command: string,
@@ -779,6 +783,7 @@ export class WorktreeIntegrator {
       return { detail: result.detail, carried, reask: { note: await folderChangeNote(targetRoot, verdict.was, verdict.pin), pin: verdict.pin } }
     }
     const current = verdict.pin
+    if (agentId && this.host.verifiedFailure) this.host.verifiedFailure(agentId, failedVerification(result))
     if (verdict.kind === 'orgai') this.log('info', `${ownerName}: another merge into ${targetRoot} happened while the tests ran; the merge continues on top of it.`)
     if (result.outcome === 'passed') {
       this.log('info', `${ownerName}: tests passed before merging ${info.branch}.`)
@@ -824,4 +829,15 @@ export class WorktreeIntegrator {
       `Before new work, decide what to do with them: inspect with git log and git diff, then call ${INTEGRATE_TOOL} to merge the ones worth keeping, or tell the user which ones you recommend discarding. The user can also handle them from the project's maintenance panel.`
     )
   }
+}
+
+/** An unknown nonzero exit may be infrastructure. Require a concrete assertion from the host-run check. */
+function failedVerification(result: TestGateResult): boolean {
+  if (result.outcome !== 'failed' || result.exitCode !== 1) return false
+  const output = result.detail.slice(-TEST_GATE_DETAIL_CHARS)
+  const cause = classifyFailure(output)
+  if (cause !== 'reasoning' && cause !== 'unknown') return false
+  if (/\b(?:missing (?:required )?(?:inputs?|sources?|data|configuration|credentials?)|econnrefused|enotfound|connection refused|service unavailable)\b/i.test(output)) return false
+  return /^[ \t]*(?:E +)?AssertionError(?: \[ERR_ASSERTION\])?:[ \t]+\S/m.test(output) ||
+    /^[ \t]*Expected:[ \t]+\S[^\r\n]*\r?\n[ \t]*(?:Received|Actual):[ \t]+\S/m.test(output)
 }

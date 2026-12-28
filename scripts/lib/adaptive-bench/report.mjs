@@ -3,6 +3,7 @@
 // tokens compare the same completed pairs and never price an absent record.
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { evidenceOutcomes, reviewerSections, specialistActions, specialistOutcomes, timingFields } from './handoff.mjs'
 
 const sides = ['base', 'new']
 const providers = ['claude','codex']
@@ -11,10 +12,34 @@ const changes = ['stable','change']
 const fields = ['health','policy','selected','balances']
 const counts = ['input','output','cacheRead','cacheWrite']
 const finite = n => Number.isFinite(n) && n >= 0
+const count = n => Number.isSafeInteger(n) && n >= 0
 const sum = (rows, key) => rows.reduce((n,row) => n + (row[key] ?? 0), 0)
+const byKey = (keys, value) => Object.fromEntries(keys.map(key => [key, value(key)]))
 const groups = { all: () => true }
 for (const key of [...providers,...kinds,...changes]) {
   groups[key] = p => p.provider === key || p.kind === key || p.variant === key
+}
+
+function handoffDiagnostics(data) {
+  if (data?.version !== 1) return undefined
+  const { calls, evidence, distinctReviewers, verifiedCompletion, alignedCompletion, staffingEscalations } = data
+  if (!count(calls?.attempted) || !count(calls.afterFirstCorrectWorker) || calls.afterFirstCorrectWorker > calls.attempted ||
+      !count(staffingEscalations) || typeof distinctReviewers !== 'boolean' || typeof verifiedCompletion !== 'boolean' ||
+      typeof alignedCompletion !== 'boolean' ||
+      !specialistActions.every(key => count(calls.byAction?.[key])) || !specialistOutcomes.every(key => count(calls.byOutcome?.[key])) ||
+      !reviewerSections.every(key => count(evidence?.[key]?.comparableAccepted) && count(evidence[key].correctAccepted) &&
+        evidenceOutcomes.includes(evidence[key].final))) return undefined
+  return {
+    timing: byKey(timingFields, key => finite(data.timing?.[key]) ? data.timing[key] : null),
+    calls: { attempted: calls.attempted, afterFirstCorrectWorker: calls.afterFirstCorrectWorker,
+      byAction: byKey(specialistActions, key => calls.byAction[key]),
+      byOutcome: byKey(specialistOutcomes, key => calls.byOutcome[key]) },
+    evidence: byKey(reviewerSections, key => {
+      const { comparableAccepted, correctAccepted, final } = evidence[key]
+      return { comparableAccepted, correctAccepted, final }
+    }),
+    distinctReviewers, verifiedCompletion, alignedCompletion, staffingEscalations
+  }
 }
 
 function grade(record, cell) {
@@ -23,14 +48,16 @@ function grade(record, cell) {
   if (record.provider !== cell.provider || record.kind !== cell.kind || record.variant !== cell.variant ||
       record.leadEffort !== cell.effort || !!record.holdout !== cell.holdout || record.contract !== 2)
     return { status:'invalid', cost }
-  if (record.result !== 'adaptive-measured') return { status:'stopped', cost }
+  const handoff = handoffDiagnostics(record.handoff)
+  const diagnostics = handoff ? { handoff } : {}
+  if (record.result !== 'adaptive-measured') return { status:'stopped', cost, ...diagnostics }
   const workers = record.grades
   if (record.userUpdates !== 1 || !Array.isArray(workers) || workers.length !== record.workerStarts ||
       !fields.every(k => ['verified','incorrect','missing'].includes(record.answerChecks?.[k])))
-    return { status:'incomplete', cost }
+    return { status:'incomplete', cost, ...diagnostics }
   const mismatches = workers.filter(w => !w?.staffingMatches || w.usageMismatch ||
     (w.observedModel && w.observedModel !== w.model) || w.wire === 'unconfirmed').length
-  if (mismatches || record.usageMismatches) return { status:'mismatch',cost,mismatches }
+  if (mismatches || record.usageMismatches) return { status:'mismatch',cost,mismatches, ...diagnostics }
   const right = fields.filter(k => record.answerChecks[k] === 'verified').length
   const final = right === fields.length && record.deliverableVerified === true
   const independent = record.independentChecks === true
@@ -43,8 +70,40 @@ function grade(record, cell) {
     attempts:workers.length, early:workers.filter(w => w.phase === 'before-update').length,
     usedEstimates:record.planWorkMetadataSeen > 0, revisedEstimates:record.planWorkMetadataChanges > 0,
     prepared:record.scheduling?.conditions > 0,
-    superseded:workers.filter(w=>w.superseded).length
+    superseded:workers.filter(w=>w.superseded).length,
+    ...diagnostics
   }
+}
+
+function summarizeHandoffs(pairs, complete) {
+  const observed = byKey(sides, side => pairs.filter(pair => pair[side].handoff).length)
+  if (observed.base + observed.new === 0) return {}
+  const matched = complete.filter(pair => sides.every(side => pair[side].handoff))
+  const timings = byKey(timingFields, key => matched.filter(pair => sides.every(side => finite(pair[side].handoff.timing[key]))))
+  return { handoff: {
+    observed,
+    matched: matched.length,
+    timingPairs: byKey(timingFields, key => timings[key].length),
+    ...byKey(sides, side => {
+      const handoffs = matched.map(pair => pair[side].handoff)
+      const calls = handoffs.map(row => row.calls)
+      const evidence = handoffs.flatMap(row => reviewerSections.map(section => row.evidence[section]))
+      return {
+        meanTimingMs: byKey(timingFields, key => {
+          const rows = timings[key].map(pair => pair[side].handoff.timing)
+          return rows.length ? sum(rows, key) / rows.length : null
+        }),
+        calls: { attempted: sum(calls, 'attempted'), afterFirstCorrectWorker: sum(calls, 'afterFirstCorrectWorker'),
+          byAction: byKey(specialistActions, key => sum(calls.map(row => row.byAction), key)),
+          byOutcome: byKey(specialistOutcomes, key => sum(calls.map(row => row.byOutcome), key)) },
+        staffingEscalations: sum(handoffs, 'staffingEscalations'),
+        evidence: { correctSections: evidence.filter(section => section.correctAccepted > 0).length,
+          final: byKey(evidenceOutcomes, key => evidence.filter(section => section.final === key).length),
+          distinctReviewers: sum(handoffs, 'distinctReviewers'), verifiedCompletion: sum(handoffs, 'verifiedCompletion'),
+          alignedCompletion: sum(handoffs, 'alignedCompletion') }
+      }
+    })
+  } }
 }
 
 function summarize(pairs) {
@@ -72,7 +131,8 @@ function summarize(pairs) {
   }
   return {
     planned:pairs.length, matched:complete.length, priced:prices.length,
-    timed:timings.length, metered:traffic.length, base:arm('base'), new:arm('new')
+    timed:timings.length, metered:traffic.length, base:arm('base'), new:arm('new'),
+    ...summarizeHandoffs(pairs, complete)
   }
 }
 

@@ -1201,7 +1201,7 @@ function planGraphNotes(ctx: RuntimeContext, plan: RunPlan, caller: HarnessToolC
   if (shape) out.push(shape)
   // The existing tool round trip carries only actionable work. The full
   // specialist roster remains available through status and compaction.
-  if (ctx.sessionLoop && !ctx.sessionLoop.context()) out.push('Use specialist prepare. For a pending input, use when to draft without starting.')
+  if (ctx.sessionLoop && ctx.sessionLoop.suggestSpecialists?.() !== false && !ctx.sessionLoop.context()) out.push('Start independent work now with specialist prepare. Use after for dependencies. Reserve when for unconfirmed facts.')
   if (caller.agentId === ROOT_AGENT_ID && plan.status === 'active') {
     const hint = ctx.sessionLoop?.planHint?.()
     if (hint) out.push(hint)
@@ -1530,7 +1530,7 @@ export const projectMapTool = defineTool({
 export const specialistTool = defineTool({
   name: 'specialist',
   audience: 'root',
-  description: 'Prepare with name, role slug, objective, method or reuse ID, check, complexity and optional step. Use after for dependencies, when to defer. Bind project_map sources. With versioned ID revise or guide, or give evidence to release, accept, retire or retry with changed inputs or method. Refresh edited refs before acceptance. Summary is public. Use status for versions, models for eligible IDs.',
+  description: 'Prepare once per step with name, role slug, objective, method or reuse ID, check and complexity. Bind project_map sources. Use after for automatic starts and when only for provisional facts. Use the returned id (s1.1 etc). Revise drafts. Release with evidence plus handoff or inputLines. Guide live work. For a returned report give evidence to accept, retire or retry with a changed method or inputs. Refresh edited refs. Summary is public.',
   inputSchema: specialistInput,
   async handler(ctx, args, _hooks, caller) {
     if (!ctx.sessionLoop || ctx.bridgedChild || caller.agentId !== ROOT_AGENT_ID ||
@@ -1550,7 +1550,10 @@ export const completePlan = defineTool({
     const current = ctx.getPlan()
     if (!current) return 'There is no plan to complete. Give the user your final report.'
     const openSpecialists = ctx.sessionLoop?.completionRefusal(true)
-    if (openSpecialists) return 'REFUSED: ' + openSpecialists
+    if (openSpecialists) return /^(?:WAITING|RECHECK)\b/.test(openSpecialists)
+      ? openSpecialists : 'REFUSED: ' + openSpecialists
+    const review = ctx.sessionLoop?.reviewForClose?.(summary)
+    if (review?.check) return review.check
     // Required delegation (spec 5.6): a provisional root check; finalizeDelegation records the verdict at the end of the run.
     let delegationNote = ''
     if (ctx.delegation) {
@@ -1568,6 +1571,7 @@ export const completePlan = defineTool({
     const open = remainingSteps(plan)
     return (
       'Plan marked complete. Give the user your final report now.' +
+      (review?.note ? ' ' + review.note : '') +
       delegationNote +
       (open.length ? ` Note: ${open.map((s) => s.id).join(', ')} ${open.length === 1 ? 'was' : 'were'} not marked done; say why in the report.` : '')
     )

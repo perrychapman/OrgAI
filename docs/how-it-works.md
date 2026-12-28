@@ -152,9 +152,9 @@ delegation still works. Choosing **Ask one assistant** keeps the run with one as
 can prepare follow-ups while a worker is busy. A draft uses no worker slot. If a decision is pending, the
 lead can defer work that needs it and continue with independent tasks. Tell the lead when priorities change.
 
-Conflicting evidence can call for deeper reasoning. Simpler remaining work can use a lighter model.
-Active workers keep their model. A retry can use a different approach after a check fails. Role permissions,
-fixed choices, approvals and spending limits still apply. Planning and review can use tokens.
+A slow reply needs no action from you. The lead waits for the result and can keep other work moving.
+If the facts change, it checks the affected work again. A timeout alone won’t increase the model tier.
+Conflicts can call for deeper reasoning. Fixed choices, approvals and spending limits still apply.
 
 Open **Live → Plan** to see waiting work, retries and the source of a reused method. Expand an assignment to see
 its check, staffing and any reason for a change. **View agent** or **View attempt** opens the corresponding worker. **Accepted by lead**

@@ -81,7 +81,7 @@ import { firstMessageHiddenContext, spawnKnowledge, userMessageKnowledge, withSp
 import { PROVIDER_FAILED_ACTIVITY, describeTool, isAuthFailure } from './activity'
 import { WorktreeIntegrator } from './integration'
 import { orphanedAgentCopy } from './worktreeGuard'
-import { StaffingBook } from './staffingBook'
+import { StaffingBook, staffingOutcome, type StaffingOutcome } from './staffingBook'
 import { decideWithStrongerGate, recordStaffing } from './staffing'
 import type { SpecialistLaunch, SpecialistReservation } from './sessionLoopApi'
 import { buildContextPack, contextPackRefusal, contextPackResultLine, contextPackRoots, isolatedPackSummary, withContextPack, type ContextPack, type ProtectedDeepCache } from './contextPack'
@@ -721,6 +721,7 @@ class CodexSession implements RuntimeSession {
 
     this.integrator = new WorktreeIntegrator(ctx, {
       agent: (id) => this.agents.get(id),
+      verifiedFailure: (id, failed) => this.staffing.verifiedFailure(id, failed),
       setWorktree: (id, info) => {
         const a = this.agents.get(id)
         if (!a) return
@@ -963,7 +964,7 @@ class CodexSession implements RuntimeSession {
     this.partial.clear(child.id)
     this.ctx.delegation?.ended(child.id)
     this.heldReports.delete(child.id)
-    this.finishAgent(child.id)
+    this.finishAgent(child.id, 'stopped')
     child.state = 'done'
     child.activity = STOPPED_ACTIVITY
     child.endedAt = Date.now()
@@ -1440,6 +1441,7 @@ class CodexSession implements RuntimeSession {
   private noteResumed(agentId: string | undefined): void {
     if (!agentId || agentId === ROOT_AGENT_ID || !this.integrator.worktreeOf(agentId)) return
     this.integrator.agentResumed(agentId)
+    this.staffing.verifiedFailure(agentId, false)
   }
 
   /** The folder a report works in: its own worktree, else the folder its thread was started in, else the project folder. */
@@ -2571,7 +2573,7 @@ class CodexSession implements RuntimeSession {
     }
     this.ctx.delegation?.ended(agent.id)
     this.heldReports.delete(agent.id)
-    this.finishAgent(agent.id, true)
+    this.finishAgent(agent.id, 'failed')
     this.wakeReportWaiters(agent.parentId ?? ROOT_AGENT_ID, 'changed')
     if (result) agent.result = result
     agent.state = 'error'
@@ -2664,7 +2666,7 @@ class CodexSession implements RuntimeSession {
     const threadId = this.agentThread.get(agentId)
     if (u.status !== 'completed') this.ctx.delegation?.ended(agentId)
     this.heldReports.delete(agentId)
-    this.finishAgent(agentId, u.status === 'failed')
+    this.finishAgent(agentId, staffingOutcome(u.status, u.result))
     this.wakeReportWaiters(child.parentId ?? ROOT_AGENT_ID, 'changed')
     if (u.status === 'completed' || u.result) child.result = u.result
     if (u.status === 'interrupted') {
@@ -2717,7 +2719,7 @@ class CodexSession implements RuntimeSession {
     }
     this.heldReports.delete(child.id)
     const failed = d.action === 'fail'
-    this.finishAgent(child.id, failed)
+    this.finishAgent(child.id, staffingOutcome(failed ? 'failed' : 'completed', result))
     this.wakeReportWaiters(child.parentId ?? ROOT_AGENT_ID, 'changed')
     child.state = 'done'
     child.endedAt = Date.now()
@@ -3604,10 +3606,10 @@ class CodexSession implements RuntimeSession {
     this.recheckLead(parentId)
   }
 
-  /** A report's turn ended with any outcome: free its network slot and tell the staffing book whether it failed (not an interrupt). */
-  private finishAgent(agentId: string, failed = false): void {
+  /** A report's turn ended: free its network slot and record the kind of outcome. */
+  private finishAgent(agentId: string, outcome: StaffingOutcome): void {
     this.net.finish(agentId)
-    this.staffing.ended(agentId, { failed })
+    this.staffing.ended(agentId, outcome)
   }
 
   private holdReport(parentId: string, text: string, summary: string): void {
@@ -3983,7 +3985,7 @@ class CodexSession implements RuntimeSession {
       if (!child || child.state === 'error' || (child.state === 'done' && child.activity !== INTERRUPTED_ACTIVITY)) continue
       this.heldReports.delete(child.id)
       this.ctx.delegation?.ended(child.id)
-      this.finishAgent(child.id, true)
+      this.finishAgent(child.id, 'failed')
       this.setState(child.id, 'error', 'Isolated report ended when Codex restarted')
       const parentId = child.parentId ?? ROOT_AGENT_ID
       const text = reportMessage(child, { status: 'failed', error: 'Codex restarted' })

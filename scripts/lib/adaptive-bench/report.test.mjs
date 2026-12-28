@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { specialistActions, specialistOutcomes } from './handoff.mjs'
 import { scoreTrials } from './report.mjs'
 
 const suite = {round:'round1',effort:'medium',holdout:true}
@@ -62,4 +63,41 @@ test('wrong arm, wrong worker and duplicated cohorts cannot increase a score',()
   assert.equal(all.new.measured,0)
   assert.throws(()=>scoreTrials([suite,suite],good))
   assert.throws(()=>scoreTrials([{...suite,round:'../another'}],good))
+})
+
+test('optional handoff diagnostics compare matching cells and keep distinct timing denominators', () => {
+  const { results: { all }, pairs } = scoreTrials([suite], name => {
+    const row = good(name)
+    if (name.includes('-base-codex-code-change-')) return row
+    const base = name.includes('-base-')
+    const outcome = base ? 'refused-active' : 'waiting'
+    const timing = { firstWorkerLaunchMs: name.includes('-new-codex-engagement-change-') ? null : base ? 110 : 75,
+      firstCorrectResultToSettlementMs: base ? 400 : 340 }
+    const agreement = base ? 'disagrees' : 'agrees'
+    const evidence = { selected: { comparableAccepted: 1, correctAccepted: 1, final: agreement },
+      balances: { comparableAccepted: 1, correctAccepted: 1, final: 'agrees' } }
+    row.handoff = { version: 1, timing, evidence, distinctReviewers: true, verifiedCompletion: true,
+      alignedCompletion: !base, staffingEscalations: base ? 1 : 0,
+      calls: { attempted: 1, afterFirstCorrectWorker: 1,
+        byAction: Object.fromEntries(specialistActions.map(action => [action, Number(action === 'accept')])),
+        byOutcome: Object.fromEntries(specialistOutcomes.map(key => [key, Number(key === outcome)])) },
+      unknownField: 'private assessment' }
+    if (name.includes('-new-claude-engagement-change-')) row.result = 'refused-or-failed'
+    return row
+  })
+  assert.equal(all.matched, 7)
+  assert.deepEqual(all.handoff.observed, { base: 7, new: 8 })
+  assert.equal(all.handoff.matched, 6)
+  assert.equal(all.handoff.timingPairs.firstWorkerLaunchMs, 5)
+  assert.equal(all.handoff.timingPairs.firstCorrectResultToSettlementMs, 6)
+  assert.equal(all.handoff.base.meanTimingMs.firstWorkerLaunchMs, 110)
+  assert.equal(all.handoff.new.meanTimingMs.firstWorkerLaunchMs, 75)
+  assert.equal(all.handoff.base.meanTimingMs.firstWorkerRequestMs, null)
+  assert.equal(all.handoff.base.calls.byOutcome['refused-active'], 6)
+  assert.equal(all.handoff.new.calls.byOutcome.waiting, 6)
+  assert.equal(all.handoff.base.evidence.final.disagrees, 6)
+  assert.equal(all.handoff.new.evidence.correctSections, 12)
+  assert.equal(all.handoff.new.evidence.alignedCompletion, 6)
+  assert.equal(pairs.find(pair => pair.new.status === 'stopped').new.handoff.calls.attempted, 1)
+  assert.doesNotMatch(JSON.stringify(pairs), /private assessment|unknownField/)
 })

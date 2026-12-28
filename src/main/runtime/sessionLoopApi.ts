@@ -53,6 +53,13 @@ export interface SessionLoopPort {
   command(input: unknown): string
   checkedCommand?(input: unknown): Promise<string>
   completionRefusal(closingPlan?: boolean): string | undefined
+  /** Busy between reservation, provider registration and integration. */
+  handoffPending?(): boolean
+  /** One event, only while a handoff lacks a provider completion event. */
+  watchHandoff?(wake: () => void, registered: boolean): (() => void) | undefined
+  suggestSpecialists?(): boolean
+  /** A single bounded reconciliation on the existing close-plan call. */
+  reviewForClose?(summary: string): { check?: string; note?: string } | undefined
   /** A limited, tool-free first reply may warrant the existing plan reminder. */
   directReview?(): string | undefined
   /** A short, once-per-user-turn cue on the existing successful plan result. */

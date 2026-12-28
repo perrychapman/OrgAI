@@ -603,7 +603,7 @@ export const PROVIDER_RECOVERY_ACTIVITY = 'Retrying after a provider error…'
  * at every check (adapters pass getters over ctx), so RunManager's setLive re-clamp reaches a live driver.
  */
 export interface ContinuationHost {
-  sessionLoop?: Pick<import('./sessionLoopApi').SessionLoopPort, 'next' | 'delivered' | 'completionRefusal' | 'directReview' | 'coveredSteps'>
+  sessionLoop?: Pick<import('./sessionLoopApi').SessionLoopPort, 'next' | 'delivered' | 'completionRefusal' | 'directReview' | 'coveredSteps' | 'handoffPending' | 'watchHandoff'>
   kind: RunKind
   readonly autoContinue?: boolean
   readonly maxAutoContinues?: number
@@ -675,6 +675,7 @@ export class ContinuationDriver {
   private turnsWithoutPlan = 0
   private limitWarned = false
   private evaluating = false
+  private unwatchHandoff?: () => void
   /** The newest root turn generation reported (turnEnded / skipTurn). */
   private currentTurnGen = 0
   /** The newest generation evaluated without a nudge (or skipped); -1 = none yet, or unsettled by a user message. */
@@ -747,7 +748,7 @@ export class ContinuationDriver {
 
   /** No timer, no evaluation in flight, and `gen` was evaluated without a nudge (or skipped, or the driver is off). */
   isSettledForTurn(gen: number): boolean {
-    return !this.watch && !this.timer && !this.evaluating && this.lastEvaluatedTurnGen === gen
+    return !this.watch && !this.unwatchHandoff && !this.timer && !this.evaluating && this.lastEvaluatedTurnGen === gen
   }
 
   private markSettled(gen: number): void {
@@ -905,7 +906,7 @@ export class ContinuationDriver {
 
   /** The user interrupted the turn: no automatic continues until they send a message. */
   hold(): void {
-    const pending = !!this.timer || !!this.watch?.waiting
+    const pending = !!this.timer || !!this.watch?.waiting || !!this.unwatchHandoff
     this.cancel()
     this.held = true
     // A held run never nudges: a turn end still waiting for its evaluation is settled now.
@@ -919,7 +920,7 @@ export class ContinuationDriver {
 
   dispose(): void {
     this.disposed = true
-    const pending = !!this.timer || !!this.watch?.waiting
+    const pending = !!this.timer || !!this.watch?.waiting || !!this.unwatchHandoff
     this.cancel()
     if (pending) this.markSettled(this.currentTurnGen)
   }
@@ -960,7 +961,13 @@ export class ContinuationDriver {
     if (!watch.result) watch.poll.report?.('stopped')
   }
 
+  private cancelHandoff(): void {
+    this.unwatchHandoff?.()
+    this.unwatchHandoff = undefined
+  }
+
   private cancel(keepWatch = false): void {
+    this.cancelHandoff()
     if (!keepWatch) this.stopWatch()
     else if (this.watch) this.watch.waiting = false
     if (this.timer) clearTimeout(this.timer)
@@ -973,6 +980,7 @@ export class ContinuationDriver {
    */
   async evaluate(): Promise<NudgeDecision> {
     const gen = this.currentTurnGen
+    this.cancelHandoff()
     this.evaluating = true
     let sent = false
     try {
@@ -981,7 +989,7 @@ export class ContinuationDriver {
       return result.decision
     } finally {
       this.evaluating = false
-      if (!sent && !this.watch && !this.timer && gen === this.currentTurnGen) this.markSettled(gen)
+      if (!sent && !this.watch && !this.unwatchHandoff && !this.timer && gen === this.currentTurnGen) this.markSettled(gen)
     }
   }
 
@@ -990,12 +998,17 @@ export class ContinuationDriver {
     const stored = this.host.getPlan()
     // Plan first 'approve': an unapproved active plan is no plan to the driver (same rule as nextNudge).
     const plan = drivablePlan(this.host.planning, stored)
+    const reports = this.host.liveReports()
+    const pendingHandoff = !!plan && this.host.sessionLoop?.handoffPending?.()
     const input: NudgeInput = {
       plan,
       kind: this.host.kind,
       autoContinue: this.host.autoContinue !== false,
       maxAutoContinues: this.host.maxAutoContinues ?? DEFAULT_MAX_AUTO_CONTINUES,
-      liveReports: this.host.liveReports(),
+      // An adapter can have zero registered reports while its specialist
+      // launch/merge is in flight. Treat that gap as busy for ordinary
+      // continuation, while still allowing independent ready work and review.
+      liveReports: reports || (pendingHandoff ? 1 : 0),
       pendingInteractions: this.host.pendingInteractions(),
       rateLimited: this.host.rateLimited(),
       stopping: this.held || this.host.stopping(),
@@ -1043,6 +1056,22 @@ export class ContinuationDriver {
     const opportunity = !watch && !ciResult && plan?.status === 'active' &&
       plan.autoContinues < input.maxAutoContinues && !nudgeBlocked({ ...input, liveReports: 0 })
       ? this.host.sessionLoop?.next() : undefined
+    if ((pendingHandoff || input.pendingInteractions) && !watch && !ciResult && !opportunity &&
+        decision.kind === 'none' && plan?.status === 'active' &&
+        !nudgeBlocked({ ...input, liveReports: 0, pendingInteractions: 0 })) {
+      // A provider can register a child before it confirms the first turn.
+      // Watching a handoff is free. Only delivery needs a clear decision
+      // queue. The event triggers a normal evaluation with all gates.
+      const gen = this.currentTurnGen
+      this.unwatchHandoff = this.host.sessionLoop?.watchHandoff?.(() => {
+        this.unwatchHandoff = undefined
+        if (this.disposed || this.held || gen !== this.currentTurnGen || this.timer) return
+        this.timer = setTimeout(() => {
+          this.timer = null
+          void this.evaluate()
+        }, this.waitMs())
+      }, reports > 0)
+    }
     // A previous handoff already asked the lead to decide what to do. A
     // second "finish" request cannot pass complete_plan until that decision
     // changes. Still service CI and independent work in the ordinary way.

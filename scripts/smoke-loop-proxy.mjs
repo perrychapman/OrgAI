@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { holdFirstReport, waitForChecking } from './lib/loop-bench/delayed-report.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const token = 'orgai-loopback-placeholder'
@@ -21,8 +22,11 @@ const models = [leadModel, ...cases.map(item => item.model)]
 const fixture = 'orgai-local-specialist-probe-'
 const leadMarker = 'OrgAI local proxy fixture lead.'
 const workerMarker = 'OrgAI local proxy fixture specialist.'
-const [planTool, updateTool, mapTool, specialistTool] = ['set_plan', 'update_plan', 'project_map', 'specialist'].map(name => 'mcp__orgai__' + name)
-const allowTools = [planTool, updateTool, mapTool, specialistTool]
+const [planTool, updateTool, mapTool, specialistTool, completeTool] =
+  ['set_plan', 'update_plan', 'project_map', 'specialist', 'complete_plan'].map(name => 'mcp__orgai__' + name)
+const allowTools = [planTool, updateTool, mapTool, specialistTool, completeTool]
+const gatewayPath = '/ai-gateway/anthropic'
+const prematureEvidence = 'PREMATURE FIXTURE CHECK'
 const mapRoleTools = ['Read', 'Glob', 'Grep']
 const sourceFile = 'loop-total.ts'
 const sourceLine = 'export const LOOPBACK_TOTAL = 17'
@@ -97,34 +101,46 @@ function sendMessage(res, body, block, serial) {
   res.end(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''))
 }
 
-function toolResult(body, id) {
+function toolResult(body, id, successful = false) {
   const block = body.messages.flatMap(message => Array.isArray(message.content) ? message.content : [])
     .find(block => block.type === 'tool_result' && block.tool_use_id === id)
   check(block, 'missing-messages-tool-result')
+  if (successful) check(!block.is_error, 'messages-tool-result-is-error')
   return typeof block.content === 'string' ? block.content : block.content?.map(part => part.text ?? '').join('') ?? ''
 }
 
 function verifyTranscript(record) {
   const transcript = record?.transcript ?? []
   const uses = transcript.filter(({ block }) => block.kind === 'tool_use' && [mapTool, specialistTool].includes(block.name))
+  const actions = uses.filter(({ block }) => block.name === specialistTool).map(({ block }) => block.input?.action)
   check(uses.filter(({ block }) => block.name === mapTool).length === 1 &&
-    uses.filter(({ block }) => block.name === specialistTool).length === cases.length + 1, 'missing-persisted-tool-calls')
+    actions.filter(action => action === 'prepare').length === cases.length + 1 &&
+    actions.filter(action => action === 'accept').length === cases.length + 1, 'missing-persisted-tool-calls')
+  const early = uses.find(({block}) => block.input?.action === 'accept')?.block
   let refusals = 0
   for (const { agentId, block } of uses) {
     const lookup = block.name === mapTool
-    const expected = lookup ? { mode: 'find' } : { action: 'prepare' }
-    check(agentId === 'root' && JSON.stringify(block.input) === JSON.stringify(expected), 'private-tool-input-persisted')
+    const input = block.input
+    check(agentId === 'root' && (lookup ? JSON.stringify(input) === '{"mode":"find"}' :
+      JSON.stringify(input) === '{"action":"prepare"}' ||
+      (input?.action === 'accept' && /^s\d+\.\d+$/.test(input.id) && Object.keys(input).length === 2)), 'private-tool-input-persisted')
     const result = transcript.find(({ agentId, block: entry }) =>
       agentId === 'root' && entry.kind === 'tool_result' && entry.toolUseId === block.id)?.block
     if (result?.isError) refusals++
-    check(result?.content === (lookup ? 'Project map consulted.' : result?.isError ? 'Specialist request declined.' :
-      'Specialist request recorded. See Plan for details.') && !result.parts, 'private-tool-result-persisted')
+    if (block === early) {
+      check(!result?.isError && result?.content === 'Waiting for the specialist.' && !result.parts, 'incorrect-waiting-receipt')
+    } else {
+      check(result?.content === (lookup ? 'Project map consulted.' : result?.isError ? 'Specialist request declined.' :
+        'Specialist request recorded. See Plan for details.') && !result.parts, 'private-tool-result-persisted')
+    }
   }
   const saved = JSON.stringify(record)
-  check(refusals === 1 && !saved.includes(token) && !saved.includes(sourceLine) && !saved.includes(sourceFile), 'private-source-persisted')
+  check(refusals === 1 && !saved.includes(token) && !saved.includes(sourceLine) && !saved.includes(sourceFile) &&
+    !saved.includes(prematureEvidence), 'private-source-persisted')
 }
 
-function fixtureServer(fail, record) {
+function fixtureServer(fail, record, aborted) {
+  const firstReport = holdFirstReport(aborted)
   const specialist = (item, ref) => ({ name: specialistTool, input: {
     action: 'prepare', role: 'checker', name: `Check ${item.step}`, step: item.step, complexity: 'simple',
     objective: `${fixture}${item.step}: Review the supplied synthetic fixture.`,
@@ -134,6 +150,9 @@ function fixtureServer(fail, record) {
   const invalidRef = specialist(cases[0], 'm99')
   const revise = { name: updateTool, input: { steps: [{ id: 'p2', work: { evidence: 'conflicting' } }] } }
   const release = { name: updateTool, input: { steps: [{ id: 'p3', status: 'done' }] } }
+  const accept = evidence => ({ name: specialistTool, input: { action: 'accept', evidence } })
+  const earlyAccept = accept(prematureEvidence)
+  const [acceptFirst, acceptSecond] = cases.map(item => accept(item.result))
   const calls = [
     lookup,
     { name: planTool, input: { goal: 'Check two fixture tasks', steps: [
@@ -142,12 +161,17 @@ function fixtureServer(fail, record) {
     invalidRef,
     ...cases.map(item => specialist(item, 'm1')),
     revise,
-    release
+    earlyAccept,
+    acceptFirst,
+    release,
+    acceptSecond,
+    { name: updateTool, input: { steps: cases.map(item => ({ id: item.step, status: 'done' })) } },
+    { name: completeTool, input: { summary: 'The two fixture checks passed.' } }
   ]
-  let lookupId, invalidRefId, baseline
+  let lookupId, invalidRefId, baseline, activeCheck, acceptance
   const server = createServer(async (req, res) => {
     try {
-      const route = /^\/fixture\/v1\/messages(\/count_tokens)?(?:\?beta=true)?$/.exec(req.url)
+      const route = /^\/ai-gateway\/anthropic\/v1\/messages(\/count_tokens)?(?:\?beta=true)?$/.exec(req.url)
       check(route && req.method === 'POST' && req.headers.authorization === `Bearer ${token}` &&
         !req.headers['x-api-key'] && req.socket.remoteAddress === '127.0.0.1', 'unexpected-proxy-request')
       const serial = ++observed.requests
@@ -172,8 +196,11 @@ function fixtureServer(fail, record) {
         const user = JSON.stringify(body.messages.filter(message => message.role === 'user'))
         const item = cases.find(candidate => user.includes(fixture + candidate.step))
         check(item, 'unidentified-specialist-request')
+        check(!observed.messages.some(row => row.complexity === item.complexity), 'duplicate-worker-request')
         if (item.step === 'p2') {
-          check(observed.reassessment && record()?.plan?.steps.find(step => step.id === 'p3')?.status === 'done',
+          const current = record()
+          check(observed.reassessment && current?.plan?.steps.find(step => step.id === 'p3')?.status === 'done' &&
+            current.sessionLoop?.specialists.find(row => row.stepId === cases[0].step)?.phase === 'accepted',
             'dependent-specialist-launched-before-release')
         }
         check(observed.invalidRefRejected && user.includes(procedureText) && !wire.includes(sourceLine) && !wire.includes(sourceFile),
@@ -185,6 +212,7 @@ function fixtureServer(fail, record) {
         const mode = body.thinking?.type
         const thinking = ['enabled', 'adaptive', 'disabled'].includes(mode) ? mode : mode == null ? null : 'unexpected'
         observed.messages.push({ complexity: item.complexity, model, effort, thinking })
+        if (item.step === cases[0].step) await firstReport.hold()
         sendMessage(res, body, { type: 'text', text: item.result }, serial)
       } else if (system.includes(leadMarker)) {
         check(body.model === leadModel, 'unexpected-lead-model')
@@ -197,12 +225,28 @@ function fixtureServer(fail, record) {
           observed.mapLookup = true
         }
         if (invalidRefId && !observed.invalidRefRejected) {
-          const refusal=toolResult(body,invalidRefId)
-          check(/^REFUSED:/.test(refusal) && refusal.includes('m99') && refusal.includes('project_map'),'unissued-source-accepted')
+          const refusal = toolResult(body, invalidRefId)
+          check(/^REFUSED:/.test(refusal) && refusal.includes('m99') && refusal.includes('project_map'), 'unissued-source-accepted')
           observed.invalidRefRejected = true
+        }
+        if (activeCheck && !observed.inFlightRecheck) {
+          const receipt = toolResult(body, activeCheck.toolId, true)
+          check(/^WAITING\b/.test(receipt) && receipt.includes(activeCheck.version) && /\bnothing was accepted\b/i.test(receipt),
+            'early-acceptance-did-not-wait')
+          const item = record()?.sessionLoop?.specialists.find(row => row.stepId === cases[0].step)
+          check(item?.phase === 'running' && `${item.id}.${item.revision}` === activeCheck.version &&
+            item.agentId === activeCheck.agentId && item.attempts === 1, 'early-acceptance-changed-active-worker')
+          observed.inFlightRecheck = true
+          firstReport.release()
+        }
+        if (acceptance) {
+          const receipt = toolResult(body, acceptance.toolId, true)
+          check(receipt.startsWith(`Lead accepted ${acceptance.version}.`), 'worker-result-was-not-accepted')
+          acceptance = undefined
         }
         const call = calls[observed.leadMessages++]
         const toolId = `toolu_fixture_${serial}`
+        let input = call?.input
         if (call) {
           const tool = body.tools?.find(tool => tool.name === call.name)
           check(tool, 'missing-fixture-tool')
@@ -216,12 +260,15 @@ function fixtureServer(fail, record) {
               procedure.every(step => properties?.procedure?.items?.enum?.includes(step)), 'missing-messages-specialist-schema')
             invalidRefId = toolId
           }
-          if (call === revise || call === release) {
+          if (call === revise || call === earlyAccept) {
+            if (call === revise) await firstReport.waitForRequest()
             const current = record()
             const item = current?.sessionLoop?.specialists.find(row => row.stepId === 'p2')
             check(item?.phase === 'preparing' && item.attempts === 0 && item.waitingOn?.join() === 'p3',
               'dependent-specialist-was-not-waiting')
             if (call === revise) {
+              check(current.sessionLoop.specialists.find(row => row.stepId === cases[0].step)?.phase === 'running',
+                'worker-did-not-overlap-reassessment')
               check(item.complexity === 'simple' && item.model === cases[0].model && item.tier === 'fast' && item.effort === 'low',
                 'wrong-staffing-before-reassessment')
               baseline = { id: item.id, revision: item.revision }
@@ -234,9 +281,27 @@ function fixtureServer(fail, record) {
               observed.reassessment = { from: 'simple', to: item.complexity, adjustment: item.adjustment }
             }
           }
+          if (call === earlyAccept) {
+            const current = record()
+            const item = current?.sessionLoop?.specialists.find(row => row.stepId === cases[0].step)
+            check(item?.phase === 'running' && item.attempts === 1 && item.agentId && !current.agents[item.agentId]?.result,
+              'early-acceptance-was-not-in-flight')
+            const version = `${item.id}.${item.revision}`
+            activeCheck = { toolId, version, agentId: item.agentId }
+            input = { ...input, id: version }
+          }
+          if (call === acceptFirst || call === acceptSecond) {
+            const expected = cases[call === acceptFirst ? 0 : 1]
+            const item = await waitForChecking(record, expected.step, aborted)
+            const version = `${item.id}.${item.revision}`
+            check(record().agents[item.agentId]?.result === expected.result && (call !== acceptFirst ||
+              (version === activeCheck.version && item.agentId === activeCheck.agentId)), 'unexpected-worker-result')
+            acceptance = { toolId, version }
+            input = { ...input, id: version }
+          }
         }
-        sendMessage(res, body, call ? { type: 'tool_use', id: toolId, ...call }
-          : { type: 'text', text: 'Fixture lead is waiting for specialist results.' }, serial)
+        sendMessage(res, body, call ? { type: 'tool_use', id: toolId, name: call.name, input }
+          : { type: 'text', text: 'The two fixture checks passed.' }, serial)
       } else {
         throw new Refusal('unexpected-auxiliary-message')
       }
@@ -271,7 +336,7 @@ function guardClaude(ClaudeSession, config, socket, fail) {
     env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1'
     options.settingSources = []
     options.persistSession = false
-    options.maxTurns = 12
+    options.maxTurns = 15
     options.stderr = () => {}
     options.tools = []
     options.allowedTools = this.ctx.bridgedChild ? [] : allowTools
@@ -318,7 +383,7 @@ async function main() {
   process.once('SIGINT', signal)
   process.once('SIGTERM', signal)
   const timeout = setTimeout(() => fail('timeout'), 40_000)
-  const server = fixtureServer(fail, () => runId && manager.get(runId))
+  const server = fixtureServer(fail, () => runId && manager.get(runId), aborted)
   try {
     await new Promise((resolve, reject) => {
       server.once('error', reject)
@@ -347,7 +412,7 @@ async function main() {
     const projects = new ProjectStore(dataDir, { home: scratch })
     const project = projects.save(fixtureProject(cwd))
     const tierModels = Object.fromEntries(cases.map(item => [item.tier, item.model]))
-    const proxy = { id: connectionId, name: 'Loopback fixture', kind: 'openai-compatible', anthropicBaseUrl: `${socket}/fixture`, hasApiKey: true, tierModels }
+    const proxy = { id: connectionId, name: 'Loopback fixture', kind: 'openai-compatible', anthropicBaseUrl: socket + gatewayPath, hasApiKey: true, tierModels }
     const connection = {
       connection: connectionId, adapter: 'claude', tierModels, models,
       env: { ANTHROPIC_BASE_URL: proxy.anthropicBaseUrl, ANTHROPIC_AUTH_TOKEN: token,
@@ -381,11 +446,11 @@ async function main() {
       const record = manager.get(run.id)
       const specialists = record?.sessionLoop?.specialists ?? []
       check(!specialists.some(item => item.phase === 'blocked' || item.phase === 'failed'), 'specialist-did-not-finish')
-      if (specialists.length === cases.length && specialists.every(item => item.phase === 'checking')) {
+      if (record?.plan?.status === 'done' && ['idle', 'finished'].includes(record.summary.status)) {
         for (const expected of cases) {
           const item = specialists.find(specialist => specialist.stepId === expected.step)
           const row = record.staffing?.assignments.find(assignment => assignment.agentId === item?.agentId)
-          check(item?.complexity === expected.complexity && item.attempts === 1 && row?.model === expected.model &&
+          check(item?.phase === 'accepted' && item.complexity === expected.complexity && item.attempts === 1 && row?.model === expected.model &&
             row.effort === expected.effort && row.tier === expected.tier &&
             record.agents[item.agentId]?.result === expected.result, 'unexpected-specialist-assignment')
           check(item.practice?.sources === 1 && JSON.stringify(item.practice.steps) === JSON.stringify(procedure), 'unbound-specialist-practice')
@@ -401,7 +466,9 @@ async function main() {
       check(requests.every(row => row.effort === item.effort), 'proxy-effort-mismatch')
     }
     check(observed.reassessment, 'missing-adaptive-reassessment')
+    check(observed.inFlightRecheck, 'missing-in-flight-recheck')
     check(observed.mapLookup && observed.invalidRefRejected, 'incomplete-project-map-fixture')
+    check(manager.get(run.id)?.plan?.steps.every(step => step.status === 'done'), 'incomplete-fixture-plan')
     verifiedRunId = run.id
   } finally {
     clearTimeout(timeout)
@@ -409,10 +476,17 @@ async function main() {
     process.removeListener('SIGTERM', signal)
     const cleanup = new AbortController()
     try {
-      if (manager) await Promise.race([
-        manager.stopAll({ reason: 'quit' }),
-        sleep(4000, null, { signal: cleanup.signal }).then(() => { throw new Refusal('forced-cleanup') })
-      ])
+      if (manager) {
+        try {
+          await Promise.race([
+            manager.stopAll({ reason: 'quit' }),
+            sleep(4000, null, { signal: cleanup.signal }).then(() => { throw new Refusal('forced-cleanup') })
+          ])
+        } catch (error) {
+          if (!failure) throw error
+          observed.cleanupFailed = true
+        }
+      }
       if (verifiedRunId) {
         stage = 'transcript'
         verifyTranscript(store.getRecord(verifiedRunId))

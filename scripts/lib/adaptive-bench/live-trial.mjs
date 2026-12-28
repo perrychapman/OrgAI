@@ -1,4 +1,5 @@
 import { fieldChecks, gradeDeliverable, liveCase, readDeliverable, sections, wireFormat } from './live-cases.mjs'
+import { comparableEvidence, countSpecialistCalls, evidenceAgreement, reviewerSections } from './handoff.mjs'
 import { holdoutCase } from './holdout.mjs'
 
 const efforts = ['low', 'medium', 'high']
@@ -9,7 +10,6 @@ const routes = {
 const limits = { workerStarts: 5, workerTurns: 6, workerThreadTurns: 2, leadTurns: 12, toolCalls: 44,
   claudeWorkerTurns: 4, claudeLeadTurns: 28 }
 const active = new Set(['starting', 'running'])
-const workerChecks = ['selected', 'balances']
 const knownTypes = ['simple', 'standard', 'complex', 'critical']
 const knownTiers = ['fast', 'everyday', 'deep', 'top']
 const knownSources = ['orchestrator', 'profile', 'role', 'clamped', 'plan-guard', 'escalated']
@@ -81,6 +81,7 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
   const nativeReservations = new Map()
   const threads = new Map()
   const blocked = new Map()
+  const specialistCalls = countSpecialistCalls(limits.toolCalls)
   let startAt
   let updateAt
   let updateBoundary
@@ -186,7 +187,7 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
     return !worker.usageMismatch
   }
 
-  function snapshot(record, now = Date.now()) {
+  function snapshot(record, now = Date.now(), settled = false) {
     const specialists = record?.sessionLoop?.specialists ?? []
     const itemsByWorker = new Map(specialists.flatMap(s => (s.workers ?? (s.agentId ? [s.agentId] : [])).map(id => [id, s])))
     const staffing = record?.staffing?.assignments ?? []
@@ -207,8 +208,10 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
     const grades = []
     let firstUseful
     let firstSource
+    let firstCorrectWorkerAt
     const firstBySection = new Map()
     const accepted = new Map()
+    const acceptedEvidence = new Map(reviewerSections.map(section => [section, []]))
     for (const worker of attempts) {
       const { id } = worker
       const agent = record?.agents[id]
@@ -220,19 +223,28 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
       const oldChecks = gradeDeliverable(answer.value, fixture.draft)
       const isAccepted = item?.phase === 'accepted' && item.agentId === id
       const verifiedSections = sections.filter(section => verified(checks, section))
-      const superseded = variant === 'change' && workerChecks.some(section => verified(oldChecks, section) && !verified(checks, section))
+      const superseded = variant === 'change' && reviewerSections.some(section => verified(oldChecks, section) && !verified(checks, section))
       const hasOutcome = agent?.state === 'done' && validTime(agent.endedAt)
       const endedAt = hasOutcome ? agent.endedAt : undefined
       const when = endedAt === undefined ? null : span(startAt, endedAt)
-      if (when !== null && verifiedSections.length && (firstUseful === undefined || when < firstUseful)) {
-        firstUseful = when
-        firstSource = 'reviewer'
+      if (when !== null && verifiedSections.length) {
+        firstCorrectWorkerAt = Math.min(firstCorrectWorkerAt ?? endedAt, endedAt)
+        if (firstUseful === undefined || when < firstUseful) {
+          firstUseful = when
+          firstSource = 'reviewer'
+        }
       }
-      for (const section of workerChecks) {
-        if (!hasOutcome || !verified(checks, section)) continue
+      const acceptedFresh = isAccepted && (variant === 'stable' || worker.afterUpdate)
+      for (const section of reviewerSections) {
+        if (!hasOutcome) continue
+        if (acceptedFresh) {
+          const evidence = comparableEvidence(answer.value?.[section], section)
+          if (evidence !== undefined) acceptedEvidence.get(section).push(evidence)
+        }
+        if (!verified(checks, section)) continue
         const current = firstBySection.get(section)
         if (worker.afterUpdate && (!current || worker.index < current.index)) firstBySection.set(section, worker)
-        if (isAccepted && (variant === 'stable' || worker.afterUpdate)) {
+        if (acceptedFresh) {
           const candidates = accepted.get(section) ?? new Set()
           candidates.add(id)
           accepted.set(section, candidates)
@@ -289,8 +301,33 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
     const firstTarget = ranked.length && (ranked.length === 1 || ranked[0][1].index !== ranked[1][1].index) ? ranked[0][0] : null
     const waitingMs = blockedMs + [...blocked.values()].reduce((sum, since) => sum + span(since, now), 0)
     const retryCount = specialists.reduce((n, s) => n + Math.max(0, s.attempts - 1), 0)
+    const elapsedMs = span(startAt, now)
+    const finalAt = replies.at(-1)?.at
+    const evidence = Object.fromEntries(reviewerSections.map(section => {
+      const answers = acceptedEvidence.get(section)
+      return [section, { comparableAccepted: answers.length, correctAccepted: accepted.get(section)?.size ?? 0,
+        final: evidenceAgreement(reply, section, answers) }]
+    }))
+    const handoff = {
+      version: 1,
+      timing: {
+        firstWorkerLaunchMs: grades[0]?.startMs ?? null,
+        firstWorkerRequestMs: span(startAt, Math.min(...attempts.map(worker => worker.firstWireAt ?? Infinity))),
+        firstCorrectResultMs: firstUseful ?? null,
+        firstCorrectWorkerResultMs: span(startAt, firstCorrectWorkerAt),
+        firstCorrectWorkerToFinalMs: finalAt >= firstCorrectWorkerAt ? span(firstCorrectWorkerAt, finalAt) : null,
+        firstCorrectResultToSettlementMs: settled && elapsedMs !== null && firstUseful !== undefined && elapsedMs >= firstUseful
+          ? elapsedMs - firstUseful : null
+      },
+      calls: specialistCalls.metrics(firstCorrectWorkerAt),
+      staffingEscalations: grades.filter(grade => grade.staffingSource === 'escalated').length,
+      evidence,
+      distinctReviewers: independentChecks,
+      verifiedCompletion,
+      alignedCompletion: verifiedCompletion && reviewerSections.every(section => evidence[section].final === 'agrees')
+    }
     Object.assign(telemetry, {
-      elapsedMs: span(startAt, now), firstVerifiedMs: firstUseful ?? null, firstVerifiedSource: firstSource ?? null,
+      elapsedMs, firstVerifiedMs: firstUseful ?? null, firstVerifiedSource: firstSource ?? null, handoff,
       updateMs: span(startAt, updateAt), userUpdates: updateSent ? 1 : 0,
       updateAttempted: updateAt !== undefined,
       rank: { timeSensitiveSection: fixture.first, firstVerifiedAssignmentStartedAfterUpdate: firstTarget,
@@ -411,6 +448,7 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
     },
     ownsWorker(id) { return workers.has(id) },
     checkWorkerUsage,
+    observeTool: specialistCalls.observe,
     observe(event) {
       if (event.type === 'run.loop') observeLoop(event.loop, Date.now())
       if (updateAt !== undefined && event.type === 'transcript' && event.entry.agentId === 'root' &&

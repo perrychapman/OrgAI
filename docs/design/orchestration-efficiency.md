@@ -629,13 +629,13 @@ answer the card) and logs that.
   built by RunManager on another connection, and a pick would have to cross `bridge.spawn`. Mock implements the
   whole path.
 - Bookkeeping shared by the three adapters is `runtime/staffingBook.ts`, pure like the resolver: which plan step a
-  spawn belongs to, the tier its parent resolved to (the ceiling of an `inherit` role), and retries. A spawn for a
-  step that is still open after its earlier attempt failed is a retry and goes one step up, at most twice per step
-  id whatever edits the step's title or role get. After an attempt that ended without failure the next spawn is a
-  plain new attempt: raising it is the orchestrator's call, on the spawn or on the step (the review of 2026-11-10
-  found that any ended attempt counted, so a report that succeeded on a step not yet marked done raised the next
-  one). A spawn while an attempt is live shares the step (fan-out) and its pick. The adapters keep only the
-  mechanics.
+  spawn belongs to, the tier its parent resolved to (the ceiling of an `inherit` role), and retries.
+  Ordinary reports keep their previous configuration on unchanged work, subject to current controls and
+  explicit choices. A changed assessment is a fresh decision. A completed report can justify escalation
+  after a configured project test produces a concrete assertion failure. The cap follows the step ID through
+  title or role edits. Switching between ordinary reports and specialists starts a fresh staffing decision.
+  Specialist retries follow the current assessment in the session controller. A spawn while an attempt is
+  live shares the step (fan-out) and its pick.
 - The rubric (about eight lines in the root prompt, and an explicit instruction to set model and effort on every
   spawn, which the SDK tool otherwise discourages):
   - fast: search, mechanical edits, running checks, summaries;
@@ -644,7 +644,7 @@ answer the card) and logs that.
   - effort low for mechanical work, medium by default, high where the reasoning is subtle;
   - on the critical path prefer a higher tier at lower effort to a lower tier at high effort; off it, prefer the
     cheaper tier, since it has slack.
-- Escalation: a step whose result fails verification or comes back unresolved may be retried one step up in tier or
+- After a verified failure an ordinary step may be retried one step up in tier or
   in effort, at most twice, never past the ceiling. xhigh and max are reached only this way or on a `fixed` role.
   `top` is never picked automatically.
 - The root: tier and effort from the chart. On Claude the effort is applied for the first time (section 2).

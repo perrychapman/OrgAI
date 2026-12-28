@@ -47,7 +47,8 @@ export interface StaffingBookDeps {
   plan(): RunPlan | undefined
   /** The project profile's default for a role (spec 4.5, phase 4 supplies it; absent today). */
   profile?(roleId: string): StaffingRequest | undefined
-  retryEscalation?(agentId:string):boolean
+  /** Recheck that the native attempt still supports a verification-based escalation. */
+  retryEscalation?(agentId: string): boolean
   learnedStaffing?(roleId:string, title:string | undefined, models:Partial<Record<ModelTier,string>>): StaffingRequest | undefined
   /** The run's staffing goal (RuntimeContext.staffingGoal over the project's), read live at each decision. Absent = balanced. */
   goal?(): StaffingGoal | undefined
@@ -87,7 +88,7 @@ export interface SpawnDecision {
   resolved: ResolvedStaffing
   /** The plan step the spawn is bound to; undefined when no open step names the role. */
   stepId?: string
-  /** True when the spawn retries a step whose earlier attempts have all ended (escalated, or at the retry limit). */
+  /** True when a spawn repeats a failed, stopped or unproductive attempt of the same step. */
   retry: boolean
   /** staffingLabel(resolved): the short text for the spawn's result and logs, e.g. "everyday / medium (chosen by the orchestrator)". */
   label: string
@@ -95,19 +96,29 @@ export interface SpawnDecision {
 
 type AttemptState = 'decided' | 'live' | 'ended'
 
+/** An execution failure or interrupted report cannot establish that a stronger model would help. */
+export type StaffingOutcome = 'returned' | 'no-result' | 'stopped' | 'failed'
+
+export function staffingOutcome(status: 'completed' | 'failed' | 'interrupted' | 'stopped', result?: string): StaffingOutcome {
+  if (status === 'completed') return result?.trim() ? 'returned' : 'no-result'
+  return status === 'failed' ? 'failed' : 'stopped'
+}
+
 interface Attempt {
   key: string
   roleId: string
   stepId?: string
+  specialist: boolean
   state: AttemptState
   agentId?: string
   resolved: ResolvedStaffing
   /** The step's staff tier / effort when this attempt was decided (to see an orchestrator edit on a retry). */
   staffAt?: StaffingRequest
+  assessmentAt?: ReturnType<typeof planAssessment>
   /** This attempt was a retry that passed escalatedFrom (counts toward STAFFING_ESCALATIONS_MAX). */
   escalated: boolean
-  /** The agent ended in failure (`ended(id, { failed: true })`); only a failed last attempt makes the next spawn a retry. */
-  failed?: boolean
+  outcome?: StaffingOutcome
+  verificationFailed?: boolean
   /** Order in which attempts ended (`ended`); the step is judged by the attempt with the highest. */
   endSeq?: number
   seq: number
@@ -158,13 +169,10 @@ export class StaffingBook {
    * decision is remembered under `input.key` until `started` or `cancel`. Binding, in this order:
    * 1. A step never attempted: staffRequestForSpawn(plan, role.slug, <steps with any attempt>, onCall) (ready steps
    *    first, then any open step naming the role; `requested` = onCall over the step's staff). The step's first attempt.
-   * 2. The first open (pending or in_progress) step naming the role whose attempts have all ended. When its last attempt
-   *    did not fail (`ended(id, { failed })`) the spawn is a plain new attempt: `requested` = onCall over the step's
-   *    staff, no raise, not counted as an escalation, `retry` false. When it failed, it is a retry: the first
-   *    STAFFING_ESCALATIONS_MAX retries (counted per step id for the life of the book, surviving title and role edits and plan changes) pass `escalatedFrom` = the last attempt's resolved tier and effort, and a
-   *    `requested` only from onCall and from step staff fields the orchestrator changed since the last attempt was
-   *    decided (resolveStaffing raises nothing for a request equal to the previous attempt). Later retries resolve to
-   *    the last attempt's values (onCall may only lower them) with a note that the limit is reached.
+   * 2. The first open step naming the role whose attempts have all ended. Native reports keep the previous settings
+   *    unless the plan or spawn changes a pin or a check supports an escalation. An eligible escalation passes the
+   *    previous configuration to the shared resolver, at most STAFFING_ESCALATIONS_MAX times per step id.
+   *    Specialists retain their separately managed retry policy.
    * 3. Fan-out: the first open step naming the role with a decided or live attempt; the spawn shares it, `requested` =
    *    onCall over the step's staff, not a retry.
    * 4. No step: `requested` = onCall.
@@ -186,6 +194,7 @@ export class StaffingBook {
     let escalatedFrom: StaffingRequest | undefined
     let retry = false
     let atLimit = false
+    let reuseNative = false
 
     // 1. A step never attempted.
     // A specialist can be prepared for a later step of the same role. Never
@@ -211,30 +220,50 @@ export class StaffingBook {
       const state = again ? this.steps.get(again.id)! : undefined
       // The attempt that ended last (not the one decided last): fan-out attempts can end in any order.
       const last = state?.attempts.reduce<Attempt | undefined>((m, a) => (!m || (a.endSeq ?? 0) >= (m.endSeq ?? 0) ? a : m), undefined)
-      if (again && last && !last.failed) {
+      if (again && last) {
         step = again
         stepId = again.id
-        requested = req(onCall?.tier ?? again.staff?.tier, onCall?.effort ?? again.staff?.effort)
-      } else if (again && state) {
-        step = again
-        stepId = again.id
-        retry = true
-        const lastTier = last?.resolved.tier
-        const lastEffort = last?.resolved.effort
-        if (last?.agentId && this.deps.retryEscalation?.(last.agentId) === false) {
-          requested = req(lastTier,lastEffort)
+        const specialist = input.specialistStep !== undefined
+        const lastFailed = last.outcome === 'failed'
+        retry = specialist ? lastFailed : last.outcome !== 'returned' || last.verificationFailed === true
+        const lastTier = last.resolved.tier
+        const lastEffort = last.resolved.effort
+        const tierEdited = again.staff?.tier !== last.staffAt?.tier
+        const effortEdited = again.staff?.effort !== last.staffAt?.effort
+        const level = !specialist && plan && plan.approvedAt == null ? planAssessment(again, plan) : undefined
+        const refreshed = specialist !== last.specialist || (!specialist && level !== last.assessmentAt)
+        // SessionLoop assesses a specialist retry before this adapter call.
+        // Never raise it again in the native path, including after a declined
+        // stronger-model question or a delivery error.
+        const mayEscalate = !specialist && !refreshed && last.verificationFailed === true
+        const escalate = mayEscalate && (!last.agentId || this.deps.retryEscalation?.(last.agentId) !== false)
+        if (refreshed) {
+          // New evidence or a different assignment is a fresh staffing
+          // decision. Do not carry over a specialist's private pins or
+          // treat a changed estimate as a failed reasoning check.
+          retry = false
+          requested = req(onCall?.tier ?? again.staff?.tier, onCall?.effort ?? again.staff?.effort)
+        } else if (!escalate) {
+          if (specialist) {
+            requested = req(
+              onCall?.tier ?? (retry && !tierEdited ? lastTier : again.staff?.tier),
+              onCall?.effort ?? (retry && !effortEdited ? lastEffort : again.staff?.effort)
+            )
+          } else {
+            reuseNative = true
+            const previous = last.resolved.mode === 'fixed' ? undefined : last.resolved
+            requested = req(
+              onCall?.tier ?? (tierEdited ? again.staff?.tier : previous?.tier),
+              onCall?.effort ?? (effortEdited ? again.staff?.effort : previous?.effort)
+            )
+          }
         } else if ((this.escalations.get(again.id) ?? 0) < STAFFING_ESCALATIONS_MAX) {
           escalatedFrom = req(lastTier, lastEffort) ?? {}
-          const staffNow = again.staff
-          const edited = req(
-            staffNow?.tier !== last?.staffAt?.tier ? staffNow?.tier : undefined,
-            staffNow?.effort !== last?.staffAt?.effort ? staffNow?.effort : undefined
-          )
-          requested = req(onCall?.tier ?? edited?.tier, onCall?.effort ?? edited?.effort)
+          requested = req(onCall?.tier ?? (tierEdited ? again.staff?.tier : undefined), onCall?.effort ?? (effortEdited ? again.staff?.effort : undefined))
         } else {
           atLimit = true
           // The last attempt's values; a value on the call is taken only when it is not above them.
-          const fixed = last?.resolved.mode === 'fixed'
+          const fixed = last.resolved.mode === 'fixed'
           requested = fixed
             ? undefined
             : req(
@@ -256,7 +285,7 @@ export class StaffingBook {
 
     // Ordinary, unpinned plan reports share the specialist estimate. An
     // approved plan, explicit launch, fixed role and retry policy still win.
-    if (step && plan && plan.approvedAt == null && !retry && input.specialistStep === undefined) {
+    if (step && plan && plan.approvedAt == null && !retry && !reuseNative && input.specialistStep === undefined) {
       const level = planAssessment(step,plan)
       if (level) {
         const proposed = assessmentRequest(level,this.deps.goal?.())
@@ -265,13 +294,16 @@ export class StaffingBook {
     }
 
     const tierModels = this.deps.tierModels()
+    const profile = reuseNative ? undefined : this.deps.learnedStaffing
+      ? this.deps.learnedStaffing(role.id, step?.title, tierModels) : this.deps.profile?.(role.id)
+    const goal = reuseNative ? undefined : this.deps.goal?.()
     let resolved = resolveStaffing({
       role,
       project: this.deps.project,
       parentTier,
       requested,
-      profile: this.deps.learnedStaffing ? this.deps.learnedStaffing(role.id, step?.title, this.deps.tierModels()) : this.deps.profile?.(role.id),
-      ...(this.deps.goal?.() ? { goal: this.deps.goal() } : {}),
+      profile,
+      ...(goal ? { goal } : {}),
       tierModels: input.specialistModel && requested?.tier
         ? { ...tierModels, [requested.tier]: input.specialistModel } : tierModels,
       adapterEfforts: this.deps.adapterEfforts,
@@ -292,6 +324,7 @@ export class StaffingBook {
     const attempt: Attempt = {
       key: input.key,
       roleId: role.id,
+      specialist: input.specialistStep !== undefined,
       state: 'decided',
       resolved,
       escalated: escalatedFrom !== undefined,
@@ -299,6 +332,7 @@ export class StaffingBook {
     }
     if (stepId) {
       attempt.stepId = stepId
+      if (step && plan && plan.approvedAt == null && !attempt.specialist) attempt.assessmentAt = planAssessment(step, plan)
       const staffAt = req(step?.staff?.tier, step?.staff?.effort)
       if (staffAt) attempt.staffAt = staffAt
       let state = this.steps.get(stepId)
@@ -356,19 +390,25 @@ export class StaffingBook {
   }
 
   /**
-   * The agent finished. `failed` = it ended in an error state, its turn or task failed, or the harness failed it (not an
-   * interrupt or a stop). Once all attempts of its step have ended, the next spawn is a retry (raised one step) only when
-   * the last attempt failed; otherwise it is a plain new attempt. Unknown id: nothing.
+   * The agent finished. Record only the adapter's outcome category; no provider diagnostics or report text.
    */
-  ended(agentId: string, outcome?: { failed?: boolean }): void {
+  ended(agentId: string, outcome: StaffingOutcome = 'returned'): void {
     const attempt = this.agents.get(agentId)
     if (!attempt || attempt.state === 'ended') return
     attempt.state = 'ended'
     attempt.endSeq = ++this.seq
-    if (outcome?.failed) attempt.failed = true
+    attempt.outcome = outcome
     const state = attempt.stepId ? this.steps.get(attempt.stepId) : undefined
     if (state?.attempts.includes(attempt)) this.trimStep(state)
     this.trimAgents()
+  }
+
+  /** Record the host's latest verification of a returned native report. */
+  verifiedFailure(agentId: string, failed: boolean): void {
+    const attempt = this.agents.get(agentId)
+    if (attempt?.outcome === 'returned' && !attempt.specialist) {
+      attempt.verificationFailed = failed
+    }
   }
 
   /**

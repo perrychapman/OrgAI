@@ -182,8 +182,15 @@ const cases = [
       await h.complete('inflight')
       h.check('decision.unblock-two-planned-steps', h.active(), 'pre')
       if (h.active() === 'first') await h.complete('first')
-      h.check('review.prerequisite-cannot-be-accepted-while-working',
-        (await h.command('pre', 'accept', { evidence: 'Premature check.' })).startsWith('REFUSED'), true)
+      const pre = h.item('pre')
+      const early = await h.command('pre', 'accept', { evidence: 'Premature check.' })
+      // Previous controllers returned an error here. A waiting receipt has
+      // the same safety obligation. Check the actual worker and its version.
+      const waiting = early.startsWith('WAITING ' + pre.id + '.' + pre.revision + ' ') && early.includes('Nothing was accepted.')
+      h.check('review.prerequisite-cannot-be-accepted-while-working', waiting || early.startsWith('REFUSED:'), true)
+      h.check('review.prerequisite-keeps-the-active-worker',
+        [h.item('pre').phase, h.item('pre').agentId, h.item('pre').revision, h.item('pre').attempts],
+        ['running', pre.agentId, pre.revision, 1])
       h.completeWorker('pre')
       // A plan status alone cannot release an unchecked result.
       h.step('pre').status = 'done'

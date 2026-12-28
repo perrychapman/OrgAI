@@ -8,6 +8,7 @@ import { CodexAdapter, type CodexServerLike } from './codex'
 import type { CodexAppServerOptions } from './codexAppServer'
 import { fakeCtx, fakeQuestion, project, role } from './testHelpers'
 import { STRONGER_MODEL_ASK_TIMEOUT_MS } from './staffing'
+import type { StaffingBook } from './staffingBook'
 import type { SessionLoopPort, SpecialistReservation } from './sessionLoopApi'
 import { SessionLoop } from './sessionLoop'
 
@@ -110,10 +111,20 @@ const BRIDGED: BridgedRole = { roleId: 'r-ext', slug: 'analyst', name: 'Analyst'
 
 const call = (threadId: string, callId: string, tool: string, args: Record<string, unknown>) => ({ threadId, turnId: 'tu-1', callId, namespace: null, tool, arguments: args })
 const turnDone = (threadId: string, turnId: string) => ({ threadId, turn: { id: turnId, status: 'completed', items: [], error: null } })
-const turnFailed = (threadId: string, turnId: string) => ({ threadId, turn: { id: turnId, status: 'failed', items: [], error: { message: 'boom' } } })
+const turnFailed = (threadId: string, turnId: string, message = 'boom') => ({ threadId, turn: { id: turnId, status: 'failed', items: [], error: { message } } })
 const agentMessage = (threadId: string, id: string, body: string) => ({ threadId, turnId: 'x', item: { type: 'agentMessage', id, text: body, phase: 'final_answer' } })
 const SPECIALIST_BRIEF = '@specialist s1.1\nCheck the inputs.'
 const LOOP_CONTEXT = 's1.1 "Input Auditor" ready'
+
+async function rejectReturnedWork(ctx: ReturnType<typeof fakeCtx>, s: FakeServer, session: RuntimeSession): Promise<void> {
+  s.push('item/completed', agentMessage('th-2', 'm1', 'Returned the result for verification.'))
+  s.push('turn/completed', turnDone('th-2', 'tu-2'))
+  const agentId = ctx.getStaffing()!.assignments[0]!.agentId!
+  await vi.waitFor(() => expect(ctx.events.some((e) => e.type === 'agent.upsert' && e.agent.id === agentId && e.agent.state === 'done')).toBe(true))
+  // The integration tests exercise the host check. Here its verdict reaches the report adapter's staffing book.
+  const runtime = session as unknown as { staffing: StaffingBook }
+  runtime.staffing.verifiedFailure(agentId, true)
+}
 
 function specialistLoop(fields: Partial<SpecialistReservation> = {}) {
   const ticket = {
@@ -607,6 +618,30 @@ describe('Codex run staffing', () => {
     expect(rows[1]).toMatchObject({ stepId: 'p1', source: 'orchestrator', tier: 'fast', effort: 'low' })
   })
 
+  it.each([
+    { connection: CONNECTION, completed: turnFailed('th-2', 'tu-2', 'AssertionError: expected 20, got 10'), text: 'Assertion failed: incorrect result' },
+    { connection: PROXY_CONNECTION, completed: turnFailed('th-2', 'tu-2'), text: '' },
+    { connection: PROXY_CONNECTION, completed: { threadId: 'th-2', turn: { id: 'tu-2', status: 'interrupted', items: [], error: null } }, text: '' },
+    { connection: PROXY_CONNECTION, completed: turnDone('th-2', 'tu-2'), text: '' },
+    { connection: PROXY_CONNECTION, completed: turnDone('th-2', 'tu-2'), text: 'Missing the source data' },
+    { connection: PROXY_CONNECTION, completed: turnDone('th-2', 'tu-2'), text: 'AssertionError: expected balance 20, got 10' }
+  ])('retains native report staffing on $connection.connection after $completed.turn.status', async ({ connection, completed, text }) => {
+    const retryEscalation = vi.fn(() => true)
+    const { ctx, s } = await start({ connection, retryEscalation }, { askBeforeStrongerModel: true })
+    await plan(s, [{ title: 'Build', staff: { role: 'engineer' } }])
+    await spawn(s, 'first', { role: 'engineer', tier: 'fast', effort: 'low' })
+    if (text) s.push('item/completed', agentMessage('th-2', 'm1', text))
+    s.push('turn/completed', completed)
+    await vi.waitFor(() => expect(ctx.events.some((event) => event.type === 'agent.upsert' &&
+      event.agent.handle === 'engineer-1' && (event.agent.state === 'done' || event.agent.state === 'error'))).toBe(true))
+    expect((await spawn(s, 'second', { role: 'engineer' })).success).toBe(true)
+    expect(ctx.getStaffing()?.assignments[1]).toMatchObject({ tier: 'fast', effort: 'low' })
+    expect(s.of('thread/start')[2]?.params.model).toBe(connection.tierModels.fast)
+    expect(efforts(s, 'th-3')).toEqual(['low'])
+    expect(ctx.requestQuestion).not.toHaveBeenCalled()
+    expect(retryEscalation).not.toHaveBeenCalled()
+  })
+
   it('tells the orchestrator when a pick on the call is ignored because the project is fixed', async () => {
     const { s } = await start({}, { staffing: 'fixed' })
     const out = await spawn(s, 'c1', { role: 'engineer', tier: 'fast' })
@@ -666,13 +701,11 @@ describe('Codex run staffing', () => {
     })
   })
 
-  it('a second spawn for a step whose first report failed goes one step up', async () => {
+  it('a second spawn for a step whose first report failed verification goes one step up', async () => {
     const { ctx, s } = await start()
     await plan(s, [{ title: 'Build', staff: { role: 'engineer', tier: 'fast', effort: 'low' } }])
     await spawn(s, 'c1', { role: 'engineer' })
-    s.push('item/completed', agentMessage('th-2', 'm1', 'Could not finish'))
-    s.push('turn/completed', turnFailed('th-2', 'tu-2'))
-    await vi.waitFor(() => expect(ctx.events.some((e) => e.type === 'agent.upsert' && e.agent.handle === 'engineer-1' && e.agent.state === 'error')).toBe(true))
+    await rejectReturnedWork(ctx, s, session!)
     const out = await spawn(s, 'c2', { role: 'engineer' })
     expect(out.success).toBe(true)
     const rows = ctx.getStaffing()!.assignments
@@ -683,9 +716,8 @@ describe('Codex run staffing', () => {
 })
 
 // Project.askBeforeStrongerModel on Codex: spawn_report is an async tool call, so the question is raised through
-// ctx.requestQuestion before the thread exists. The only staffing result above where a role's work has been is a retry
-// escalation (resolveStaffing never goes above the role's own tier), so each case fails a first report on fast/high
-// (high is the role's effort ceiling, so the retry has to raise the tier).
+// ctx.requestQuestion before the thread exists. Verification rejects a first report on fast/high, the role's effort
+// ceiling, so the next automatic escalation is to a higher tier.
 describe('Codex askBeforeStrongerModel', () => {
   let dir = ''
   let session: RuntimeSession | undefined
@@ -710,12 +742,14 @@ describe('Codex askBeforeStrongerModel', () => {
           return { selected: answer }
         })
     )
+    const retryEscalation = vi.fn(() => true)
     const ctx = fakeCtx({
       project: project({ path: dir, roles, isolateWriters: false, ...(ask === undefined ? {} : { askBeforeStrongerModel: ask }) }),
       roles,
       connection: CONNECTION,
       autoContinue: false,
-      requestQuestion
+      requestQuestion,
+      retryEscalation
     })
     session = await new CodexAdapter({ createServer: (o) => (servers.push(new FakeServer(o)), servers.at(-1)!) }).start(ctx)
     const s = servers.at(-1)!
@@ -723,18 +757,17 @@ describe('Codex askBeforeStrongerModel', () => {
     // A first report on fast / high fails; the next spawn of the step is an escalation.
     await s.ask('item/tool/call', call('th-1', 'cp', 'set_plan', { goal: 'Ship', steps: [{ title: 'Build', staff: { role: 'engineer', tier: 'fast', effort: 'high' } }] }))
     await s.ask('item/tool/call', call('th-1', 'c1', 'spawn_report', { brief: 'Do it', role: 'engineer' }))
-    s.push('item/completed', agentMessage('th-2', 'm1', 'Could not finish'))
-    s.push('turn/completed', turnFailed('th-2', 'tu-2'))
-    await vi.waitFor(() => expect(ctx.events.some((e) => e.type === 'agent.upsert' && e.agent.handle === 'engineer-1' && e.agent.state === 'error')).toBe(true))
-    return { ctx, s, requestQuestion, threadsAtAsk }
+    await rejectReturnedWork(ctx, s, session)
+    return { ctx, s, requestQuestion, threadsAtAsk, retryEscalation }
   }
   const retry = (s: FakeServer) => s.ask('item/tool/call', call('th-1', 'c2', 'spawn_report', { brief: 'Do it again', role: 'engineer' }))
 
   it('off (unset): the escalated retry spawns on the stronger tier with no question', async () => {
-    const { ctx, s, requestQuestion } = await startOn(undefined, [])
+    const { ctx, s, requestQuestion, retryEscalation } = await startOn(undefined, [])
     expect((await retry(s)).success).toBe(true)
     expect(requestQuestion).not.toHaveBeenCalled()
     expect(ctx.getStaffing()!.assignments[1]).toMatchObject({ source: 'escalated', tier: 'everyday' })
+    expect(retryEscalation.mock.calls).toEqual([[ctx.getStaffing()!.assignments[0]!.agentId]])
     // everyday is the role's own tier, so the thread runs on the role's model (no override), not the fast one.
     expect(s.of('thread/start')[2]!.params.model).not.toBe('gpt-fast')
   })

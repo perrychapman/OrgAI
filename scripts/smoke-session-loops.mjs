@@ -643,6 +643,15 @@ async function runSmoke(options, telemetry) {
               !ctx.project.isolateWriters && (worker || (!ctx.bridgedChild && ctx.run.kind === 'work' && !ctx.run.quick && !ctx.run.team)),
               'invalid-adaptive-context')
             try { adaptive.bindContext(ctx) } catch (error) { fail('adaptive-context-bound-refused'); throw error }
+            if (!worker) {
+              // The live redaction path still receives every event unchanged.
+              // The synthetic observer retains only action and outcome counts.
+              const emit = ctx.emit
+              ctx.emit = event => {
+                adaptive.observeTool(event)
+                emit(event)
+              }
+            }
           }
           const cap = worker ? ctx.project.maxBudgetUsd : ctx.budgetUsd
           check(options.provider === 'mock' || (cap > 0 && cap <= options.budget), 'budget-guard-unavailable')
@@ -668,6 +677,7 @@ async function runSmoke(options, telemetry) {
 
     let live
     let sentUpdate = false
+    let followupSettled = false
     while (!failure) {
       live = manager.get(run.id)
       if (adaptive) {
@@ -680,7 +690,10 @@ async function runSmoke(options, telemetry) {
           await Promise.race([manager.send(run.id, adaptive.update), aborted])
           adaptive.markUpdateSent()
           sentUpdate = true
-        } else if (sentUpdate && settled.ready(live,state,Date.now())) break
+        } else if (sentUpdate && settled.ready(live,state,Date.now())) {
+          followupSettled = true
+          break
+        }
         await Promise.race([sleep(75), aborted])
         continue
       }
@@ -713,7 +726,7 @@ async function runSmoke(options, telemetry) {
       check(sawPositiveUsage, 'missing-adaptive-usage')
       telemetry.tokens = saved?.summary.usage?.tokens
       telemetry.wallMs = saved?.summary.usage?.wallMs
-      adaptive.snapshot(finalRecord, measuredAt)
+      adaptive.snapshot(finalRecord, measuredAt, followupSettled)
       check(!telemetry.usageMismatches, 'adaptive-worker-usage-mismatch')
       return { provider: options.provider, result: 'adaptive-measured', ...telemetry }
     }

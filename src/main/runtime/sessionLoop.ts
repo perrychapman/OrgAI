@@ -1,10 +1,11 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { compareTier, effectiveRoleStaffing, effectiveSubagentLimits, effortOptionsFor } from '@shared/defaults'
 import { stepViews, unfinishedWork } from '@shared/planGraph'
 import { rankWork, type WorkSignals } from '@shared/workOrder'
 import { assessWork, assessmentRequest, evidenceState, needsReplay, workEvidence } from './workAssessment'
 import { classifyFailure } from './recoveryPolicy'
+import { requestedReviewers, reviewHandoff } from './specialistReview'
 import { classifyTask } from '@shared/learningRouter'
 import { PROCEDURE_STEPS, type ProjectMemory } from '@shared/projectMemory'
 import type { LearningSnapshot } from '@shared/learning'
@@ -57,6 +58,10 @@ interface Method {
 interface Item {
   turn: number
   preparedAt: number
+  /** Opaque, session-only identity of the command that created this version. */
+  operation: string
+  /** Never attach an early or superseded observation to a newer result. */
+  seenChecks?: Set<string>
   initialLevel?: Input['complexity']
   /** A task-specific estimate supersedes the original plan until that estimate is revised. */
   originalPlanLevel?: Input['complexity']
@@ -93,11 +98,13 @@ interface Item {
   /** Invalidated by plan edits and scoped to the version the lead actually activated. */
   reservation?: symbol
   failed?: boolean
+  removed?: boolean
   lastError?: string
   requested: Pick<Input, 'tier' | 'model' | 'effort'>
   /** Prevent resetting a retry allowance by renaming a specialist. */
   job: string
-  recheck?: boolean
+  /** Preserve the first reason even if a changed input returns to its earlier value. */
+  recheck?: 'input' | 'scope' | 'dependency' | 'evidence' | 'startup'
   /** Only the active session sees the observation. It never becomes another worker's input. */
   assessment?: { version: string; agentId: string; evidence: string; result: string }
   reviewRound?: number
@@ -131,6 +138,10 @@ const MAX_OPEN = 8
 const MAX_ATTEMPTS = 3
 const CLOSED = new Set(['accepted', 'retired'])
 const briefMarker = /^@specialist\s+(s[1-9]\d*\.[1-9]\d*)(?:\/([a-f0-9-]+))?(?:\s+([\s\S]*))?$/i
+const operationKey = (args: Input) =>
+  createHash('sha256').update(JSON.stringify(args)).digest('hex')
+const observationKey = (evidence: string) =>
+  createHash('sha256').update(evidence.trim().replace(/\s+/g, ' ')).digest('hex')
 const normalize = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase()
 const guard = (ok: unknown, why: string): void => { if (!ok) throw new Error(why) }
 const version = (v: SessionSpecialist) => `${v.id}.${v.revision}`
@@ -139,8 +150,11 @@ const handle = (v: SessionSpecialist) => {
   return `${base}-${v.id}-${v.revision}`
 }
 const pending = (v: SessionSpecialist) => ['preparing', 'ready', 'retry'].includes(v.phase)
-const identity = (s: RunPlan['steps'][number]) => JSON.stringify([s.title, s.paths, s.after, s.staff])
-const scopeOf = (s: RunPlan['steps'][number]) => JSON.stringify([s.title,s.paths,s.staff])
+// Set order and object key order can change on a harmless plan round trip.
+const members = (list?: readonly string[]) => [...new Set(list)].sort()
+const scopeOf = (s: RunPlan['steps'][number]) =>
+  JSON.stringify([s.title, members(s.paths), s.staff?.role, s.staff?.tier, s.staff?.effort])
+const identity = (s: RunPlan['steps'][number]) => JSON.stringify([scopeOf(s), members(s.after)])
 const completedInput = (s: RunPlan['steps'][number]) => JSON.stringify([s.endedAt, s.note])
 const approach = (method: string, handoff?: string, steps?: Input['procedure'], anchors?: string[]) =>
   JSON.stringify([normalize(method), normalize(handoff ?? ''), steps ?? [], [...(anchors ?? [])].sort()])
@@ -162,12 +176,15 @@ export class SessionLoop implements SessionLoopPort {
   private dispatch?: (launch: SpecialistLaunch) => Promise<void>
   private guideWorker?: import('./sessionLoopApi').SpecialistGuide
   private queued = false
+  private handoffWatch?: { pending: Item[]; wake: () => void }
   private sent = new Set<string>()
   private reuseCount = 0
   private ended = false
   private dirty = false
   private sequence = 0
   private askedForEvidence = false
+  private reviewerTarget?: number
+  private reviewedClose = false
   private hintedAt = 0
   private inputRevision = 1
   private turnStart: number
@@ -175,6 +192,7 @@ export class SessionLoop implements SessionLoopPort {
 
   constructor(private host: LoopHost) {
     this.requestText = host.ctx.prompt
+    this.reviewerTarget = requestedReviewers(this.requestText)
     this.turnStart = host.record.transcript.length
   }
 
@@ -383,6 +401,7 @@ export class SessionLoop implements SessionLoopPort {
         this.publish()
         this.schedule()
       }
+      this.notifyHandoff()
     }
   }
 
@@ -675,8 +694,12 @@ export class SessionLoop implements SessionLoopPort {
     if (!plan || v.phase === 'retired') return
     // A reopened prerequisite can return to done with precisely the same
     // title. Latch the transition instead of comparing only the final plan.
-    if (['starting', 'running', 'checking', 'accepted'].includes(v.phase) &&
-        (this.invalid(i) || this.dependencies(i, plan)?.length !== 0)) i.recheck = true
+    if (['starting', 'running', 'checking', 'accepted'].includes(v.phase)) {
+      const prior = i.recheck
+      if (this.invalid(i)) i.recheck ??= 'scope'
+      else if (this.dependencies(i, plan)?.length !== 0) i.recheck ??= 'dependency'
+      if (!prior && i.recheck && v.phase === 'checking') i.reviewRound = (i.reviewRound ?? 0) + 1
+    }
     if (['starting','running','checking','accepted'].includes(v.phase) && i.launchEvidence) {
       const {adverse,promised} = evidenceState(plan.steps.find(s => s.id === v.stepId),plan,i.after.keys())
       // Observe intermediate transitions. In particular pending → confirmed
@@ -687,11 +710,11 @@ export class SessionLoop implements SessionLoopPort {
         if (newIssue || adverse.size !== i.launchEvidence.size) i.staleReservation = true
       } else {
         if (newIssue && !i.recheck && v.phase === 'checking') i.reviewRound = (i.reviewRound ?? 0) + 1
-        if (newIssue) i.recheck = true
+        if (newIssue) i.recheck ??= 'evidence'
         for (const id of i.launchEvidence.keys()) if (!adverse.has(id)) i.launchEvidence.delete(id)
       }
     }
-    const agent = v.agentId ? this.host.record.agents[v.agentId] : undefined
+    const agent = !i.removed && v.agentId ? this.host.record.agents[v.agentId] : undefined
     if (v.phase === 'accepted' && (i.recheck || !returned(agent) || !i.assessment || agent?.result !== i.assessment.result)) {
       delete i.assessment
       i.reviewRound = (i.reviewRound ?? 0) + 1
@@ -718,7 +741,7 @@ export class SessionLoop implements SessionLoopPort {
         i.failed = !returned(agent)
         this.change(i, { phase: 'checking', note: i.failed ? 'No usable result. Revise or retire this assignment.' : 'The lead needs to check this result.' })
       }
-      if (i.recheck) this.change(i, { note: 'Inputs changed. Check the new revision before acceptance.' })
+      if (i.recheck) this.change(i, { note: 'Inputs changed. This report needs a fresh check.' })
     }
     if (!pending(v)) return
     this.followPlan(i,plan)
@@ -752,12 +775,14 @@ export class SessionLoop implements SessionLoopPort {
     for (const i of this.items.values()) this.refresh(i)
     this.publish()
     this.schedule()
+    this.notifyHandoff()
   }
 
   removed(id: string): void {
     for (const i of this.items.values()) {
       if (i.view.agentId !== id || !['running', 'checking', 'accepted'].includes(i.view.phase)) continue
       i.failed = true
+      i.removed = true
       delete i.assessment
       this.change(i, { phase: 'checking', note: 'The worker ended without a result.' })
     }
@@ -771,8 +796,13 @@ export class SessionLoop implements SessionLoopPort {
     this.inputRevision++
     this.turnStart = this.host.record.transcript.length
     this.askedForEvidence=false
+    this.reviewedClose=false
+    if (this.plan?.status !== 'active') this.reviewerTarget = undefined
     for (const i of this.items.values()) {
-      if ((i.guiding || i.inputRevision !== undefined) && !CLOSED.has(i.view.phase)) i.recheck = true
+      if ((i.guiding || i.inputRevision !== undefined) && !CLOSED.has(i.view.phase) && !i.recheck) {
+        i.recheck = 'input'
+        if (i.view.phase === 'checking') i.reviewRound = (i.reviewRound ?? 0) + 1
+      }
       if (pending(i.view) || i.view.phase === 'starting') {
         i.awaitingUpdate = !!i.when && pending(i.view)
         this.change(i, { phase: 'blocked', note: i.awaitingUpdate
@@ -785,12 +815,15 @@ export class SessionLoop implements SessionLoopPort {
 
   /** RunManager acknowledges the newest delivery only. */
   bindInput(text: string) {
-    if (!this.ended) this.requestText = text
+    if (this.ended) return
+    this.requestText = text
+    this.reviewerTarget = requestedReviewers(text) ?? this.reviewerTarget
   }
 
   dispose(): void {
     if (this.ended) return
     this.ended = true
+    delete this.handoffWatch
     delete this.requestText
     this.dispatch = undefined
     this.guideWorker = undefined
@@ -855,6 +888,10 @@ export class SessionLoop implements SessionLoopPort {
       if (!change || !id || !this.guideWorker || change.length > 2600 ||
           hiddenCharProblem('handoff', change, { multiline: true }) || !this.safeText(change))
         return 'REFUSED: send a short correction or an accepted method to a live worker.'
+      if (args.id === version(i.view) && i.view.phase === 'checking') {
+        if (i.recheck) return this.recovery(i)
+        return `RECHECK ${version(i.view)} already returned. No guidance was sent. Check its report and retry only if a correction is needed.`
+      }
       const guardKey = normalize(change)
       const sent = i.guided ??= new Set()
       guard(sent.size < 3 && !sent.has(guardKey), 'A correction must be new and within this attempt’s limit.')
@@ -876,6 +913,7 @@ export class SessionLoop implements SessionLoopPort {
         await this.guideWorker(id, message, current)
       } finally {
         delete i.guiding
+        this.notifyHandoff()
       }
       if (this.ended || this.inputRevision !== inputRevision || this.items.get(i.view.id) !== i || i.recheck)
         return 'The assignment changed. Check status before continuing.'
@@ -905,6 +943,19 @@ export class SessionLoop implements SessionLoopPort {
     const args = parsed.data
     let prior: Item | undefined
     try { if (args.id && args.action !== 'prepare') prior = this.item(args.id) } catch { /* handled by apply */ }
+    if (prior && this.busy(prior) && args.id === version(prior.view)) {
+      // A facts-only revision can still reach a working specialist. It goes
+      // through exactly the same live delivery, privacy and scope checks as guide.
+      if (args.action === 'revise' && prior.view.phase === 'running' && !prior.recheck && !prior.guiding &&
+          this.guideWorker && (args.handoff || args.inputLines) && !prior.refs.length &&
+          Object.keys(args).every(k => ['action','id','handoff','inputLines','summary'].includes(k)) &&
+          prior.view.agentId && isLiveAgent(this.host.record.agents[prior.view.agentId] ?? {state:'done'})) {
+        return this.guide({ ...args, action:'guide' })
+      }
+      // Do not wait on external source reads to decide whether an early
+      // acceptance is valid. A report can arrive while that read is pending.
+      if (args.action !== 'status') return this.command(args)
+    }
     const read = ['prepare','release','revise','accept','retry'].includes(args.action)
     if (!read) return this.command(args)
     if (args.action === 'prepare' && args.objective && !args.sources) {
@@ -914,7 +965,20 @@ export class SessionLoop implements SessionLoopPort {
     const refs = args.sources ?? prior?.refs ?? []
     if (!refs.length && !prior?.refs.length) return this.command(args)
     const revision = this.inputRevision
-    const plan = this.plan && JSON.stringify(this.plan)
+    // A concurrent progress tick changes timestamps and continuation
+    // counters. It cannot change a source or the assignment under review.
+    const lease = () => {
+      const plan = this.plan
+      if (!plan) return
+      if (prior && args.action === 'accept') {
+        return JSON.stringify([plan.goal, plan.status, plan.approvedAt, plan.steps
+          .filter(s => s.id === prior!.view.stepId || prior!.after.has(s.id))
+          .map(s => [s.id,identity(s),s.status,s.note,s.endedAt,s.work?.evidence])])
+      }
+      const { updatedAt, autoContinues, ...scope } = plan
+      return JSON.stringify(scope)
+    }
+    const plan = lease()
     const review = () => {
       if (!prior || !['accept','retry'].includes(args.action)) return
       const v=prior.view
@@ -926,7 +990,7 @@ export class SessionLoop implements SessionLoopPort {
     const map = this.ctx.projectMap
     if (!map || new Set(refs).size !== refs.length ||
         (refs.length && !await map.check(refs))) return `REFUSED: refresh ${refs.join(', ')} with project_map. Review the new lines, then supply current sources and evidence.`
-    if (this.ended || this.inputRevision !== revision || !this.plan || JSON.stringify(this.plan) !== plan ||
+    if (this.ended || this.inputRevision !== revision || !this.plan || lease() !== plan ||
         prior && this.items.get(prior.view.id) !== prior) return 'REFUSED: reassess the current plan and user request.'
     if (before !== review()) return 'REFUSED: the report changed. Review the latest result first.'
     const signatures = map.signatures(refs)
@@ -942,6 +1006,55 @@ export class SessionLoop implements SessionLoopPort {
   }
 
   command(raw: unknown): string { return this.apply(raw) }
+
+  /** A request racing the worker is an observation only. Never queue an
+   * acceptance or let an old operation run against a future result. */
+  private busy(i: Item) {
+    return !!(i.reservation || (i.launchToken && !i.view.agentId) || i.guiding ||
+      i.view.phase === 'running' || i.view.phase === 'starting')
+  }
+
+  private waitFor(i: Item, action: Input['action']) {
+    const v = i.view
+    const reason = i.guiding ? 'delivering guidance' : v.phase === 'running'
+      ? v.note === 'Waiting for integration.' ? 'awaiting integration' : 'working'
+      : 'starting'
+    const message = action === 'accept' ? 'Nothing was accepted.' : 'No change was applied.'
+    return `WAITING ${version(v)} is ${reason}. ${message} Continue independent work or end this turn. ` +
+      'Review the report when it arrives. Do not poll or repeat this request.'
+  }
+
+  private earlyReview(i: Item, action: Input['action']) {
+    const v = i.view
+    const message = action === 'accept' ? 'Nothing was accepted.' : 'No retry started.'
+    if (v.phase === 'preparing') {
+      const why = v.waitingOn.length ? 'waiting on ' + v.waitingOn.join(', ') : 'awaiting inputs'
+      return `WAITING ${version(v)} is ${why}. ${message} Work independently or end this turn. Do not poll.`
+    }
+    const draft = `RECHECK ${version(v)} has no report. ${message} `
+    if (i.when && (v.phase !== 'blocked' || i.awaitingUpdate)) {
+      return draft + 'This is a draft. Once confirmed, use release with evidence and a fresh handoff or inputLines. Do not retry a draft.'
+    }
+    if (v.phase === 'blocked') return draft + 'Revise the blocked assignment or retire it with evidence.'
+    if (this.dispatch) return `WAITING ${version(v)} is queued for automatic start. ${message} Continue independent work or end this turn.`
+    return draft + 'Use status for the current launch instructions.'
+  }
+
+  private recovery(i: Item): string {
+    const v = i.view
+    const step = this.plan?.steps.find(s => s.id === v.stepId)
+    const cause = i.recheck === 'input' ? 'The user input changed.' :
+      i.recheck === 'dependency' ? 'The step or a prerequisite changed.' :
+      i.recheck === 'startup' ? 'Conditions changed during launch.' :
+      i.recheck === 'scope' ? 'The assignment scope or method changed.' : 'The evidence changed.'
+    const head = `RECHECK ${version(v)}. ${cause} Nothing was accepted. `
+    if (i.planGoal !== this.plan?.goal || v.stepId && (!step || step.status === 'skipped' ||
+        scopeOf(step) !== i.taskScope) || v.attempts >= MAX_ATTEMPTS) {
+      return head + 'Retire this version with evidence. Reassess the remaining work before preparing a new assignment.'
+    }
+    const reopen = step?.status === 'done' ? 'Reopen ' + step.id + ' with update_plan first. ' : ''
+    return head + reopen + 'Use retry with evidence and a fresh handoff or inputLines. Keep the original check. Retire obsolete work.'
+  }
 
   private apply(raw: unknown, signatures?: string[]): string {
     try {
@@ -978,18 +1091,47 @@ export class SessionLoop implements SessionLoopPort {
       }
       if (args.action === 'guide') return 'REFUSED: use the active worker channel.'
       const plan = this.assertReady()
+      // Adapters may deliver the same plan mutation after a slow response.
+      // An exact repeat only gets the live status. It never applies evidence,
+      // starts an extra worker, or changes a version or an approval.
+      if (['prepare','release','revise','retry'].includes(args.action)) {
+        const key = operationKey(args)
+        const prior = [...this.items.values()].find(i => i.operation === key && i.turn === this.inputRevision &&
+          i.planGoal === plan.goal && !CLOSED.has(i.view.phase) && !this.invalid(i))
+        if (prior) return this.busy(prior) ? this.waitFor(prior,args.action) :
+          'Already recorded. ' + this.describe(prior)
+      }
       const item = args.action === 'prepare' ? undefined : this.item(args.id)
+      if (item) {
+        guard(args.id === version(item.view), 'Use the current version from status, for example s1.1.')
+        // Running, queued and conditional versions cannot have a report
+        // yet. Tell the lead which transition is possible on this version.
+        const early = (args.action === 'accept' || args.action === 'retry') &&
+          !CLOSED.has(item.view.phase) && item.view.phase !== 'checking'
+        if (this.busy(item) || early) {
+          if (args.action === 'accept' && args.evidence) {
+            const seen = item.seenChecks ??= new Set()
+            if (seen.size < 32) seen.add(observationKey(args.evidence))
+          }
+          return this.busy(item) ? this.waitFor(item,args.action) : this.earlyReview(item,args.action)
+        }
+      }
       if (args.sources?.length || item?.refs.length && args.action !== 'retire')
         guard(signatures, 'Refresh project evidence through the current specialist tool.')
       if (item) {
-        guard(args.id === version(item.view), 'Use the current version from status, for example s1.1.')
-        guard(!item.reservation && !item.launchToken && !item.guiding && !['running', 'starting'].includes(item.view.phase),
-          'This specialist is active. Send a message or wait for its report.')
+        if (args.action === 'accept' && item.view.phase === 'accepted' && item.assessment &&
+            args.evidence === item.assessment.evidence && !item.recheck && !this.invalid(item) &&
+            !args.method && !args.reuse && !args.objective && !args.check)
+          return `Already accepted ${version(item.view)}. No new check recorded.`
+        if (args.action === 'retire' && item.view.phase === 'retired') return 'Already retired. Required checks still apply.'
         guard(!CLOSED.has(item.view.phase), 'This assignment has ended. Prepare a new one for new work.')
         if (args.action === 'retire') {
-          guard(args.evidence, 'Explain why the work is no longer needed.')
-          this.rememberFailure(item)
-          if ((item.view.staffedFrom || item.view.projectSamples) && item.view.attempts) this.regressed.add(this.comparisonKey(item))
+          // There is nothing to reject on an unused draft or a report
+          // invalidated by the host. Dropping it cannot satisfy a plan step.
+          guard(!item.view.agentId || item.failed || item.recheck || args.evidence,
+            'Explain why the returned work is no longer needed in evidence.')
+          if (!item.recheck) this.rememberFailure(item)
+          if ((item.view.staffedFrom || item.view.projectSamples) && !item.recheck && item.view.attempts) this.regressed.add(this.comparisonKey(item))
           this.change(item, { phase: 'retired', note: 'The lead retired this assignment.', waitingOn: [] })
           this.changed()
           return 'Retired. Required reports and plan steps still apply.'
@@ -999,22 +1141,28 @@ export class SessionLoop implements SessionLoopPort {
             item.turn !== this.inputRevision && (args.handoff || args.inputLines) &&
             this.dependencies(item,plan)?.length === 0
           guard(item.when && (renewed || ['ready', 'retry'].includes(item.view.phase)) && !!args.evidence,
-            'Release a conditional assignment after its handoff with evidence. After a user update, include current inputs.')
+            'Release a conditional draft only after its prerequisites with evidence and fresh handoff or inputLines. For queued automatic starts, end the turn.')
           guard(!item.promisedInput || args.handoff || args.inputLines,
             'Supply confirmed facts using handoff or inputLines before releasing this draft.')
           guard(!args.when, 'Set a new condition with revise instead.')
         }
         if (args.action === 'accept' || args.action === 'retry') {
-          guard(item.view.phase === 'checking', 'Wait for this worker to finish and submit a result.')
+          guard(item.view.phase === 'checking', 'Check the current specialist version before reviewing it.')
           guard(args.evidence, 'Give the result of the check, including what failed or passed.')
           if (args.action === 'accept') {
             const a = this.host.record.agents[item.view.agentId!]
             guard(!item.failed && returned(a) && a.roleId === item.roleId && a.parentId === ROOT_AGENT_ID,
               'There is no completed, integrated report for this version. Retry or retire it.')
-            guard(!this.invalid(item) && this.dependencies(item, plan)?.length === 0 && !item.recheck,
-              'The assignment has changed. Review the latest inputs and retry or retire this version.')
+            const invalid = this.invalid(item)
+            if (invalid && item.recheck !== 'input') throw new Error(invalid)
+            if (item.recheck || invalid || this.dependencies(item, plan)?.length !== 0) return this.recovery(item)
             guard(!args.method && !args.reuse && !args.objective && !args.check,
               'Accept only the method that ran. Test changes on a new assignment.')
+            const seen = item.seenChecks ??= new Set()
+            const key = observationKey(args.evidence!)
+            if (seen.size >= 32) return 'RECHECK Review limit reached. Retire this version and investigate the blocker.'
+            if (seen.has(key)) return `RECHECK ${version(item.view)}. Nothing was accepted. Review the latest report and accept with a fresh observation.`
+            seen.add(key)
             if (signatures && item.procedure) {
               item.procedure.record.anchors = signatures
               item.refs = args.sources ?? item.refs
@@ -1032,8 +1180,9 @@ export class SessionLoop implements SessionLoopPort {
           }
           guard(args.method || args.reuse || args.handoff || args.inputLines || args.procedure || args.sources?.length,
             'Give corrected inputs or a changed method before retrying.')
-        } else {
-          guard(item.view.phase !== 'checking', 'Check the report and accept, retry or retire it.')
+        } else if (item.view.phase === 'checking') {
+          if (item.recheck) return this.recovery(item)
+          return `RECHECK ${version(item.view)} already returned. No change applied. Use retry with evidence and a corrected method or handoff, or accept a checked result.`
         }
       }
       return this.prepare(plan, args, item, signatures)
@@ -1054,7 +1203,11 @@ export class SessionLoop implements SessionLoopPort {
     const step = plan.steps.find(s => s.id === stepId)
     if (stepId) {
       guard(step && !['done', 'skipped'].includes(step.status), 'Use an open step. Reopen it before retrying.')
-      guard(!all.some(i => i !== prior && i.view.stepId === stepId && !CLOSED.has(i.view.phase)), 'Another specialist owns this step.')
+      const owner = all.find(i => i !== prior && i.view.stepId === stepId && !CLOSED.has(i.view.phase))
+      if (owner) {
+        if (this.busy(owner)) return this.waitFor(owner, args.action)
+        throw new Error('Step already assigned to ' + version(owner.view) + ' (' + owner.view.phase + '). Check its status before changing it.')
+      }
     }
     const profiles = this.profiles()
     const slug = args.role ?? step?.staff?.role ?? old?.role
@@ -1085,7 +1238,9 @@ export class SessionLoop implements SessionLoopPort {
     const inferred = infer ? suggestedComplexity(objective,check,handoff) : undefined
     const explicitComplexity = args.complexity ?? (sameTask && !inferred ? prior.explicitComplexity : undefined)
     const initialLevel = explicitComplexity ?? inferred
-    const reasoningRetry = args.action === 'retry' && !args.complexity && classifyFailure(args.evidence ?? '') === 'reasoning'
+    // A replaced premise is not evidence that the worker's reasoning failed.
+    const reasoningRetry = args.action === 'retry' && !prior?.recheck && !args.complexity &&
+      classifyFailure(args.evidence ?? '') === 'reasoning'
     const explicitAfter = args.after ?? prior?.explicitAfter ?? []
     const originalPlanLevel = args.complexity ? step?.work?.complexity :
       sameTask && explicitComplexity ? prior.originalPlanLevel : undefined
@@ -1111,7 +1266,11 @@ export class SessionLoop implements SessionLoopPort {
     const inputRevision = args.inputLines ? this.inputRevision : args.handoff ? undefined : prior?.inputRevision
     const attempted = !!old?.attempts
     const job = normalize(objective)
-    guard(!all.some(i => i !== prior && i.job === job && !CLOSED.has(i.view.phase)), 'This work already has a specialist. Revise it or wait for its report.')
+    const owner = all.find(i => i !== prior && i.job === job && !CLOSED.has(i.view.phase))
+    if (owner) {
+      if (this.busy(owner)) return this.waitFor(owner, args.action)
+      throw new Error('Work already assigned to ' + version(owner.view) + ' (' + owner.view.phase + '). Check its status before changing it.')
+    }
     if (attempted) {
       guard(job === prior!.job && old!.check === check && old!.stepId === stepId,
         'Keep the original objective, check and step across attempts.')
@@ -1165,7 +1324,7 @@ export class SessionLoop implements SessionLoopPort {
       initialLevel, originalPlanLevel, reasoningRetry, stateful, explicitAfter, taskScope:step && scopeOf(step),
       releasedPending:args.action === 'release' ? inputs.promised : undefined,
       promisedInput:args.action !== 'release' && prior?.promisedInput,
-      preparedAt:prior?.preparedAt ?? Date.now(),
+      preparedAt:prior?.preparedAt ?? Date.now(), operation:operationKey(args),
       view, roleId: role.id, routeKey: this.routeKey(role), planGoal: plan.goal,
       stepIdentity: step && identity(step), method, job, after, requested, inputs: new Map(),
       when,
@@ -1174,8 +1333,8 @@ export class SessionLoop implements SessionLoopPort {
     }
     const invalid = this.invalid(item)
     if (invalid) throw new Error(invalid)
-    if (prior && args.action === 'retry') this.rememberFailure(prior,true)
-    if ((prior?.view.staffedFrom || prior?.view.projectSamples) && args.action === 'retry')
+    if (prior && args.action === 'retry' && !prior.recheck) this.rememberFailure(prior,true)
+    if ((prior?.view.staffedFrom || prior?.view.projectSamples) && !prior.recheck && args.action === 'retry')
       this.regressed.add(this.comparisonKey(prior))
     if (!prior) this.sequence++
     this.items.set(view.id, item)
@@ -1191,10 +1350,15 @@ export class SessionLoop implements SessionLoopPort {
     const learned = v.practice?.examples ? `. Project checks from ${v.practice.examples} prior run(s) – ${procedureText(v.practice.steps)}` : ''
     const sources = i.refs.length ? `, sources ${i.refs.join(',')}` : ''
     const label = `${version(v)} ${JSON.stringify(v.name)} (${v.role}), ${v.phase}${sources}${learned}`
-    if (v.phase === 'preparing') return `${label}. Waiting on ${v.waitingOn.join(', ')}. Reassess at handoff.`
-    if (i.awaitingUpdate && v.phase === 'blocked') return `${label}. Reassess after the user update. Release with fresh handoff and evidence or retire.`
+    if (v.phase === 'checking' && i.recheck) return this.recovery(i)
+    if (v.phase === 'checking' && i.failed) return `${label}. No usable result. Retry with a correction or retire with evidence.`
+    if (v.phase === 'checking') return `${label}. Check the report. Accept with evidence or retry with a correction.`
+    if (this.busy(i)) return `${label}. Continue independent work or end this turn until the report arrives.`
+    if (v.phase === 'preparing') return `${label}. Waiting on ${v.waitingOn.join(', ')}. ` +
+      (i.when ? 'Release once after confirmation.' : 'Starts when prerequisites clear. No release needed.')
+    if (i.awaitingUpdate && v.phase === 'blocked') return `${label}. User update received. Release with evidence plus fresh handoff or inputLines. Retire only if obsolete.`
     if (!pending(v)) return `${label}. ${v.note ?? ''}`
-    if (i.when) return `${label}. Draft only. Condition (data): ${JSON.stringify(i.when)}. Wait for actual evidence. Use release with current inputs, or retire.`
+    if (i.when) return `${label}. Draft only. Condition (data): ${JSON.stringify(i.when)}. Use release once with evidence plus current handoff or inputLines. Retire only if obsolete.`
     if (this.dispatch) return `${label}. Queued for automatic start. Work independently or end turn.`
     const bridged = this.ctx.bridge?.roles().some(r => r.roleId === i.roleId)
     const claude = (this.ctx.connection?.adapter ?? this.ctx.project.provider.id) === 'claude'
@@ -1359,8 +1523,12 @@ export class SessionLoop implements SessionLoopPort {
       'Check, correct and retest. Follow any requested output format exactly. Otherwise report the result, evidence and gaps.'
     ].filter(Boolean).join('\n')
     const key = Symbol()
+    // The lead may record that the chosen task is in progress during the
+    // gateway handshake. Its inputs, authorization and readiness still have
+    // to match, including every prerequisite and any competing writer.
     const planRevision = (p: RunPlan) => JSON.stringify([p.goal, p.approvedAt, p.steps.filter(s =>
-      s.id === v.stepId || item.after.has(s.id)).map(s => [s.id, s.title, s.staff, s.paths, s.after, s.status])])
+      s.id === v.stepId || item.after.has(s.id)).map(s =>
+        [s.id, identity(s), s.id === v.stepId && s.status === 'in_progress' ? 'pending' : s.status])])
     const assessmentKey = (p: RunPlan) => {
       const target = p.steps.find(s => s.id === v.stepId)
       const inputs = evidenceState(target,p,item.after.keys())
@@ -1417,7 +1585,7 @@ export class SessionLoop implements SessionLoopPort {
         methods.add(approach(item.method.instruction, item.handoff,item.chosenSteps,item.procedure?.record.anchors))
         this.jobs.set(item.job, { attempts, check: v.check, methods, last: v })
         if (item.method.source) this.reuseCount++
-        if (item.staleReservation || preempted || v.phase !== 'starting' || !this.plan || assessmentKey(this.plan) !== assessment) item.recheck = true
+        if (item.staleReservation || preempted || v.phase !== 'starting' || !this.plan || assessmentKey(this.plan) !== assessment) item.recheck ??= 'startup'
         this.change(item, { phase: 'running', agentId, workers: [...(v.workers ?? []), agentId], attempts, note: undefined })
         this.changed()
       },
@@ -1439,8 +1607,10 @@ export class SessionLoop implements SessionLoopPort {
     }
   }
 
+  suggestSpecialists(): boolean { return this.reviewerTarget !== 0 }
+
   private canCheck(): boolean {
-    return !this.askedForEvidence && !this.items.size && !!this.dispatch && !this.ended &&
+    return this.suggestSpecialists() && !this.askedForEvidence && !this.items.size && !!this.dispatch && !this.ended &&
       this.ctx.autoContinue !== false && this.ctx.run.planning !== 'approve' &&
       this.ctx.project.reviewPolicy !== 'never' && this.host.available() && !!this.profiles().length &&
       !this.ctx.pendingInteractions() && !this.ctx.planSpawnRefusal?.() &&
@@ -1455,7 +1625,7 @@ export class SessionLoop implements SessionLoopPort {
   }
 
   planHint(): string | undefined {
-    if (!this.requestText || this.hintedAt === this.inputRevision || this.ended || this.ctx.project.reviewPolicy === 'never') return
+    if (!this.suggestSpecialists() || !this.requestText || this.hintedAt === this.inputRevision || this.ended || this.ctx.project.reviewPolicy === 'never') return
     if (this.inputRevision > 1 && [...this.items.values()].some(i=>i.turn < this.inputRevision)) {
       this.hintedAt=this.inputRevision
       return 'Keep valid work. Replace checks based on superseded inputs. Supply earlier facts via handoff and the latest update via inputLines. Independently verify the changed results before accepting them.'
@@ -1487,7 +1657,7 @@ export class SessionLoop implements SessionLoopPort {
   }
 
   private outstandingChecks():string|undefined {
-    if (this.askedForEvidence || !this.requestText || this.ended || !this.lightLead() ||
+    if (!this.suggestSpecialists() || this.askedForEvidence || !this.requestText || this.ended || !this.lightLead() ||
         this.plan?.status!=='active' || !this.dispatch || this.ctx.autoContinue===false ||
         this.ctx.run.planning==='approve' || this.ctx.project.reviewPolicy==='never' ||
         !this.host.available() || this.ctx.pendingInteractions() || this.ctx.planSpawnRefusal?.() ||
@@ -1518,8 +1688,73 @@ export class SessionLoop implements SessionLoopPort {
       }
       return
     }
-    return 'Check the outstanding specialists before completion. Accept a checked result, retry with a changed method or retire obsolete work. ' +
-      open.map(i => version(i.view) + ' ' + i.view.phase).join(', ')
+    const decision = open.find(i => !this.busy(i) && i.view.phase === 'checking') ??
+      open.find(i => !this.busy(i) && i.view.phase === 'blocked')
+    if (decision?.view.phase === 'checking' && decision.recheck) return this.recovery(decision)
+    if (decision) {
+      const id = version(decision.view)
+      if (decision.view.phase === 'blocked') return 'Resolve blocked ' + id + ' using its current status before closing.'
+      return 'Review ' + id + (decision.failed ? '. Retry with a correction or retire with evidence.' : '. Accept only a checked report.')
+    }
+    if (open.every(i => this.busy(i) || i.view.phase === 'preparing')) {
+      return 'WAITING Plan still active. ' + open.map(i => version(i.view) + ' ' + i.view.phase).join(', ') +
+        '. Continue independent work or end this turn. Check each returned report before closing.'
+    }
+    const next = open.find(i => !this.busy(i) && i.view.phase !== 'preparing') ?? open[0]
+    return 'Resolve ' + version(next.view) + ' before closing. ' + (next.when
+      ? 'Release with confirmed inputs and evidence, or retire with evidence.' : 'Check the current status for launch instructions.')
+  }
+
+  /** Use the existing completion round trip. A changed premise may deserve
+   * a fresh check. A review gap never starts a worker or lifts a gate. */
+  reviewForClose(summary: string) {
+    if (this.ended || !this.requestText || this.plan?.status !== 'active' || !this.host.available() ||
+        this.ctx.autoContinue === false || this.ctx.project.reviewPolicy === 'never' ||
+        this.ctx.pendingInteractions() || this.ctx.planSpawnRefusal?.()) return
+    const checks = [...this.items.values()].flatMap(i => {
+      const accepted = i.assessment
+      if (!accepted || i.view.phase !== 'accepted' || i.recheck || accepted.version !== version(i.view) ||
+          i.planGoal !== this.plan?.goal || i.view.agentId !== accepted.agentId || this.invalid(i)) return []
+      const agent = this.host.record.agents[accepted.agentId]
+      if (!returned(agent) || agent?.result !== accepted.result) return []
+      return [{version:accepted.version,worker:accepted.agentId,current:i.turn === this.inputRevision,result:accepted.result}]
+    })
+    if (!checks.length && !this.reviewerTarget) return
+    const {gap,note} = reviewHandoff(summary,checks,this.reviewerTarget)
+    if (gap && !this.reviewedClose) {
+      this.reviewedClose = true
+      return { check: 'RECHECK Plan still active. ' + gap + ' Then complete the plan.' }
+    }
+    return { note: gap ?? note }
+  }
+
+  /** A slow gateway can leave the lead idle before the first report is
+   * registered. In that window even a failed launch must produce an event. */
+  watchHandoff(wake: () => void, registered: boolean) {
+    const cards = this.ctx.pendingInteractions()
+    const pending = [...this.items.values()].filter(i => {
+      if (cards && (i.view.phase === 'checking' || i.view.phase === 'blocked')) return true
+      if (!this.busy(i)) return false
+      if (!registered || i.guiding || i.reservation || i.launchToken || i.view.phase === 'starting') return true
+      // Registered live workers have a normal report event. A merge or a
+      // startup without a confirmed report may still fail silently.
+      const agent = i.view.agentId && this.host.record.agents[i.view.agentId]
+      return !agent || !isLiveAgent(agent)
+    })
+    if (!pending.length || this.ended) return
+    const watch = this.handoffWatch = {pending,wake}
+    return () => { if (this.handoffWatch === watch) delete this.handoffWatch }
+  }
+
+  private notifyHandoff() {
+    const watch = this.handoffWatch
+    if (!watch || this.ended || this.ctx.pendingInteractions() || watch.pending.every(i => this.items.get(i.view.id) === i && this.busy(i))) return
+    delete this.handoffWatch
+    watch.wake()
+  }
+
+  handoffPending(): boolean {
+    return !this.ended && [...this.items.values()].some(i => this.busy(i))
   }
 
   coveredSteps(): string[] {
@@ -1535,7 +1770,8 @@ export class SessionLoop implements SessionLoopPort {
     const usable = all.filter(i => i.view.phase === 'accepted').slice(-4)
     return [...active, ...usable].map(i => {
       const v = i.view
-      return `${version(v)} ${JSON.stringify(v.name)} ${v.phase}${v.waitingOn.length ? ' after ' + v.waitingOn.join(',') : ''}`
+      const status = v.phase === 'checking' && i.recheck ? 'needs fresh work (retry or retire)' : v.phase
+      return `${version(v)} ${JSON.stringify(v.name)} ${status}${v.waitingOn.length ? ' after ' + v.waitingOn.join(',') : ''}`
     }).join(' | ').slice(0, 1200)
   }
 
@@ -1547,7 +1783,8 @@ export class SessionLoop implements SessionLoopPort {
     const capacity = effectiveSubagentLimits({ ...this.ctx.project, roles: this.ctx.roles }).concurrency
     const items = this.ordered(plan).map(row => row.item)
     const waiting = items.filter(i => {
-      if (i.view.phase === 'checking' || i.view.phase === 'blocked') return true
+      if (this.busy(i)) return false
+      if (i.view.phase === 'checking' || i.view.phase === 'blocked') return !i.awaitingUpdate || !!this.requestText
       if (!i.when || (i.view.phase !== 'ready' && i.view.phase !== 'retry')) return false
       if (!i.promisedInput) return true
       const step = plan.steps.find(s => s.id === i.view.stepId)
@@ -1562,7 +1799,7 @@ export class SessionLoop implements SessionLoopPort {
       return {
         key, summary: 'Reviewing specialist results and ready assignments.', activity: 'Checking specialist work…',
         text: [
-          'Harness: reassess the latest handoffs. Use specialist accept with observed evidence, retry with a new method, revise a blocked draft, or retire obsolete work.',
+          'Harness: resolve these handoffs using current versions and fresh evidence. Do not poll.',
           ...(waiting.some(i => {
             const step = plan.steps.find(s => s.id === i.view.stepId)
             return step?.work?.impact === 'high' || workEvidence(step,plan,i.after.keys()) === 'conflicting'
@@ -1575,7 +1812,7 @@ export class SessionLoop implements SessionLoopPort {
     }
     // A single lookahead opportunity per meaningful wave. In particular,
     // idle time, repeated list calls and individual token events do not count.
-    if (!agents.length || this.ctx.staffingGoal === 'cost' || items.some(i => ['ready', 'retry', 'starting'].includes(i.view.phase)) ||
+    if (!this.suggestSpecialists() || !agents.length || this.ctx.staffingGoal === 'cost' || items.some(i => ['ready', 'retry', 'starting'].includes(i.view.phase)) ||
         !this.profiles().length || plan.steps.length < 2 || this.sent.size >= 24) return
     const covered = new Set(items.map(i => i.view.stepId))
     const next = rankWork(unfinishedWork(plan),Date.now()).find(({task}) =>

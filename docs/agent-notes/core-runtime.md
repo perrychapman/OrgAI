@@ -822,6 +822,14 @@ Core coverage lives in `sessionLoop.test.ts`, `sessionLoopHost.test.ts`, `bridge
 `node e2e/session-loops.mjs` for code and add `--engagement` for the engagement walkthrough. The separate
 live provider script spends tokens and requires explicit consent, a named model, provider and budget.
 
+### Specialist handoffs and retries (issue #120)
+
+- The lead owns live actions. An early accept returns `WAITING`. The worker, permission boundary and version stay unchanged. A facts-only revision for a running worker can reach the existing guarded guidance channel. A reservation, pending guidance or merge can outlive the lead turn. The controller hands the continuation driver one wake when the handoff resolves, including a blocked launch that never produced a report. User messages, interruption, termination, pending decisions and the continuation budget remain authoritative.
+- The controller remembers an opaque digest of previously seen check evidence. A delayed or replaced report requires a fresh observation. A command replay can read the earlier receipt. It never applies approval to a new assignment. A dependency reopening, changed input or adverse fact remains latched. Status and follow-up guidance specify retry or retirement without suggesting that the old result can be accepted. A graph serialized in another equivalent order retains the same identity.
+- `specialistReview.ts` compares a bounded structured summary with current, integrated and accepted JSON reports, using common top-level fields only. A conflict or a shortfall in explicitly requested reviewers can raise one reminder per user turn through the existing close call. No report text, field names or raw evidence appear in the reminder. Free-text conclusions remain the lead’s responsibility. Required delegation and review policies still apply.
+- A native adapter failure alone cannot raise the model. A configured worktree check must return a concrete assertion failure on a returned attempt for a native automatic escalation. Re-evaluate changed plan estimates and explicit choices. A transition between native work and a specialist never transfers an escalation. The lead’s acceptance or correction of specialist work drives its separate, bounded reassessment.
+- Tested with the real controller in `sessionLoop.test.ts`, `sessionLoopHost.test.ts`, `staffingBook.test.ts` and adapter tests. The two HTTP gateway fixtures hold the first worker until the lead observes a waiting receipt. They use dummy credentials and local Databricks-style paths. They do not test enterprise transport, account entitlements or a deployed gateway.
+
 ## Parallel-first runs and Plan first (2026-11-30)
 
 Spec: `docs/design/orchestration-efficiency.md` 4.2 "Parallel-first additions" and 4.2a "Plan first".

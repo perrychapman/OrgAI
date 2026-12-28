@@ -237,7 +237,7 @@ import { canRecordLearning, learningRequest, recordLearning, sharedLearning } fr
 import { storeSyncFor } from '../store/shared/storeSync'
 import { previouslyUsed, procedureScope } from './projectMemory'
 import { runObservations } from './learningObservations'
-import { AssignmentGuard, classifyFailure, recoveryMemory, StopUnconfirmed } from './recoveryPolicy'
+import { AssignmentGuard, recoveryMemory, StopUnconfirmed } from './recoveryPolicy'
 import { approvedModel, type LearningRequest, type LearningSnapshot } from '@shared/learning'
 import { classifyTask, learnedPick, teamAdvice } from '@shared/learningRouter'
 import { preferenceBrief } from './runPreference'
@@ -3396,11 +3396,11 @@ export class RunManager {
           return price.costPartial ? null : price.costUsd
         },
         ...(guard ? { prepareAssignment: (input) => guard.prepare(input) } : {}),
-        ...(guard ? { retryEscalation: (agentId:string) => {
+        retryEscalation: (agentId) => {
           const agent = active.record.agents[agentId]
-          const cause = classifyFailure(agent?.result || agent?.activity || '')
-          return cause === 'reasoning' || cause === 'unknown'
-        } } : {}),
+          // The native book has already seen a failed project check. Verify that the report has not resumed.
+          return !active.sessionLoop?.ownsWorker(agentId) && agent?.state === 'done' && agent.delegation?.verdict !== 'failed'
+        },
         ...(learning?.policy.mode === 'adaptive' && staffingProfileApplies(summary,runProject) ? {
           learnedStaffing: (roleId,title,models) => {
             const current = history()

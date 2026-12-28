@@ -63,7 +63,8 @@ describe('mock: askBeforeStrongerModel', () => {
     const { ctx, sessionP, ends } = start([planStep, spawn('e1')], { requestQuestion }, projectOver)
     const session = (await sessionP) as any
     await vi.waitFor(() => expect(ends).toHaveLength(1))
-    session.staffing.ended('e1', { failed: true })
+    session.staffing.ended('e1')
+    session.staffing.verifiedFailure('e1', true)
     await session.spawnStep(spawn('e2'))
     const rows = ctx.getStaffing()!.assignments
     await session.stop()
@@ -95,7 +96,8 @@ describe('mock: askBeforeStrongerModel', () => {
     const { ctx, sessionP, ends } = start([planStep, spawn('e1')], { requestQuestion: q.request }, { askBeforeStrongerModel: true })
     const session = (await sessionP) as any
     await vi.waitFor(() => expect(ends).toHaveLength(1))
-    session.staffing.ended('e1', { failed: true })
+    session.staffing.ended('e1')
+    session.staffing.verifiedFailure('e1', true)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       const spawning = session.spawnStep(spawn('e2'))

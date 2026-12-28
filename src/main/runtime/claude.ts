@@ -65,7 +65,7 @@ import { CLAUDE_TIER_ALIAS, STRONGER_MODEL_ASK_TIMEOUT_MS, decideWithStrongerGat
  */
 const STRONGER_MODEL_HOOK_TIMEOUT_S = 600
 if (STRONGER_MODEL_ASK_TIMEOUT_MS >= STRONGER_MODEL_HOOK_TIMEOUT_S * 1000) throw new Error('STRONGER_MODEL_ASK_TIMEOUT_MS must stay below the spawn hook timeout')
-import { StaffingBook } from './staffingBook'
+import { StaffingBook, staffingOutcome } from './staffingBook'
 import { EFFORT_WAITS_FOR_NEXT_MESSAGE, EffortChangeRefusal, PermissionModeRefusal } from './permissionModeRefusal'
 import { ROOT_AGENT_ID, isSetupLikeRun, type AdapterModelInfo,type BridgedRole, type BridgeSpawnResult, type RunSkill, type CompletionInput, type RunConnection, type ResolvedMcpServer, type RuntimeAdapter, type PeerMessage, type RuntimeContext, type RuntimeSession, type RootTurnEnd, type SessionSettlement, type ExecActivityReason } from './types'
 import { isTrustRestrictedRun, isWorkspaceConfigPath, pathKey } from '../quick/scratch'
@@ -2169,6 +2169,7 @@ export class ClaudeSession implements RuntimeSession {
     this.authMode = usesProxy(ctx) || ctx.project.provider.auth.kind === 'apiKey' ? 'apiKey' : 'unknown'
     this.integrator = new WorktreeIntegrator(ctx, {
       agent: (id) => this.agents.get(id),
+      verifiedFailure: (id, failed) => this.staffingBook.verifiedFailure(id, failed),
       setWorktree: (id, info) => {
         const a = this.agents.get(id)
         if (!a) return
@@ -2957,7 +2958,7 @@ export class ClaudeSession implements RuntimeSession {
     this.stoppedReports.delete(agentId)
     this.clearResumeWait(agentId)
     this.ctx.delegation?.ended(agentId)
-    this.staffingBook.ended(agentId, { failed: false })
+    this.staffingBook.ended(agentId, 'stopped')
     this.handbacks.delete(agentId)
     this.partial.clear(agentId, true)
     a.state = 'done'
@@ -3178,6 +3179,7 @@ export class ClaudeSession implements RuntimeSession {
     this.stoppedReports.delete(agentId)
     this.clearResumeWait(agentId)
     this.integrator.agentResumed(agentId)
+    this.staffingBook.verifiedFailure(agentId, false)
     this.handbacks.delete(agentId)
     this.ctx.delegation?.resumed(agentId)
   }
@@ -5397,7 +5399,7 @@ export class ClaudeSession implements RuntimeSession {
       a.activity = failed ? 'Skipped required reports' : 'Reported back'
       a.endedAt = Date.now()
       this.readTexts.forget(a.id)
-      this.staffingBook.ended(a.id, { failed })
+      this.staffingBook.ended(a.id, staffingOutcome(failed ? 'failed' : 'completed', reportText))
       this.partial.clear(a.id, true)
       this.upsert(a)
       this.stoppedReports.add(a.id)
@@ -7380,7 +7382,7 @@ export class ClaudeSession implements RuntimeSession {
               this.stoppedBeforeStart.delete(msg.task_id)
               this.stoppedBackground.add(msg.task_id)
               this.ctx.delegation?.ended(msg.task_id)
-              this.staffingBook.ended(msg.task_id, { failed: false })
+              this.staffingBook.ended(msg.task_id, 'stopped')
               const a = this.agents.get(msg.task_id)
               if (a) {
                 a.state = 'done'
@@ -7463,12 +7465,13 @@ export class ClaudeSession implements RuntimeSession {
             // the notification's handback_report (an internal field of 0.3.318, not in the typings).
             const captured = this.handbacks.get(a.id)
             this.handbacks.delete(a.id)
-            a.result = captured ?? notified ?? a.result ?? (hb.handback === undefined ? msg.summary : undefined)
+            const report = captured ?? notified ?? a.result
+            a.result = report ?? (hb.handback === undefined ? msg.summary : undefined)
             // A failed report whose summary is the CLI's connection-error text reads in OrgAI's words (proxy sessions).
             if (msg.status !== 'completed' && a.result) a.result = this.proxyConnectionCopy(a.id, a.result) ?? a.result
             a.endedAt = Date.now()
             this.readTexts.forget(a.id)
-            this.staffingBook.ended(a.id, { failed: msg.status === 'failed' })
+            this.staffingBook.ended(a.id, staffingOutcome(msg.status, report))
             this.upsert(a)
             this.stoppedReports.add(a.id)
             if (firstFinish) this.reportFinished(a.id)

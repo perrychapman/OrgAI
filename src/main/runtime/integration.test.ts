@@ -74,8 +74,10 @@ function setup(reviewMerges = false, decision: MergeDecision = { behavior: 'merg
   const agents = new Map<string, AgentInstance>([['a1', agent('a1', 'Engineer')]])
   const transitions: { id: string; status: WorktreeStatus; path: string }[] = []
   const notes: string[] = []
+  const verifiedFailure = vi.fn()
   const integrator = new WorktreeIntegrator(ctx, {
     agent: (id) => agents.get(id),
+    verifiedFailure,
     setWorktree: (id, info) => {
       transitions.push({ id, status: info.status, path: info.path })
       const a = agents.get(id)
@@ -84,7 +86,7 @@ function setup(reviewMerges = false, decision: MergeDecision = { behavior: 'merg
     notify: (text) => notes.push(text)
   })
   const logs = () => ctx.events.flatMap((e) => (e.type === 'log' ? [`${e.level}: ${e.message}`] : []))
-  return { ctx, agents, transitions, notes, integrator, logs }
+  return { ctx, agents, transitions, notes, integrator, logs, verifiedFailure }
 }
 
 beforeEach(() => {
@@ -637,6 +639,26 @@ describe('test gate (requireTestsPass)', () => {
     await integrator.onSubagentFinished('a1')
     expect(integrator.worktreeOf('a1')?.status).toBe('conflict')
     expect(notes[0]).toContain('the tests timed out')
+  })
+
+  it.each([
+    { result: { ...failed, detail: 'AssertionError [ERR_ASSERTION]: expected balance 20, got 10' }, qualifies: true },
+    { result: { ...failed, detail: 'Expected: 20\nReceived: 10' }, qualifies: true },
+    { result: failed, qualifies: false },
+    { result: { ...failed, detail: 'Permission denied\nAssertionError: expected balance 20, got 10' }, qualifies: false },
+    { result: { ...failed, detail: 'Missing dependency\nExpected: 20\nReceived: 10' }, qualifies: false },
+    { result: { ...failed, detail: 'AssertionError: missing required input' }, qualifies: false },
+    { result: { ...failed, detail: 'AssertionError: connection refused' }, qualifies: false },
+    { result: { ...failed, exitCode: 127, detail: 'AssertionError: expected balance 20, got 10' }, qualifies: false },
+    { result: { ...timedOut, detail: 'AssertionError: expected balance 20, got 10' }, qualifies: false },
+    { result: { ...passed, detail: 'Example failure output:\nExpected: 20\nReceived: 10' }, qualifies: false }
+  ])('records only the bounded host verification verdict (qualifies=$qualifies, exit=$result.exitCode)', async ({ result, qualifies }) => {
+    vi.mocked(runTestGate).mockResolvedValue(result)
+    integrateTo('merged')
+    const { integrator, verifiedFailure } = setup(false, { behavior: 'merge' }, GATED)
+    integrator.track('a1', WT)
+    await integrator.onSubagentFinished('a1')
+    expect(verifiedFailure.mock.calls).toEqual([['a1', qualifies]])
   })
 
   it('does nothing when the gate is off, has no command, or the project is an engagement', async () => {

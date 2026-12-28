@@ -134,7 +134,7 @@ export function replay(runtime, kind, goal, steps) {
   const accept = async id => {
     const result = await command(id, 'accept', { evidence: `Fixture receipt matches ${id}.` })
     check(`review.${id}.accepted`, item(id).phase, 'accepted')
-    if (!result.startsWith('REFUSED')) accepted.push(id)
+    if (result.startsWith('Lead accepted ') && item(id).phase === 'accepted') accepted.push(id)
     await flush()
   }
   const complete = async id => {

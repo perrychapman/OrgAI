@@ -29,8 +29,13 @@ export function specialistTranscript(entry: TranscriptEntry, calls: Set<string>)
   }
   if (block.kind === 'tool_result' && calls.has(JSON.stringify([entry.agentId, block.toolUseId]))) {
     const isError = block.isError || /^REFUSED\b/.test(block.content)
-    return { ...entry, block: { kind: 'tool_result', toolUseId: block.toolUseId, isError,
-      content: isError ? 'Specialist request declined.' : 'Specialist request recorded. See Plan for details.' } }
+    // Only a fixed status crosses the transcript boundary. The full receipt
+    // can contain private evidence and is for the active lead alone.
+    const content = isError ? 'Specialist request declined.' :
+      /^WAITING\b/.test(block.content) ? 'Waiting for the specialist.' :
+      /^RECHECK\b/.test(block.content) ? 'Updated inputs need a fresh check.' :
+      'Specialist request recorded. See Plan for details.'
+    return { ...entry, block: { kind: 'tool_result', toolUseId: block.toolUseId, isError, content } }
   }
   return entry
 }
