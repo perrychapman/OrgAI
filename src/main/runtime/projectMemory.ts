@@ -214,7 +214,7 @@ export function procedureText(steps: readonly ProcedureStep[]) {
 
 interface Worker { model: string; tier: ModelTier; effort: Effort }
 
-function matchesTask(e: Observation, target: ProjectMemory, connection: string, goal: StaffingGoal, now: number) {
+function matchesTask(e: Observation, target: Procedure['record'], connection: string, goal: StaffingGoal, now: number) {
   const m = e.memory
   return !!m && e.connection === connection && e.goal === goal && m.scope === target.scope &&
     m.kind === target.kind && m.complexity === target.complexity &&
