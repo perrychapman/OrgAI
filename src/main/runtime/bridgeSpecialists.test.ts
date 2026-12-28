@@ -371,6 +371,9 @@ describe('automatic specialist workers through the bridge', () => {
     } })
     expect(r.worker()).toMatchObject({ state: 'idle', inputTokens: 111, outputTokens: 33, costUsd: 0.002 })
     expect(r.worker()?.result).toBeUndefined()
+    expect(r.snapshot()?.note).toContain('Stop unconfirmed')
+    expect(r.loop.completionRefusal(true)).toContain('Retry Stop')
+    expect(r.loop.command({ action:'accept', id:'s1.1', evidence:REPORT })).toMatch(/^REFUSED: Stop unconfirmed/)
     expect(r.snapshot()?.phase).toBe('running')
     expect(r.worker()?.worktree?.status).toBe('held')
     await expect(r.bridge.stopSpecialist(id)).resolves.toBe(true)
@@ -378,6 +381,35 @@ describe('automatic specialist workers through the bridge', () => {
     expect(r.bridge.hasActive()).toBe(false)
     expect(r.worker()?.state).toBe('done')
     expect(r.snapshot()?.phase).toBe('checking')
+  })
+
+  it('recognizes an unconfirmed stop before the provider has started the first turn', async () => {
+    const r = rig(repo().path)
+    r.ctx.project.isolateWriters = false
+    vi.spyOn(r.proxy, 'start').mockImplementationOnce(async ctx => {
+      const session = new FakeSession(ctx)
+      r.proxy.sessions.push(session)
+      return session
+    })
+    r.prepare()
+    await vi.waitFor(() => expect(r.proxy.sessions).toHaveLength(1))
+    const session = r.proxy.sessions[0]
+    const id = r.worker()!.id
+    expect(r.snapshot()).toMatchObject({ phase: 'starting', attempts: 0 })
+    session.stop.mockRejectedValueOnce(new Error('not stopped'))
+    await expect(r.bridge.stopSpecialist(id)).rejects.toThrow()
+    expect(r.bridge.hasActive()).toBe(true)
+    expect(r.snapshot()?.note).toContain('Stop unconfirmed')
+    expect(r.loop.command({ action: 'accept', id: 's1.1', evidence: REPORT })).toMatch(/^REFUSED: Stop unconfirmed/)
+    expect(r.loop.completionRefusal(true)).toContain('Retry Stop')
+    expect(session.ctx.assignmentCurrent?.()).toBe(false)
+    expect(() => session.ctx.beginAssignment?.(session.ctx.roles[0].model)).toThrow()
+    expect(r.proxy.providerTurn).not.toHaveBeenCalled()
+    await expect(r.bridge.stopSpecialist(id)).resolves.toBe(true)
+    await vi.waitFor(() => expect(r.snapshot()).toMatchObject({ phase: 'blocked', attempts: 0 }))
+    expect(r.proxy.sessions).toHaveLength(1)
+    expect(r.bridge.hasActive()).toBe(false)
+    expect(session.stop).toHaveBeenCalledTimes(2)
   })
 
   it('cannot accept a report before the provider confirms termination', async () => {
@@ -390,7 +422,8 @@ describe('automatic specialist workers through the bridge', () => {
     session.report()
     await vi.waitFor(() => expect(r.worker()?.activity).toContain('unconfirmed'))
     expect(r.bridge.hasActive()).toBe(true)
-    expect(r.loop.command({ action: 'accept', id: 's1.1', evidence: REPORT })).toMatch(/^REFUSED/)
+    expect(r.loop.command({ action: 'accept', id: 's1.1', evidence: REPORT })).toMatch(/^REFUSED: Stop unconfirmed/)
+    expect(r.snapshot()).toMatchObject({phase:'running',attempts:1})
     await r.bridge.stopAll('end the session')
     expect(r.bridge.hasActive()).toBe(false)
     expect(session.stop).toHaveBeenCalledTimes(2)

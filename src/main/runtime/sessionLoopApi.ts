@@ -22,6 +22,8 @@ export interface SpecialistReservation {
   /** Last check against the adapter's effective model, after staffing and approvals. */
   modelRefusal?(model: string | undefined): string | undefined
   started(agentId: string): void
+  /** A pending or started worker still owns this reservation until shutdown. */
+  unconfirmedStop?(): void
   cancel(): void
 }
 

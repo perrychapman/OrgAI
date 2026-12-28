@@ -97,6 +97,8 @@ interface Child {
   completion?: Promise<void>
   cancelled?: boolean
   stopFailed?: boolean
+  /** Private callback for this ticket, even before beginAssignment. */
+  unconfirmedStop?: () => void
   /** A specialist may still accrue charges after a stop request. Only the
    * adapter's finished signal releases this slot and resolves its report. */
   afterStop?: () => void
@@ -576,6 +578,7 @@ export class BridgedSessions {
     const child: Child = {
       publicBrief: specialist?.publicBrief,
       specialist: !!specialist,
+      unconfirmedStop: specialist?.unconfirmedStop,
       agentId,
       handle,
       role: specialist ? { ...role, name: specialist.name } : role,
@@ -1042,6 +1045,7 @@ export class BridgedSessions {
       child.stopFailed = true
       if (child.specialist) {
         child.cancelled = true
+        child.unconfirmedStop?.()
         this.stopping(child, 'Stop unconfirmed. Retry Stop or end the session.')
       }
       this.deps.log?.warn('A report did not confirm its stop. Its worktree will stay separate.')
@@ -1061,6 +1065,7 @@ export class BridgedSessions {
 
   private closed(child: Child, failed = false): void {
     child.closed = true
+    delete child.unconfirmedStop
     if (!child.afterStop) return
     if (failed) child.cancelled = true
     child.stopFailed = false

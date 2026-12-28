@@ -25,6 +25,8 @@ The **Plan** strip gives a short status. Open **Plan** for the work attached to 
 
 The lead continues independent work while a specialist starts, works or finishes integration. A premature check returns `WAITING`. It applies no change and queues no acceptance. The lead can send a short correction to an active worker. Repeating a preparation or a release returns the current status of the same live version. Once a report arrives, the lead checks it against the brief. If the evidence changes, `RECHECK` tells the lead which input needs attention and whether to reopen a step, retry with current facts or retire obsolete work. Repeating the old observation cannot approve a replacement result.
 
+**Stop unconfirmed** means the provider has not confirmed shutdown. The worker still occupies a slot. Its result cannot be accepted. Retry **Stop** or end the session.
+
 Before closing a plan, the lead can receive one reminder about missing independent checks or conflicting values. For a structured summary, the harness compares shared top-level fields with current accepted JSON reports. The reminder names the assignments to compare without copying field names or values. A later user update calls for reviewing what changed. The comparison cannot judge free text or prove the final message correct. Existing review requirements still apply.
 
 ## Changing priorities

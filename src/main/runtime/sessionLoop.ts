@@ -99,6 +99,7 @@ interface Item {
   reservation?: symbol
   failed?: boolean
   removed?: boolean
+  stopUnconfirmed?: boolean
   lastError?: string
   requested: Pick<Input, 'tier' | 'model' | 'effort'>
   /** Prevent resetting a retry allowance by renaming a specialist. */
@@ -136,6 +137,7 @@ export interface LoopHost {
 const MAX_ITEMS = 32
 const MAX_OPEN = 8
 const MAX_ATTEMPTS = 3
+const UNCONFIRMED_STOP = 'Stop unconfirmed. Retry Stop or end the session.'
 const CLOSED = new Set(['accepted', 'retired'])
 const briefMarker = /^@specialist\s+(s[1-9]\d*\.[1-9]\d*)(?:\/([a-f0-9-]+))?(?:\s+([\s\S]*))?$/i
 const operationKey = (args: Input) =>
@@ -871,6 +873,7 @@ export class SessionLoop implements SessionLoopPort {
     try {
       this.assertReady()
       const i = this.item(args.id)
+      if (i.stopUnconfirmed && this.busy(i)) return 'REFUSED: ' + UNCONFIRMED_STOP
       const id = i.view.agentId
       guard(!i.guiding && !args.complexity && !args.objective && !args.check && !args.role && !args.step && !args.after &&
         !args.model && !args.tier && !args.effort && !args.when, 'Keep the original scope and staffing.')
@@ -1015,6 +1018,7 @@ export class SessionLoop implements SessionLoopPort {
   }
 
   private waitFor(i: Item, action: Input['action']) {
+    if (i.stopUnconfirmed) return 'REFUSED: ' + UNCONFIRMED_STOP
     const v = i.view
     const reason = i.guiding ? 'delivering guidance' : v.phase === 'running'
       ? v.note === 'Waiting for integration.' ? 'awaiting integration' : 'working'
@@ -1151,7 +1155,7 @@ export class SessionLoop implements SessionLoopPort {
           guard(args.evidence, 'Give the result of the check, including what failed or passed.')
           if (args.action === 'accept') {
             const a = this.host.record.agents[item.view.agentId!]
-            guard(!item.failed && returned(a) && a.roleId === item.roleId && a.parentId === ROOT_AGENT_ID,
+            guard(!item.failed && !item.stopUnconfirmed && returned(a) && a.roleId === item.roleId && a.parentId === ROOT_AGENT_ID,
               'There is no completed, integrated report for this version. Retry or retire it.')
             const invalid = this.invalid(item)
             if (invalid && item.recheck !== 'input') throw new Error(invalid)
@@ -1353,6 +1357,7 @@ export class SessionLoop implements SessionLoopPort {
     if (v.phase === 'checking' && i.recheck) return this.recovery(i)
     if (v.phase === 'checking' && i.failed) return `${label}. No usable result. Retry with a correction or retire with evidence.`
     if (v.phase === 'checking') return `${label}. Check the report. Accept with evidence or retry with a correction.`
+    if (i.stopUnconfirmed && this.busy(i)) return label + '. ' + UNCONFIRMED_STOP
     if (this.busy(i)) return `${label}. Continue independent work or end this turn until the report arrives.`
     if (v.phase === 'preparing') return `${label}. Waiting on ${v.waitingOn.join(', ')}. ` +
       (i.when ? 'Release once after confirmation.' : 'Starts when prerequisites clear. No release needed.')
@@ -1545,9 +1550,10 @@ export class SessionLoop implements SessionLoopPort {
       ...(learned ? 'examples' in learned ? {projectSamples:learned.examples} : {staffedFrom:learned.source} : {}) })
     this.publish()
     let preempted = false
+    let registered: string | undefined
     const current = () => {
       const p = this.plan
-      const valid = !this.ended && !item.staleReservation && retryAllowed() && this.host.available() && !this.ctx.pendingInteractions() &&
+      const valid = !this.ended && !item.stopUnconfirmed && !item.staleReservation && retryAllowed() && this.host.available() && !this.ctx.pendingInteractions() &&
         this.ctx.autoContinue !== false && !this.ctx.planSpawnRefusal?.() && p?.status === 'active' &&
         this.items.get(v.id) === item && !item.recheck && v.phase === 'starting' && item.reservation === key &&
         !this.invalid(item) && this.practiceCurrent(item,role) && this.dependencies(item, p)?.length === 0 &&
@@ -1574,8 +1580,18 @@ export class SessionLoop implements SessionLoopPort {
         }
         return this.host.modelRefusal?.(role, effective)
       },
+      unconfirmedStop: () => {
+        // The bridge can have a live session before the first paid turn.
+        // The ticket, rather than a transient canvas ID, owns shutdown.
+        if (this.ended || this.items.get(v.id) !== item ||
+            (item.reservation !== key && (!registered || registered !== v.agentId || v.phase !== 'running'))) return
+        item.stopUnconfirmed = true
+        this.change(item, { note: UNCONFIRMED_STOP })
+        this.publish()
+      },
       started: agentId => {
         if (item.reservation !== key || this.ended) return
+        registered = agentId
         // Even a late start consumes an attempt. Its result cannot silently
         // certify a newer goal. The adapter has its own interruption checks.
         delete item.reservation
@@ -1595,7 +1611,11 @@ export class SessionLoop implements SessionLoopPort {
         const previousWorker = item.timingWorker
         delete item.timingWorker
         const p = this.plan
-        if (v.phase === 'starting' && !item.recheck && p && planRevision(p) === revision && (item.staleReservation || preempted || assessmentKey(p) !== assessment)) {
+        if (item.stopUnconfirmed) {
+          // Only the bridge's confirmed close releases an unstarted ticket.
+          delete item.stopUnconfirmed
+          this.change(item,{phase:'blocked',note:'Stopped before starting. Revise or retire this assignment.'})
+        } else if (v.phase === 'starting' && !item.recheck && p && planRevision(p) === revision && (item.staleReservation || preempted || assessmentKey(p) !== assessment)) {
           // The adapter confirmed that no worker started. Recompute a fresh
           // decision without consuming an attempt or reusing authorization.
           delete item.approvedRetry
@@ -1688,6 +1708,7 @@ export class SessionLoop implements SessionLoopPort {
       }
       return
     }
+    if (open.some(i => i.stopUnconfirmed && this.busy(i))) return UNCONFIRMED_STOP
     const decision = open.find(i => !this.busy(i) && i.view.phase === 'checking') ??
       open.find(i => !this.busy(i) && i.view.phase === 'blocked')
     if (decision?.view.phase === 'checking' && decision.recheck) return this.recovery(decision)

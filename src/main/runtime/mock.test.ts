@@ -1864,10 +1864,9 @@ describe('mock [mock:staffing]', () => {
       connection: { connection: 'anthropic', adapter: 'mock', tierModels: { top: 'm-top', deep: 'm-deep', everyday: 'm-everyday', fast: 'm-fast' } }
     })
     const session = (await new MockAdapter({ script: { delayMs: 20 } }).start(ctx)) as MockSession
-    const ended = vi.spyOn((session as unknown as { staffing: { ended(id: string, o?: { failed?: boolean }): void } }).staffing, 'ended')
+    const ended = vi.spyOn((session as unknown as { staffing: import('./staffingBook').StaffingBook }).staffing, 'ended')
     await vi.waitFor(() => expect(ended).toHaveBeenCalledTimes(2), { timeout: 3000 })
-    expect(ended.mock.calls.map((c) => c[0])).toEqual(['mock-staffed-1', 'mock-staffed-2'])
-    expect(ended.mock.calls.every((c) => c[1]?.failed === false)).toBe(true)
+    expect(ended.mock.calls).toEqual([['mock-staffed-1', 'returned'], ['mock-staffed-2', 'returned']])
     await session.stop()
   })
 
