@@ -89,6 +89,8 @@ export class VoiceNarrator {
   private skipped = false
   private lastSpeech = 0
   private reportedActivity = false
+  private rosterSize?: number
+  private settleUntil = 0
   private startupNotices = 0
   private readonly updates = new Set<string>()
 
@@ -132,6 +134,10 @@ export class VoiceNarrator {
         this.opening = ''
         this.candidate = ''
         this.skipped = false
+      } else {
+        // A discarded cue should not silence the corrected update.
+        this.updates.delete(item.text)
+        this.reportedActivity = false
       }
       return false
     }
@@ -171,11 +177,18 @@ export class VoiceNarrator {
     }
     this.candidate = ''
     if (!progress) return
+    // A nested team can arrive in a burst of individual spawns. Wait for
+    // the roster to settle before announcing a partial count. A blocker or
+    // committed reply never waits for the roster.
+    const agents = Object.values(run.agents)
+    if (this.rosterSize !== undefined && agents.length !== this.rosterSize) this.settleUntil = now + 1200
+    this.rosterSize = agents.length
     const quiet = now - (this.lastSpeech || this.startedAt)
     // Give a fast answer the floor. Longer tasks get a brief update on a
     // meaningful change and at most one check-in for prolonged quiet.
-    if (quiet < (!this.lastSpeech ? 2200 : this.reportedActivity ? 20000 : 4800)) return
-    const current = teamUpdate(Object.values(run.agents), root, run.plan)
+    if (quiet < (!this.lastSpeech ? 2200 : this.reportedActivity ? 10000 : 4800)) return
+    if (now < this.settleUntil && !blockedSteps(run.plan)) return
+    const current = teamUpdate(agents, root, run.plan)
     let text = current
     if (!current || this.updates.has(current)) {
       if (!this.lastSpeech && !replies.length) text = 'I’m on it.'

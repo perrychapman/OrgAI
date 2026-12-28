@@ -151,4 +151,35 @@ describe('conversational speech', () => {
     expect(voiceCommand('Any updates on the database?')).toBeUndefined()
     expect(voiceCommand('Could you repeat that?')).toBe('repeat')
   })
+
+  it('waits for nested spawns to settle and never delays an answer or plan blocker', () => {
+    const narrator = new VoiceNarrator(100)
+    const spoken = new Set<string>()
+    narrator.finished(1000)
+    const state = (count: number) => ({
+      ...run(), agents: { root: lead, ...Object.fromEntries(Array.from({ length: count }, (_, i) => [
+        'r' + i, { ...review, id: 'r' + i, parentId: i < 2 ? 'root' : 'r0' }
+      ])) }
+    })
+    for (let n = 0; n <= 6; n++) {
+      expect(narrator.next(5000 + n * 450, state(n), 'root', [], spoken, true)).toBeUndefined()
+    }
+    expect(narrator.next(8900, state(6), 'root', [], spoken, true)?.text).toContain('6 agents')
+    narrator.finished(9600)
+    expect(narrator.next(19800, state(7), 'root', [], spoken, true)).toBeUndefined()
+    expect(narrator.next(19801, { ...state(7), plan: { status: 'blocked', steps: [] } }, 'root', [], spoken, true)?.text).toContain('blocker')
+    expect(narrator.next(19802, state(8), 'root', [{ id: 'done', text: 'All done.' }], spoken, true)?.text).toBe('All done.')
+  })
+
+  it('allows a corrected progress cue when the roster changed during synthesis', () => {
+    const narrator = new VoiceNarrator(0)
+    const state = { ...run(), transcript: [], agents: { root: lead, review } }
+    const next = { ...state, agents: { ...state.agents, coding } }
+    const spoken = new Set<string>()
+    const item = narrator.next(2400, state, 'root', [], spoken, true)!
+    expect(narrator.guard(item, state, 'root', () => next)?.()).toBe(false)
+    narrator.finished(3000)
+    expect(narrator.next(3100, next, 'root', [], spoken, true)).toBeUndefined()
+    expect(narrator.next(7900, next, 'root', [], spoken, true)?.text).toContain('build lead')
+  })
 })
