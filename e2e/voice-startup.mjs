@@ -225,6 +225,10 @@ try {
   await speech(/got it.*give me a moment/i)
   await phase('ready').filter({ hasText: response }).waitFor()
   check(await matches(1), 'A typed run shows the answer in the canvas before audio is ready')
+  check(await by('voice-turn-start').evaluate(el => {
+    const notice = document.getElementById(el.getAttribute('aria-describedby'))
+    return notice?.getClientRects().length && /mic.*provider.*cost money/.test(notice.textContent)
+  }), 'The microphone and cost notice stays visible and describes Start conversation during warm-up')
   const runId = (await runs()).find(run => run.id !== firstRun).id
   const push = event => app.evaluate(({ BrowserWindow }, event) =>
     BrowserWindow.getAllWindows()[0].webContents.send('runs:event', event), event)

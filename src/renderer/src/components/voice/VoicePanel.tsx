@@ -234,7 +234,7 @@ export function VoicePanel({ box, runId, lead, reader, typed, hasDraft, opening,
     : decision ? phrase || (active
       ? 'Answer the card to continue. Your mic stays on for voice controls.'
       : 'Answer the card in OrgAI to continue.')
-    : !active ? readError || waitingAnswer || (prefs.unavailable ? 'Your saved voice is unavailable. Choose a voice before starting a conversation.'
+    : !active ? readError || (prefs.unavailable ? 'Your saved voice is unavailable. Choose a voice before starting a conversation.'
       : opening ? 'Your run is starting. Voice will be available shortly.'
       : hasDraft ? runId ? 'Send or clear your draft before talking.' : 'Start with your draft below, or clear it to speak first. Your microphone stays off when you type.'
         : !volume ? 'Your voice volume is zero. Open Voice preferences to turn it up.' : startHint + instructions)
@@ -294,6 +294,7 @@ export function VoicePanel({ box, runId, lead, reader, typed, hasDraft, opening,
         {phase === 'queued' && <span> · Sends after this turn</span>}
         {phase === 'waiting' && <span> · Follow-ups wait for this turn</span>}
       </strong>
+      {waitingAnswer && <div className="voice-waiting-answer" data-testid="voice-waiting-answer">{waitingAnswer}</div>}
       <div id={description} ref={caption} className="voice-caption">{detail}</div>
     </div>
   )

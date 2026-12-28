@@ -162,6 +162,18 @@
   text-wrap: balance;
   color: var(--text-secondary);
 }
+.voice-waiting-answer {
+  max-block-size: 3.2lh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  margin-top: var(--space-2);
+  font-size: var(--text-body);
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+.voice-stage .voice-waiting-answer + .voice-caption {
+  font-size: var(--text-small);
+}
 .voice-stage .voice-turn-copy > strong {
   display: block;
   font-family: var(--font-display);
