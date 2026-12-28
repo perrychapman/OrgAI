@@ -55,6 +55,12 @@ describe('project procedures and evidence', () => {
     expect(query()).toBe(2)
   })
 
+  it('distinguishes presentation order from state changes that affect the next step',()=>{
+    expect(suggestedComplexity('List the previous records in order','Keep the original headings')).not.toBe('complex')
+    expect(suggestedComplexity('Sort the records in order','Return the earlier ones first')).toBe('standard')
+    expect(suggestedComplexity('List state transitions in order','Replay each event')).toBe('complex')
+  })
+
   it('keeps a one-field lookup at the same level when the subject changes',()=>{
     for(const subject of ['record','production line','event','payment','archive','service']) {
       expect(suggestedComplexity('Find the '+subject+' label','Return its exact name')).toBe('simple')

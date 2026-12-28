@@ -95,6 +95,10 @@ const matching = (entry: Observation, target: Omit<ProjectMemory,'steps'|'result
 }
 
 export function orderedWork(text:string) {
+  // A display order alone is not a replay. Look for an operation whose
+  // result can depend on an earlier event before spending on more reasoning.
+  if (/^\s*(?:list|show|display|print|sort|rank|format)\b/i.test(text) &&
+      !/\b(?:apply|simulate|replay|compute|calculate|reconcile|trace|process|state transitions?|stateful|rolling|running (?:total|balance)|undo|rollback|restore|carry forward|supersede[ds]?)\b/i.test(text)) return false
   return /\b(?:stateful|reducer|state transitions?|event log|chronolog(?:y|ical(?:ly)?)|arrival order|in sequence|in order|each revision|revision history|running (?:balance|total)|posted by|latest (?:entry|revision|version|record))\b/i.test(text) &&
     /\b(?:apply|trace|process|reconcile|replay|calculate|evaluate|changes?|revisions?|entries|events?|transactions?|updates?|states?|deltas?|records?|balance|total)\b/i.test(text)
 }
