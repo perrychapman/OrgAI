@@ -148,7 +148,7 @@ describe('local run briefings', () => {
     expect(runBriefing('team', run, 'root')).toMatch(/researcher is searching the project/i)
     expect(runBriefing('team', run, 'root')).not.toMatch(/writer/i)
     const recap = runBriefing('recap', run, 'root')
-    expect(recap).toMatch(/1 of 4 steps.*Check the delivery dates.*second bid/)
+    expect(recap).toMatch(/1 of 4 steps is done.*Check the delivery dates.*second bid/)
     expect(recap).not.toMatch(/private|proposal|Writer/i)
     expect(runProgress(run)).toMatch(/Run in progress.*1 of 4 steps done.*1 specialist working/)
   })

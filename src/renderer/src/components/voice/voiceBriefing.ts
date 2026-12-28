@@ -120,7 +120,8 @@ export function runBriefing(action: Briefing, run: Snapshot, root: string): stri
   const steps = run.plan?.steps ?? []
   const done = steps.filter(step => step.status === 'done').length
   const skipped = steps.filter(step => step.status === 'skipped').length
-  const progress = steps.length > 1 ? done + ' of ' + steps.length + ' steps are done.' : done ? 'The one planned step is done.' : ''
+  const progress = steps.length > 1 ? done + ' of ' + steps.length + (done === 1 ? ' steps is done.' : ' steps are done.')
+    : done ? 'The one planned step is done.' : ''
   const hasReports = agents.some(agent => agent.parentId !== null && isWorkingAgent(agent.state))
   const state = running ? hasReports ? team(agents, true) : leadActivity(run.agents[root]) || 'I’m still working on it.' : 'I’m ready for your next message.'
   const facts = say([progress, skipped ? skipped + ' skipped.' : '', blockers(run), currentSteps(run.plan)])
