@@ -127,6 +127,14 @@ export function uncheckedSequences(message:string, checked:readonly string[]):st
 export function suggestedComplexity(objective:string, check:string, handoff?:string):SpecialistComplexity|undefined {
   const work = objective+' '+check
   const task = classifyTask(work)
+  // A subject's name is a poor proxy for the difficulty of reading one
+  // label. Keep risk checks separate, and never infer this for a sequence,
+  // a judgment, a mutation or a multi-part instruction.
+  if (task.kind === 'lookup' && !task.parallel && work.length < 240 && (handoff?.length ?? 0) < 400 &&
+      /^(?:find|locate|look up)\b/i.test(objective.trim()) &&
+      /\b(?:label|name|title|identifier|version|timestamp|date)\b/i.test(objective) &&
+      !/\b(?:and|then|rank|compare|update|publish|change|submit|remove|delete|apply|grant|assign|create|write|authorize|approve|migrate|reconcile|trace|calculate|explain|review|audit|exception|decision|credentials?|permissions?)\b/i.test(work) &&
+      !orderedWork(work+' '+(handoff??''))) return 'simple'
   if (task.risky || /\b(?:high impact|irreversible|compliance decision|contractual liability)\b/i.test(work)) return 'critical'
   if (orderedWork(work+' '+(handoff??'')) || task.complexity==='complex') return 'complex'
   if (task.kind==='lookup' && !task.parallel && work.length<240 && (handoff?.length ?? 0)<400 &&

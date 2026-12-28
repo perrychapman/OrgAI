@@ -63,6 +63,35 @@ function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
 }
 
 describe('session-owned specialists', () => {
+  it('does not carry provisional facts onto a different pending step',()=>{
+    const {loop,plan,last}=fixture(true)
+    plan.steps[0].status='done'
+    plan.steps[1].work={evidence:'pending'}
+    loop.command({...draft,when:'After review',handoff:'Provisional'})
+    const release={action:'release',id:'s1.1',step:'p2',evidence:'New decision received'}
+    expect(loop.command(release)).toMatch(/^REFUSED.*confirmed facts/)
+    expect(last().revision).toBe(1)
+    expect(loop.command({...release,handoff:'Use the signed decision'})).toContain('s1.2')
+  })
+
+  it('latches a reopened pending input even if the final plan matches its values at reservation',()=>{
+    const {loop,plan,last}=fixture(true)
+    plan.steps[0].status='done'
+    plan.steps[1].work={evidence:'pending'}
+    loop.command({...draft,step:'p2'})
+    loop.command({action:'release',id:'s1.1',handoff:'Updated',evidence:'Confirmed'})
+    const ticket=loop.reserve({...spawn,brief:'@specialist s1.2'})!
+    expect(ticket.current()).toBe(true)
+    plan.steps[1].work.evidence='confirmed'
+    loop.changed()
+    plan.steps[1].work.evidence='pending'
+    loop.changed()
+    expect(ticket.current()).toBe(false)
+    ticket.cancel()
+    expect(last()).toMatchObject({phase:'ready',conditional:true,attempts:0})
+    expect(()=>loop.reserve({...spawn,brief:'@specialist s1.2'})).toThrow(/conditional/)
+  })
+
   it.each(['another','reopened','reserved'] as const)('requires fresh release for a %s promised input',state=>{
     const {loop,plan,last}=fixture(true)
     plan.steps[0].status='done'
@@ -689,10 +718,13 @@ describe('session-owned specialists', () => {
     expect(last().note).toContain('evidence changed')
   })
 
-  it('rechecks project feedback and staffing before releasing a reservation',async()=>{
+  it.each(['unbound','role-only','unresolved'] as const)('rechecks project feedback and staffing before releasing a reservation (%s)',async variant=>{
     const history:LearningSnapshot={entries:[],policy:{mode:'adaptive',autonomy:'guided',shareStats:false},shared:0,lessons:[]}
-    const {ctx,loop,last}=fixture(true,'Reconcile charges.',history)
-    const request={...draft,tier:undefined,effort:undefined,complexity:'standard' as const}
+    const {ctx,loop,last,plan}=fixture(true,'Reconcile charges.',history)
+    plan.steps[0].status='done'
+    plan.steps[1].staff={role:'engineer'}
+    if(variant==='unresolved')plan.steps[1].work={evidence:'uncertain'}
+    const request={...draft,tier:undefined,effort:undefined,complexity:'standard' as const,step:variant==='unbound'?undefined:'p2'}
     const procedure=chooseProcedure({ctx,role:ctx.roles[1],route,objective:request.objective,check:request.check,
       steps:['reconcile','verify'],anchors:[],modes:[],revised:false,complexity:request.complexity})
     const example=(n:number, cheaper:boolean):Observation=>({
@@ -705,7 +737,10 @@ describe('session-owned specialists', () => {
     expect(loop.command(request)).toContain('Project checks')
     const ticket=loop.reserve(spawn)!
     expect(ticket.brief).toContain('Reconcile totals')
-    expect(last()).toMatchObject({projectSamples:5,effort:'low',model:'service/lookup-1',tier:'fast'})
+    if(variant==='unresolved'){
+      expect(last().projectSamples).toBeUndefined()
+      expect(ticket.tier).toBe('everyday')
+    }else expect(last()).toMatchObject({projectSamples:5,effort:'low',model:'service/lookup-1',tier:'fast'})
     expect(ticket.current()).toBe(true)
     history.entries=[]
     expect(ticket.current()).toBe(false)

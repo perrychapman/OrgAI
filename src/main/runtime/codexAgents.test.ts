@@ -442,6 +442,11 @@ describe('tool exposure', () => {
     expect(notes).toContain('unavailable')
     expect(notes).toContain('orgai_update_plan')
     expect(codexToolNotes([], { renamedPlanTool: false })).toBe('')
+    const proactive=codexToolNotes(['spawn_report','specialist'],{renamedPlanTool:true})
+    expect(proactive).toContain('Use specialist prepare')
+    expect(proactive).toContain('separate required')
+    expect(proactive).toContain('orgai_update_plan')
+    expect(proactive).not.toContain('the "Agent tool"')
   })
 
   it('answers Codex\'s sub-agent rule in one sentence on the spawn line only while the native tools are offered (nativeRule)', () => {

@@ -257,16 +257,20 @@ export function reportsText(
   /** The run's root on a delegate_agent adapter: one clause on background: true when a listed report is bridged. */
   background = false,
   /** Per report slug, the spawnLimitMark shown after its name (PromptFlags.spawnCallFields); a bridged report gets none. */
-  limits: Readonly<Record<string, string>> = {}
+  limits: Readonly<Record<string, string>> = {},
+  specialists = false
 ): string {
   const mark = (r: Role): string => {
     const b = bridged?.find((x) => x.roleId === r.id)
+    if (specialists && b && !required.includes(r.slug)) return ` (runs on ${b.connectionName})`
     return b ? bridgedReportMark(b.connectionName, via) : (limits[r.slug] ?? '')
   }
   return (
-    `You lead the following specialists. To hand work out, use the Agent tool, passing subagent_type exactly as written:\n` +
+    (specialists
+      ? 'Authorized roles for specialist prepare. Use the exact slug. Only use direct delegation for separate required reports or an explicit request.\n'
+      : `You lead the following specialists. To hand work out, use the Agent tool, passing subagent_type exactly as written:\n`) +
     reports.map((r) => `- ${r.slug}${mark(r)}: ${r.description}`).join('\n') +
-    (background && via === 'delegate_agent' && reports.some((r) => bridged?.some((b) => b.roleId === r.id))
+    (background && (!specialists || required.length > 0) && via === 'delegate_agent' && reports.some((r) => bridged?.some((b) => b.roleId === r.id))
       ? `\nPass background: true to ${BRIDGE_HARNESS_TOOLS.delegate} to keep working while that report runs; its report arrives as a harness message.`
       : '') +
     `\nYou may only delegate to these roles. Give each delegate a complete, self-contained brief.` +
@@ -826,8 +830,9 @@ export function buildRolePrompt(role: Role, roles: Role[], project: Project, fla
     const requiredSlugs = requiredIds.map((id) => roles.find((r) => r.id === id)?.slug).filter((x): x is string => !!x)
     // Claude's Agent call: each report's limits on its line, and the fields to pass (spawnCallText).
     const spawnCall = spawnCallParts(role, roles, project, flags)
-    parts.push(reportsText(reports, flags.bridgedRoles, flags.bridgeVia, requiredSlugs, isRoot && !isSetup, spawnCall.limits))
-    if (spawnCall.text) parts.push(spawnCall.text)
+    const specialists = isRoot && !!flags.sessionLoop && !isSetup && !flags.quick && flags.team !== 'single'
+    parts.push(reportsText(reports, flags.bridgedRoles, flags.bridgeVia, requiredSlugs, isRoot && !isSetup, spawnCall.limits, specialists))
+    if (spawnCall.text && (!specialists || requiredSlugs.length)) parts.push(spawnCall.text)
     // Team work-run spawners: the root and a mid-level lead (its spawn call asks for model and effort, so it gets the
     // sizing and staffing guidance too). Not setup-like runs, the Chat or the single assistant.
     if (!isSetup && !flags.quick && flags.team !== 'single' && !flags.bridged) {
@@ -836,7 +841,7 @@ export function buildRolePrompt(role: Role, roles: Role[], project: Project, fla
           required: requiredSlugs.length > 0,
           isolation,
           review: reviewPolicyOf(project),
-          specialists: isRoot && !!flags.sessionLoop,
+          specialists,
           beside: flags.workBesideReports ?? flags.spawnCallFields !== true,
           spawnFiles: flags.spawnFiles === 'brief' ? 'brief' : flags.spawnFiles === true,
           split: isRoot

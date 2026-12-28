@@ -1079,6 +1079,8 @@ describe('staffing paragraph', () => {
     for (const kind of ['code', 'engagement'] as const) {
       const prompt = buildRolePrompt(lead, roles, project({ kind }), { ...flags, sessionLoop: true })
       expect(prompt).toContain('specialist prepare for the parts that require reasoning')
+      expect(prompt).toContain('Authorized roles for specialist prepare')
+      expect(prompt).not.toContain('To hand work out, use the Agent tool')
       expect(prompt).toContain('Handle a simple question or lookup directly')
       expect(prompt).toContain('Respect any user limit on delegation')
       expect(prompt).not.toContain('more than a couple of minutes')

@@ -106,6 +106,7 @@ interface Item {
   /** Only preflight can yield a slot. A running report is never preempted. */
   yielded?: boolean
   launchEvidence?: Map<string,WorkSignals['evidence']>
+  staleReservation?: boolean
   /** Keep the comparison identity during reservation. A cheaper deployment
    * chosen at launch must not make its own slot oscillate. */
   timingWorker?: Pick<SessionSpecialist,'model'|'tier'|'effort'>
@@ -279,6 +280,8 @@ export class SessionLoop implements SessionLoopPort {
   /** A plan update can arrive during a source check or the adapter handoff.
    * Keep the slot only if this item would still fit in the current wave. */
   private yieldsToAnother(item: Item, plan: RunPlan): boolean {
+    if (![...this.items.values()].some(i => i !== item && !i.when && !i.launchToken && !i.reservation &&
+        (i.view.phase === 'ready' || i.view.phase === 'retry'))) return false
     const ready = this.candidates(plan,item)
     const index = ready.findIndex(row => row.item === item)
     if (index <= 0) return false
@@ -673,9 +676,19 @@ export class SessionLoop implements SessionLoopPort {
     // title. Latch the transition instead of comparing only the final plan.
     if (['starting', 'running', 'checking', 'accepted'].includes(v.phase) &&
         (this.invalid(i) || this.dependencies(i, plan)?.length !== 0)) i.recheck = true
-    if (['running','checking','accepted'].includes(v.phase)) {
-      const {adverse} = evidenceState(plan.steps.find(s => s.id === v.stepId),plan,i.after.keys())
-      for (const [id,value] of adverse) if (value !== i.launchEvidence?.get(id)) i.recheck = true
+    if (['starting','running','checking','accepted'].includes(v.phase) && i.launchEvidence) {
+      const {adverse,promised} = evidenceState(plan.steps.find(s => s.id === v.stepId),plan,i.after.keys())
+      // Observe intermediate transitions. In particular pending → confirmed
+      // → pending cannot reuse the old release at the adapter boundary.
+      for (const id of i.releasedPending ?? []) if (!promised.has(id)) i.releasedPending?.delete(id)
+      const newIssue = [...adverse].some(([id,value]) => value !== i.launchEvidence?.get(id))
+      if (v.phase === 'starting') {
+        if (newIssue || adverse.size !== i.launchEvidence.size) i.staleReservation = true
+      } else {
+        if (newIssue && !i.recheck && v.phase === 'checking') i.reviewRound = (i.reviewRound ?? 0) + 1
+        if (newIssue) i.recheck = true
+        for (const id of i.launchEvidence.keys()) if (!adverse.has(id)) i.launchEvidence.delete(id)
+      }
     }
     const agent = v.agentId ? this.host.record.agents[v.agentId] : undefined
     if (v.phase === 'accepted' && (i.recheck || !returned(agent) || !i.assessment || agent?.result !== i.assessment.result)) {
@@ -1069,8 +1082,11 @@ export class SessionLoop implements SessionLoopPort {
     const explicitAfter = args.after ?? prior?.explicitAfter ?? []
     const originalPlanLevel = args.complexity ? step?.work?.complexity :
       newScope || old?.stepId !== stepId ? undefined : prior?.originalPlanLevel
-    const assessment = assessWork(initialLevel, originalPlanLevel ? undefined : step?.work,
-      workEvidence(step,plan,explicitAfter), reasoningRetry)
+    const inputs = evidenceState(step,plan,explicitAfter)
+    if (args.action === 'release' && inputs.promised.size) {
+      guard(args.handoff || args.inputLines, 'Supply confirmed facts for the pending inputs on the new step.')
+    }
+    const assessment = assessWork(initialLevel, originalPlanLevel ? undefined : step?.work, inputs.evidence, reasoningRetry)
     const complexity = assessment.complexity
     const refs = args.sources ?? prior?.refs ?? []
     const chosenSteps = args.procedure ?? prior?.chosenSteps
@@ -1139,7 +1155,7 @@ export class SessionLoop implements SessionLoopPort {
     const item: Item = {
       refs, chosenSteps, procedure, revised, explicitComplexity, explicit, turn:this.inputRevision,
       initialLevel, originalPlanLevel, reasoningRetry, explicitAfter, taskScope:step && scopeOf(step),
-      releasedPending:args.action === 'release' ? evidenceState(step,plan,after.keys()).promised : undefined,
+      releasedPending:args.action === 'release' ? inputs.promised : undefined,
       promisedInput:args.action !== 'release' && prior?.promisedInput,
       preparedAt:prior?.preparedAt ?? Date.now(),
       view, roleId: role.id, routeKey: this.routeKey(role), planGoal: plan.goal,
@@ -1207,6 +1223,7 @@ export class SessionLoop implements SessionLoopPort {
         this.ctx.specialistPlanGuard?.()) return
     const step = this.plan?.steps.find(s => s.id === item.view.stepId)
     if (step && this.ctx.getStaffing()?.assignments.some(a => a.stepId === step.id)) return
+    if (this.plan && evidenceState(step,this.plan,item.after.keys()).adverse.size) return
     const key = this.comparisonKey(item)
     if (this.regressed.has(key)) return
     const baseline = this.choice(role, this.proposal(role, item.requested, item.view.complexity, false))
@@ -1225,7 +1242,7 @@ export class SessionLoop implements SessionLoopPort {
     const eligible = this.host.models(role)
     const price = eligible.find(m => m.id === baseline.model)
     if (price?.inputPerMillion == null || price.outputPerMillion == null) return
-    if (item.procedure && item.view.complexity && !step?.staff && route &&
+    if (item.procedure && item.view.complexity && !step?.staff?.tier && !step?.staff?.effort && route &&
         ![...this.items.values()].some(i => i !== item && i.view.projectSamples &&
           !CLOSED.has(i.view.phase) && this.comparisonKey(i) === key)) {
       const prior = measuredWorkers(this.host.history?.(),item.procedure,{
@@ -1319,7 +1336,8 @@ export class SessionLoop implements SessionLoopPort {
     const step = plan.steps.find(s => s.id === v.stepId)
     const inputs = evidenceState(step,plan,item.after.keys())
     item.launchEvidence = inputs.adverse
-    const confirm = step?.work?.impact === 'high' || inputs.evidence === 'conflicting'
+    const confirm = step?.work?.impact === 'high' || inputs.evidence === 'conflicting' ||
+      classifyTask(v.objective + ' ' + v.check).risky
     const packet = [
       `Assignment: ${v.name}. Keep all role restrictions and reviews.`,
       `Objective: ${v.objective}`, `Method: ${item.method.instruction}`, `Success check: ${v.check}`,
@@ -1342,6 +1360,7 @@ export class SessionLoop implements SessionLoopPort {
     const revision = planRevision(plan)
     const profileRevision = JSON.stringify(role)
     item.reservation = key
+    delete item.staleReservation
     item.timingWorker = { model:v.model, tier:v.tier, effort:v.effort }
     this.change(item, { phase: 'starting', ...(v.complexity ? { requested: proposed } : {}),
       model: pick.model, tier: pick.tier, effort: pick.effort,
@@ -1350,7 +1369,7 @@ export class SessionLoop implements SessionLoopPort {
     let preempted = false
     const current = () => {
       const p = this.plan
-      const valid = !this.ended && retryAllowed() && this.host.available() && !this.ctx.pendingInteractions() &&
+      const valid = !this.ended && !item.staleReservation && retryAllowed() && this.host.available() && !this.ctx.pendingInteractions() &&
         this.ctx.autoContinue !== false && !this.ctx.planSpawnRefusal?.() && p?.status === 'active' &&
         this.items.get(v.id) === item && !item.recheck && v.phase === 'starting' && item.reservation === key &&
         !this.invalid(item) && this.practiceCurrent(item,role) && this.dependencies(item, p)?.length === 0 &&
@@ -1388,7 +1407,7 @@ export class SessionLoop implements SessionLoopPort {
         methods.add(approach(item.method.instruction, item.handoff,item.chosenSteps,item.procedure?.record.anchors))
         this.jobs.set(item.job, { attempts, check: v.check, methods, last: v })
         if (item.method.source) this.reuseCount++
-        if (preempted || v.phase !== 'starting' || !this.plan || assessmentKey(this.plan) !== assessment) item.recheck = true
+        if (item.staleReservation || preempted || v.phase !== 'starting' || !this.plan || assessmentKey(this.plan) !== assessment) item.recheck = true
         this.change(item, { phase: 'running', agentId, workers: [...(v.workers ?? []), agentId], attempts, note: undefined })
         this.changed()
       },
@@ -1398,7 +1417,7 @@ export class SessionLoop implements SessionLoopPort {
         const previousWorker = item.timingWorker
         delete item.timingWorker
         const p = this.plan
-        if (v.phase === 'starting' && !item.recheck && p && planRevision(p) === revision && (preempted || assessmentKey(p) !== assessment)) {
+        if (v.phase === 'starting' && !item.recheck && p && planRevision(p) === revision && (item.staleReservation || preempted || assessmentKey(p) !== assessment)) {
           // The adapter confirmed that no worker started. Recompute a fresh
           // decision without consuming an attempt or reusing authorization.
           delete item.approvedRetry

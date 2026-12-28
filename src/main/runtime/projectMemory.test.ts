@@ -55,6 +55,14 @@ describe('project procedures and evidence', () => {
     expect(query()).toBe(2)
   })
 
+  it('keeps a one-field lookup at the same level when the subject changes',()=>{
+    for(const subject of ['record','production line','event','payment','archive','service']) {
+      expect(suggestedComplexity('Find the '+subject+' label','Return its exact name')).toBe('simple')
+    }
+    expect(suggestedComplexity('Find the production label and delete the record','Check deletion')).toBe('critical')
+    expect(suggestedComplexity('Find the production label','Review the migration plan')).toBe('critical')
+  })
+
   it('separates ordered sections without using answer keys or echoing their content',()=>{
     const a='1, 2, 3, 4, 5'
     const b='north 82 12, east 42 10'
