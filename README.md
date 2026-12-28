@@ -141,6 +141,12 @@ Send a follow-up to narrow the scope or correct an assumption. You can switch th
 
 Open **History** to revisit a run after restarting the app. The saved record includes the conversation, agents and logs, so you can trace a decision back to the work that prompted it.
 
+### Follow a run by voice
+
+Open **View → Voice Assistant** in a live run. **Catch me up** reads the current progress and latest answer with the microphone off. Turn on **Read replies aloud** to hear new updates as they arrive. For hands-free follow-ups, choose **Start conversation**. Ask “What’s blocked?” or “What’s next?” to check the plan locally. Say “Read the next part” to hear more of a long answer. **Stop voice** leaves the session open.
+
+Recognized shortcuts stay on your device. Other speech goes to the run’s provider after a pause and can start paid work. Answer approval cards in the app. See [how turns, runs and sessions work in Voice Assistant](docs/voice.md#follow-a-long-run).
+
 ## Decide what agents can do
 
 **Home** collects active work, projects and decisions. **Needs you** collects questions, plan reviews and permission requests across projects, with a history of answered items.

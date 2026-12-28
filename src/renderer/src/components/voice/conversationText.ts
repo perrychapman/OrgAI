@@ -1,20 +1,24 @@
 import { joinsNext, speechSentences } from '@shared/voiceEnglish'
 
-/** The transcript remains the source for exact commands, tables, links and code.
- * Automatic speech gets a short, standalone answer. Explicit Read aloud keeps
- * the full text path. No summarization provider or additional run is needed. */
-const fence = /(`{3}|~{3})[\s\S]*?(?:\1|$)/g
-const inline = /`([^`\n]+)`/g
+/** Only the lead's visible prose is eligible for automatic speech. Keep an
+ * extractive outline for this reply so "next part" can read the rest locally.
+ * Explicit Read full reply still uses the transcript's Read aloud path. */
+const fence = /(\x60{3}|~{3})[\s\S]*?(?:\1|$)/g
+const inline = /\x60([^\x60\n]+)\x60/g
 const technical = /(?:[\\/]|https?:|[_=<>]|[a-f0-9]{10,}|^--|\w+\.(?:tsx?|mjs|jsx?|py|log|json|md|exe|css|html|sh)\b)/i
 const path = /(?:\b[A-Za-z]:\\|(?:^|(?<=\s))\.{0,2}\/|\b(?:src|lib|out|docs|dist|tests?|node_modules)\/)[^\s,;!?]+/gi
-const caution = /\b(?:but|however|except|blocked|blocking|fails?|failed|failure|unsafe|can['’]t|cannot|couldn['’]t|unable|still need|haven['’]t|not|didn['’]t|don['’]t|doesn['’]t|won['’]t|must|never|avoid|only (?:when|if|after)|unless|warning|caution|requires? (?:approval|permission))\b/i
-const importantDetails = 'There are important conditions in the written response. Please check them before acting.'
+const prohibition = /\b(?:do(?:es)?n['’]t|do not|must(?:n['’]t)?|never|avoid|unsafe|unless|only (?:when|if|after|before)|requires? (?:approval|permission|consent)|not (?:safe|ready|approved|allowed))\b/i
+const failure = /\b(?:blocked|blocking|fails?|failed|failure|cannot|can['’]t|couldn['’]t|unable|still need|unverified|warning|caution|risks?|missing|unresolved|overdue|on hold|pending approval)\b/i
+const qualification = /\b(?:but|however|except|not|won['’]t|haven['’]t|hasn['’]t|didn['’]t|isn['’]t|aren['’]t|wasn['’]t|weren['’]t|only if|only use|before you|depends on|subject to|provided that)\b/i
+const priority = (text: string) => prohibition.test(text) ? 3 : failure.test(text) ? 2 : qualification.test(text) ? 1 : 0
 const preface = /^(?:(?:sure|okay|ok|done|absolutely|of course)[.!,: ]*)?(?:here(?: are| is|['’]s) (?:the |your )?(?:results?|summary|details|changes|updates?|report|what (?:changed|i found)))?[.!:]*$/i
+const bullet = /^(?:[-+*]|\d+[.)]|•)\s+/u
+const ends = /[.!?…][”"']?$/
 
 function spokenLine(line: string): string {
   return line
     .replace(/!?\[([^\]\n]*)\]\([^\n)]*\)/g, '$1')
-    .replace(/https?:\/\/[^\s<>]+/gi, 'the link')
+    .replace(/https?:\/\/[^\s<>]+/gi, word => 'the link' + (word.endsWith('.') ? '.' : ''))
     .replace(inline, (_, code: string) => {
       if (/^(?:npm|npx|git|node|pnpm|yarn|python|cargo|dotnet)\s/.test(code)) return 'the command'
       return technical.test(code) || code.length > 60 ? 'the file' : code
@@ -22,73 +26,187 @@ function spokenLine(line: string): string {
     .replace(path, word => 'the file' + (word.endsWith('.') ? '.' : ''))
     .replace(/\b\d+(?:\.\d+)?\s?(?:ms|MB|GB)\b/g, value => value.replace(/ms$/, ' milliseconds').replace(/MB$/, ' megabytes').replace(/GB$/, ' gigabytes'))
     .replace(/\s*\[\d+\]/g, '')
+    .replace(bullet, '')
     .replace(/[*\x60]|~~/g, '')
-    .replace(/^\s*(?:[-+•]|\d+[.)]|>)\s+/u, '')
+    .replace(/^>\s+/u, '')
     .replace(/^(?:summary|update|result|status|short answer|answer)\s*:\s*/i, '')
     .replace(/^[✅❌⚠️✔\s]+/u, '')
     .replace(/\s+/g, ' ').trim()
 }
 
-export function conversationText(markdown: string): string {
-  if (!markdown.trim()) return ''
-  const normalized = markdown.replace(fence, '\n\n')
-  const paragraphs: string[] = []
+const useful = (text: string) => /[\p{L}\p{N}]/u.test(text) && !/^(?:the file|the command|the link)[.:]?$/i.test(text)
+const join = (parts: string[]) => parts.map((part, i) => i === parts.length - 1 || ends.test(part) || /[:,;]$/.test(part) ? part : part + '.').join(' ')
+
+// Turn a result table into short statements. Do not read column delimiters,
+// identifiers, paths or unrelated columns just because a cell says "failed".
+function cellsOf(line: string): string[] {
+  return line.replace(/^\||\|$/g, '').split('|').map(cell => spokenLine(cell.trim()))
+}
+
+function tablePoint(line: string, headers: string[]): string {
+  const cells = cellsOf(line)
+  const plain = (text: string) => useful(text) && !technical.test(text) &&
+    !/^(?:[\w-]+\.[a-z]+|(?:npm|git|node|python|pnpm|yarn|curl|powershell)\s.*)$/i.test(text)
+  const subject = plain(cells[0]) ? cells[0] : ''
+  const facts: string[] = []
+  for (let i = 1; i < cells.length; i++) {
+    const text = cells[i]
+    const label = headers[i] ?? ''
+    if (!plain(text) || /^(?:log|file|link|source|path|command|id|reference|url)s?$/i.test(label)) continue
+    if (priority(text) || /^(?:status|result|outcome|decision|blocker|risk|condition)s?$/i.test(label) ||
+        /^(?:yes|no|pass(?:ed)?|done|ready|complete|pending|waiting)$/i.test(text)) {
+      facts.push(text)
+    } else if (subject && text.length <= 70 && /^[\p{L} ]{1,25}$/u.test(label)) {
+      facts.push(label.toLowerCase() + ' is ' + text)
+    }
+  }
+  if (!facts.length && !priority(subject)) return ''
+  return [subject, ...facts].filter(Boolean).join(', ')
+}
+
+type Point = { text: string; weight: number; paragraph: number; list: boolean; takeaway: boolean }
+export type ConversationOutline = { brief: string; parts: string[]; restriction?: string; next?: string }
+
+function pointsOf(source: string): Point[] {
+  const points: Point[] = []
   let paragraph = ''
-  const flush = () => {
-    if (paragraph) paragraphs.push(paragraph)
+  let list = false
+  let group = 0
+  let section = ''
+  let headers: string[] = []
+  const seen = new Set<string>()
+  function flush() {
+    if (!paragraph) return
+    for (const text of speechSentences(paragraph)) {
+      if (seen.has(text)) continue
+      seen.add(text)
+      const caution = /^(?:risks?|warnings?|blockers?|limitations?|caveats?|conditions?|caution|constraints?)$/i.test(section)
+      const takeaway = /^(?:recommendation|bottom line|key takeaway|decision|conclusion|next steps?|what['’]s next)$/i.test(section)
+      points.push({ text, paragraph: group, weight: Math.max(priority(text), caution ? 2 : 0), list, takeaway })
+      if (takeaway) section = ''
+    }
+    group++
     paragraph = ''
+    list = false
   }
   let heading = ''
-  for (const raw of normalized.split(/\r?\n/)) {
+  const lines = source.split(/\r?\n/)
+  for (const [i, raw] of lines.entries()) {
     const line = raw.trim()
-    if (line.startsWith('|') && caution.test(line)) return importantDetails
-    if (line.startsWith('#') && caution.test(line)) {
+    if (headers.length && line.includes('|') && /^[|\s:-]+$/.test(line)) continue
+    if (!line || /^(?:---|===|!\[)/.test(line)) {
       flush()
-      paragraphs.push(spokenLine(line.replace(/^#+\s*/, '')))
+      headers = []
       continue
     }
-    if (!line || /^(?:#{1,6}\s+|\||---|===|!\[)/.test(line) || /^\**(?:files|tests|details|summary|changes|next steps|verification):?\**$/i.test(line)) {
-      if (line.startsWith('#') && !heading) heading = spokenLine(line.replace(/^#+\s*/, ''))
+    if (/^#{1,6}\s/.test(line) || /^\**(?:files|tests|details|summary|changes|next steps?|verification|risks?|blockers?|recommendation|conditions?|caveats?):?\**:?$/i.test(line)) {
+      flush()
+      const title = spokenLine(line.replace(/^#+\s*/, '')).replace(/:$/, '')
+      section = title
+      if (!heading && !/^(?:summary|result|code|details|changes|tests?|output)$/i.test(title)) heading = title
+      if (priority(title) && !/^(?:risks?|warnings?|blocked|failures?|caution):?$/i.test(title)) {
+        paragraph = title
+        flush()
+      }
+      continue
+    }
+    if (line.includes('|') && /^\s*\|?\s*:?-{2,}:?\s*\|/.test(lines[i + 1] ?? '')) {
+      flush()
+      headers = cellsOf(line)
+      continue
+    }
+    if (line.startsWith('|') || (headers.length && line.includes('|'))) {
+      flush()
+      paragraph = tablePoint(line, headers)
+      list = true
       flush()
       continue
     }
-    if (/^(?:[-+*]|\d+[.)]|•)\s+/u.test(line)) flush()
+    if (bullet.test(line)) {
+      flush()
+      list = true
+    }
     if (/^(?:https?:\/\/|\$\s|[A-Za-z]:\\|(?:npm|npx|git|pnpm|yarn) |(?:\x60|~){3})/.test(line)) continue
     const prose = spokenLine(line)
-    if (!prose || !/[\p{L}\p{N}]/u.test(prose) || /^(?:the file|the command|the link)[.:]?$/i.test(prose)) continue
+    if (!useful(prose)) continue
     paragraph = paragraph ? paragraph + ' ' + prose : prose
   }
   flush()
-  if (!paragraphs.length) {
-    if (heading && !/^(?:summary|result|code|details|changes|tests?|output)$/i.test(heading)) return heading
-    return normalized === markdown ? 'I’ve put the details in the conversation.' : 'I’ve put the code in the conversation.'
+  if (!points.length && useful(heading)) points.push({ text: heading, weight: priority(heading), paragraph: 0, list: false, takeaway: false })
+  return points
+}
+
+/** Keep complete thoughts, even if one of them takes several synthesis
+ * chunks. Prioritize explicit restrictions over incidental words like "but".
+ * A crowded reply must still give the answer and the actual blocker. */
+export function conversationOutline(markdown: string): ConversationOutline {
+  if (!markdown.trim()) return { brief: '', parts: [] }
+  const source = markdown.replace(fence, '\n\n')
+  const points = pointsOf(source)
+  if (!points.length) return {
+    brief: source === markdown ? 'I’ve put the details in the conversation.' : 'I’ve put the code in the conversation.',
+    parts: []
   }
-  const introduced = preface.test(paragraphs[0]) && paragraphs.length > 1
-  if (introduced) paragraphs.shift()
-  // A list or a generic preface often has no standalone summary. Pick up the
-  // useful points instead of speaking only "Done" or "Here are the results".
-  let lead = paragraphs[0]
-  if ((introduced || /^\s*(?:[-+*]|\d+[.)]|•)\s+/u.test(normalized)) && paragraphs.length > 1 &&
-      lead.length + paragraphs[1].length < 200 && !lead.endsWith('?')) {
-    lead += (/[.!?]$/.test(lead) ? ' ' : '. ') + paragraphs[1]
-    paragraphs.splice(0, 2, lead)
+  const introduced = points.length > 1 && preface.test(points[0].text)
+  if (introduced) points.shift()
+  const [first, second] = points
+  const selected = new Set<Point>([first])
+  if (second && !first.text.endsWith('?') &&
+      (second.paragraph === first.paragraph || first.list || introduced || first.text.endsWith(':')) &&
+      first.text.length + second.text.length < 255) {
+    selected.add(second)
+    const third = points[2]
+    if (third && third.paragraph === first.paragraph &&
+        first.text.length + second.text.length + third.text.length <= 255) selected.add(third)
   }
-  const opening = speechSentences(lead)
-  // Keep complete thoughts, including any short preface. Never truncate a
-  // sentence in the middle, where a qualification or a negation could be lost.
-  const parts = lead.length <= 255 && opening.length <= 3 ? [lead] : opening.slice(0, opening[0].length < 22 ? 3 : 2)
-  const rest = [...opening.slice(parts[0] === lead ? opening.length : parts.length), ...paragraphs.slice(1)]
-  const details = rest.flatMap(speechSentences)
-  const warnings = details.filter(text => caution.test(text))
-  // If a short rendition would discard qualifications, do not present the
-  // reassuring part alone. Keep the precise text available via Read full reply.
-  if (warnings.length > 3 || warnings.join(' ').length > 450) return importantDetails
-  if (parts.join(' ').length > 520) return caution.test(lead) ? importantDetails : 'I’ve put the full explanation in the conversation.'
-  const question = details.findLast(text => text.length <= 180 && /\?[”"']?$/.test(text))
-  for (const extra of [...warnings, question]) {
-    if (extra && !parts.includes(extra)) parts.push(extra)
+  const question = points.findLast(point => /\?[”"']?$/.test(point.text))
+  const takeaway = points.findLast(point => point.takeaway || /^(?:next(?: step)?,? |i recommend |my recommendation |i suggest )/i.test(point.text))
+  // Keep a late decision and the strongest qualifications. Preserve source
+  // order within the overview and within each subsequent spoken passage.
+  if (question) selected.add(question)
+  if (takeaway) selected.add(takeaway)
+  let cautionLength = 0
+  let cautionCount = 0
+  for (const weight of [3, 2, 1]) {
+    for (const point of points) {
+      if (selected.has(point) || point.weight !== weight) continue
+      if (cautionCount && (cautionCount >= 3 || cautionLength + point.text.length > 450)) continue
+      selected.add(point)
+      cautionLength += point.text.length
+      cautionCount++
+    }
   }
-  return parts.map((part, i) => i === parts.length - 1 || /[.!?…][”"']?$/.test(part) ? part : part + '.').join(' ')
+  const remaining = points.filter(point => !selected.has(point))
+  const overview = points.filter(point => selected.has(point)).map(point => point.text)
+  const parts: string[] = []
+  // Give the remaining qualifications first. Never cut a sentence before a
+  // "not" or an "unless" just to hit the desired listening time.
+  const important = remaining.filter(point => point.weight)
+  if (important.length) {
+    const offer = 'I can read the remaining conditions, too.'
+    overview.splice(question === points.at(-1) ? overview.length - 1 : overview.length, 0, offer)
+  }
+  let passage: string[] = []
+  let length = 0
+  for (const { text } of [...important, ...remaining.filter(point => !point.weight)]) {
+    if (passage.length && length + text.length > 390) {
+      parts.push(join(passage))
+      passage = []
+      length = 0
+    }
+    passage.push(text)
+    length += text.length + 1
+  }
+  if (passage.length) parts.push(join(passage))
+  return {
+    brief: join(overview), parts,
+    restriction: (points.find(point => point.weight === 3) ?? points.find(point => point.weight === 2))?.text,
+    next: (takeaway ?? question)?.text
+  }
+}
+
+export function conversationText(markdown: string): string {
+  return conversationOutline(markdown).brief
 }
 
 /** Accept only a complete, plain opening sentence of user-visible lead text.

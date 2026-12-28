@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type RefObject } from 'react'
-import { Activity, AudioLines, Maximize2, Mic, MicOff, Minimize2, Pause, Play, RotateCcw, Settings2, SkipForward, Square, Volume2, VolumeX } from 'lucide-react'
+import { Activity, AudioLines, BookOpen, ListChecks, Maximize2, Mic, MicOff, Minimize2, Pause, Play, RotateCcw, Settings2, SkipForward, Square, Volume2, VolumeX, X } from 'lucide-react'
 import { useReducedMotion } from '../../lib/canvas'
 import { activeRun, pendingDecisionCount, useAppStore } from '../../store/useAppStore'
 import { Button } from '../ui/Button'
@@ -12,7 +12,8 @@ import { speakerStyle, voiceAddress, voiceName } from './voiceIdentity'
 import { VoiceNetwork } from './VoiceNetwork'
 import { VoiceSetup } from './VoiceSetup'
 import { lastReply, phaseLabel, voiceBrief, type VoiceCommand, type VoicePhase } from './voiceRun'
-import { conversationText } from './conversationText'
+import { latestLead, replyOutline, type ReplyReader } from './voiceText'
+import { blockedSteps, currentSteps, runBriefing, runProgress } from './voiceBriefing'
 import { VoiceNarrator } from './voiceNarrator'
 import { decisionCue } from './voiceAttention'
 import { readVoice, voicePreferences } from './voicePlayback'
@@ -24,7 +25,8 @@ interface Props {
   box: RefObject<HTMLDivElement | null>
   runId: string
   lead?: string
-  typed?: {
+  reader: ReplyReader
+  typed: {
     enabled: boolean
     setEnabled: (enabled: boolean) => void
     spoken: Set<string>
@@ -57,7 +59,7 @@ interface Props {
   onPreferences: () => void
 }
 
-export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarifying, updating, active, busy, expanded, meters, stage, heard, phrase, speaker, pauseMs,
+export function VoicePanel({ box, runId, lead, reader, typed, hasDraft, opening, clarifying, updating, active, busy, expanded, meters, stage, heard, phrase, speaker, pauseMs,
   volume, muted, still, onMotion, command, toggleCanvas, onPause, onStart, onSkip, onMute, onClose, onPreferences }: Props): ReactElement {
   const description = useId()
   const [preferences, setPreferences] = useState(false)
@@ -79,7 +81,8 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
   const decision = useAppStore(s => s.runs[runId] ? decisionCue(s.runs[runId]) : '')
   const lastDecision = useRef('')
   const decisionSpoken = useRef(false)
-  const latest = useMemo(() => current ? lastReply(current, root?.id ?? 'root') : '', [current, root?.id])
+  const latest = useMemo(() => current && latestLead(current, root?.id ?? 'root'), [current, root?.id])
+  const progress = useAppStore(s => s.runs[runId] ? runProgress(s.runs[runId]) : '')
   const [readingUpdate, setReadingUpdate] = useState(false)
   const audition = (text: string, update = false, current?: () => boolean, fixedPrompt = false) => {
     setReadError('')
@@ -87,11 +90,30 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
     setReadingUpdate(update)
     return readVoice(player, text, prefs, setReadError, { meters, phrase: setPreview, current, fixedPrompt })
   }
-  // Only an explicitly typed "Start with Voice Assistant" opts in. This path never
-  // acquires a microphone or forwards content. Ignore existing sessions and
-  // text from any agent other than the lead, including hidden harness prompts.
+  // Following an existing session is an explicit, foreground-only opt-in.
+  // Start at the current position and never read a backlog on re-entry.
+  const follow = (enabled: boolean) => {
+    if (enabled && runId) {
+      const run = activeRun(useAppStore.getState())
+      if (!run || run.summary.id !== runId) return
+      for (const entry of run.transcript) if (entry.block.kind === 'text') typed.spoken.add(entry.id)
+      typed.progress.user = ''
+      setReadError('')
+    }
+    typed.setEnabled(enabled)
+  }
+  const listen = (action: 'recap' | 'full' | 'more') => {
+    const run = activeRun(useAppStore.getState())
+    if (!run || run.summary.id !== runId || run.summary.hold || pendingDecisionCount(run)) return
+    const leadId = root?.id ?? 'root'
+    const text = action === 'recap' ? runBriefing('recap', run, leadId)
+      : action === 'more' ? reader.read(latestLead(run.transcript, leadId), true)
+        : lastReply(run.transcript, leadId)
+    void audition(text, action === 'recap')
+  }
+  // Automatic playback never acquires a microphone or forwards content.
   const typedReplies = useMemo(() => {
-    if (!typed || !current?.length) return
+    if (!typed.enabled || !current?.length) return
     const leadId = root?.id ?? 'root'
     const user = current.findLastIndex(e => e.agentId === leadId && e.source !== 'harness' && e.block.kind === 'user')
     if (user < 0) return
@@ -99,16 +121,16 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
       user: current[user].id, leadId,
       replies: current.slice(user + 1).flatMap(e =>
         e.agentId === leadId && e.source !== 'harness' && e.block.kind === 'text'
-          ? [{ id: e.id, text: conversationText(e.block.text) }] : [])
+          ? [{ id: e.id, text: replyOutline(e).brief }] : [])
     }
-  }, [current, root?.id, !!typed])
+  }, [current, root?.id, typed.enabled])
   useLayoutEffect(() => {
     if (lastDecision.current !== decision) {
       lastDecision.current = decision
       decisionSpoken.current = false
       if (reading) discardVoice(player)
     }
-    if (!typed || !runId || !typedReplies) return
+    if (!runId || !typedReplies) return
     // The run can already have a reply while React is moving the panel out
     // of the vanished draft surface. Leave that reply for the mounted panel.
     if (!box.current?.isConnected || !box.current.getClientRects().length) return
@@ -119,7 +141,7 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
       typed.progress.user = user
       typed.progress.narrator = new VoiceNarrator(Date.now())
     }
-    if (!typed.enabled || !volume || !visible() || active || preferences || readError) {
+    if (!volume || !visible() || active || preferences || readError) {
       for (const entry of replies) typed.spoken.add(entry.id)
       return
     }
@@ -165,30 +187,35 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
   const waiting = stage === 'waiting' || stage === 'queued'
   const status = useAppStore(s => {
     const run = s.runs[runId]
-    return waiting && run ? voiceBrief(run.summary.status, Object.values(run.agents), run.plan) : ''
+    if (!waiting || !run) return ''
+    return expanded ? blockedSteps(run.plan) || currentSteps(run.plan) || 'Ask for an update or add a follow-up.'
+      : voiceBrief(run.summary.status, Object.values(run.agents), run.plan)
   })
   const mic = active && stage !== 'starting'
   const phase: VoicePhase = reading ? preview ? 'speaking' : 'preparing' : active ? stage : stage === 'paused' ? 'paused' : decision ? 'decision' : 'ready'
   const delay = prefs.adaptive ? '0.7–1.8 s' : pauseMs / 1000 + ' s'
-  const canPlay = mic && !onSkip && (phase === 'listening' || phase === 'waiting' || phase === 'decision')
+  const canPlay = mic && !onSkip && !decision && (phase === 'listening' || phase === 'waiting' || phase === 'queued')
+  const canListen = !busy && !!volume && !prefs.unavailable && !decision
+  const remaining = reader.remaining(latest)
   const name = voiceAddress(speaker, prefs)
   const startHint = prefs.requireAddress ? 'Say “' + name + '” before each request. ' : ''
   const instructions = !runId ? 'After ' + delay + ' of silence, your first request starts a run with the settings below. It can cost money. The mic stays on for replies.'
-    : 'After ' + delay + ' of silence, your words go to this run’s provider and may start paid work. The mic stays on for replies.'
+    : 'The mic stays on. After ' + delay + ' of silence, your words go to the provider and may cost money.'
   const detail = reading ? preview || 'Preparing audio…'
-    : decision && (active || typed) ? phrase || (active
+    : decision ? phrase || (active
       ? 'Answer the card to continue. Your mic stays on for voice controls.'
-      : 'Answer the card in OrgAI. Spoken updates will resume automatically.')
+      : 'Answer the card in OrgAI to continue.')
     : !active ? readError || (prefs.unavailable ? 'Your saved voice is unavailable. Choose a voice before starting a conversation.'
       : opening ? 'Your run is starting. Voice will be available shortly.'
       : hasDraft ? runId ? 'Send or clear your draft before talking.' : 'Start with your draft below, or clear it to speak first. Your microphone stays off when you type.'
         : !volume ? 'Your voice volume is zero. Open Voice preferences to turn it up.' : startHint + instructions)
     : phase === 'settling' ? 'Pause for a moment. I’ll listen for your next request automatically.'
-    : heard || phrase || status || (phase === 'preparing' && studio === 'warming' ? 'Warming up the Studio voice…'
+    : (phase === 'queued' ? heard : phrase) || heard || status || (phase === 'preparing' && studio === 'warming' ? 'Warming up the Studio voice…'
       : phase === 'clarifying' && prefs.requireAddress ? 'Start with “' + name + '”, then repeat your whole request.'
-      : phase === 'listening' && prefs.requireAddress ? 'Try “' + name + ', what’s the status?” or “' + name + ', repeat that”.'
+      : phase === 'listening' && prefs.requireAddress ? 'Try “' + name + ', catch me up” or “' + name + (remaining ? ', read the next part”.' : ', what’s next?”')
       : phase === 'clarifying' ? 'Repeat your request, or say “Never mind” to drop it.'
-      : phase === 'listening' ? 'Ask a question, or say “Run status”, “Repeat reply” or “Stop listening”.'
+      : phase === 'listening' && remaining ? 'Say “Read the next part” for more detail, or ask a follow-up.'
+      : phase === 'listening' ? 'Ask a question, or say “Catch me up”, “What’s next?” or “Stop listening”.'
       : phase === 'hearing' ? 'Speak naturally. A pause sends your message.' : '')
   useLayoutEffect(() => {
     const node = caption.current
@@ -207,11 +234,13 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
           testId={reading ? 'voice-stop-sample' : active ? 'voice-turn-stop' : 'voice-turn-start'}
           inert={!reading && (busy || (!active && (hasDraft || opening || !volume)))}
           ariaDescribedBy={active ? undefined : description}
-          onClick={reading ? () => { if (runId) typed?.setEnabled(false); discardVoice(player) } : active ? onClose : prefs.unavailable ? () => setPreferences(true) : () => { setReadError(''); onStart() }}>
+          onClick={reading ? () => { if (runId) typed.setEnabled(false); discardVoice(player) } : active ? onClose : prefs.unavailable ? () => setPreferences(true) : () => { setReadError(''); onStart() }}>
           {reading ? 'Stop playback' : active ? 'Stop voice' : prefs.unavailable ? 'Choose a voice' : phase === 'paused' ? 'Resume listening' : runId ? 'Start conversation' : 'Talk to start'}
         </Button>
       </span>
       {onSkip && <Button icon={SkipForward} size="sm" testId="voice-skip" onClick={onSkip}>Skip reply</Button>}
+      {mic && phase === 'queued' && <Button icon={X} size="sm" testId="voice-cancel-follow-up"
+        onClick={() => command('cancelFollowUp')}>Cancel follow-up</Button>}
       {mic && <IconButton icon={muted || !volume ? VolumeX : Volume2} testId="voice-mute"
         label={!volume ? 'Voice volume is zero' : muted ? 'Turn on spoken replies' : 'Mute spoken replies'}
         inert={!volume} onClick={onMute} />}
@@ -223,6 +252,7 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
     <div className="voice-turn-copy">
       <strong role="status" aria-atomic="true">
         {phase === 'ready' && !runId ? hasDraft ? 'Ready to start' : 'What should we work on?'
+          : phase === 'ready' && typed.enabled ? 'Reading new replies aloud'
           : clarifying && (phase === 'speaking' || phase === 'preparing') ? 'Asking for clarification'
             : (updating || reading && readingUpdate) && (phase === 'speaking' || phase === 'preparing') ? 'Run update' : phaseLabel[phase]}
         {!expanded && mic && ' · Mic on'}
@@ -231,8 +261,8 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
         {clarifying && phase === 'clarifying' && <span> · Nothing sent</span>}
         {decision && mic && phase !== 'decision' && <span> · Voice controls only</span>}
         {!decision && (phase === 'listening' || phase === 'hearing') && <span>{prefs.requireAddress ? ' · Say “' + name + '” first' : ' · Sends after ' + delay}</span>}
-        {phase === 'queued' && <span> · Sends when this turn ends</span>}
-        {phase === 'waiting' && <span> · Keep talking</span>}
+        {phase === 'queued' && <span> · Sends after this turn</span>}
+        {phase === 'waiting' && <span> · Follow-ups wait for this turn</span>}
       </strong>
       <div id={description} ref={caption} className="voice-caption">{detail}</div>
     </div>
@@ -257,23 +287,32 @@ export function VoicePanel({ box, runId, lead, typed, hasDraft, opening, clarify
           </header>
           <VoiceNetwork speaker={speaker} runId={runId} lead={lead ?? 'Orchestrator'} meters={meters} phase={phase} still={still} />
           <div className="voice-console">
+            {!!progress && !decision && <div className="voice-run-progress" data-testid="voice-progress">{progress}</div>}
             {copy}
             {controls}
-            {mic && !!runId && <div className="voice-shortcuts" role="group" aria-label="Local voice shortcuts">
+            {mic && !!runId && !decision && <div className="voice-shortcuts" role="group" aria-label="Local voice shortcuts">
+              <Button variant="ghost" size="sm" icon={ListChecks} testId="voice-recap" inert={!canPlay}
+                title="Hear progress and the latest answer without sending a message" onClick={() => command('recap')}>Catch me up</Button>
               <Button variant="ghost" size="sm" icon={Activity} testId="voice-status" inert={!canPlay}
                 title="Say “Run status” for a local update" onClick={() => command('status')}>Run status</Button>
-              <Button variant="ghost" size="sm" icon={RotateCcw} testId="voice-repeat" inert={!canPlay}
+              <Button variant="ghost" size="sm" icon={RotateCcw} testId="voice-repeat" inert={!canPlay || !latest}
                 title="Say “Repeat reply” to hear the latest response" onClick={() => command('repeat')}>Repeat reply</Button>
+              {remaining > 0 && <Button variant="ghost" size="sm" icon={BookOpen} testId="voice-more" inert={!canPlay}
+                title="Say “Read the next part” for the rest in short sections" onClick={() => command('more')}>Read next part</Button>}
             </div>}
             {!active && !reading && <div className="voice-shortcuts" role="group" aria-label="Playback without microphone">
-              {typed && !!volume && (hasDraft || !!runId) && <label className="voice-read-typed">
-                <Switch label="Read replies aloud" testId="voice-read-typed" checked={typed.enabled} onChange={typed.setEnabled} />
+              {!!volume && (hasDraft || !!runId) && <label className="voice-read-typed">
+                <Switch label="Read replies aloud" testId="voice-read-typed" checked={typed.enabled} onChange={follow} />
                 Read replies aloud
               </label>}
-              <Button variant="ghost" size="sm" icon={Volume2} testId="voice-test-speaker" inert={busy || !volume || !!prefs.unavailable}
-                onClick={() => { setTested(true); audition(runId ? STUDIO_LINES.returning : STUDIO_LINES.welcome, false, undefined, true) }}>Test speaker</Button>
-              {!!latest && <Button variant="ghost" size="sm" icon={RotateCcw} testId="voice-hear-last" inert={busy || !volume}
-                onClick={() => audition(latest)}>Hear last reply</Button>}
+              {!runId && <Button variant="ghost" size="sm" icon={Volume2} testId="voice-test-speaker" inert={!canListen}
+                onClick={() => { setTested(true); audition(STUDIO_LINES.welcome, false, undefined, true) }}>Test speaker</Button>}
+              {!!runId && <Button variant="ghost" size="sm" icon={ListChecks} testId="voice-recap" inert={!canListen}
+                onClick={() => listen('recap')}>Catch me up</Button>}
+              {!!latest && <Button variant="ghost" size="sm" icon={RotateCcw} testId="voice-hear-last" inert={!canListen}
+                onClick={() => listen('full')}>Hear last reply</Button>}
+              {remaining > 0 && <Button variant="ghost" size="sm" icon={BookOpen} testId="voice-more" inert={!canListen}
+                onClick={() => listen('more')}>Read next part</Button>}
             </div>}
             {!active && !reading && tested && !readError && <Button size="sm" variant="link" testId="voice-output-help"
               onClick={() => setPreferences(true)}>No sound? Check audio output</Button>}

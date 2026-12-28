@@ -140,7 +140,7 @@ export function ConversationSettings({ selected, update, detection, inputs, spea
   return <>
     <SettingsRowsCard id={id + '-speech'} title="Spoken feedback">
       {toggle('greeting', 'greeting', 'Greeting', 'Hear a welcome when you start listening.')}
-      {toggle('progress', 'progress', 'Progress updates', 'Hear what the team is doing during longer tasks.')}
+      {toggle('progress', 'progress', 'Progress updates', 'Hear milestones, blockers and requests for your input while the team works.')}
     </SettingsRowsCard>
     <SettingsRowsCard id={id + '-capture'} title="Listening">
       <SettingRow id={id + '-mic'} title="Microphone" width="select"
@@ -179,9 +179,15 @@ export function ConversationSettings({ selected, update, detection, inputs, spea
 }
 
 const phrases = [
+  ['Catch me up', 'Hear how far the run has come and the latest reply for this turn.'],
   ['How’s it going?', 'Hear current team activity and plan progress.'],
+  ['What’s blocked?', 'Check for blocked steps, stalled assignments and agent errors.'],
+  ['What’s next?', 'Check the plan for work in progress and steps ready to start.'],
+  ['Who’s working?', 'Hear which specialists are active.'],
   ['Repeat reply', 'Hear the last spoken summary again.'],
+  ['Read the next part', 'Hear more of a long reply, one section at a time.'],
   ['Read full reply', 'Read the longer version from the conversation.'],
+  ['Cancel follow-up', 'Clear words still waiting to send. Work already started continues.'],
   ['Quiet updates', 'Pause check-ins. Say “Resume updates” to bring them back.'],
   ['Skip reply', 'Stop the current reply and keep listening.'],
   ['Never mind', 'Drop a request during clarification.'],
@@ -192,6 +198,7 @@ const phrases = [
 
 export function VoiceCommands({ requireAddress, speaker }: { requireAddress?: boolean; speaker: string }): ReactElement {
   return <Card title="Voice commands" count={phrases.length}>
+    <p className="voice-settings-note">A run saves your conversation and plan. Each request starts a turn. While the team works, follow-ups wait for that turn to finish. Stopping voice leaves the session open.</p>
     <dl className="voice-command-list">
       {phrases.map(([phrase, effect]) => <div key={phrase}><dt>“{requireAddress && !['Stop listening', 'Pause microphone'].includes(phrase) ? speaker + ', ' + phrase.toLowerCase() : phrase}”</dt><dd>{effect}</dd></div>)}
     </dl>

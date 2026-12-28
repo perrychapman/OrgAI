@@ -154,6 +154,14 @@
   max-block-size: none;
   overflow: visible;
 }
+.voice-run-progress {
+  max-inline-size: 60ch;
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+  text-wrap: balance;
+  color: var(--text-secondary);
+}
 .voice-stage .voice-turn-copy > strong {
   display: block;
   font-family: var(--font-display);
@@ -168,7 +176,7 @@
   letter-spacing: normal;
   font-weight: var(--weight-medium);
   color: var(--text-secondary);
-  white-space: nowrap;
+  white-space: normal;
 }
 .voice-stage .voice-caption {
   font-size: 16px;
@@ -288,6 +296,21 @@
   .voice-stage .voice-caption { font-size: var(--text-body); }
   .voice-stage .voice-turn-copy > strong > span { display: block; margin-top: var(--space-1); }
   .voice-stage .voice-options { column-gap: var(--space-0h); }
+}
+/* A tall composer or increased zoom can leave the team canvas very short.
+   Keep the microphone notice and controls above the scrollable roster. */
+@container voice (max-width: 579px) and (max-height: 400px) {
+  .voice-player { grid-template-rows: auto auto minmax(156px, 1fr); }
+  .voice-console { grid-row: 2; }
+  .voice-art { grid-row: 3; }
+  .voice-run-progress { order: 1; }
+  .voice-stage .voice-caption { margin-top: var(--space-1); }
+}
+@container voice (max-width: 235px) {
+  .voice-stage .voice-head .icon-btn { min-width: 32px; min-height: 36px; }
+  .voice-speaker { white-space: normal; overflow-wrap: anywhere; }
+  .voice-mic-state { margin-right: 0; }
+  .voice-stage .voice-options .btn.primary { padding-inline: var(--space-1); }
 }
 /* Below the desktop minimum the compact composer's label needs its own line.
    Keep the current recipient readable when showing voice in a narrow run. */

@@ -102,11 +102,19 @@ try {
   await voice('canvas').waitFor()
   check((await report()).armed === 0 && !await captured(), 'Opening the canvas is silent and never arms capture')
   check(await voice('turn-start').evaluate(el => el === document.activeElement), 'Keyboard focus lands on explicit Start')
+  check(await voice('read-typed').getAttribute('aria-checked') === 'false' &&
+    (await voice('progress').innerText()).includes('2 of 2 steps done'), 'An existing run opens with progress visible and automatic speech off')
+  await voice('recap').press('Enter')
+  await phase('speaking').filter({ hasText: /Both steps are done/ }).waitFor()
+  check(!(await report()).armed && !await captured() && (await turns()).length === initial.length,
+    'Keyboard catch-up reads the plan and latest answer with no microphone or provider turn')
+  await voice('stop-sample').click()
+  await voice('turn-start').waitFor()
   await shot('run-ready')
   if (process.env.ORGAI_VOICE_LAYOUT === '1') {
     // The production window has a desktop minimum. Stress the same stage below it in this isolated mock window.
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setMinimumSize(320, 420))
-    for (const [width, height] of [[375, 812], [768, 1024], [1024, 640], [1280, 800]]) {
+    for (const [width, height] of [[320, 750], [375, 812], [768, 1024], [1024, 640], [1280, 800]]) {
       await setWindowSize(app, page, width, height, 200)
       for (const theme of ['light', 'dark']) {
         await setThemeAndWait(page, theme, 200)
@@ -114,7 +122,7 @@ try {
           const rect = el.getBoundingClientRect()
           const primary = el.querySelector('[data-testid=voice-turn-start]').getBoundingClientRect()
           return { viewport: [innerWidth, innerHeight], stage: [rect.width, rect.height], scroll: el.scrollWidth - el.clientWidth,
-            fits: primary.left >= 0 && primary.right <= innerWidth && primary.bottom <= innerHeight }
+            fits: primary.left >= rect.left && primary.right <= rect.right && primary.top >= rect.top && primary.bottom <= rect.bottom }
         })
         console.log('Layout', theme, JSON.stringify(geometry))
         check(geometry.scroll < 2 && geometry.fits, 'Canvas fits at ' + width + ' in ' + theme, JSON.stringify(geometry))
@@ -389,6 +397,60 @@ try {
     await voice('turn-stop').click()
     await voice('turn').waitFor({ state: 'hidden' })
   }
+  // Replay desktop events for a long turn without changing the provider or
+  // touching the real run record. Re-enter it with the microphone off first.
+  const leadText = (id, text) => push({ type: 'transcript', runId, entry: {
+    id, at: Date.now(), agentId: 'root', block: { kind: 'text', text }
+  } })
+  await push({ type: 'run.status', runId, status: 'running' })
+  await leadText('early', 'Old update that should stay silent.')
+  await leadText('another', 'I compared the bids.')
+  await push({ type: 'plan.updated', runId, plan: {
+    status: 'active', goal: 'Choose a supplier', updatedAt: Date.now(), autoContinues: 0, steps: [
+      { id: 'p1', status: 'done', title: 'Compare bids' },
+      { id: 'p2', status: 'blocked', title: 'Check delivery dates', note: 'Private card details' },
+      { id: 'p3', status: 'pending', title: 'Draft the schedule', after: ['p2'] }
+    ]
+  } })
+  await voice('conversation').click()
+  await voice('progress').filter({ hasText: /1 of 3 steps done.*1 blocked/ }).waitFor()
+  const beforeFollow = await report()
+  await voice('read-typed').click()
+  await leadText('milestone', 'One supplier has confirmed delivery.')
+  await phase('speaking').filter({ hasText: /One supplier has confirmed/ }).waitFor()
+  check((await report()).armed === beforeFollow.armed && await captured() === 'ended' &&
+    !(await report()).spoken.slice(beforeFollow.spoken.length).some(r => /Old update|compared the bids/.test(r.text)),
+  'Opting into new replies mid-run ignores the backlog and keeps the mic closed')
+  await voice('stop-sample').click()
+  await voice('turn-start').click()
+  await phase('waiting').waitFor()
+  await speak('What is blocked?')
+  await phase('speaking').filter({ hasText: /Check delivery dates/ }).waitFor()
+  await shot('blocker')
+  await voice('skip').click()
+  await phase('waiting').waitFor()
+  await sleep(500)
+  await speak('Also draft a delivery note')
+  await phase('queued').waitFor()
+  await shot('follow-up')
+  await voice('cancel-follow-up').click()
+  await phase('speaking').filter({ hasText: /cleared your follow-up/ }).waitFor()
+  await voice('skip').click()
+  await phase('waiting').waitFor()
+  await leadText('decision', 'The shortlist is ready.\n\nThe backup bid is not final. We haven’t agreed on dates. ' +
+    'Delivery is blocked until Friday. Do not place an order yet.\n\nShould I check the other quote?')
+  await push({ type: 'run.status', runId, status: 'idle' })
+  await phase('speaking').filter({ hasText: /The shortlist is ready/ }).waitFor()
+  await phase('speaking').filter({ hasText: /Do not place an order/ }).waitFor()
+  await voice('skip').click()
+  await listen()
+  await voice('more').click()
+  await phase('speaking').filter({ hasText: /agreed on dates/ }).waitFor()
+  check((await turns()).length === clarified.length && !await page.locator('.composer textarea').inputValue() &&
+    !(await report()).spoken.slice(beforeFollow.spoken.length).some(r => /Old update|Private card details|important conditions in the written/i.test(r.text)),
+  'Long answers, more detail, a local blocker check and a cancelled follow-up cost no turns and never replay history')
+  await voice('turn-stop').click()
+  await voice('turn').waitFor({ state: 'hidden' })
   // Keep the real bridge for all preceding turns. Model delayed refusal only at the end.
   await app.evaluate(({ ipcMain }) => {
     ipcMain.removeHandler('runs:send')

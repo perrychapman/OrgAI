@@ -3,7 +3,8 @@ import { VOICE_CUES } from '@shared/voiceCues'
 import { isWorkingAgent } from '../../lib/agentActivity'
 import { spokenText } from './voiceText'
 
-export type VoiceCommand = 'status' | 'repeat' | 'full' | 'stop' | 'skip' | 'pause' | 'mute' | 'unmute' | 'quiet' | 'updates'
+export type Briefing = 'status' | 'recap' | 'blockers' | 'next' | 'team'
+export type VoiceCommand = Briefing | 'repeat' | 'full' | 'more' | 'cancelFollowUp' | 'stop' | 'skip' | 'pause' | 'mute' | 'unmute' | 'quiet' | 'updates'
 
 const tokens = (text: string): string => text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu)?.join(' ') ?? ''
 
@@ -46,12 +47,23 @@ export function voiceCommand(text: string, speaker = 'Assistant'): VoiceCommand 
 }
 
 function localCommand({ addressed, command }: ReturnType<typeof localPhrase>): VoiceCommand | undefined {
-  if ((addressed !== undefined && command === 'status') || /^(?:how(?: s| is) it going|what(?: s| is) the status|any updates|where are we|what are you working on|who(?: s| is) working on (?:it|this)|are you still there)$/.test(command)) return 'status'
+  // Only standalone questions are local. "What's next for the launch?" and
+  // "Continue" are still requests for the lead, with the original wording.
+  const request = command.replace(/^please /, '').replace(/ please$/, '')
+  if (/^(?:(?:can|could|would) you )?(?:catch me up|give me a recap|recap (?:the|this) (?:run|session))$|^what did i miss$/.test(request)) return 'recap'
+  if (/^(?:what(?: s| is) (?:blocked|blocking (?:us|you)|holding (?:us|you) up)|(?:are there )?any blockers|(?:is )?anything blocked|are (?:we|you) (?:stuck|blocked))$/.test(request)) return 'blockers'
+  if (/^(?:what(?: s| is) (?:next|left|the next step|left to do)|what comes next|what remains)$/.test(request)) return 'next'
+  if (/^who(?: s| is) (?:still )?working(?: on (?:it|this|what))?$/.test(request)) return 'team'
+  if (/^(?:(?:can|could|would) you )?(?:keep reading|read (?:me )?(?:the )?next (?:part|section)|next part|read (?:the )?rest of (?:the )?conditions)$/.test(request)) return 'more'
+  if (/^(?:cancel|clear|discard) (?:the |my )?(?:queued )?(?:follow ?up|queued message)$/.test(request)) return 'cancelFollowUp'
+  if ((addressed !== undefined && command === 'status') || /^(?:how(?: s| is) it going|what(?: s| is) the status|any updates|where are we|what are you working on|are you still there)$/.test(command)) return 'status'
   if ((addressed !== undefined && /^(?:repeat that|repeat|read that again)$/.test(command)) || /^(?:can|could) you (?:repeat|say) that(?: again)?$/.test(command)) return 'repeat'
   switch (command) {
     case 'run status': return 'status'
     case 'repeat reply': return 'repeat'
     case 'read full reply':
+    case 'read the whole reply':
+    case 'read the full answer':
     case 'read the full reply': return 'full'
     case 'quiet updates':
     case 'pause updates': return 'quiet'

@@ -1,8 +1,56 @@
 import type { TranscriptEntry } from '@shared/types'
 import { joinsNext, speechSentences, spokenEnglish } from '@shared/voiceEnglish'
-import { conversationText } from './conversationText'
+import { conversationOutline, type ConversationOutline } from './conversationText'
 
 export const SPEECH_CHUNK_LIMIT = 400
+
+// Agent activity appends entries frequently during long turns. Only segment
+// a committed reply once. Nothing survives the lifetime of its transcript.
+const outlines = new WeakMap<TranscriptEntry, { source: string; outline: ConversationOutline }>()
+
+export function replyOutline(entry: TranscriptEntry): ConversationOutline {
+  if (entry.source === 'harness' || entry.block.kind !== 'text') return { brief: '', parts: [] }
+  const source = entry.block.text
+  const cached = outlines.get(entry)
+  if (cached?.source === source) return cached.outline
+  const outline = conversationOutline(source)
+  outlines.set(entry, { source, outline })
+  return outline
+}
+
+/** A recap never passes an older turn off as the answer to a new request. */
+export function latestLead(entries: readonly TranscriptEntry[], root: string) {
+  let previousTurn = false
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]
+    if (entry.agentId !== root || entry.source === 'harness') continue
+    if (entry.block.kind === 'user') previousTurn = true
+    if (entry.block.kind !== 'text' || !entry.block.text.trim()) continue
+    return { id: entry.id, previousTurn, ...replyOutline(entry) }
+  }
+}
+
+/** One bookmark for the current voice panel. A new reply always starts at
+ * its own first unread passage, including after a portal move or mic pause. */
+export class ReplyReader {
+  private entry = ''
+  private offset = 0
+
+  remaining(reply: ReturnType<typeof latestLead>): number {
+    return reply ? reply.parts.length - (reply.id === this.entry ? this.offset : 0) : 0
+  }
+
+  read(reply: ReturnType<typeof latestLead>, more: boolean): string {
+    if (!reply) return ''
+    if (reply.id !== this.entry || !more) {
+      this.entry = reply.id
+      this.offset = 0
+    }
+    if (!more) return reply.brief
+    if (!this.remaining(reply)) return 'That’s the end of the spoken reply.'
+    return reply.parts[this.offset++]
+  }
+}
 
 /** Suppress recently spoken fragments, including minor transcription differences. */
 export function echoOfReply(heard: string, spoken: string): boolean {
@@ -31,7 +79,7 @@ export function turnReplies(entries: TranscriptEntry[], before: Set<string>, roo
     throw new Error('Another message arrived. Voice stopped.')
   }
   return fresh.slice(first ? fresh.indexOf(first) + 1 : 0).flatMap(e =>
-    e.block.kind === 'text' ? [{ id: e.id, text: conversationText(e.block.text) }] : []).filter(r => !!r.text)
+    e.block.kind === 'text' ? [{ id: e.id, text: replyOutline(e).brief }] : []).filter(r => !!r.text)
 }
 
 /** A listening copy of a root response. Never change the text in the transcript. */

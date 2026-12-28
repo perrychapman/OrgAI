@@ -58,6 +58,7 @@ try {
     const question = await create((background ? (speaker === 400 ? 'Aiden, ' : 'Daniel, ') : '') + 'Please check the latest changes and tell me what you find.')
     const interruption = await create('Wait a moment. Please check the second file instead.')
     const clarification = await create('Please check the second file instead.')
+    const recap = !background && await create('Can you catch me up?')
     window.syntheticSpeech = async (which) => {
       await context.resume()
       const source = context.createBufferSource()
@@ -72,7 +73,7 @@ try {
         source.start()
         source.stop(context.currentTime + 3)
       } else {
-        source.buffer = which === 'question' ? question : which === 'clarify' ? clarification : which === 'nearby' ? nearby : interruption
+        source.buffer = which === 'question' ? question : which === 'recap' ? recap : which === 'clarify' ? clarification : which === 'nearby' ? nearby : interruption
         source.connect(signal)
         source.start()
       }
@@ -184,6 +185,16 @@ try {
   }
   await voice('turn-start').click()
   await phase('listening').waitFor()
+  if (!background) {
+    await page.evaluate(() => window.syntheticSpeech('recap'))
+    await phase('hearing').waitFor()
+    await phase('speaking').filter({ hasText: 'Run update' }).waitFor()
+    check((await turns()).length === count, 'Real Whisper catch-up plays the latest answer locally without a new turn')
+    await voice('skip').click()
+    await phase('listening').waitFor()
+    await sleep(1300)
+    await page.evaluate(() => { window.scheduled = []; window.loopbackMeasure.reply = 0 })
+  }
   if (background) {
     await page.evaluate(() => {
       window.falseStarts = 0

@@ -2,6 +2,7 @@ import type { ActivityKind, AgentInstance, RunPlan, TranscriptEntry } from '@sha
 import { STUDIO_LINES } from '@shared/voiceCues'
 import { isWorkingAgent } from '../../lib/agentActivity'
 import { conversationText, streamOpening } from './conversationText'
+import { blockedSteps, currentSteps, namesOf } from './voiceBriefing'
 
 type Agent = Pick<AgentInstance, 'id' | 'name' | 'parentId' | 'state' | 'activityKind'>
 export type SpokenReply = { id: string; text: string }
@@ -24,16 +25,6 @@ const activity: Partial<Record<ActivityKind, string>> = {
   message: 'I’m coordinating with the team.'
 }
 
-// Only speak short role names. Tool input, agent instructions, internal messages,
-// file paths, raw activity strings and private thinking never supply an update.
-function namesOf(agents: Agent[]): string {
-  const names = [...new Set(agents.map(a => a.name.trim()))]
-  if (names.length > 2 || names.length !== agents.length ||
-      names.some(name => !/^[\p{L}][\p{L} '’-]{0,26}$/u.test(name))) return ''
-  return names.map(name => /^(?:\w+ )?(?:lead|reviewer|researcher|engineer|implementer|tester|designer|writer)$/i.test(name)
-    ? 'the ' + name.toLowerCase() : name).join(' and ')
-}
-
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
 export function teamUpdate(agents: Agent[], rootId: string, plan?: Pick<RunPlan, 'steps' | 'status'>): string {
@@ -42,11 +33,13 @@ export function teamUpdate(agents: Agent[], rootId: string, plan?: Pick<RunPlan,
   const done = reports.filter(a => a.state === 'done')
   const errors = reports.filter(a => a.state === 'error')
   const steps = plan?.steps ?? []
-  const blocked = steps.filter(step => step.status === 'blocked').length
+  const blocked = blockedSteps(plan)
+  const current = currentSteps(plan)
   const finished = steps.filter(step => step.status === 'done').length
-  if (blocked || plan?.status === 'blocked') return 'There’s a blocker in the plan. I’m waiting for the next update.'
-  if (errors.length) return errors.length === 1 ? 'One agent reported an error.' : errors.length + ' agents reported errors.'
-  if (finished && finished < steps.length) return 'We’ve finished ' + finished + ' of the ' + steps.length + ' steps.'
+  if (blocked) return blocked
+  if (errors.length && !active.length && !current) return errors.length === 1 ? 'One agent reported an error.' : errors.length + ' agents reported errors.'
+  if (finished && finished < steps.length) return ('We’ve finished ' + finished + ' of the ' + steps.length + ' steps. ' + current).trim()
+  if (current) return current
   if (done.length && active.length) {
     const names = namesOf(active)
     return names ? 'I’m still waiting for ' + names + '.' : done.length + ' of the ' + reports.length + ' agents ' + (done.length === 1 ? 'has' : 'have') + ' finished.'
@@ -59,10 +52,10 @@ export function teamUpdate(agents: Agent[], rootId: string, plan?: Pick<RunPlan,
     return active.length === 1 ? 'One agent is working on it.' : 'I’ve got ' + active.length + ' agents working on it' +
       (example ? ', including ' + example : '') + '.'
   }
-  if (reports.length && done.length === reports.length) return 'The team has finished. I’m waiting for the final response.'
   if (steps.length && finished === steps.length) return 'All the steps are done. I’m waiting for the final response.'
   const root = agents.find(a => a.id === rootId)
   if (root?.state === 'tool' && root.activityKind) return activity[root.activityKind] ?? ''
+  if (reports.length && done.length === reports.length) return 'The specialists have finished their part.'
   if (steps.length && plan?.status === 'active') return 'I’m working through a plan with ' + steps.length + (steps.length === 1 ? ' step.' : ' steps.')
   return ''
 }
@@ -191,7 +184,7 @@ export class VoiceNarrator {
     const quiet = now - (this.lastSpeech || this.startedAt)
     // Give a fast answer the floor. Longer tasks get a brief update on a
     // meaningful change and at most one check-in for prolonged quiet.
-    if (quiet < (!this.lastSpeech ? 2200 : this.reportedActivity ? 10000 : 4800)) return
+    if (quiet < (!this.lastSpeech ? 2200 : this.reportedActivity ? 20000 : 4800)) return
     const current = teamUpdate(Object.values(run.agents), root, run.plan)
     let text = current
     if (!current || this.updates.has(current)) {

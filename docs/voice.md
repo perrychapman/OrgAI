@@ -30,6 +30,19 @@ The center is the orchestrator. Subagents appear only when the run delegates wor
 
 The English speech pass distinguishes punctuation in names, titles, letter-by-letter abbreviations, times, version numbers, units and ordinary sentences. It also keeps name initials together when choosing where to pause. Some names, ambiguous abbreviations and text in other languages can still sound wrong. Use the preview and a local pronunciation if needed.
 
+## Follow a long run
+
+A **run** is a saved record of the work, including the messages, plan and agents. A **session** keeps the conversation going across requests. Each request and its response make up a **turn**. When the lead is idle, you can send a follow-up in the same run. **End session** stops live work. Continuing from History can start a linked run in the same conversation. **Stop voice** only closes voice mode.
+
+For example, suppose you leave a team comparing supplier bids. When you come back, open **Voice Assistant** in the live run.
+
+1. Choose **Catch me up** to hear current progress and the lead’s latest update for this turn. The microphone stays off. The canvas shows how many steps are done, how many are blocked and how many specialists are working.
+2. Turn on **Read replies aloud** to follow new replies with the microphone off. Joining an existing run skips past messages. Keep the app in front. Switching away stops playback and turns off automatic reading.
+3. Choose **Start conversation** if you want to talk. Ask “What’s blocked?” or “What’s next?” to check the plan locally. Ready steps use the same dependencies as the Plan tab. A ready step is eligible to start, with no guarantee about when it will run.
+4. Say “Compare the delivery dates, too” to give the lead more work. If the team is busy, the words appear as a queued follow-up. Choose **Cancel follow-up** or say it before the turn ends to clear the queue. Once sent, the request belongs to the run.
+
+To hear more of a long answer, choose **Read next part** or say “Keep reading”. Each request advances one passage. **Repeat reply** starts again with the main points. **Hear last reply** plays the longer version with the microphone off. Playback controls and recognized status questions never start a provider turn. A longer question such as “What’s next for the supplier contract?” goes to the lead.
+
 ## Hands-free conversation
 
 In an existing Chat or an open run, go to the lead’s conversation and clear the draft. Choose **Voice** beside the microphone, or open **View → Voice Assistant** in a run. Opening the canvas leaves the microphone off. Choose the settings icon to preview a voice.
@@ -41,14 +54,17 @@ The canvas follows the mic as you speak, marks the pause before sending and show
 | What you want | What to do |
 | --- | --- |
 | Hear local progress | Say “How’s it going?”, “Any updates?” or “Run status”. The answer uses current team and plan activity. |
-| Change update frequency | Say “Quiet updates” or “Resume updates” for this conversation. **Spoken progress** sets the default in Voice preferences. |
-| Hear the latest answer | Say “Repeat reply” for the spoken summary or “Read full reply” to hear the longer version. |
+| Rejoin the work | Say “Catch me up” or “What did I miss?” for a recap of the active run. |
+| Check the plan | Ask “What’s blocked?”, “Who’s working?” or “What’s next?” |
+| Change update frequency | Say “Quiet updates” or “Resume updates” for this conversation. **Progress updates** sets the default in Voice preferences. |
+| Hear the latest answer | Say “Repeat reply” for the main points, “Read the next part” for another section or “Read full reply” for the longer version. |
+| Clear queued speech | Say “Cancel follow-up” while it’s waiting to send. |
 | Cut in | Start speaking, say “Skip reply” or press **Skip reply**. The written response stays in the run. |
 | Control spoken replies | Say “Mute replies” or “Unmute replies”, or use the speaker button. |
 | Pause | Say “Pause microphone” or use the mic-off button. Resume explicitly. Clear, unsent words can return to the draft. An uncertain interruption is discarded. |
 | Leave voice mode | Say “Stop listening”, press **Stop voice** or press Esc. The run can keep working. |
 
-Recognized shortcuts stay local. Other speech becomes a message. When the address control is off, you can use short commands without a name. For immediate control, use the buttons. The microphone stays on while the team works or speaks. Follow-ups can combine and wait for the current turn to finish. Switching windows, opening a decision or typing ends hands-free capture. After three minutes waiting without new transcript activity or playback, voice stops. Leaving voice cannot retract an accepted message.
+Recognized shortcuts stay local. Other speech becomes a message. When the address control is off, you can use short commands without a name. For immediate control, use the buttons. The microphone stays on while the team works or speaks. Follow-ups can combine and wait for the current turn to finish. Switching windows or typing ends hands-free capture. An open decision restricts speech to local controls. After three minutes waiting for a reply without transcript activity, streaming text, plan changes or playback, voice stops. Leaving voice cannot retract an accepted message.
 
 Headphones help reduce feedback. If background noise keeps interrupting answers, turn off **Talk to interrupt** and use **Skip reply**. When you interrupt a reply, playback pauses and the microphone listens for sustained speech. The detector can keep up to three seconds of overlapping microphone audio for a separate local check of the first words. If the overlap sounds like a brief interruption but no fresh speech is available, Voice Assistant can ask you to repeat the full request. A quiet interjection can still be missed.
 
@@ -58,7 +74,7 @@ If the beginning is uncertain or may be an echo, Voice Assistant asks you to rep
 
 Starting with Voice Assistant asks the lead for a short spoken answer first, including important caveats or decisions. It can put details below that paragraph. Spoken follow-ups use the same guidance in Claude and Codex. This changes the presentation for the conversation without editing saved team instructions, the original user prompt, knowledge lookup or the approval path.
 
-Voice Assistant can start on a stable, complete sentence of visible lead text while the rest streams. A later revision can differ from what you heard. The final reply stays on screen. Automatic speech leaves out most commands, long paths, tables and code. The local formatter tries to retain conditions, warnings and questions. Use **Read full reply** or the transcript when precision matters.
+Voice Assistant can start on a stable, complete sentence of visible lead text while the rest streams. A later revision can differ from what you heard. The final reply stays on screen. For longer answers, OrgAI selects complete sentences from the lead’s reply on this device. It prioritizes the answer, restrictions, blockers and a closing question. Additional qualifications come first when you ask for the next part. Automatic speech leaves out most commands, long paths and code. It can miss context or details in complex prose or tables. Use **Read full reply** or the transcript when precision matters.
 
 During longer turns Voice Assistant can give a brief spoken update based on the actual roster, plan, active tool type or blocker. It allows time for an answer first, spaces updates apart, and avoids repeating the same state. It makes no extra provider requests for local status. If an approval or question appears, Voice Assistant can announce it without reading out the card. The mic stays on for local controls such as “Stop listening”. Answer the card in OrgAI. Speech during the decision cannot authorize a tool, send a message or become a draft. Voice Assistant clears unfinished speech, waits for the last card to close and listens again after a full pause. If you explicitly stop or pause, closing a card leaves the mic off.
 

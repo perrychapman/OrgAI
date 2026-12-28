@@ -6,7 +6,7 @@ import { STUDIO_LINES, VOICE_CUES } from '@shared/voiceCues'
 import { activeRun, pendingDecisionCount, useAppStore } from '../../store/useAppStore'
 import { cleanIpcError } from '../../lib/ipcError'
 import { VoicePanel } from './VoicePanel'
-import { compareInterruption, lastReply, voiceBrief, voiceTurn, type StartReview, type VoiceCommand, type VoicePhase } from './voiceRun'
+import { compareInterruption, lastReply, voiceTurn, type StartReview, type VoiceCommand, type VoicePhase } from './voiceRun'
 import { speechOnly } from './voiceNoise'
 import type { VoiceMeters } from './voiceSignal'
 import type { VoiceLaunch } from './voiceLaunch'
@@ -15,10 +15,10 @@ import { captureVoice } from './voiceAudio'
 import { speakTurn, voicePreferences } from './voicePlayback'
 import { playbackGate } from './playbackGate'
 import { claimVoice, discardVoice, useVoiceActivity, useVoiceOwner, useVoiceState } from './voiceSession'
-import { echoOfReply, restoreDraft, turnReplies } from './voiceText'
-import { teamUpdate, VoiceNarrator } from './voiceNarrator'
+import { echoOfReply, latestLead, ReplyReader, restoreDraft, turnReplies } from './voiceText'
+import { VoiceNarrator } from './voiceNarrator'
 import { announceAttention, decisionCue, needsAttention } from './voiceAttention'
-import { conversationText } from './conversationText'
+import { runBriefing } from './voiceBriefing'
 import { pronunciations } from './pronunciations'
 
 const REPLY_INACTIVITY = 3 * 60 * 1000
@@ -82,7 +82,10 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
   const paused = useRef(false)
   const quiet = useRef(false)
   const [muted, setMuted] = useState(false)
-  const [readTyped, setReadTyped] = useState(true)
+  // A new voice launch can opt into spoken replies before sending. In an
+  // existing run, listening without the mic always starts switched off.
+  const [readTyped, setReadTyped] = useState(!!launch)
+  const reader = useMemo(() => new ReplyReader(), [])
   const typedProgress = useMemo(() => ({ user: '', narrator: new VoiceNarrator(0) }), [])
   // The panel can remount in the dock. Keep its read position with the run.
   const spokenTyped = useMemo(() => new Set<string>(), [])
@@ -100,10 +103,8 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
   useLayoutEffect(focusPrimary, [expanded])
   useLayoutEffect(() => {
     const stop = () => {
-      if (launch) {
-        paused.current = true
-        setReadTyped(false)
-      }
+      if (launch) paused.current = true
+      setReadTyped(false)
       discardVoice(owner)
     }
     window.addEventListener('blur', stop)
@@ -141,7 +142,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     if (prefs.unavailable) return error('Choose an available voice in Voice preferences.')
     const job = claimVoice(owner, 'dictation', true)
     if (!job) return
-    if (launch?.typed) setReadTyped(false)
+    setReadTyped(false)
     error('')
     paused.current = false
     setStage('starting')
@@ -175,6 +176,8 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     } | undefined
     const spoken = new Set(launch?.typed ? spokenTyped : [])
     let progress = baseline
+    let planUpdate = run?.plan?.updatedAt
+    let partial = run?.partial[root]
     let speaking: AbortController | undefined
     let playback: Promise<void> | undefined
     let release = Promise.resolve()
@@ -199,16 +202,16 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     const dictionary = pronunciations(prefs.pronunciations)
     let echoUntil = 0
     let deadline = 0
-    // Joining an active turn binds us to its existing root message.
+    // On joining a busy run, start at the live edge. Earlier messages remain
+    // available via Catch me up. Reject any competing human turn from here.
     if (run?.summary.status === 'running') {
-      const user = run.transcript.slice().reverse().find(e => e.agentId === root && e.block.kind === 'user' && e.source !== 'harness')
-      if (!user || user.block.kind !== 'user') {
+      const user = run.transcript.findLast(e => e.agentId === root && e.block.kind === 'user' && e.source !== 'harness')
+      if (!user) {
         discardVoice(owner)
         return error('Waiting for the first message. Try again shortly.')
       }
       pending = {
-        before: new Set(run.transcript.slice(0, run.transcript.indexOf(user)).map(e => e.id)),
-        asked: user.block.text.trim(),
+        before: new Set(run.transcript.map(e => e.id)),
         narrator: typedProgress.user === user.id ? typedProgress.narrator : new VoiceNarrator(Date.now())
       }
       deadline = Date.now() + REPLY_INACTIVITY
@@ -236,8 +239,10 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         deadline = Date.now() + REPLY_INACTIVITY
       }
       const last = now.transcript.at(-1)?.id
-      if (last !== progress) {
+      if (last !== progress || planUpdate !== now.plan?.updatedAt || partial !== now.partial[root]) {
         progress = last
+        planUpdate = now.plan?.updatedAt
+        partial = now.partial[root]
         deadline = Date.now() + REPLY_INACTIVITY
       }
       // The monitor also runs during speech. Validate changed turns immediately,
@@ -342,6 +347,16 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         askAgain(question)
         return
       }
+      if (action === 'cancelFollowUp') {
+        const message = queued ? 'I cleared your follow-up.' : 'There’s no follow-up waiting to send.'
+        queued = ''
+        setHeard('')
+        if (quiet.current || !prefs.volume) {
+          setPhrase(message)
+          setStage(listeningPhase())
+        } else narrate(message)
+        return
+      }
       if (action === 'quiet' || action === 'updates') {
         giveUpdates = action === 'updates'
         const acknowledgement = giveUpdates ? STUDIO_LINES.affirm : STUDIO_LINES.focus
@@ -363,15 +378,18 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         else setStage(listeningPhase())
         return
       }
-      const answer = !latest ? 'No run has started yet. Tell me what you want the team to do.' : action === 'status'
-        ? sending && latest.summary.status === 'idle' ? 'I’m waiting for the run to accept your message.'
-          : (latest.summary.status === 'running' && teamUpdate(Object.values(latest.agents), root, latest.plan)) ||
-            voiceBrief(latest.summary.status, Object.values(latest.agents), latest.plan)
-        : lastReply(latest.transcript, root, action === 'repeat' ? conversationText : undefined) || STUDIO_LINES.noReply
+      const answer = !latest ? 'No run has started yet. Tell me what you want the team to do.'
+        : action === 'full' ? lastReply(latest.transcript, root) || STUDIO_LINES.noReply
+        : action === 'repeat' || action === 'more' ? reader.read(latestLead(latest.transcript, root), action === 'more') || STUDIO_LINES.noReply
+        : sending && latest.summary.status === 'idle' ? 'I’m waiting for the run to accept your message.'
+        : runBriefing(action, latest, root)
       if (quiet.current || !prefs.volume) {
         setPhrase(answer)
         setStage(listeningPhase())
-      } else narrate(answer, undefined, answer === STUDIO_LINES.noReply)
+      } else {
+        setUpdating(action !== 'full' && action !== 'repeat' && action !== 'more')
+        narrate(answer, undefined, answer === STUDIO_LINES.noReply)
+      }
     }
     shortcut.current = action => {
       try { command(action) } catch (err) { fail(err) }
@@ -652,8 +670,8 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
     }
   }
 
-  const panel = <VoicePanel box={box} runId={displayedId} expanded={expanded} meters={meters} stage={stage}
-    typed={launch && (!displayedId || launch.typed) ? { enabled: readTyped, setEnabled: setReadTyped, spoken: spokenTyped, progress: typedProgress } : undefined}
+  const panel = <VoicePanel box={box} runId={displayedId} expanded={expanded} meters={meters} stage={stage} reader={reader}
+    typed={{ enabled: readTyped, setEnabled: setReadTyped, spoken: spokenTyped, progress: typedProgress }}
     lead={lead} hasDraft={hasDraft} opening={!!opening || openingRun} clarifying={clarifying} updating={updating}
     still={still} onMotion={() => setStill(value => !value)}
     active={active} busy={activity === 'busy' || (capturing && !active)} heard={heard} phrase={phrase} muted={muted}

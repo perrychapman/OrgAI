@@ -53,8 +53,7 @@ describe('conversational speech', () => {
       expect(conversationText(first + '\n\n' + 'A detail. '.repeat(34) + warning)).toBe(first + ' ' + warning)
     }
     const huge = first + '\n\nDo not ' + 'proceed '.repeat(65)
-    expect(conversationText(huge)).toContain('important conditions')
-    expect(conversationText(huge)).not.toContain('script is ready')
+    expect(conversationText(huge)).toBe(first + ' Do not ' + 'proceed '.repeat(65).trim())
   })
   it('takes only an unambiguous spoken sentence from a growing visible reply', () => {
     expect(streamOpening('The release is ready. The checks')).toBe('The release is ready.')
