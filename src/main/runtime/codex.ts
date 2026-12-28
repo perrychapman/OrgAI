@@ -2691,7 +2691,8 @@ class CodexSession implements RuntimeSession {
       return
     }
     const text = reportMessage(child, u.status === 'failed' ? { status: 'failed', result: u.result, error: u.error?.message === undefined ? undefined : this.redact(u.error.message) } : { status: 'completed', result: u.result })
-    this.deliverReport({ parentId: child.parentId ?? ROOT_AGENT_ID, text })
+    const parentId = child.parentId ?? ROOT_AGENT_ID
+    this.deliverReport({ parentId, text: this.withReviewHint(parentId, child.id, text) })
     this.recheckParent(child)
     // After the hand-off was queued (busyWith counts it), so a waiting lead is never merged ahead of its child's report.
     this.recheckLead(child.parentId)
@@ -2735,7 +2736,7 @@ class CodexSession implements RuntimeSession {
     const parentId = child.parentId ?? ROOT_AGENT_ID
     this.deliverReport({
       parentId,
-      text,
+      text: this.withReviewHint(parentId, child.id, text),
       onDelivered: () => {
         if (d.action === 'none' || this.agents.get(parentId)?.state === 'error') return
         gate.delivered(child.id)
@@ -3599,11 +3600,18 @@ class CodexSession implements RuntimeSession {
       this.holdReport(parentId, text, summary)
       return
     }
-    this.deliverReport({ parentId, text })
+    this.deliverReport({ parentId, text: this.withReviewHint(parentId, r.agentId, text) })
     if (r.ok) this.ctx.delegation?.delivered(r.agentId)
     const parent = this.agents.get(parentId)
     if (parent && this.heldReports.get(parentId)?.waiting) this.recheckParent({ ...parent, id: r.agentId, parentId } as AgentInstance)
     this.recheckLead(parentId)
+  }
+
+  /** Include a specialist's version in the existing handback. Preserve the
+   * terminal receipt and result length, including for truncated reports. */
+  private withReviewHint(parent: string, id: string, text: string): string {
+    const hint = parent === ROOT_AGENT_ID && !this.continuation.isHeld() && this.ctx.sessionLoop?.reportHint?.(id)
+    return hint ? `Harness: ${hint}\n\n${text}` : text
   }
 
   /** A report's turn ended: free its network slot and record the kind of outcome. */

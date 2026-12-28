@@ -1,12 +1,10 @@
 import { fieldChecks, gradeDeliverable, liveCase, readDeliverable, sections, wireFormat } from './live-cases.mjs'
 import { comparableEvidence, countSpecialistCalls, evidenceAgreement, reviewerSections } from './handoff.mjs'
 import { holdoutCase } from './holdout.mjs'
+import { adaptiveRoutes, higherLeadTiers } from './lead-profile.mjs'
+import { transferCase } from './transfer.mjs'
 
 const efforts = ['low', 'medium', 'high']
-const routes = {
-  claude: { fast: 'claude-haiku-5-5', everyday: 'claude-sonnet-5-5', deep: 'claude-opus-5-5' },
-  codex: { fast: 'gpt-6-luna', everyday: 'gpt-6.2-sol', deep: 'gpt-6.2-astra' }
-}
 const limits = { workerStarts: 5, workerTurns: 6, workerThreadTurns: 2, leadTurns: 12, toolCalls: 44,
   claudeWorkerTurns: 4, claudeLeadTurns: 28 }
 const active = new Set(['starting', 'running'])
@@ -64,18 +62,27 @@ function workerAnswer(agent, reply) {
 export function validateAdaptiveOptions(values, check) {
   const variant = values.get('--adaptive-trial')
   check(variant !== undefined || !values.has('--holdout'), 'holdout-requires-adaptive-trial')
+  check(variant !== undefined || !values.has('--transfer'), 'transfer-requires-adaptive-trial')
+  check(variant !== undefined || !values.has('--lead-tier'), 'lead-tier-requires-adaptive-trial')
   if (variant === undefined) return undefined
   check(['stable', 'change'].includes(variant), 'invalid-adaptive-variant')
+  check(!values.has('--lead-tier') || higherLeadTiers.includes(values.get('--lead-tier')), 'invalid-adaptive-lead-tier')
+  check(!values.has('--holdout') || !values.has('--transfer'), 'choose-one-adaptive-cohort')
   check(!['--objective', '--tier-trial', '--goal-retry', '--map-trial', '--map-dry-run', '--revision', '--explicit-values']
     .some(flag => values.has(flag)), 'choose-one-live-test')
   return variant
 }
 
-export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: variant, holdout = false, leadEffort = 'low' }, telemetry, check, normalize = id => id) {
-  const tierModels = routes[provider]
-  check(tierModels && tierModels.fast === model && efforts.includes(leadEffort), 'invalid-adaptive-route')
+export function createLiveAdaptiveTrial({
+  kind, provider, model, adaptive: variant, holdout = false, transfer = false, leadEffort = 'low', leadTier = 'fast'
+}, telemetry, check, normalize = id => id) {
+  const tierModels = Object.hasOwn(adaptiveRoutes, provider) ? adaptiveRoutes[provider] : undefined
+  const strongerLead = higherLeadTiers.includes(leadTier)
+  check(tierModels && (leadTier === 'fast' || strongerLead) && tierModels[leadTier] === model && efforts.includes(leadEffort),
+    'invalid-adaptive-route')
+  check(!holdout || !transfer, 'choose-one-adaptive-cohort')
   const allowed = new Set(Object.values(tierModels))
-  const fixture = holdout ? holdoutCase(kind,variant) : liveCase(kind, variant)
+  const fixture = transfer ? transferCase(kind, variant) : holdout ? holdoutCase(kind, variant) : liveCase(kind, variant)
   const workers = new Map()
   const attempts = []
   const nativeReservations = new Map()
@@ -106,7 +113,16 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
   const plans = new Map(), prepared = new Map()
 
   Object.assign(telemetry, { scenario: kind, kind, variant, holdout, model, leadEffort, limits: { ...limits }, contract: 2,
+    ...(transfer ? { transfer: true } : {}),
+    ...(strongerLead ? { leadTier, leadWire: 'unconfirmed', leadObservedModel: null } : {}),
     toolCalls: 0, workerStarts: 0, workerTurns: 0, userUpdates: 0, verifiedCompletion: false })
+
+  function confirmLead(...reportedModels) {
+    check(reportedModels.length > 0 && reportedModels.every(reported =>
+      typeof reported === 'string' && normalize(reported) === normalize(model)), 'adaptive-lead-model-unconfirmed')
+    telemetry.leadWire = 'provider-confirmed'
+    telemetry.leadObservedModel = model
+  }
 
   function checkEnvelope(worker, effectiveModel, effort, reportedModel) {
     check((worker ? allowed.has(effectiveModel) : effectiveModel === model) &&
@@ -355,7 +371,10 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
   }
 
   return {
-    allowed, prompt: fixture.prompt, update: fixture.update, limits,
+    allowed, prompt: fixture.prompt, update: fixture.update, limits, strongerLead, confirmLead,
+    checkLeadConfirmation() {
+      check(!strongerLead || telemetry.leadWire === 'provider-confirmed', 'adaptive-lead-model-unconfirmed')
+    },
     connection: { connection: provider === 'claude' ? 'anthropic' : 'openai', adapter: provider,
       tierModels, models: [...allowed] },
     setup(project) {
@@ -413,6 +432,7 @@ export function createLiveAdaptiveTrial({ kind, provider, model, adaptive: varia
       const reported = result?.model ?? result?.thread?.model
       check(typeof threadId === 'string' && !threads.has(threadId) && (!reported || reported === params.model),
         'invalid-adaptive-thread-response')
+      if (strongerLead && !worker) confirmLead(...[result?.model, result?.thread?.model].filter(value => value !== undefined))
       threads.set(threadId, { worker, model: params.model, reported, turns: 0 })
     },
     codexTurn(params, method) {

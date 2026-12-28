@@ -603,7 +603,7 @@ export const PROVIDER_RECOVERY_ACTIVITY = 'Retrying after a provider error…'
  * at every check (adapters pass getters over ctx), so RunManager's setLive re-clamp reaches a live driver.
  */
 export interface ContinuationHost {
-  sessionLoop?: Pick<import('./sessionLoopApi').SessionLoopPort, 'next' | 'delivered' | 'completionRefusal' | 'directReview' | 'coveredSteps' | 'handoffPending' | 'watchHandoff'>
+  sessionLoop?: Pick<import('./sessionLoopApi').SessionLoopPort, 'next' | 'delivered' | 'completionRefusal' | 'directReview' | 'coveredSteps' | 'handoffPending' | 'watchHandoff' | 'reviewRecovery'>
   kind: RunKind
   readonly autoContinue?: boolean
   readonly maxAutoContinues?: number
@@ -676,6 +676,8 @@ export class ContinuationDriver {
   private limitWarned = false
   private evaluating = false
   private unwatchHandoff?: () => void
+  /** Recovery sent and notice shown for one unchanged group of reviews. */
+  private reviewRecovery?: { key: string; paused: boolean }
   /** The newest root turn generation reported (turnEnded / skipTurn). */
   private currentTurnGen = 0
   /** The newest generation evaluated without a nudge (or skipped); -1 = none yet, or unsettled by a user message. */
@@ -896,6 +898,7 @@ export class ContinuationDriver {
     this.cancel(true)
     this.held = false
     this.directAnswerSettled = false
+    this.reviewRecovery = undefined
     this.thrashStopped = false
     this.compactionTracks.clear()
     this.lastEvaluatedTurnGen = -1
@@ -1053,9 +1056,20 @@ export class ContinuationDriver {
     // A lead can use the time between handoffs to prepare work it did not
     // know about when it wrote the plan. Share the existing nudge budget and
     // every interrupt/CI/user gate. No polling timer or side model is needed.
-    const opportunity = !watch && !ciResult && plan?.status === 'active' &&
+    const offered = !watch && !ciResult && plan?.status === 'active' &&
       plan.autoContinues < input.maxAutoContinues && !nudgeBlocked({ ...input, liveReports: 0 })
       ? this.host.sessionLoop?.next() : undefined
+    const recovery = !offered && !watch && !ciResult && decision.kind === 'continue' &&
+      plan?.status === 'active' && plan.autoContinues < input.maxAutoContinues && !nudgeBlocked(input)
+      ? this.host.sessionLoop?.reviewRecovery?.() : undefined
+    if (recovery && recovery.key === this.reviewRecovery?.key) {
+      if (!this.reviewRecovery.paused) {
+        this.reviewRecovery.paused = true
+        this.host.tellUser('A specialist check is still open. The lead paused repeated reminders until the work changes.')
+      }
+      return { decision: { kind:'none' }, sent:false }
+    }
+    const opportunity = offered ?? recovery
     if ((pendingHandoff || input.pendingInteractions) && !watch && !ciResult && !opportunity &&
         decision.kind === 'none' && plan?.status === 'active' &&
         !nudgeBlocked({ ...input, liveReports: 0, pendingInteractions: 0 })) {
@@ -1083,10 +1097,13 @@ export class ContinuationDriver {
       await this.host.updatePlan(updated)
       if (this.disposed || this.held || gen !== this.currentTurnGen || this.host.stopping() ||
           this.host.pendingInteractions() || this.host.rateLimited() || this.host.orchestratorBusy() ||
-          this.host.sessionLoop?.next()?.key !== opportunity.key) return { decision: { kind: 'none' }, sent: false }
-      decision = { kind: 'continue', text: opportunity.text, summary: opportunity.summary }
-      this.host.sessionLoop.delivered(opportunity.key)
-      this.host.nudge(opportunity.text, opportunity.activity, opportunity.summary)
+          !this.host.sessionLoop) return { decision: { kind: 'none' }, sent: false }
+      const current = this.host.sessionLoop.next() ?? (recovery && this.host.sessionLoop.reviewRecovery?.())
+      if (current?.key !== opportunity.key) return { decision: { kind: 'none' }, sent: false }
+      decision = { kind: 'continue', text: current.text, summary: current.summary }
+      if (recovery) this.reviewRecovery = {key:recovery.key,paused:false}
+      this.host.sessionLoop.delivered(current.key)
+      this.host.nudge(current.text, current.activity, current.summary)
       return { decision, sent: true }
     }
     if (!plan && input.directAnswerOnly && decision.kind === 'none' && input.turnsWithoutPlan === 1) {

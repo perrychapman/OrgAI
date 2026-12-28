@@ -3768,7 +3768,8 @@ export class ClaudeSession implements RuntimeSession {
     const summary = result.stopped ? `${report.handle} was stopped.` : result.ok ? `${report.handle} reported back.` : `${report.handle} failed.`
     if (result.stopped || this.held || this.capTripped || this.limited) this.holdNotice(message, summary)
     else {
-      this.notifyOrchestrator(message, 'Reading a report…', { summary })
+      const hint = report.parentAgentId === ROOT_ID && this.ctx.sessionLoop?.reportHint?.(report.agentId)
+      this.notifyOrchestrator(hint ? `Harness: ${hint}\n\n${message}` : message, 'Reading a report…', { summary })
       if (result.ok) this.ctx.delegation?.delivered(report.agentId)
     }
   }

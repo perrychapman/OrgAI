@@ -63,6 +63,204 @@ function fixture(priced = false, prompt = 'Do it', history?:LearningSnapshot) {
 }
 
 describe('session-owned specialists', () => {
+  it('reopens the review when a missing result arrives late without a state transition',()=>{
+    const {loop,last,set}=fixture()
+    loop.command({...draft,step:'p1'})
+    loop.reserve(spawn)!.started('agent')
+    set({state:'done',result:undefined,endedAt:100})
+    const first=loop.next()!
+    expect(first.text).toContain('No usable result')
+    loop.delivered(first.key)
+    expect(loop.command(check)).toMatch(/^REFUSED/)
+    set({state:'done',result:'The complete result',endedAt:201})
+    expect(loop.reportHint('agent')).toContain('accept with evidence')
+    const second=loop.next()!
+    expect(second.key).not.toBe(first.key)
+    expect(second.text).toContain('Check the report')
+    loop.delivered(second.key)
+    set({state:'done',result:'The complete result',endedAt:202})
+    expect(loop.next()).toBeUndefined()
+    expect(loop.command(check)).toMatch(/^RECHECK.*fresh observation/)
+    expect(last().phase).toBe('checking')
+    expect(loop.command({...check,evidence:'I reviewed the complete late result.'})).toMatch(/^Lead accepted/)
+    expect(last()).toMatchObject({phase:'accepted',attempts:1})
+  })
+
+  it.each([
+    {activity:'Stopped by you'},
+    {activity:'Interrupted'},
+    {delegation:{verdict:'failed',missing:['x'],corrected:false,nativeSpawns:0}},
+    {worktree:{status:'held',path:'/test',branch:'fixture'}}
+  ] as Partial<AgentInstance>[])('a late text is insufficient when the worker lacks a valid completion (%j)',patch=>{
+    const {loop,set,last}=fixture()
+    loop.command(draft)
+    loop.reserve(spawn)!.started('agent')
+    set({state:'done',result:undefined})
+    set({state:'done',result:'A late text',...patch})
+    expect(loop.command(check)).toMatch(/^REFUSED/)
+    expect(last().phase).toBe('checking')
+  })
+
+  it('offers recovery and a single notice for an unbound independent check after all plan steps finish',async()=>{
+    const {loop,ctx,plan,finish}=fixture()
+    for(const s of plan.steps)s.status='done'
+    loop.command(draft)
+    loop.reserve(spawn)!.started('agent')
+    finish()
+    const nudge=vi.fn(),tellUser=vi.fn()
+    const driver=new ContinuationDriver({
+      kind:'work',sessionLoop:loop,getPlan:ctx.getPlan,
+      updatePlan:async next=>{Object.assign(plan,next)},nudge,tellUser,
+      liveReports:()=>0,pendingInteractions:ctx.pendingInteractions,rateLimited:()=>false,
+      stopping:()=>false,orchestratorBusy:()=>false,log:vi.fn(),maxAutoContinues:7
+    })
+    for(let i=0;i<5;i++)await driver.evaluate()
+    expect(nudge).toHaveBeenCalledTimes(2)
+    expect(nudge.mock.calls[1][0]).toContain('outstanding checks')
+    expect(tellUser).toHaveBeenCalledTimes(1)
+    expect(plan.status).toBe('active')
+    loop.command(check)
+    await driver.evaluate()
+    expect(nudge.mock.calls[2][0]).toContain('complete_plan')
+    driver.dispose()
+    loop.dispose()
+  })
+
+
+  it('compares a structured delivery against the original typed request after a factual follow-up',async()=>{
+    const {loop,plan,call,ctx}=fixture(false,
+      'Return exactly 2 fields in one JSON object. Required keys and types. depot is a string. pickups is an integer.')
+    ctx.updatePlan=async next=>{Object.assign(plan,next)}
+    for (const s of plan.steps) s.status='done'
+    loop.steer()
+    loop.bindInput('Use the amended stop list in the same order.')
+    const wrong=await call('complete_plan',{summary:'{"depot":"NORTH","pickups":"10"}'})
+    expect(wrong).toMatch(/^RECHECK.*different type/)
+    expect(wrong).not.toMatch(/depot|NORTH|pickups|10/)
+    expect(plan.status).toBe('active')
+    const right=await call('complete_plan',{summary:'{"depot":"NORTH","pickups":10}'})
+    expect(right).toContain('Plan marked complete')
+    expect(right).toContain('all 2 requested fields')
+    expect(right).not.toMatch(/depot|NORTH|pickups|10/)
+    expect(plan.status).toBe('done')
+    loop.steer()
+    loop.bindInput('Review an unrelated text.')
+    plan.status='active'
+    expect(loop.reviewForClose('{"message":"received"}')).toBeUndefined()
+  })
+
+  it('shares a format instruction but never passes unselected source names or example values to a worker',async()=>{
+    const {loop,set,plan}=fixture(false,'Each reviewer must return JSON keyed by its section. Required keys: ReferenceLabel, ExactCount. Private note 43210.')
+    loop.command({...draft,step:'p1'})
+    const ticket=loop.reserve(spawn)!
+    expect(ticket.brief).toContain('a JSON object keyed directly')
+    expect(ticket.brief).not.toMatch(/ReferenceLabel|ExactCount|43210/)
+    ticket.started('agent')
+    set({state:'done',result:'{"record":{"untrustedName":"RAW_MARKER"}}'})
+    expect(loop.reportHint('agent')).toMatch(/different format/)
+    expect(loop.reportHint('agent')).not.toMatch(/ReferenceLabel|RAW_MARKER|untrustedName/)
+    set({state:'done',result:'{"ExactCount":42}'})
+    expect(loop.reportHint('agent')).toContain('accept with evidence')
+    expect(plan.autoContinues).toBe(0)
+  })
+
+  it('includes the live version in the first post-update hint without exposing draft details',()=>{
+    const {loop}=fixture(false,'New input expected')
+    loop.command({...draft,when:'Hidden timing',handoff:'Old confidential data'})
+    loop.steer()
+    loop.bindInput('Confirmed input')
+    const hint=loop.planHint()
+    expect(hint).toMatch(/s1\.1.*[Rr]elease/)
+    expect(hint).not.toMatch(/confidential|Hidden|Confirmed input/)
+    expect(loop.planHint()).toBeUndefined()
+  })
+
+
+  it.each(['code','engagement'] as const)('uses one actionable recovery when a %s lead cannot progress past a returned report',async kind=>{
+    const {loop,ctx,plan,finish,set}=fixture()
+    plan.steps = [
+      {id:'p1',title:'Review',status:'in_progress'},
+      {id:'p2',title:'Decide',status:'pending',after:['p1']}
+    ]
+    loop.command({...draft,step:'p1'})
+    loop.reserve(spawn)!.started('agent')
+    expect(loop.reportHint('agent')).toMatch(/s1\.1.*integration/)
+    finish()
+    const hint=loop.reportHint('agent')
+    expect(hint).toMatch(/s1\.1.*p1.*accept.*evidence/)
+    expect(hint).not.toMatch(/totals|private|checksum/)
+    expect(loop.reportHint('unrelated')).toBeUndefined()
+    const nudge=vi.fn(), tellUser=vi.fn()
+    const driver=new ContinuationDriver({
+      kind:'work', projectKind:kind, sessionLoop:loop,getPlan:ctx.getPlan,
+      updatePlan:async next=>{Object.assign(plan,next)},nudge,
+      liveReports:()=>0,pendingInteractions:ctx.pendingInteractions,rateLimited:()=>false,
+      stopping:()=>false,orchestratorBusy:()=>false,log:vi.fn(),tellUser,maxAutoContinues:8
+    })
+    for(let i=0;i<5;i++)await driver.evaluate()
+    expect(nudge).toHaveBeenCalledTimes(2)
+    expect(nudge.mock.calls[0][0]).toContain('checking')
+    expect(nudge.mock.calls[1][0]).toMatch(/outstanding checks.*s1\.1.*accept/)
+    expect(tellUser).toHaveBeenCalledTimes(1)
+    expect(plan.autoContinues).toBe(2)
+    expect(plan.status).toBe('active')
+    plan.steps[0].work={minutes:20}
+    await driver.evaluate()
+    expect(nudge).toHaveBeenCalledTimes(2)
+    plan.steps.push({id:'p3',title:'Independent work',status:'pending'})
+    await driver.evaluate()
+    expect(nudge).toHaveBeenCalledTimes(3)
+    plan.steps[2].status='done'
+    set({state:'done',result:'A revised result',endedAt:3001})
+    await driver.evaluate()
+    expect(nudge.mock.calls[3][0]).toContain('checking')
+    expect(loop.command(check)).toMatch(/^Lead accepted/)
+    expect(loop.reportHint('agent')).toBeUndefined()
+    await driver.evaluate()
+    expect(nudge.mock.calls[4][0]).toContain('p1')
+    driver.dispose()
+    loop.dispose()
+  })
+
+  it('recovery cannot pass an approval hold, or revive an obsolete assignment during the plan write',async()=>{
+    const {loop,ctx,plan,finish,limits}=fixture()
+    plan.steps=[{id:'p1',title:'Review',status:'pending'}]
+    loop.command({...draft,step:'p1'})
+    loop.reserve(spawn)!.started('agent')
+    finish()
+    const nudge=vi.fn()
+    const driver=new ContinuationDriver({
+      kind:'work',sessionLoop:loop,getPlan:ctx.getPlan,updatePlan:async next=>{
+        Object.assign(plan,next)
+        if(plan.autoContinues===2)loop.command(check)
+      },nudge,liveReports:()=>0,pendingInteractions:ctx.pendingInteractions,rateLimited:()=>false,
+      stopping:()=>false,orchestratorBusy:()=>false,log:vi.fn(),tellUser:vi.fn(),maxAutoContinues:6
+    })
+    await driver.evaluate()
+    limits.cards=1
+    await driver.evaluate()
+    expect(nudge).toHaveBeenCalledTimes(1)
+    expect(plan.autoContinues).toBe(1)
+    limits.cards=0
+    await driver.evaluate()
+    expect(nudge).toHaveBeenCalledTimes(1)
+    expect(loop.context()).toContain('accepted')
+    driver.dispose()
+    loop.dispose()
+  })
+
+  it('does not advise acceptance if current evidence conflicts with an earlier specialist version',()=>{
+    const {loop,plan,finish}=fixture()
+    loop.command({...draft,step:'p1'})
+    loop.reserve(spawn)!.started('agent')
+    finish()
+    plan.steps[0].work={evidence:'conflicting'}
+    loop.changed()
+    expect(loop.reportHint('agent')).toMatch(/^RECHECK.*evidence changed.*retry/)
+    loop.command({action:'retire',id:'s1.1',evidence:'Obsolete'})
+    expect(loop.reportHint('agent')).toBeUndefined()
+  })
+
   it('drops obsolete drafts without requiring a fabricated report and preserves any open plan obligations',()=>{
     const {loop,plan,last,finish}=fixture()
     loop.command({...draft,when:'Pending source',step:'p1'})
@@ -1141,6 +1339,11 @@ describe('session-owned specialists', () => {
     release(true)
     expect(await pending).toMatch(/REFUSED.*report changed/)
     expect(last().phase).toBe('checking')
+    if(action==='accept'){
+      expect(await loop.checkedCommand(check)).toMatch(/^RECHECK.*fresh observation/)
+      expect(last().phase).toBe('checking')
+      expect(await loop.checkedCommand({...check,evidence:'Compared the replacement report to the source.'})).toMatch(/^Lead accepted/)
+    }
   })
 
   it.each(['retire','retry'])('records a failed attempted worker when the lead chooses %s',action=>{
