@@ -66,6 +66,20 @@ function setup(steps: PlanStep[] | undefined, over: Partial<StaffingBookDeps> = 
   return { book, box, patch, replace, runOnce }
 }
 
+it('holds tier and effort on a failed infrastructure attempt', () => {
+  const gate = vi.fn(() => false)
+  const { book } = setup([step('s','dev')], {retryEscalation: gate})
+  const initial = book.decide({key:'original',role:DEV,onCall:{tier:'everyday',effort:'medium'}})
+  book.started('original','first',1)
+  book.ended('first','failed')
+  const next = book.decide({key:'replacement',role:DEV})
+  expect(next.retry).toBe(true)
+  expect(next.resolved.tier).toBe(initial.resolved.tier)
+  expect(next.resolved.effort).toBe(initial.resolved.effort)
+  expect(next.resolved.source).not.toBe('escalated')
+  expect(gate).not.toHaveBeenCalled()
+})
+
 it.each(['failed', 'stopped', 'no-result', 'returned'] as const)('preserves staffing after a %s attempt', (outcome) => {
   const { book, runOnce } = setup([step('s', 'dev')], { retryEscalation: () => true })
   book.decide({ key: 'first', role: DEV, onCall: { tier: 'everyday', effort: 'low' } })
