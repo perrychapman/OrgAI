@@ -50,11 +50,28 @@ const topicColumn = /^(?:area|service|check|item|task|step|test|component|option
 const resultColumn = /^(?:status|result|outcome|decision|blocker|risk|condition|limitation|warning)s?$/i
 const comparisonColumn = /^(?:cost|price|total|budget|delivery|deadline|duration|date|due date|time|estimate|quantity)$/i
 
+function spokenRow(subject: string, facts: string[], comparisons: string[]): string {
+  if (!subject) return facts.join(', ')
+  if (!facts.length) {
+    if (!comparisons.length) return ''
+    const last = comparisons.pop()
+    return 'For ' + subject + ', ' + (comparisons.length ? comparisons.join(', ') + ' and ' : '') + last
+  }
+  const [first, ...rest] = facts
+  const verb = /^(?:passed|failed|succeeded)\b/i.test(first)
+  const state = /^(?:not (?:approved|ready|allowed|available)|blocked|ready|complete|pending|waiting|on hold|approved|unverified|overdue)\b/i.test(first)
+  const plural = /\b(?:steps|tasks|tests|results|services|changes|checks|options|files|reports|builds|dates|requests|agents|bids|estimates)$/i.test(subject)
+  const connector = verb ? ' ' : state ? plural ? ' are ' : ' is ' : ', '
+  const predicate = verb || state ? first[0].toLowerCase() + first.slice(1) : first
+  return [subject + connector + predicate, ...rest, ...comparisons].join(', ')
+}
+
 function tablePoint(line: string, headers: string[]): string {
   const cells = cellsOf(line)
   if (!headers.length || cells.length !== headers.length || line.includes('\\|')) return ''
   let subject = ''
   const facts: string[] = []
+  const comparisons: string[] = []
   for (let i = 0; i < cells.length; i++) {
     const label = headers[i].replace(/^\*\*(.+)\*\*$/, '$1')
     if (!topicColumn.test(label) && !resultColumn.test(label) && !comparisonColumn.test(label)) continue
@@ -66,12 +83,11 @@ function tablePoint(line: string, headers: string[]): string {
       if (!subject && text.length <= 65) subject = text
     } else if (resultColumn.test(label)) {
       facts.push(text)
-    } else if (subject && text.length <= 70) {
-      facts.push(label.toLowerCase() + ' is ' + text)
+    } else if (text.length <= 70) {
+      comparisons.push(label.toLowerCase() + ' is ' + text)
     }
   }
-  if (!facts.length) return ''
-  return [subject, ...facts].filter(Boolean).join(', ')
+  return spokenRow(subject, facts, comparisons)
 }
 
 type Point = { text: string; weight: number; paragraph: number; list: boolean; takeaway: boolean }

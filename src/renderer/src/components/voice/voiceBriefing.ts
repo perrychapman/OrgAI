@@ -81,12 +81,12 @@ function workAhead(plan?: Plan): string {
   return say([blocked, now, next]) || 'The remaining steps are waiting on other work.'
 }
 
-function team(agents: Agent[], running: boolean, details = false): string {
+function team(agents: Agent[], running: boolean): string {
   const reports = agents.filter(agent => agent.parentId !== null)
   const active = reports.filter(agent => isWorkingAgent(agent.state))
   if (!active.length) return running ? 'It’s just me working on this right now.' : 'No specialists are working right now.'
   const names = namesOf(active)
-  if (details && names && active.some(workingOn)) {
+  if (names && active.some(workingOn)) {
     return say(active.map(a => sentence(namesOf([a]) + ' is ' + (workingOn(a) || 'working on it') + '.')))
   }
   if (names) return sentence(names + (active.length === 1 ? ' is' : ' are') + ' working on it.')
@@ -108,7 +108,7 @@ function blockers(run: Snapshot): string {
 export function runBriefing(action: Briefing, run: Snapshot, root: string): string {
   const running = run.summary.status === 'running'
   const agents = Object.values(run.agents)
-  if (action === 'team') return team(agents, running, true)
+  if (action === 'team') return team(agents, running)
   const latest = action !== 'status' && latestLead(run.transcript, root)
   const reply = latest && !latest.previousTurn ? latest : undefined
   if (action === 'blockers') return blockers(run) || (reply?.restriction
@@ -120,7 +120,7 @@ export function runBriefing(action: Briefing, run: Snapshot, root: string): stri
   const steps = run.plan?.steps ?? []
   const done = steps.filter(step => step.status === 'done').length
   const skipped = steps.filter(step => step.status === 'skipped').length
-  const progress = steps.length ? done + ' of ' + steps.length + (steps.length === 1 ? ' step' : ' steps') + ' complete.' : ''
+  const progress = steps.length > 1 ? done + ' of ' + steps.length + ' steps are done.' : done ? 'The one planned step is done.' : ''
   const hasReports = agents.some(agent => agent.parentId !== null && isWorkingAgent(agent.state))
   const state = running ? hasReports ? team(agents, true) : leadActivity(run.agents[root]) || 'I’m still working on it.' : 'I’m ready for your next message.'
   const facts = say([progress, skipped ? skipped + ' skipped.' : '', blockers(run), currentSteps(run.plan)])

@@ -49,7 +49,7 @@ describe('long and complex voice answers', () => {
       '| Signing | Blocked until Friday | C:\\private\\report.log |\n' +
       '| Review | Failed | secret123.txt |\n\nShould I retry?'
     const { brief, parts } = conversationOutline(reply)
-    expect(brief).toMatch(/build passed.*Signing.*Blocked until Friday.*Review.*Failed.*Should I retry\?/)
+    expect(brief).toMatch(/build passed.*Signing is blocked until Friday.*Review failed.*Should I retry\?/)
     expect([brief, ...parts].join(' ')).not.toMatch(/private|secret123|---|\|/)
   })
 
@@ -60,7 +60,7 @@ describe('long and complex voice answers', () => {
     ['Service | Status | Token', 'Billing | Blocked | not marigold7']
   ])('filters every column by its heading before narrating %s', (header, row) => {
     const { brief, parts } = conversationOutline('The review is ready.\n\n| ' + header + ' |\n|---|---|---|\n| ' + row + ' |')
-    expect(brief).toContain('Billing, Blocked')
+    expect(brief).toContain('Billing is blocked')
     expect([brief, ...parts].join(' ')).not.toContain('marigold7')
   })
 
@@ -84,8 +84,8 @@ describe('long and complex voice answers', () => {
 
   it('reads comparisons and recommendations even in a non-technical engagement', () => {
     const result = conversationText('Supplier | Cost | Delivery\n---|---|---\nNorth | $240 | Monday\nWest | $320 | Friday')
-    expect(result).toContain('North, cost is $240, delivery is Monday')
-    expect(result).toContain('West, cost is $320, delivery is Friday')
+    expect(result).toContain('For North, cost is $240 and delivery is Monday')
+    expect(result).toContain('For West, cost is $320 and delivery is Friday')
     const summary = conversationText('I compared the offers.\n\n## Background\nThree teams submitted bids.\n\n## Recommendation\nChoose North for the earlier delivery.')
     expect(summary).toBe('I compared the offers. Choose North for the earlier delivery.')
   })
