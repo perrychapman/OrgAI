@@ -143,6 +143,44 @@ describe('session-owned specialists', () => {
     expect(solo.loop.followupHint(text)).toBeUndefined()
   })
 
+  it('gives a bounded field correction without reflecting invalid values or unknown property names',async()=>{
+    const {loop}=fixture()
+    for(const problem of [
+      { handoff:'sensitive'.repeat(200) }, { inputLines:['sensitive'] }, { sensitive:'unknown' },
+      { name:'sensitive'.repeat(10) }, { complexity:'sensitive' }
+    ]) {
+      const direct=loop.command({...draft,...problem})
+      expect(direct).toMatch(/^REFUSED: Invalid specialist fields/)
+      expect(direct).not.toMatch(/sensitive|unknown/i)
+      expect(await loop.checkedCommand({...draft,...problem})).toBe(direct)
+    }
+    expect(loop.command({...draft,handoff:'x'.repeat(1201)})).toContain('1200')
+    expect(loop.command({...draft,inputLines:[0]})).toContain('line numbers')
+    expect(loop.command({...draft,name:'x'.repeat(73)})).toContain('72')
+    expect(loop.context()).toBe('')
+    loop.dispose()
+  })
+
+  it('gives the next valid action on a conflicting proposal without changing a draft or report',async()=>{
+    const {loop,last,finish}=fixture()
+    loop.command({...draft,step:'p1',when:'Private pending condition'})
+    const duplicate={...draft,step:'p1',objective:'Different proposal'}
+    const conflict=loop.command(duplicate)
+    expect(conflict).toMatch(/^REFUSED: Step already assigned to s1\.1.*Release the draft/)
+    expect(conflict).not.toContain('Private')
+    expect(last()).toMatchObject({revision:1,attempts:0})
+    expect(loop.command({...draft,method:'Try a new approach.'})).toMatch(/^REFUSED: Work already assigned.*Release/)
+    expect(loop.command({action:'release',id:'s1.1',handoff:'Updated figures',evidence:'Confirmed'})).toContain('s1.2')
+    expect(loop.command({action:'retire',id:'s1.1'})).toMatch(/^REFUSED: Unknown or superseded specialist.*s1\.2/)
+    loop.reserve({...spawn,brief:'@specialist s1.2'})!.started('agent')
+    expect(loop.command(duplicate)).toMatch(/^WAITING/)
+    finish()
+    expect(loop.command(duplicate)).toMatch(/^REFUSED: Step already assigned to s1\.2.*Accept with evidence/)
+    expect(last()).toMatchObject({revision:2,attempts:1,phase:'checking'})
+    expect(loop.command({...check,id:'s1.2'})).toMatch(/^Lead accepted/)
+    loop.dispose()
+  })
+
   it('resolves a superseded status reference without forwarding a stale mutation',async()=>{
     const {loop,call,last}=fixture()
     loop.command({...draft,when:'Waiting on a decision'})
@@ -191,6 +229,94 @@ describe('session-owned specialists', () => {
     set({state:'done',result:'A late text',...patch})
     expect(loop.command(check)).toMatch(/^REFUSED/)
     expect(last().phase).toBe('checking')
+  })
+
+  it.each(['code','engagement'] as const)('checks an unresolved blocker once before an expected %s update, then wakes on events',async projectKind=>{
+    const {loop,ctx,plan}=fixture(false,'We will send the final decision in a follow-up.')
+    plan.steps[0].status='blocked'
+    const nudge=vi.fn()
+    let lastEnd: number | undefined
+    const driver=new ContinuationDriver({
+      kind:'work',projectKind,sessionLoop:loop,getPlan:ctx.getPlan,lastReportEndedAt:()=>lastEnd,
+      updatePlan:async next=>{Object.assign(plan,next)},nudge,tellUser:vi.fn(),
+      liveReports:()=>0,pendingInteractions:ctx.pendingInteractions,rateLimited:()=>false,
+      stopping:()=>false,orchestratorBusy:()=>false,log:vi.fn(),maxAutoContinues:10
+    })
+    for (let i=0;i<6;i++) await driver.evaluate()
+    expect(nudge).toHaveBeenCalledTimes(1)
+    expect(nudge.mock.calls[0][0]).toContain('promised input')
+    expect(plan.autoContinues).toBe(1)
+    expect(plan.status).toBe('active')
+    lastEnd=1001
+    await driver.evaluate()
+    expect(nudge).toHaveBeenCalledTimes(2)
+    plan.steps[1].after=[]
+    await driver.evaluate()
+    expect(nudge.mock.calls[2][0]).toContain('Reconcile')
+    plan.steps[1].after=['p1']
+    plan.steps[0].work={evidence:'conflicting'}
+    await driver.evaluate()
+    expect(nudge.mock.calls[3][0]).toContain('Discover inputs')
+    delete plan.steps[0].work
+    await driver.evaluate()
+    await driver.evaluate()
+    expect(nudge).toHaveBeenCalledTimes(5)
+    driver.userMessage()
+    loop.steer('The decision is final.')
+    loop.bindInput('The decision is final.')
+    await driver.evaluate()
+    expect(nudge.mock.calls[5][0]).toContain('Discover inputs')
+    driver.dispose()
+    loop.dispose()
+  })
+
+  it('continues on a pending blocked step in exec and after delivery of an expected input',async()=>{
+    const {loop,ctx,plan}=fixture(false,'I will send a decision in a follow-up.')
+    plan.steps[0].status='blocked'
+    plan.steps[0].work={evidence:'pending'}
+    const nudge=vi.fn()
+    const driver=new ContinuationDriver({
+      kind:'work',sessionLoop:loop,getPlan:ctx.getPlan,
+      updatePlan:async next=>{Object.assign(plan,next)},nudge,tellUser:vi.fn(),
+      liveReports:()=>0,pendingInteractions:ctx.pendingInteractions,rateLimited:()=>false,
+      stopping:()=>false,orchestratorBusy:()=>false,log:vi.fn(),maxAutoContinues:7
+    })
+    await driver.evaluate()
+    expect(nudge).not.toHaveBeenCalled()
+    ctx.run.overrides={...ctx.run.overrides,execMode:true}
+    await driver.evaluate()
+    expect(nudge).toHaveBeenCalledTimes(1)
+    ctx.run.overrides.execMode=false
+    driver.userMessage()
+    loop.steer('We have confirmed the choice.')
+    loop.bindInput('We have confirmed the choice.')
+    await driver.evaluate()
+    expect(nudge).toHaveBeenCalledTimes(2)
+    driver.dispose()
+    loop.dispose()
+  })
+
+  it('does not suppress a returned check or infer a promised update from a control message',async()=>{
+    const msg='We will send the final decision in a follow-up.'
+    const {loop,ctx,plan,finish}=fixture(false,msg)
+    loop.command(draft)
+    loop.reserve(spawn)!.started('agent')
+    plan.steps[0].status='blocked'
+    finish()
+    const nudge=vi.fn()
+    const driver=new ContinuationDriver({
+      kind:'work',sessionLoop:loop,getPlan:ctx.getPlan,
+      updatePlan:async next=>{Object.assign(plan,next)},nudge,tellUser:vi.fn(),
+      liveReports:()=>0,pendingInteractions:ctx.pendingInteractions,rateLimited:()=>false,
+      stopping:()=>false,orchestratorBusy:()=>false,log:vi.fn(),maxAutoContinues:7
+    })
+    await driver.evaluate()
+    expect(nudge.mock.calls[0][0]).toContain('s1.1')
+    loop.steer(msg)
+    loop.bindInput(msg,'control')
+    expect(loop.expectsDecision()).toBe(false)
+    driver.dispose()
+    loop.dispose()
   })
 
   it('offers recovery and a single notice for an unbound independent check after all plan steps finish',async()=>{
@@ -2027,7 +2153,7 @@ describe('session-owned specialists', () => {
     const guide = loop.guide({ action: 'guide', id: 's1.1', inputLines: [2] })
     loop.steer()
     acknowledge()
-    await guide
+    expect(await guide).toMatch(/^WAITING s1\.1.*Do not repeat.*latest inputs/)
     finish()
     expect(loop.command(check)).toMatch(/^RECHECK s1\.1.*user input changed/)
     expect(loop.command({ ...draft, objective: 'Next', method: undefined, reuse: 's1' })).toMatch(/^REFUSED/)

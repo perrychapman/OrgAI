@@ -33,7 +33,7 @@ The lead receives the assignment ID and the next review action with the report. 
 
 For a requested JSON response, the lead can also compare a structured plan summary with simple field and type declarations. If separate reviewers were requested for named sections, two reviewers returning the same section do not establish separate coverage. These are reminders to check the answer. The harness leaves the final wording to the lead.
 
-If you promise a decision in a later message, the lead can keep the original response requirements in mind when that decision arrives. A short reminder goes only to the lead. The latest instruction wins. Starting a new task clears the reminder. Relayed messages, settings changes and Skip Review do not create a new request.
+When you promise a decision, the lead can work on independent steps and wait for your update. If the only blocker is unclear, it checks once before waiting. Your next message takes priority. The lead can carry forward a requested format or review count when your decision arrives. A new task clears that reminder.
 
 ## Changing priorities
 
@@ -87,6 +87,8 @@ Run `node scripts/bench-adaptive-work.mjs` for the offline dispatch comparison. 
 `node scripts/bench-project-memory.mjs` exercises repeat runs, changed sources and corrections offline. For a desktop walkthrough after building, run `node e2e/project-memory.mjs` and then add `--engagement`. The opt-in goal comparison normally allows three worker turns. `--goal-retry` with `--tier-trial goal` allows the fixture's fourth worker turn. All live tests require prior approval.
 
 For a less directed live comparison, `--tier-trial goal` passes a single request with three independently checkable answers. The benchmark leaves the lead's delegation, verification and acceptance decisions intact. It scores the combined answer after automatic continuation settles. `--lead-effort medium` or `--lead-effort high` changes just the lead for this comparison. The default test lead uses low effort to expose under-verification. This is a deliberate test setting, separate from the project's configured lead effort.
+
+Run `node scripts/bench-verified-delivery.mjs` to reproduce the offline handoff, interruption and CI checks in both project types. Add `--baseline <trusted-checkout>` to compare two local builds. The [delivery study](../../.design/verified-delivery/MEASUREMENTS.md) separates simulated reminders from measured provider traffic.
 
 Run `node scripts/bench-session-loops.mjs --output <directory>` for the offline comparison. Optional `--tokenizer-path <absolute-path-to-js-tiktoken>` measures the fixture's text with `o200k_base`. The script verifies generated engagement briefs and executes generated code fixtures. It compares preparation timing, no-impact work, slots, retries, corrections, compaction, transfer payloads and a simulated staffing regression. Scripted ticks measure scheduling opportunities. They do not measure provider latency.
 

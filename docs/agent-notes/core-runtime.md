@@ -840,6 +840,14 @@ The live specialist's version and next action travel with its existing report to
 
 `scripts/smoke-session-loops.mjs --transfer` selects a separate evaluation. It requires the existing named live account, consent and caps. The optional benchmark-only `--lead-tier` flag also requires the exact configured model and confirmation from the provider. Neither setting changes app defaults. Offline regression coverage is in `deliveryIntent.test.ts`, `sessionLoop.test.ts` and the adaptive benchmark tests.
 
+### Unchanged blockers and pending CI
+
+Only a current interactive user promise can suppress a reminder on an explicitly blocked step. Check the entire dependency graph. A runnable or in-progress sibling, a returned report, a changed condition or a new user message must still get through. A blocked step without an evidence classification gets one clarification. Normal recovery continues for missing or conflicting evidence and for headless execution.
+
+A CI watch reserves one continuation before persisting the updated counter. Overlapping evaluations share the reservation. If a temporary card, report or rate limit appears, keep the result and deliver once the gates clear. Interruptions stop the watch. A rejected write releases the reservation. The adapter must not deliver a pending instruction after the user steers or interrupts during a plan write.
+
+Conflicting assignments return the current version and next action. Rejected mutations cannot take ownership. Never append a raw validator issue, input value, source record or worker output to a recovery message. `scripts/bench-verified-delivery.mjs` uses the real controllers with synthetic events to count pre-event calls and verify resumption.
+
 ### Decision updates in the same session
 
 `RunManager.sendTurn` distinguishes a primary typed message from a relay, control notification, review skip or voice delivery. All still invalidate prior input references before dispatch. When the user explicitly promised a follow-up and a matching decision arrives, the session can send a short reminder alongside the real message. The reminder is bound to that pending send. It introduces no earlier text, raw output fields, extra paid turn or new authority. The transcript, project knowledge lookup and `inputLines` selection use the actual user text.

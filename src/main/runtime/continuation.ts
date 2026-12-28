@@ -469,13 +469,15 @@ function readyNudge(input: NudgeInput): NudgeDecision {
 /** Empty worker slots cannot supply promised input. Don't call the lead on
  * a timer to check whether it has arrived. Other work and actual reports
  * still go through the ordinary readiness and specialist review paths. */
-export function waitsForInput(plan: RunPlan): boolean {
-  if (!plan.steps.some(s => s.status === 'pending' && s.work?.evidence === 'pending')) return false
+export function waitsForInput(plan: RunPlan, includeBlocks = false): boolean {
+  const waitingStep = (s: PlanStep) => s.status === 'pending' && s.work?.evidence === 'pending' ||
+    includeBlocks && s.status === 'blocked' && (!s.work?.evidence || s.work.evidence === 'pending')
+  if (!plan.steps.some(waitingStep)) return false
   const nodes = unfinishedWork(plan)
-  const waiting = new Set(nodes.filter(n => n.step.status === 'pending' && n.work?.evidence === 'pending').map(n => n.id))
+  const waiting = new Set(nodes.filter(n => waitingStep(n.step)).map(n => n.id))
   const children = new Map<string, string[]>()
   for (const task of nodes) {
-    if (task.step.status !== 'pending') return false
+    if (task.step.status !== 'pending' && !waiting.has(task.id)) return false
     for (const id of task.after ?? []) {
       const list = children.get(id) ?? []
       list.push(task.id)
@@ -502,9 +504,13 @@ export function nextNudge(rawInput: NudgeInput): NudgeDecision {
   if (!plan) return input.turnsWithoutPlan === 1 ? { kind: 'set-plan', text: setPlanNudgeText(input.planning), summary: SET_PLAN_SUMMARY } : { kind: 'none' }
   if (plan.status !== 'active' || waitsForInput(plan)) return { kind: 'none' }
   if (plan.autoContinues >= Math.max(0, input.maxAutoContinues)) return { kind: 'none', limitReached: true }
+  return continueDecision(plan, input)
+}
+
+function continueDecision(plan: RunPlan, input: NudgeInput) {
   const ready = { slots:input.slots, ownRoles:input.ownRoles, covered:input.covered }
   const text = remainingSteps(plan).length ? continueNudgeText(plan, input.projectKind, ready) : finishNudgeText(plan, input.projectKind)
-  return { kind: 'continue', text, summary: continueSummary(plan) }
+  return { kind: 'continue' as const, text, summary: continueSummary(plan) }
 }
 
 /** What decides whether a peer run's message (message_run) may wake the run now. */
@@ -603,7 +609,7 @@ export const PROVIDER_RECOVERY_ACTIVITY = 'Retrying after a provider error…'
  * at every check (adapters pass getters over ctx), so RunManager's setLive re-clamp reaches a live driver.
  */
 export interface ContinuationHost {
-  sessionLoop?: Pick<import('./sessionLoopApi').SessionLoopPort, 'next' | 'delivered' | 'completionRefusal' | 'directReview' | 'coveredSteps' | 'handoffPending' | 'watchHandoff' | 'reviewRecovery'>
+  sessionLoop?: Pick<import('./sessionLoopApi').SessionLoopPort, 'next' | 'delivered' | 'completionRefusal' | 'directReview' | 'coveredSteps' | 'handoffPending' | 'watchHandoff' | 'reviewRecovery' | 'expectsDecision'>
   kind: RunKind
   readonly autoContinue?: boolean
   readonly maxAutoContinues?: number
@@ -678,6 +684,10 @@ export class ContinuationDriver {
   private unwatchHandoff?: () => void
   /** Recovery sent and notice shown for one unchanged group of reviews. */
   private reviewRecovery?: { key: string; paused: boolean }
+  /** One clarification per unchanged set of blockers while outside input is expected. */
+  private decisionCheck?: string
+  /** Invalidate asynchronous sends even when the provider reuses a turn id. */
+  private deliveryEpoch = 0
   /** The newest root turn generation reported (turnEnded / skipTurn). */
   private currentTurnGen = 0
   /** The newest generation evaluated without a nudge (or skipped); -1 = none yet, or unsettled by a user message. */
@@ -708,6 +718,8 @@ export class ContinuationDriver {
     timer?: ReturnType<typeof setTimeout>
     waiting: boolean
     result?: string
+    writing?: boolean
+    reserved?: number
   }
 
   watchCi(runId: number, poll: (signal: AbortSignal) => Promise<string | undefined>): string {
@@ -899,6 +911,7 @@ export class ContinuationDriver {
     this.held = false
     this.directAnswerSettled = false
     this.reviewRecovery = undefined
+    this.decisionCheck = undefined
     this.thrashStopped = false
     this.compactionTracks.clear()
     this.lastEvaluatedTurnGen = -1
@@ -970,6 +983,7 @@ export class ContinuationDriver {
   }
 
   private cancel(keepWatch = false): void {
+    this.deliveryEpoch++
     this.cancelHandoff()
     if (!keepWatch) this.stopWatch()
     else if (this.watch) this.watch.waiting = false
@@ -983,6 +997,7 @@ export class ContinuationDriver {
    */
   async evaluate(): Promise<NudgeDecision> {
     const gen = this.currentTurnGen
+    const epoch = this.deliveryEpoch
     this.cancelHandoff()
     this.evaluating = true
     let sent = false
@@ -992,15 +1007,29 @@ export class ContinuationDriver {
       return result.decision
     } finally {
       this.evaluating = false
-      if (!sent && !this.watch && !this.unwatchHandoff && !this.timer && gen === this.currentTurnGen) this.markSettled(gen)
+      if (!sent && !this.watch && !this.unwatchHandoff && !this.timer && gen === this.currentTurnGen &&
+          (epoch === this.deliveryEpoch || this.held || this.disposed)) this.markSettled(gen)
     }
   }
 
-  private async decide(ciResult?: string): Promise<{ decision: NudgeDecision; sent: boolean }> {
+  private blockerKey(plan: RunPlan | undefined): string | undefined {
+    if (plan?.status !== 'active' || !plan.steps.some(s => s.status === 'blocked') ||
+        !this.host.sessionLoop?.expectsDecision?.() || !waitsForInput(plan, true)) return
+    return JSON.stringify([plan.goal, this.host.lastReportEndedAt?.(),
+      plan.steps.map(s => [s.id, s.status, s.title, s.after, s.work?.evidence])])
+  }
+
+  private async decide(): Promise<{ decision: NudgeDecision; sent: boolean }> {
     if (this.disposed) return { decision: { kind: 'none' }, sent: false }
+    const epoch = this.deliveryEpoch
     const stored = this.host.getPlan()
     // Plan first 'approve': an unapproved active plan is no plan to the driver (same rule as nextNudge).
     const plan = drivablePlan(this.host.planning, stored)
+    const reserved = (plan?.autoContinues ?? 0) + 1
+    const cancelled = () => epoch !== this.deliveryEpoch || this.disposed || this.held ||
+      !this.enabled || this.thrashStopped || this.host.stopping() || this.host.pendingInteractions() > 0 ||
+      this.host.rateLimited() || this.host.orchestratorBusy() ||
+      (plan && reserved > (this.host.maxAutoContinues ?? DEFAULT_MAX_AUTO_CONTINUES))
     const reports = this.host.liveReports()
     const pendingHandoff = !!plan && this.host.sessionLoop?.handoffPending?.()
     const input: NudgeInput = {
@@ -1027,12 +1056,16 @@ export class ContinuationDriver {
       ...(this.host.planning ? { planning: this.host.planning } : {})
     }
     if (!plan && !nudgeBlocked(input)) input.turnsWithoutPlan = ++this.turnsWithoutPlan
-    let decision = nextNudge(input)
     const watch = this.watch
     if (watch) {
-      const temporary = input.liveReports > 0 || input.pendingInteractions > 0 || input.orchestratorBusy || input.rateLimited
-      if (temporary && plan?.status === 'active' && input.autoContinue && !input.stopping && !input.compactionThrash &&
-          plan.autoContinues < input.maxAutoContinues) {
+      // A CI result is new evidence, even if the lead marked all steps
+      // pending. Reserve its single turn once. The plan write can itself
+      // open a decision card or coincide with another provider event.
+      const needed = watch.reserved ?? reserved
+      if (!plan || plan.status !== 'active' || !this.enabled || input.stopping || input.compactionThrash ||
+          Math.max(needed, plan.autoContinues) > input.maxAutoContinues) {
+        this.stopWatch()
+      } else if (!watch.result || watch.writing || nudgeBlocked(input)) {
         watch.waiting = true
         if (watch.result && !this.timer) {
           this.timer = setTimeout(() => {
@@ -1041,25 +1074,39 @@ export class ContinuationDriver {
           }, 5000)
         }
         return { decision: { kind: 'none' }, sent: false }
-      }
-      if (decision.kind !== 'continue' || nudgeBlocked(input)) {
-        this.stopWatch()
-      } else {
-        if (!watch.result) {
-          watch.waiting = true
-          return { decision: { kind: 'none' }, sent: false }
+      } else if (watch.reserved === undefined) {
+        // The host can publish the new counter before the write resolves.
+        // A concurrent evaluation must see the very same reservation.
+        watch.reserved = needed
+        watch.writing = true
+        try {
+          await this.host.updatePlan({ ...plan, autoContinues: needed, updatedAt: Date.now() })
+        } catch (error) {
+          delete watch.reserved
+          throw error
+        } finally {
+          watch.writing = false
         }
+        if (this.watch !== watch || epoch !== this.deliveryEpoch || this.timer)
+          return { decision: { kind: 'none' }, sent: false }
+        return this.decide()
+      } else {
+        const result = 'GitHub Actions run ' + watch.runId + ': ' + watch.result
+        const decision = continueDecision(plan,input)
         this.stopWatch()
-        return this.decide('GitHub Actions run ' + watch.runId + ': ' + watch.result)
+        this.decisionCheck = undefined
+        this.host.nudge(result + '\n' + decision.text, 'Reviewing CI results…', result)
+        return { decision, sent: true }
       }
     }
+    let decision = nextNudge(input)
     // A lead can use the time between handoffs to prepare work it did not
     // know about when it wrote the plan. Share the existing nudge budget and
     // every interrupt/CI/user gate. No polling timer or side model is needed.
-    const offered = !watch && !ciResult && plan?.status === 'active' &&
+    const offered = !watch && plan?.status === 'active' &&
       plan.autoContinues < input.maxAutoContinues && !nudgeBlocked({ ...input, liveReports: 0 })
       ? this.host.sessionLoop?.next() : undefined
-    const recovery = !offered && !watch && !ciResult && decision.kind === 'continue' &&
+    const recovery = !offered && !watch && decision.kind === 'continue' &&
       plan?.status === 'active' && plan.autoContinues < input.maxAutoContinues && !nudgeBlocked(input)
       ? this.host.sessionLoop?.reviewRecovery?.() : undefined
     if (recovery && recovery.key === this.reviewRecovery?.key) {
@@ -1070,7 +1117,19 @@ export class ContinuationDriver {
       return { decision: { kind:'none' }, sent:false }
     }
     const opportunity = offered ?? recovery
-    if ((pendingHandoff || input.pendingInteractions) && !watch && !ciResult && !opportunity &&
+    // A lead may mark a step blocked without classifying its evidence.
+    // A user promise alone cannot stop work. Check the blocker once, and
+    // only skip repeats with no runnable path, new reports or changed inputs.
+    const decisionKey = !opportunity && !watch && decision.kind === 'continue'
+      ? this.blockerKey(plan) : undefined
+    if (decisionKey) {
+      if (decisionKey === this.decisionCheck || !plan?.steps.some(s => s.status === 'blocked' && !s.work?.evidence))
+        return { decision: { kind: 'none' }, sent: false }
+      decision.text = 'Harness: check the remaining blockers. Resolve anything possible now. If only the promised input remains, mark its evidence pending, share interim findings and end this turn.'
+    } else if (opportunity || decision.kind === 'continue' || decision.kind === 'ready') {
+      this.decisionCheck = undefined
+    }
+    if ((pendingHandoff || input.pendingInteractions) && !watch && !opportunity &&
         decision.kind === 'none' && plan?.status === 'active' &&
         !nudgeBlocked({ ...input, liveReports: 0, pendingInteractions: 0 })) {
       // A provider can register a child before it confirms the first turn.
@@ -1089,15 +1148,13 @@ export class ContinuationDriver {
     // A previous handoff already asked the lead to decide what to do. A
     // second "finish" request cannot pass complete_plan until that decision
     // changes. Still service CI and independent work in the ordinary way.
-    if (!ciResult && !opportunity && decision.kind === 'continue' && plan && !remainingSteps(plan).length &&
+    if (!opportunity && decision.kind === 'continue' && plan && !remainingSteps(plan).length &&
         this.host.sessionLoop?.completionRefusal()) return { decision: { kind: 'none' }, sent: false }
     if (opportunity && plan && (decision.kind !== 'ready' || !opportunity.key.startsWith('ahead-'))) {
       const gen = this.currentTurnGen
       const updated: RunPlan = { ...plan, autoContinues: plan.autoContinues + 1, updatedAt: Date.now() }
       await this.host.updatePlan(updated)
-      if (this.disposed || this.held || gen !== this.currentTurnGen || this.host.stopping() ||
-          this.host.pendingInteractions() || this.host.rateLimited() || this.host.orchestratorBusy() ||
-          !this.host.sessionLoop) return { decision: { kind: 'none' }, sent: false }
+      if (cancelled() || gen !== this.currentTurnGen || !this.host.sessionLoop) return { decision: { kind: 'none' }, sent: false }
       const current = this.host.sessionLoop.next() ?? (recovery && this.host.sessionLoop.reviewRecovery?.())
       if (current?.key !== opportunity.key) return { decision: { kind: 'none' }, sent: false }
       decision = { kind: 'continue', text: current.text, summary: current.summary }
@@ -1107,7 +1164,7 @@ export class ContinuationDriver {
       return { decision, sent: true }
     }
     if (!plan && input.directAnswerOnly && decision.kind === 'none' && input.turnsWithoutPlan === 1) {
-      const review = !watch && !ciResult && !stored && input.maxAutoContinues > 0 && !nudgeBlocked(input) &&
+      const review = !watch && !stored && input.maxAutoContinues > 0 && !nudgeBlocked(input) &&
         this.host.sessionLoop?.directReview?.()
       if (review) {
         decision = { kind: 'set-plan', text: review, summary: 'Checking an unverified answer before finishing.' }
@@ -1130,6 +1187,9 @@ export class ContinuationDriver {
     if (decision.kind === 'continue' && plan) {
       const updated: RunPlan = { ...plan, autoContinues: plan.autoContinues + 1, updatedAt: Date.now() }
       await this.host.updatePlan(updated)
+      if (cancelled() || (decisionKey && (this.watch || this.host.liveReports() || this.host.sessionLoop?.handoffPending?.() ||
+          this.blockerKey(drivablePlan(this.host.planning, this.host.getPlan())) !== decisionKey)))
+        return { decision: { kind: 'none' }, sent: false }
       const step = nextStep(updated)
       activity = step ? `Continuing: ${step.title}`.slice(0, 90) : this.host.projectKind === 'engagement' ? 'Continuing: review' : 'Continuing: verification'
       summary = continueSummary(updated)
@@ -1137,6 +1197,7 @@ export class ContinuationDriver {
     } else if (decision.kind === 'ready' && plan) {
       const updated: RunPlan = { ...plan, autoContinues: plan.autoContinues + 1, updatedAt: Date.now() }
       await this.host.updatePlan(updated)
+      if (cancelled()) return { decision: { kind: 'none' }, sent: false }
       this.lastReadySignature = decision.readySignature
       activity = `Starting ready steps: ${decision.readySignature?.split('/')[0]}`.slice(0, 90)
       this.host.log('info', `Automatic continue ${updated.autoContinues} of ${input.maxAutoContinues}: ready steps ${decision.readySignature}.`)
@@ -1144,7 +1205,8 @@ export class ContinuationDriver {
       this.host.log('info', 'The orchestrator ended a turn without a plan; asking it to set one.')
     }
     if (this.disposed) return { decision, sent: false }
-    this.host.nudge(ciResult ? ciResult + '\n' + decision.text : decision.text, activity, ciResult ?? summary)
+    this.host.nudge(decision.text, activity, summary)
+    if (decisionKey && epoch === this.deliveryEpoch) this.decisionCheck = decisionKey
     if (decision.kind === 'set-plan') this.setPlanNudgeSent = true
     return { decision, sent: true }
   }

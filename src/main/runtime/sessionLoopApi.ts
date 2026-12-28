@@ -60,6 +60,8 @@ export interface SessionLoopPort {
   /** One event, only while a handoff lacks a provider completion event. */
   watchHandoff?(wake: () => void, registered: boolean): (() => void) | undefined
   suggestSpecialists?(): boolean
+  /** Only an explicit promise of more input on the current user turn. */
+  expectsDecision?(): boolean
   /** An advisory reminder on a matching user send. Never included in the text transcript. */
   followupHint?(text: string): string | undefined
   /** Public-safe status for the existing report delivery to the lead. */

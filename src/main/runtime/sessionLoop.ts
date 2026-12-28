@@ -47,6 +47,20 @@ export const specialistInput = z.object({
 }).strict()
 
 type Input = z.infer<typeof specialistInput>
+
+/** Only emit schema names we own. Raw validation issues can contain
+ * arguments, credentials and arbitrary object keys. */
+function invalidFields(error: z.ZodError): string {
+  const first = error.issues[0]
+  const key = first?.path[0]
+  const prefix = 'Invalid specialist fields. '
+  if (typeof key !== 'string' || !Object.hasOwn(specialistInput.shape,key))
+    return prefix + 'Use only the fields defined by this tool.'
+  if (key === 'inputLines') return prefix + 'Use 1 to 12 positive line numbers from the latest user message.'
+  if (key === 'handoff') return prefix + 'Keep handoff to 1–1200 characters. Use inputLines for longer source records.'
+  if (first.code === 'too_big') return prefix + 'Shorten ' + key + ' to at most ' + first.maximum + '.'
+  return prefix + 'Correct ' + key + ' using the tool schema.'
+}
 interface Method {
   instruction: string
   /** Generic check text generated from cross-run evidence, never a saved prompt. */
@@ -467,7 +481,13 @@ export class SessionLoop implements SessionLoopPort {
 
   private item(id?: string): Item {
     const item = this.items.get(id?.split('.')[0] ?? '')
-    if (!item || (id !== item.view.id && id !== version(item.view))) throw new Error('Unknown or superseded specialist. Check status.')
+    if (!item || (id !== item.view.id && id !== version(item.view))) {
+      const previous = id && /^s[1-9]\d*\.([1-9]\d*)$/.exec(id)
+      if (item && previous && Number(previous[1]) < item.view.revision)
+        throw new Error('Unknown or superseded specialist. Current version ' + version(item.view) +
+          ' (' + item.view.phase + '). Check the current inputs before changing it.')
+      throw new Error('Unknown or superseded specialist. Check status.')
+    }
     return item
   }
 
@@ -976,8 +996,18 @@ export class SessionLoop implements SessionLoopPort {
         delete i.guiding
         this.notifyHandoff()
       }
-      if (this.ended || this.inputRevision !== inputRevision || this.items.get(i.view.id) !== i || i.recheck)
-        return 'The assignment changed. Check status before continuing.'
+      // A proxy can acknowledge a correction after a user change. It may
+      // have reached the old worker, so never certify or replay it.
+      if (this.ended) return 'REFUSED: session ended during guidance.'
+      if (this.items.get(i.view.id) !== i) return 'RECHECK ' + version(i.view) +
+        ' was superseded during guidance. Do not replay the correction. Check the current assignment.'
+      if (this.inputRevision !== inputRevision || i.recheck) {
+        if (i.stopUnconfirmed && this.busy(i)) return 'REFUSED: ' + UNCONFIRMED_STOP
+        if (this.busy(i)) return 'WAITING ' + version(i.view) +
+          ' is still in progress. Do not repeat the correction. Continue independent work. Check the result against the latest inputs.'
+        if (i.view.phase === 'checking' && i.recheck) return this.recovery(i)
+        return 'RECHECK ' + version(i.view) + ' needs a fresh review. Do not rely on the earlier correction.'
+      }
       if (args.inputLines) i.inputRevision = inputRevision
       // Only a delivered procedure may become reusable. Keep additional
       // evidence private to this attempt, even when the lead accepts it.
@@ -1000,7 +1030,7 @@ export class SessionLoop implements SessionLoopPort {
    * lookup apply to a new plan, user instruction or assignment version. */
   async checkedCommand(raw:unknown): Promise<string> {
     const parsed = specialistInput.safeParse(raw)
-    if (!parsed.success) return 'REFUSED: invalid specialist fields.'
+    if (!parsed.success) return 'REFUSED: ' + invalidFields(parsed.error)
     const args = parsed.data
     let prior: Item | undefined
     try { if (args.id && args.action !== 'prepare') prior = this.item(args.id) } catch { /* handled by apply */ }
@@ -1095,6 +1125,24 @@ export class SessionLoop implements SessionLoopPort {
       'Review the report when it arrives. Do not poll or repeat this request.'
   }
 
+  /** A second proposal cannot take ownership. Supply the action the
+   * lead would otherwise have to request via a separate status call. */
+  private conflict(i: Item, scope: 'Step' | 'Work'): string {
+    const v = i.view
+    const prefix = 'REFUSED: ' + scope + ' already assigned to ' + version(v) + ' (' + v.phase + '). '
+    if (v.phase === 'checking') {
+      if (i.recheck) return prefix + 'Review changed inputs. Retry with evidence and updated facts or retire obsolete work.'
+      return prefix + (i.failed ? 'Retry with a correction or retire with evidence.' :
+        'Check the report. Accept with evidence or retry with a correction.')
+    }
+    if (v.phase === 'preparing') return prefix + 'Prerequisites are pending. Continue independent work.'
+    if (i.when && (v.phase !== 'blocked' || i.awaitingUpdate))
+      return prefix + 'Release the draft once confirmed with evidence and fresh handoff or inputLines.'
+    if (v.phase === 'blocked') return prefix + 'Revise the assignment or retire it if obsolete.'
+    return prefix + (this.dispatch ? 'Queued for automatic start. Continue independent work.' :
+      'Use status for launch instructions.')
+  }
+
   private earlyReview(i: Item, action: Input['action']) {
     const v = i.view
     const message = action === 'accept' ? 'Nothing was accepted.' : 'No retry started.'
@@ -1183,7 +1231,7 @@ export class SessionLoop implements SessionLoopPort {
       }
       const item = args.action === 'prepare' ? undefined : this.item(args.id)
       if (item) {
-        guard(args.id === version(item.view), 'Use the current version from status, for example s1.1.')
+        guard(args.id === version(item.view), 'Use the current version from status, ' + version(item.view) + ' (' + item.view.phase + '). No change applied.')
         // Running, queued and conditional versions cannot have a report
         // yet. Tell the lead which transition is possible on this version.
         const early = (args.action === 'accept' || args.action === 'retry') &&
@@ -1274,7 +1322,7 @@ export class SessionLoop implements SessionLoopPort {
       }
       return this.prepare(plan, args, item, signatures)
     } catch (error) {
-      return 'REFUSED: ' + (error instanceof z.ZodError ? 'Invalid specialist fields.' :
+      return 'REFUSED: ' + (error instanceof z.ZodError ? invalidFields(error) :
         error instanceof Error ? this.host.redact(error.message).slice(0, 260) : 'Could not update this specialist.')
     }
   }
@@ -1293,7 +1341,7 @@ export class SessionLoop implements SessionLoopPort {
       const owner = all.find(i => i !== prior && i.view.stepId === stepId && !CLOSED.has(i.view.phase))
       if (owner) {
         if (this.busy(owner)) return this.waitFor(owner, args.action)
-        throw new Error('Step already assigned to ' + version(owner.view) + ' (' + owner.view.phase + '). Check its status before changing it.')
+        return this.conflict(owner, 'Step')
       }
     }
     const profiles = this.profiles()
@@ -1356,7 +1404,7 @@ export class SessionLoop implements SessionLoopPort {
     const owner = all.find(i => i !== prior && i.job === job && !CLOSED.has(i.view.phase))
     if (owner) {
       if (this.busy(owner)) return this.waitFor(owner, args.action)
-      throw new Error('Work already assigned to ' + version(owner.view) + ' (' + owner.view.phase + '). Check its status before changing it.')
+      return this.conflict(owner, 'Work')
     }
     if (attempted) {
       guard(job === prior!.job && old!.check === check && old!.stepId === stepId,
@@ -1729,6 +1777,12 @@ export class SessionLoop implements SessionLoopPort {
       this.host.route(lead)?.tierModels?.fast === lead.model)
   }
 
+  expectsDecision(): boolean {
+    return !this.ended && this.userOrigin && !this.ctx.bridgedChild && !this.ctx.run.overrides?.execMode &&
+      !!this.requestText &&
+      expectsUserUpdate(this.requestText)
+  }
+
   planHint(): string | undefined {
     if (!this.userOrigin || !this.suggestSpecialists() || !this.requestText || this.hintedAt === this.inputRevision || this.ended || this.ctx.project.reviewPolicy === 'never') return
     if (this.inputRevision > 1 && [...this.items.values()].some(i=>i.turn >= this.taskStart &&
@@ -1739,7 +1793,7 @@ export class SessionLoop implements SessionLoopPort {
       const action = drafts.length ? ' Revisit ' + drafts.join(', ') + '. Release confirmed drafts with evidence. Do not duplicate them.' : ''
       return 'Keep valid work. Replace checks based on superseded inputs. Combine earlier rules via handoff with current facts via inputLines. Verify changed results independently.' + action
     }
-    if (expectsUserUpdate(this.requestText)) {
+    if (this.expectsDecision()) {
       this.hintedAt=this.inputRevision
       return 'An update is expected. Check stable facts now. Draft dependent checks with when and mark their evidence pending. Leave the plan active and end this turn with the useful findings.'
     }
