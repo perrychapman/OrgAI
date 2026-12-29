@@ -114,7 +114,7 @@ const EXPECTED_EXPORTS: Readonly<Record<string, readonly string[]>> = {
   ],
   transcriptRows: [
     'FEED_MAX_ITEMS', 'autoContinueLine', 'bareToolName', 'humanizeToolResult', 'humanizeToolUse',
-    'isContinuationNotice', 'isHarnessTool', 'mergeChainFeed', 'omittedLabel', 'rawDetails', 'resultSummary',
+    'isContinuationNotice', 'isHarnessTool', 'isSpecialistMarker', 'mergeChainFeed', 'omittedLabel', 'rawDetails', 'resultSummary',
     'toolWords'
   ],
   usageView: [
