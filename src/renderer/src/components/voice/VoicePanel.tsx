@@ -121,7 +121,11 @@ export function VoicePanel({ box, runId, lead, reader, typed, hasDraft, opening,
       const run = activeRun(useAppStore.getState())
       if (!run || run.summary.id !== runId) return
       for (const entry of run.transcript) if (entry.block.kind === 'text') typed.spoken.add(entry.id)
-      typed.progress.user = ''
+      const leadId = root?.id ?? 'root'
+      const user = run.transcript.findLast(e => e.agentId === leadId && e.source !== 'harness' && e.block.kind === 'user')
+      typed.progress.user = user?.id ?? ''
+      typed.progress.narrator = new VoiceNarrator(Date.now())
+      if (run.summary.status === 'running') typed.progress.narrator.join(run.partial[leadId])
       setReadError('')
     }
     typed.setEnabled(enabled)

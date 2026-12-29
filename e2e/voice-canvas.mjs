@@ -416,12 +416,19 @@ try {
   } })
   await voice('conversation').click()
   await voice('progress').filter({ hasText: /1 of 3 steps done.*1 blocked/ }).waitFor()
+  const priorOpening = 'The earlier comparison is complete.'
+  await push({ type: 'agent.partial', runId, agentId: 'root', text: priorOpening + ' One supplier' })
+  await sleep(150)
   const beforeFollow = await report()
   await voice('read-typed').click()
-  await leadText('milestone', 'One supplier has confirmed delivery.')
+  await sleep(500)
+  check(!(await report()).spoken.slice(beforeFollow.spoken.length).some(r => r.text.includes(priorOpening)),
+    'Enabling spoken replies skips an opening already visible in the live stream')
+  await leadText('milestone', priorOpening + ' One supplier has confirmed delivery.')
+  await push({ type: 'agent.partial', runId, agentId: 'root', text: '' })
   await phase('speaking').filter({ hasText: /One supplier has confirmed/ }).waitFor()
   check((await report()).armed === beforeFollow.armed && await captured() === 'ended' &&
-    !(await report()).spoken.slice(beforeFollow.spoken.length).some(r => /Old update|compared the bids/.test(r.text)),
+    !(await report()).spoken.slice(beforeFollow.spoken.length).some(r => /Old update|compared the bids/.test(r.text) || r.text.includes(priorOpening)),
   'Opting into new replies mid-run ignores the backlog and keeps the mic closed')
   await voice('stop-sample').click()
   await voice('turn-start').click()

@@ -20,7 +20,7 @@ function spokenLine(line: string): string {
     .replace(/!?\[([^\]\n]*)\]\([^\n)]*\)/g, '$1')
     .replace(/https?:\/\/[^\s<>]+/gi, word => 'the link' + (word.endsWith('.') ? '.' : ''))
     .replace(inline, (_, code: string) => {
-      if (/^(?:npm|npx|git|node|pnpm|yarn|python|cargo|dotnet)\s/.test(code)) return 'the command'
+      if (code.includes('|') || /^(?:npm|npx|git|node|pnpm|yarn|python|cargo|dotnet)\s/.test(code)) return 'the command'
       return technical.test(code) || code.length > 60 ? 'the file' : code
     })
     .replace(path, word => 'the file' + (word.endsWith('.') ? '.' : ''))
@@ -99,7 +99,9 @@ function pointsOf(source: string): Point[] {
   let list = false
   let group = 0
   let section = ''
-  let headers: string[] = []
+  // Undefined means prose. An empty list means a malformed table whose
+  // rows still need to be withheld until the next block boundary.
+  let headers: string[] | undefined
   const seen = new Set<string>()
   function flush() {
     if (!paragraph) return
@@ -120,13 +122,27 @@ function pointsOf(source: string): Point[] {
   for (const [i, raw] of lines.entries()) {
     const line = raw.trim()
     if (line.includes('|') && /^[|\s:-]+$/.test(line)) continue
+    if (headers !== undefined && line) {
+      // A Markdown list, quote, ATX heading or thematic break can interrupt
+      // a table without a blank line. A plain word like "summary" cannot.
+      const block = /^(?:#{1,6}(?:\s|$)|>|(?:[-+*]|\d{1,9}[.)])(?:\s|$)|(?:-\s*){3,}$|(?:_\s*){3,}$|(?:\*\s*){3,}$)/.test(line)
+      if (!block) {
+        flush()
+        paragraph = tablePoint(line, headers)
+        list = true
+        flush()
+        continue
+      }
+      headers = undefined
+    }
     if (!line || /^(?:---|===|!\[)/.test(line)) {
       flush()
-      headers = []
+      headers = undefined
       continue
     }
     if (/^#{1,6}\s/.test(line) || /^\**(?:files|tests|details|summary|changes|next steps?|verification|risks?|blockers?|recommendation|conditions?|caveats?):?\**:?$/i.test(line)) {
       flush()
+      headers = undefined
       const title = spokenLine(line.replace(/^#+\s*/, '')).replace(/:$/, '')
       section = title
       if (!heading && !/^(?:summary|result|code|details|changes|tests?|output)$/i.test(title)) heading = title
@@ -136,21 +152,20 @@ function pointsOf(source: string): Point[] {
       }
       continue
     }
-    if (line.includes('|') && /^\s*\|?\s*:?-{2,}:?\s*\|/.test(lines[i + 1] ?? '')) {
+    // An inline pipeline is still prose. Retain the surrounding warning
+    // while keeping every actual or malformed grid behind the column filter.
+    const grid = line.includes('|') && line.replace(inline, '').includes('|')
+    if (grid && /^\s*\|?\s*:?-{2,}:?\s*\|/.test(lines[i + 1] ?? '')) {
       flush()
       headers = cellsOf(line)
       const separator = cellsOf(lines[i + 1].trim())
       if (line.includes('\\|') || headers.length !== separator.length || separator.some(cell => !/^:?-{2,}:?$/.test(cell))) headers = []
       continue
     }
-    if (line.includes('|')) {
-      flush()
-      paragraph = tablePoint(line, headers)
-      list = true
+    if (grid) {
       flush()
       continue
     }
-    headers = []
     if (bullet.test(line)) {
       flush()
       list = true

@@ -64,6 +64,43 @@ describe('long and complex voice answers', () => {
     expect([brief, ...parts].join(' ')).not.toContain('marigold7')
   })
 
+  it('keeps the restriction around inline pipelines without reading the command', () => {
+    for (const command of ['npm run check | tee status.log', 'validate | report', 'git status | wc -l']) {
+      const { brief, parts, restriction } = conversationOutline('The release is ready.\n\nDo not deploy until `' + command + '` succeeds.')
+      expect(brief).toContain('Do not deploy until the command succeeds.')
+      expect(restriction).toContain('Do not deploy')
+      expect([brief, ...parts].join(' ')).not.toMatch(/tee|status\.log|validate|git status|\|/)
+    }
+  })
+
+  it('does not treat an inline pipe in a malformed row as ordinary prose', () => {
+    const table = 'Service | Status\n---|---\nBilling | `unknown | leaked` | private'
+    const { brief, parts } = conversationOutline('I checked it.\n\n' + table)
+    expect([brief, ...parts].join(' ')).not.toMatch(/private|leaked|unknown|Billing/)
+  })
+
+  it('keeps single-cell rows inside the table filter even when an inline pipe is escaped', () => {
+    for (const row of ['`x \\| y` marigold7', 'marigold7']) {
+      const { brief, parts } = conversationOutline('Ready to review.\n\nPassword | Status\n---|---\n' + row +
+        '\n\nDo not publish until `npm run check | tee status.log` succeeds.')
+      expect([brief, ...parts].join(' ')).not.toContain('marigold7')
+      expect(brief).toContain('Do not publish until the command succeeds.')
+    }
+  })
+
+  it('retains table protection across label-like rows and reads actual blocks after a table', () => {
+    const table = 'The release is ready.\n\nPassword | Status\n---|---\n'
+    for (const row of ['recommendation', '**Risks**', '===', '![photo](image.png)']) {
+      const { brief, parts } = conversationOutline(table + row + '\nmarigold7')
+      expect([brief, ...parts].join(' ')).not.toContain('marigold7')
+    }
+    for (const block of ['- ', '* ', '2. ', '> ', '## ', '---\n']) {
+      const { brief } = conversationOutline(table + 'marigold7 | passed\n' + block + 'Do not deploy until Thursday.')
+      expect(brief).toContain('Do not deploy until Thursday.')
+      expect(brief).not.toContain('marigold7')
+    }
+  })
+
   it('keeps ambiguous or malformed table data out of all automatic passages', () => {
     for (const table of ['| Notes | Owner |\n|---|---|\n| private | marigold7 |',
       '| Service | Status |\n|---|---|\n| extra | marigold7 | blocked |',

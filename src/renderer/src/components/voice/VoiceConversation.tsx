@@ -214,6 +214,7 @@ export function VoiceConversation({ runId: displayedId, draftKey: displayedKey, 
         before: new Set(run.transcript.map(e => e.id)),
         narrator: typedProgress.user === user.id ? typedProgress.narrator : new VoiceNarrator(Date.now())
       }
+      pending.narrator.join(partial)
       deadline = Date.now() + REPLY_INACTIVITY
     }
     setCapturing(true)

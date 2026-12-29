@@ -61,6 +61,29 @@ describe('conversational speech', () => {
     for (const input of ['The release is rea', 'The release is ready.', 'You should call Dr. Jane', 'Read `settings.txt`. Then go',
       'I checked https://example.com. Here', '## Summary\nThe release is ready. Another sentence']) expect(streamOpening(input)).toBe('')
   })
+  it('joins a busy stream without replaying an existing opening and still speaks the new restriction', () => {
+    const reader = new VoiceNarrator(0)
+    const spoken = new Set<string>()
+    const prior = run('The review is complete. Check')
+    reader.join(prior.partial.root)
+    expect(reader.next(10, prior, 'root', [], spoken, false)).toBeUndefined()
+    expect(reader.next(310, prior, 'root', [], spoken, false)).toBeUndefined()
+    const final = [{ id: 'a', text: 'The review is complete. Check the configuration before publishing.' }]
+    expect(reader.next(600, run(), 'root', final, spoken, false)).toEqual({ kind: 'answer', text: 'Check the configuration before publishing.' })
+    expect(reader.next(650, run(), 'root', final, spoken, false)).toBeUndefined()
+  })
+
+  it('keeps a corrected opening and never swallows a later reply after joining', () => {
+    const reader = new VoiceNarrator(0)
+    const spoken = new Set<string>()
+    reader.join('The release is ready. The')
+    const corrected = [{ id: 'a', text: 'The release is blocked.' }]
+    expect(reader.next(600, run(), 'root', corrected, spoken, true)?.text).toBe('The release is blocked.')
+    const incoming = run('The next review is done. More')
+    expect(reader.next(650, incoming, 'root', corrected, spoken, true)).toBeUndefined()
+    expect(reader.next(930, incoming, 'root', corrected, spoken, true)?.text).toBe('The next review is done.')
+  })
+
   it('starts early, never speaks another agent and reads only the new part at completion', () => {
     const reader = new VoiceNarrator(100)
     const spoken = new Set<string>()

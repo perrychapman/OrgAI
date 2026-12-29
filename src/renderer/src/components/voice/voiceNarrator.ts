@@ -115,6 +115,17 @@ export class VoiceNarrator {
     }
   }
 
+  /** Joining is like having heard the visible opening already. Match
+   * it against the committed sentence so corrections still play in full. */
+  join(partial: string | undefined): void {
+    this.candidate = ''
+    const visible = streamOpening(partial ?? '')
+    if (visible && visible !== this.opening) {
+      this.opening = visible
+      this.skipped = false
+    }
+  }
+
   finished(now: number): void {
     this.lastSpeech = now
   }
