@@ -4,6 +4,7 @@
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { evidenceOutcomes, reviewerSections, specialistActions, specialistOutcomes, timingFields } from './handoff.mjs'
+import { adaptiveRoutes, higherLeadTiers } from './lead-profile.mjs'
 
 const sides = ['base', 'new']
 const providers = ['claude','codex']
@@ -45,12 +46,19 @@ function handoffDiagnostics(data) {
 function grade(record, cell) {
   if (!record) return { status:'missing' }
   const cost = finite(record.estimatedCostUsd) ? record.estimatedCostUsd : null
+  const leadTier = cell.leadTier ?? 'fast'
+  const leadModel = adaptiveRoutes[cell.provider][leadTier]
   if (record.provider !== cell.provider || record.kind !== cell.kind || record.variant !== cell.variant ||
-      record.leadEffort !== cell.effort || !!record.holdout !== cell.holdout || record.contract !== 2)
+      record.leadEffort !== cell.effort || !!record.holdout !== cell.holdout ||
+      (record.transfer ?? false) !== (cell.transfer ?? false) || record.contract !== 2 ||
+      (record.leadTier === undefined ? 'fast' : record.leadTier) !== leadTier ||
+      ((leadTier !== 'fast' || record.model !== undefined) && record.model !== leadModel))
     return { status:'invalid', cost }
   const handoff = handoffDiagnostics(record.handoff)
   const diagnostics = handoff ? { handoff } : {}
   if (record.result !== 'adaptive-measured') return { status:'stopped', cost, ...diagnostics }
+  if (leadTier !== 'fast' && (record.leadWire !== 'provider-confirmed' || record.leadObservedModel !== leadModel))
+    return { status:'mismatch', cost, ...diagnostics }
   const workers = record.grades
   if (record.userUpdates !== 1 || !Array.isArray(workers) || workers.length !== record.workerStarts ||
       !fields.every(k => ['verified','incorrect','missing'].includes(record.answerChecks?.[k])))
@@ -136,33 +144,46 @@ function summarize(pairs) {
   }
 }
 
-export function scoreTrials(cohorts, load) {
+function summarizeCohorts(pairs) {
+  const results=Object.fromEntries(Object.entries(groups).map(([key,include])=>[key,summarize(pairs.filter(include))]))
+  const byEffort=Object.fromEntries([...new Set(pairs.map(p=>p.effort))].map(k=>[k,summarize(pairs.filter(p=>p.effort===k))]))
+  return {results,byEffort}
+}
+
+export function scoreTrials(cohorts, load, leadTier = 'fast') {
+  if (leadTier !== 'fast' && !higherLeadTiers.includes(leadTier)) throw new Error('Invalid adaptive report lead tier.')
+  const higherLead = leadTier !== 'fast'
   const pairs = [], seen = new Set()
-  for(const {round,effort,holdout=false} of cohorts) {
+  for(const {round,effort,holdout=false,transfer=false} of cohorts) {
+    const nameParts = transfer ? [round,effort,'transfer'] : [round,effort]
+    const cohort = nameParts.join('-')
     if (!/^[a-z0-9]+$/.test(round) || !['low','medium','high'].includes(effort) || typeof holdout !== 'boolean' ||
-        seen.has(round+'-'+effort)) throw new Error('Use unique alphanumeric rounds and valid lead effort levels.')
-    seen.add(round+'-'+effort)
+        typeof transfer !== 'boolean' || (holdout && transfer) || seen.has(cohort))
+      throw new Error('Use unique alphanumeric rounds, valid lead effort levels and one fixture suite per cohort.')
+    seen.add(cohort)
     for(const provider of providers) for(const kind of kinds) for(const variant of changes) {
-      const cell = { round, provider, kind, variant, effort, holdout }
+      const cell = { round, provider, kind, variant, effort, holdout, ...(transfer ? { transfer } : {}),
+        ...(higherLead ? { leadTier } : {}) }
       const pair = {...cell}
       for(const side of sides) {
-        const filename = [round,side,provider,kind,variant,effort].join('-')+'.json'
+        const filename = [round,side,provider,kind,variant,effort, ...(transfer ? ['transfer'] : []),
+          ...(higherLead ? [leadTier] : [])].join('-') + '.json'
         pair[side] = grade(load(filename),cell)
       }
       pairs.push(pair)
     }
   }
-  const results=Object.fromEntries(Object.entries(groups).map(([key,include])=>[key,summarize(pairs.filter(include))]))
-  const byEffort=Object.fromEntries([...new Set(pairs.map(p=>p.effort))].map(k=>[k,summarize(pairs.filter(p=>p.effort===k))]))
-  return {results,byEffort,pairs}
+  const transferPairs = pairs.filter(pair => pair.transfer)
+  return { ...summarizeCohorts(pairs.filter(pair => !pair.transfer)),
+    ...(transferPairs.length ? { transfer: summarizeCohorts(transferPairs) } : {}), ...(higherLead ? { leadTier } : {}), pairs }
 }
 
-export function readTrials(dir,cohorts) {
+export function readTrials(dir,cohorts,leadTier) {
   return scoreTrials(cohorts, name=>{
     const file=join(dir,name)
     try {
       if (statSync(file).size > 128*1024) return {}
       return JSON.parse(readFileSync(file,'utf8').replace(/^\uFEFF/,''))
     } catch (e) { return e.code === 'ENOENT' ? undefined : {} }
-  })
+  }, leadTier)
 }

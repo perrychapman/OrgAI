@@ -42,6 +42,60 @@ function fixture(kind: Project['kind']) {
   return { store, p, events, mock, manager, contexts }
 }
 
+it('acknowledges a desktop Skip without interpreting its note as new requirements',async()=>{
+  const {manager,p,contexts,mock}=fixture('code')
+  const run=await manager.start({project:p,title:'Requested reviewers',prompt:'Have two independent reviewers check this.'})
+  const ctx=contexts[0]
+  await vi.waitFor(()=>expect(ctx.getPlan()?.status).toBe('done'),{timeout:5000})
+  await ctx.updatePlan({...ctx.getPlan()!,status:'active'})
+  expect(ctx.sessionLoop?.suggestSpecialists?.()).toBe(true)
+  await manager.skipReview({runId:run.id,note:'I will send my decision in a follow-up. Use three reviewers.'})
+  expect(ctx.sessionLoop?.suggestSpecialists?.()).toBe(false)
+  expect(ctx.sessionLoop?.reviewForClose?.('Done')?.check).toBeUndefined()
+  expect(ctx.sessionLoop?.completionRefusal(true)).toBeUndefined()
+  await manager.send(run.id,'We confirm the decision.')
+  expect(mock.sessions[0].deliveredMessages.at(-1)?.text).not.toContain('Apply this update')
+  await manager.stop(run.id)
+})
+
+it('excludes routed worker messages from confirmation and later carry-forward', async()=>{
+  const {manager,p,contexts,mock}=fixture('engagement')
+  const run=await manager.start({project:p,title:'Routed reply',
+    prompt:'I will send a decision in a follow-up. Use two independent reviewers and return exactly 2 fields in JSON.'})
+  const ctx=contexts[0]
+  await vi.waitFor(()=>expect(ctx.getPlan()?.status).toBe('done'),{timeout:5000})
+  await manager.messageAgent({runId:run.id,agentId:'mock-s1.2',text:'We confirm. I will provide another update in a follow-up.'})
+  expect(mock.sessions[0].deliveredMessages.at(-1)?.text).not.toContain('Apply this update')
+  await manager.send(run.id,'We confirm the choice.')
+  expect(mock.sessions[0].deliveredMessages.at(-1)?.text).not.toContain('Apply this update')
+  await manager.stop(run.id)
+})
+
+it.each(['code','engagement'] as const)('carries the format in %s follow-ups without exposing model reminders as user input', async kind=>{
+  const {manager,p,events,contexts,mock,store}=fixture(kind)
+  const run=await manager.start({project:p,title:'Comparison',
+    prompt:'Return exactly 2 fields in JSON. Required keys: BriefSecret, AnswerId. I will confirm the rule in my next message.'})
+  const ctx=contexts[0]
+  await vi.waitFor(()=>expect(ctx.getPlan()?.status).toBe('done'),{timeout:5000})
+  const text='The new decision is confirmed.'
+  await manager.send(run.id,text)
+  const sent=mock.sessions[0].deliveredMessages.at(-1)!.text
+  expect(sent.startsWith(text)).toBe(true)
+  expect(sent).toContain('return all 2 fields together')
+  expect(sent).not.toMatch(/BriefSecret|AnswerId/)
+  expect(ctx.sessionLoop?.followupHint?.(text)).toBeUndefined()
+  await ctx.updatePlan({...ctx.getPlan()!, status:'active'})
+  const request = { action:'prepare',name:'Sanity check',role:'engineer',objective:'Check the instruction',
+    method:'Read user-selected material',check:'Match the source',inputLines:[2],when:'If relevant'}
+  expect(ctx.sessionLoop?.command(request)).toMatch(/^REFUSED/)
+  await manager.stop(run.id)
+  const record=store.getRecord(run.id)!
+  const entry=record.transcript.findLast(r=>r.block.kind==='user')
+  expect(entry?.block).toMatchObject({kind:'user',text})
+  expect(JSON.stringify(record)).not.toContain('return all 2 fields together')
+  expect(JSON.stringify(events)).not.toContain('return all 2 fields together')
+})
+
 it.each(['code','engagement'] as const)('automates %s work in one run, then restores display-only history', async kind => {
   const { store, p, events, mock, manager, contexts } = fixture(kind)
   const roles = structuredClone(p.roles)

@@ -29,6 +29,12 @@ The lead continues independent work while a specialist starts, works or finishes
 
 Before closing a plan, the lead can receive one reminder about missing independent checks or conflicting values. For a structured summary, the harness compares shared top-level fields with current accepted JSON reports. The reminder names the assignments to compare without copying field names or values. A later user update calls for reviewing what changed. The comparison cannot judge free text or prove the final message correct. Existing review requirements still apply.
 
+The lead receives the assignment ID and the next review action with the report. If every available step still depends on the same review, one targeted recovery message replaces repeated reminders. The plan stays open if the check is unresolved. A different report, new instructions or independent work can move it forward.
+
+For a requested JSON response, the lead can also compare a structured plan summary with simple field and type declarations. If separate reviewers were requested for named sections, two reviewers returning the same section do not establish separate coverage. These are reminders to check the answer. The harness leaves the final wording to the lead.
+
+When you promise a decision, the lead can work on independent steps and wait for your update. It checks an unclear blocker once. When your decision arrives, the lead can keep the requested format and review count. It compares earlier checks against the new inputs before assigning more work. A change in priority alone leaves valid checks in place.
+
 ## Changing priorities
 
 The lead revisits priorities during a team run. Say what changed in the conversation. No setup is required. When one slot is free, a two-minute check that unblocks a decision can move ahead of a long analysis. **Live → Plan** can show why the order or effort changed inside the assignment.
@@ -81,6 +87,8 @@ Run `node scripts/bench-adaptive-work.mjs` for the offline dispatch comparison. 
 `node scripts/bench-project-memory.mjs` exercises repeat runs, changed sources and corrections offline. For a desktop walkthrough after building, run `node e2e/project-memory.mjs` and then add `--engagement`. The opt-in goal comparison normally allows three worker turns. `--goal-retry` with `--tier-trial goal` allows the fixture's fourth worker turn. All live tests require prior approval.
 
 For a less directed live comparison, `--tier-trial goal` passes a single request with three independently checkable answers. The benchmark leaves the lead's delegation, verification and acceptance decisions intact. It scores the combined answer after automatic continuation settles. `--lead-effort medium` or `--lead-effort high` changes just the lead for this comparison. The default test lead uses low effort to expose under-verification. This is a deliberate test setting, separate from the project's configured lead effort.
+
+Run `node scripts/bench-verified-delivery.mjs` to reproduce the offline handoff, interruption and CI checks in both project types. Add `--baseline <trusted-checkout>` to compare two local builds. The [delivery study](../../.design/verified-delivery/MEASUREMENTS.md) separates simulated reminders from measured provider traffic.
 
 Run `node scripts/bench-session-loops.mjs --output <directory>` for the offline comparison. Optional `--tokenizer-path <absolute-path-to-js-tiktoken>` measures the fixture's text with `o200k_base`. The script verifies generated engagement briefs and executes generated code fixtures. It compares preparation timing, no-impact work, slots, retries, corrections, compaction, transfer payloads and a simulated staffing regression. Scripted ticks measure scheduling opportunities. They do not measure provider latency.
 

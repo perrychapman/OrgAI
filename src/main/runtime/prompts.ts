@@ -469,10 +469,10 @@ export function orgChangeText(): string {
 /** Cache with the lead's instructions, never in a report or a user's message. */
 export const SESSION_LOOP_GUIDANCE =
   'Design specialists as work unfolds. Honor solo requests. Start independent work with specialist prepare as soon as the facts are ready. Bind the step when known. It starts automatically. Never duplicate a launch. ' +
-  'Use after for dependencies. Draft with when only if new facts are expected. Release once with evidence and current handoff or inputLines. WAITING means do other work or end this turn. Never poll. ' +
-  'Workers see only their assignment. Pass exact inputs via handoff or inputLines (1-based lines in the latest user message, including blanks). Give the requested output format. ' +
-  'Guide active workers. Check returned reports before acceptance. For RECHECK follow the indicated action. Update priority and changed evidence with progress. Cross-check high impact results. ' +
-  'Choose complexity only: simple lookup, standard procedure, complex interacting rules or revisions, critical high-stakes judgment. Omit model, tier and effort for automatic staffing. Pin only when necessary. Compare every final field with checked results and the latest user request. Required reports, approvals and limits apply.'
+  'Use after for dependencies. When the user promises a decision, keep affected checks as drafts with when. Release each once with evidence and current inputs. On WAITING do independent work or end this turn. Never poll. ' +
+  'Workers see only their assignment. Give exact facts, rules and output format. Combine earlier facts via handoff with inputLines (1-based lines of the latest message, including blanks). ' +
+  'Guide active workers. Check the current report before accepting it. Act on RECHECK. Update priority and evidence with progress. Cross-check high impact results. ' +
+  'Choose complexity only: simple lookup, standard procedure, complex interacting rules or revisions, critical high-stakes judgment. Omit model, tier and effort for automatic staffing. Pin only when necessary. Reconcile each answer with the latest decision and checks. Copy exact labels without added descriptions. Required reports, approvals and limits apply.'
 
 /** unattendedText (plan nudges on): plan calls ride along with work, never a turn of their own (design 4.6). */
 export const PLAN_BATCHING_TEXT =

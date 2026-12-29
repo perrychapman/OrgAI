@@ -304,6 +304,176 @@ describe('ContinuationDriver', () => {
     vi.useRealTimers()
   })
 
+  it('treats blocked steps with explicitly pending evidence like pending ones, including downstream work', async () => {
+    current = plan({ steps: [step('p1','Wait for measurements','blocked',{ work: { evidence: 'pending' } }),
+      step('p2','Recompute','pending',{ after: ['p1'] }), step('p3','Check result','pending',{ after: ['p2'] })] })
+    const d = new ContinuationDriver({ ...host, sessionLoop: {
+      expectsDecision: () => true, next: () => undefined, delivered: vi.fn(), completionRefusal: () => undefined
+    } })
+    expect((await d.evaluate()).kind).toBe('none')
+    expect(current.autoContinues).toBe(0)
+    current.steps[1].status = 'in_progress'
+    expect((await d.evaluate()).kind).toBe('continue')
+    current.steps[1].status = 'pending'
+    current.steps[0].work = { evidence: 'missing' }
+    expect((await d.evaluate()).kind).toBe('continue')
+    d.dispose()
+  })
+
+  it('keeps recovery active for an ordinary blocker with no pending external input', async () => {
+    current = plan({ steps: [step('p1','Run checks','blocked')] })
+    const d = new ContinuationDriver(host)
+    expect((await d.evaluate()).kind).toBe('continue')
+    expect((await d.evaluate()).kind).toBe('continue')
+    expect(host.nudges.every(([message]) => message.includes('Run checks'))).toBe(true)
+    d.dispose()
+  })
+
+  it.each([
+    ['pending', false], ['blocked', false], ['pending', true], ['blocked', true]
+  ] as const)('preserves a CI watch through %s evidence (already returned %s)', async (status,early) => {
+    current = plan({ steps: [step('p1','Review CI',status,{ work: { evidence: 'pending' } })] })
+    const d = new ContinuationDriver({ ...host, sessionLoop: {
+      expectsDecision: () => true, next: () => undefined, delivered: vi.fn(), completionRefusal: () => undefined
+    } })
+    const poll = vi.fn(async ():Promise<string|undefined> => early ? 'Success.' : undefined)
+    expect(d.watchCi(42,poll)).toContain('Watching')
+    d.turnEnded(1)
+    await vi.advanceTimersByTimeAsync(2200)
+    if (!early) {
+      expect(host.nudges).toHaveLength(0)
+      expect(d.isSettledForTurn(1)).toBe(false)
+      expect(current.autoContinues).toBe(0)
+      poll.mockResolvedValue('Success.')
+      await vi.advanceTimersByTimeAsync(60_000)
+    }
+    expect(host.nudges).toHaveLength(1)
+    expect(host.nudges[0][0]).toContain('run 42: Success.')
+    expect(current.autoContinues).toBe(1)
+    d.dispose()
+  })
+
+  it.each(['hold','steer','new-turn','card','disabled','handoff','report','unblocked','limit'] as const)(
+    'withholds an outdated blocker reminder when %s arrives during the plan write', async change => {
+      current = plan({ steps: [step('p1','Obtain evidence','blocked')] })
+      let changed=false
+      const d:ContinuationDriver = new ContinuationDriver({
+        ...host, sessionLoop: {
+          expectsDecision: () => true, next: () => undefined, delivered: vi.fn(), completionRefusal: () => undefined,
+          handoffPending: () => changed && change==='handoff'
+        },
+        liveReports: () => Number(changed && change==='report'),
+        pendingInteractions: () => Number(changed && change==='card'),
+        get autoContinue() { return !(changed && change==='disabled') },
+        get maxAutoContinues() { return changed && change==='limit' ? 0 : 3 },
+        updatePlan: async p => {
+          current=p
+          changed=true
+          if(change==='hold') d.hold()
+          if(change==='steer') d.userMessage()
+          if(change==='new-turn') d.turnEnded(2)
+          if(change==='unblocked') current.steps[0].status='in_progress'
+        }
+      })
+      expect((await d.evaluate()).kind).toBe('none')
+      expect(host.nudges).toHaveLength(0)
+      if (change === 'steer') expect(d.isSettledForTurn(0)).toBe(false)
+      d.dispose()
+    })
+
+  it('lets the final permitted reminder through when the host updates the plan in place',async()=>{
+    current = plan({ steps: [step('p1','Wait for reply','blocked')] })
+    const d=new ContinuationDriver({ ...host, maxAutoContinues:1,
+      updatePlan: async p=>{ Object.assign(current!,p) }, sessionLoop: {
+        expectsDecision: () => true, next: () => undefined, delivered: vi.fn(), completionRefusal: () => undefined
+      }
+    })
+    await d.evaluate()
+    expect(host.nudges).toHaveLength(1)
+    d.dispose()
+  })
+
+  it.each(['card','report','rate-limit','busy'] as const)('delivers a CI result once after a %s arrives during the last plan write', async change => {
+    let blocked = false
+    const updatePlan = vi.fn(async (p:RunPlan) => { current=p; blocked=true })
+    const d=new ContinuationDriver({ ...host, maxAutoContinues:1, updatePlan,
+      pendingInteractions: () => Number(blocked && change==='card'),
+      liveReports: () => Number(blocked && change==='report'),
+      rateLimited: () => blocked && change==='rate-limit',
+      orchestratorBusy: () => blocked && change==='busy'
+    })
+    d.watchCi(42, async () => 'Passing.')
+    d.turnEnded(1)
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(current?.autoContinues).toBe(1)
+    expect(d.isSettledForTurn(1)).toBe(false)
+    expect(host.nudges).toHaveLength(0)
+    blocked=false
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(updatePlan).toHaveBeenCalledTimes(1)
+    expect(host.nudges).toHaveLength(1)
+    expect(host.nudges[0][0]).toContain('run 42: Passing.')
+    d.dispose()
+  })
+
+  it.each([1, 3])('shares a CI reservation across a turn ending mid-write at limit %s',async limit=>{
+    let finish!:()=>void
+    const updatePlan=vi.fn(async (p:RunPlan)=>{
+      current=p
+      await new Promise<void>(resolve=>{finish=resolve})
+    })
+    const d=new ContinuationDriver({...host,maxAutoContinues:limit,updatePlan})
+    d.watchCi(42,async ()=>'Success.')
+    d.turnEnded(1)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(current?.autoContinues).toBe(1)
+    d.turnEnded(2)
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(host.nudges).toHaveLength(0)
+    expect(d.isSettledForTurn(2)).toBe(false)
+    finish()
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(updatePlan).toHaveBeenCalledTimes(1)
+    expect(host.nudges).toHaveLength(1)
+    expect(host.nudges[0][0]).toContain('run 42: Success.')
+    d.dispose()
+  })
+
+  it('rolls back only the reservation after a rejected CI counter write',async()=>{
+    const updatePlan=vi.fn(async(p:RunPlan)=>{ current=p }).mockRejectedValueOnce(new Error('write refused'))
+    const d=new ContinuationDriver({...host,maxAutoContinues:1,updatePlan})
+    d.watchCi(42,async ()=>'Passing.')
+    await vi.advanceTimersByTimeAsync(0)
+    await expect(d.evaluate()).rejects.toThrow('write refused')
+    expect(host.nudges).toHaveLength(0)
+    await d.evaluate()
+    expect(updatePlan).toHaveBeenCalledTimes(2)
+    expect(current?.autoContinues).toBe(1)
+    expect(host.nudges[0][0]).toContain('run 42: Passing.')
+    d.dispose()
+  })
+
+  it.each(['steer','interrupt','cap'] as const)('honors %s during CI delivery and preserves only a valid watch',async change=>{
+    let limit=1
+    const d:ContinuationDriver=new ContinuationDriver({ ...host, get maxAutoContinues(){ return limit },
+      updatePlan: async p=>{
+        current=p
+        if(change==='steer') d.userMessage()
+        if(change==='interrupt') d.hold()
+        if(change==='cap') limit=0
+      }
+    })
+    d.watchCi(105,async ()=>'Review required.')
+    d.turnEnded(1)
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(host.nudges).toHaveLength(0)
+    d.turnEnded(2)
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(host.nudges).toHaveLength(change==='steer' ? 1 : 0)
+    if(change==='steer') expect(host.nudges[0][0]).toContain('run 105: Review required.')
+    d.dispose()
+  })
+
   it('keeps CI pending without spending turns, then resumes once with the result', async () => {
     const d = new ContinuationDriver(host)
     const poll = vi.fn(async (): Promise<string | undefined> => undefined)

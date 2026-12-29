@@ -7529,7 +7529,7 @@ export class RunManager {
     const active = this.runs.get(runId)
     if (!active?.session || !isOpenStatus(active.summary.status)) throw new Error('This run is not working, so there is no review to skip.')
     const note = typeof input.note === 'string' ? input.note.trim() : ''
-    await this.send(runId, note ? `${SKIP_REVIEW_TEXT}\n\nNote from the user: ${note}` : SKIP_REVIEW_TEXT)
+    await this.sendTurn(runId, note ? `${SKIP_REVIEW_TEXT}\n\nNote from the user: ${note}` : SKIP_REVIEW_TEXT, undefined, undefined, 'skip-review')
     active.emit({ type: 'log', runId, level: 'info', message: 'You chose to skip review.' })
   }
 
@@ -7550,7 +7550,7 @@ export class RunManager {
     const agent = typeof input.agentId === 'string' ? active.record.agents[input.agentId] : undefined
     if (!agent) throw new Error('That agent is not in this run.')
     if (agent.parentId === null) return this.send(runId, text)
-    await this.send(runId, `Message from the user for ${logText(agent.name)} (${logText(agent.handle ?? agent.id)}): ${text}`)
+    await this.sendTurn(runId, `Message from the user for ${logText(agent.name)} (${logText(agent.handle ?? agent.id)}): ${text}`)
   }
 
   /**
@@ -7578,7 +7578,7 @@ export class RunManager {
     const roleName = (agent.roleId ? project?.roles.find((r) => r.id === agent.roleId)?.name : undefined) ?? agent.roleSlug
     const name = logText(agent.name) || 'the agent'
     const brief = cleanBrief(agent.brief)
-    await this.send(runId, `The user asks you to give ${name}'s task to a new ${logText(roleName) || 'replacement'} agent${tier ? `, on the ${tier} tier` : ''}.${fencedAgentBrief(brief)}`)
+    await this.sendTurn(runId, `The user asks you to give ${name}'s task to a new ${logText(roleName) || 'replacement'} agent${tier ? `, on the ${tier} tier` : ''}.${fencedAgentBrief(brief)}`)
     active.emit({ type: 'log', runId, level: 'info', message: `You asked to retry ${name}.` })
   }
 
@@ -8224,11 +8224,13 @@ export class RunManager {
   }
 
   async send(runId: string, text: string, rawImages?: ImageAttachment[]): Promise<void> {
-    if (this.runs.get(runId)?.applyingPreferences) throw new Error('A run preference is changing.')
-    return this.sendTurn(runId, text, rawImages)
+    return this.sendTurn(runId, text, rawImages, undefined, 'primary')
   }
 
-  private async sendTurn(runId: string, text: string, rawImages?: ImageAttachment[], beforeDispatch?: () => void, delivery?: 'voice'): Promise<void> {
+  private async sendTurn(runId: string, text: string, rawImages?: ImageAttachment[], beforeDispatch?: () => void, delivery?: 'voice' | 'primary' | 'skip-review'): Promise<void> {
+    // Generated control notices and relayed messages use the same gates
+    // but cannot set or restore the user's output requirements.
+    if (!beforeDispatch && this.runs.get(runId)?.applyingPreferences) throw new Error('A run preference is changing.')
     this.refuseWhileQuitting()
     const active = this.runs.get(runId)
     // "Still starting" only while the run really is opening: a run that is finalizing without a session (a pre-launch budget
@@ -8243,7 +8245,7 @@ export class RunManager {
     const turn = active.userTurn = (active.userTurn ?? 0) + 1
     // Provider notifications can arrive before send resolves. Drop the
     // prior message lease before any event or RPC for this user turn.
-    active.sessionLoop?.steer()
+    active.sessionLoop?.steer(delivery === 'primary' ? text : undefined)
     active.emit({ type: 'run.status', runId, status: 'running' })
     // The user's message lifts an interrupt's hold (as ContinuationDriver.userMessage does in the adapter); peer
     // messages held meanwhile follow it, so the orchestrator reads the user first. A usage-limit hold lifts too.
@@ -8263,7 +8265,7 @@ export class RunManager {
             refused = true
             throw error
           }
-        }, delivery)
+        }, delivery === 'voice' ? delivery : undefined)
       } catch (error) {
         if (refused && !authorized && active.activityRevision === activity && active.session.settlement?.()?.rootIdle !== false &&
             active.summary.status === 'running' && this.runs.get(runId) === active && !active.finalizing && !active.userStopped && !active.spendStopped) {
@@ -8273,7 +8275,7 @@ export class RunManager {
       }
     } else await active.session.send(text, images.length ? images : undefined)
     if (turn !== active.userTurn || revision !== active.holdRevision || this.runs.get(runId) !== active || active.userStopped || active.finalizing) return
-    active.sessionLoop?.bindInput(text)
+    active.sessionLoop?.bindInput(text, delivery === 'primary' || delivery === 'skip-review' ? delivery : 'control')
     active.held = false
     active.limitHold = false
     active.limitTimer.set(false, Date.now())

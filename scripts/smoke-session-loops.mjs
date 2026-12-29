@@ -12,6 +12,8 @@
 // For a matched baseline, run this script and lib/adaptive-bench/*.mjs
 // with the same flags in an isolated db74a34f source checkout.
 // --adaptive-trial stable|change sends one synthetic follow-up. Add --holdout for alternate unseen fixtures.
+// Use --transfer to select the separate transfer cohort instead.
+// Use --lead-tier everyday|deep only with its exact approved lead model, explicit consent and budget.
 // Codex's dollar estimate is based on reported usage. It can lag the current turn and is not a provider-side cap.
 
 import { spawn, spawnSync } from 'node:child_process'
@@ -23,6 +25,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { tierTrial } from './lib/loop-bench/tier-trial.mjs'
 import { createLiveAdaptiveTrial, validateAdaptiveOptions } from './lib/adaptive-bench/live-trial.mjs'
+import { adaptiveRoutes } from './lib/adaptive-bench/lead-profile.mjs'
 import { followupSettlement } from './lib/adaptive-bench/settlement.mjs'
 import {
   createLiveMapTrial, mapClaudeMaxTurns, mapLiveModels, mapMaxBudget, mapMaxCalls, mapProjectId, mapRoleTools,
@@ -47,9 +50,9 @@ function parse(args) {
   for (let i = 0; i < args.length; i++) {
     const flag = args[i]
     check(!values.has(flag), 'invalid-arguments')
-    if (flag === '--yes' || flag === '--objective' || flag === '--engagement' || flag === '--goal-retry' || flag === '--holdout' || flag === '--explicit-values') values.set(flag, true)
+    if (flag === '--yes' || flag === '--objective' || flag === '--engagement' || flag === '--goal-retry' || flag === '--holdout' || flag === '--transfer' || flag === '--explicit-values') values.set(flag, true)
     else {
-      check(['--provider', '--model', '--budget', '--tier-trial', '--lead-effort', '--map-trial', '--map-dry-run', '--revision', '--adaptive-trial'].includes(flag) && args[i + 1] && !args[i + 1].startsWith('--'), 'invalid-arguments')
+      check(['--provider', '--model', '--budget', '--tier-trial', '--lead-effort', '--lead-tier', '--map-trial', '--map-dry-run', '--revision', '--adaptive-trial'].includes(flag) && args[i + 1] && !args[i + 1].startsWith('--'), 'invalid-arguments')
       values.set(flag, args[++i])
     }
   }
@@ -68,13 +71,16 @@ function parse(args) {
   check(values.get('--yes') === true && ['claude', 'codex'].includes(provider) &&
     typeof model === 'string' && /^[a-z0-9][a-z0-9.-]{1,80}$/.test(model) &&
     /^[0-9]+(?:\.[0-9]{1,3})?$/.test(rawBudget) && budget > 0 && budget <= maxBudget, 'consent-and-explicit-priced-budget-required')
+  const leadTier = values.get('--lead-tier')
+  check(leadTier === undefined || adaptiveRoutes[provider][leadTier] === model, 'invalid-adaptive-lead-model')
   check(process.env.CI !== 'true' && process.env.GITHUB_ACTIONS !== 'true', 'live-smoke-refused-in-ci')
   if (map) check(model === mapLiveModels[provider] && budget <= mapMaxBudget, 'map-model-or-budget-refused')
   const trial = values.get('--tier-trial')
   check(!trial || !values.has('--objective'), 'choose-one-live-test')
   const leadEffort = values.get('--lead-effort')
   check(!leadEffort || ((trial === 'goal' || adaptive) && ['low','medium','high'].includes(leadEffort)), 'invalid-lead-effort')
-  return { provider, model, budget, trial, leadEffort, goalRetry, objective: values.has('--objective'), kind, map, adaptive, holdout: values.has('--holdout') }
+  return { provider, model, budget, trial, leadEffort, leadTier, goalRetry, objective: values.has('--objective'), kind, map, adaptive,
+    holdout: values.has('--holdout'), transfer: values.has('--transfer') }
 }
 
 const task = {
@@ -187,11 +193,14 @@ function guardClaude({ ClaudeAdapter, ClaudeSession }, fail, trackChildProcess, 
   let launches = 0
   let requests = 0
   check(typeof build === 'function', 'claude-sdk-guard-unavailable')
-  if (map) {
+  if (map || adaptive?.strongerLead) {
     const handle = ClaudeSession.prototype.handle
     check(typeof handle === 'function', 'claude-result-telemetry-unavailable')
     ClaudeSession.prototype.handle = function (message) {
-      if (message?.type === 'result') {
+      if (adaptive?.strongerLead && !this.ctx.bridgedChild && message?.type === 'system' && message.subtype === 'init') {
+        try { adaptive.confirmLead(message.model) } catch (error) { fail('adaptive-lead-model-unconfirmed'); throw error }
+      }
+      if (map && message?.type === 'result') {
         captureUsage(message)
         telemetry.sdkOutcome = ['success','error_max_turns','error_max_budget_usd','error_during_execution'].includes(message.subtype)
           ? message.subtype : 'other'
@@ -429,8 +438,9 @@ async function runSmoke(options, telemetry) {
   const staffingTrial = trial ?? adaptive
   if (staffingTrial) check([...staffingTrial.allowed].every(id => builtinPrice(id)), 'unknown-trial-price')
   if (options.provider !== 'mock') {
-    check((options.provider === 'claude' ? /^claude-haiku-/ : /^gpt-(?:[\d.]+-(?:mini|nano)|5\.3-codex|6-luna)$/).test(options.model) &&
-      builtinPrice(options.model) !== null, 'model-must-be-low-cost-with-known-price')
+    const lowCostModel = options.provider === 'claude' ? /^claude-haiku-/ : /^gpt-(?:[\d.]+-(?:mini|nano)|5\.3-codex|6-luna)$/
+    check((adaptive?.strongerLead || lowCostModel.test(options.model)) && builtinPrice(options.model) !== null,
+      'model-must-be-low-cost-with-known-price')
   }
 
   const scratch = mkdtempSync(join(tmpdir(), 'orgai-loop-smoke-'))
@@ -728,6 +738,7 @@ async function runSmoke(options, telemetry) {
       telemetry.wallMs = saved?.summary.usage?.wallMs
       adaptive.snapshot(finalRecord, measuredAt, followupSettled)
       check(!telemetry.usageMismatches, 'adaptive-worker-usage-mismatch')
+      adaptive.checkLeadConfirmation()
       return { provider: options.provider, result: 'adaptive-measured', ...telemetry }
     }
     if (map) {

@@ -208,6 +208,22 @@ describe('purpose message', () => {
     expect(JSON.stringify(ctx.events)).not.toContain(BLOCK)
   })
 
+  it('confines the decision reminder to the model input and looks up only the actual user text', async () => {
+    const hint = 'Keep the earlier output requirements.'
+    const { ctx, session, knowledgeContext } = start({sessionLoop: {
+      reserve: () => undefined, command: () => '', completionRefusal: () => undefined, context: () => '',
+      next: () => undefined, delivered: () => {}, followupHint: text => text === 'Acme confirmed.' ? hint : undefined
+    }})
+    const q = await firstQuery()
+    await session.send('Acme confirmed.')
+    const messages = await delivered(q,2)
+    expect(messages[1]).toContain(hint)
+    expect(messages[1]?.indexOf(hint)).toBeLessThan(messages[1]!.indexOf(BLOCK))
+    expect(knowledgeContext).toHaveBeenLastCalledWith('Acme confirmed.', { agentId: ROOT_AGENT_ID, purpose: 'message' })
+    expect(userEntries(ctx.events)).toEqual(['Do it','Acme confirmed.'])
+    expect(JSON.stringify(ctx.events)).not.toContain(hint)
+  })
+
   it('a message with images and no text is skipped and still sent', async () => {
     const { session, knowledgeContext } = start()
     const q = await firstQuery()

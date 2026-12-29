@@ -830,6 +830,34 @@ live provider script spends tokens and requires explicit consent, a named model,
 - A native adapter failure alone cannot raise the model. A configured worktree check must return a concrete assertion failure on a returned attempt for a native automatic escalation. Re-evaluate changed plan estimates and explicit choices. A transition between native work and a specialist never transfers an escalation. The lead’s acceptance or correction of specialist work drives its separate, bounded reassessment.
 - Tested with the real controller in `sessionLoop.test.ts`, `sessionLoopHost.test.ts`, `staffingBook.test.ts` and adapter tests. The two HTTP gateway fixtures hold the first worker until the lead observes a waiting receipt. They use dummy credentials and local Databricks-style paths. They do not test enterprise transport, account entitlements or a deployed gateway.
 
+### Review recovery and delivery evidence (issue #120 follow-up)
+
+The live specialist's version and next action travel with its existing report to the lead. The adapter preserves the report receipt at the end. A model cannot obtain a new version or permissions by quoting a handoff. Late text for a previously empty report triggers a fresh review round. Do not apply observations from the empty report or an asynchronous source check across a replacement.
+
+`SessionLoop.reviewRecovery` replaces an ordinary continue only when a review was already requested and all actionable work depends on it. The lead gets one different recovery instruction. The controller suppresses further identical nudges and gives one status line while the review stays unchanged. Independent work, newly returned reports, resumed input, plan holds, CI watches and remaining budget keep their usual paths. A pending review never becomes accepted through this rule.
+
+`deliveryIntent.ts` reads explicit structure requirements from the user's request. It keeps bounded key fingerprints and primitive type hints in the live session. No field names or values are published in review guidance. `specialistReview.ts` can match distinct workers to separate valid fields when the user explicitly requests this. Structured comparisons apply before plan closure. The final prose is never edited by this check. Session data is discarded on disposal.
+
+`scripts/smoke-session-loops.mjs --transfer` selects a separate evaluation. It requires the existing named live account, consent and caps. The optional benchmark-only `--lead-tier` flag also requires the exact configured model and confirmation from the provider. Neither setting changes app defaults. Offline regression coverage is in `deliveryIntent.test.ts`, `sessionLoop.test.ts` and the adaptive benchmark tests.
+
+The optional post-answer review has a higher threshold than the staffing estimate. A size adjective alone can inform staffing without buying another provider turn. Risk, explicit verification, substantial scope and independent work still trigger the existing checks. A review cue can preserve an explicit JSON-only instruction. Avoid inferring a request for new reviews from a description of people who already reviewed the work.
+
+When a promised decision follows a request for distinct reviews, the lead can receive up to four earlier accepted version IDs and four conditional draft IDs. These stay within the current goal. Use `update_plan` for an order change. Replacing the plan recreates its steps and may invalidate the evidence for those steps. Earlier checks can be reconciled but never silently count as fresh reviews. Use `work.evidence = "pending"` on a step that depends on a promised input.
+
+### Unchanged blockers and pending CI
+
+Only a current interactive user promise can suppress a reminder on an explicitly blocked step. Check the entire dependency graph. A runnable or in-progress sibling, a returned report, a changed condition or a new user message must still get through. A blocked step without an evidence classification gets one clarification. Normal recovery continues for missing or conflicting evidence and for headless execution.
+
+A CI watch reserves one continuation before persisting the updated counter. Overlapping evaluations share the reservation. If a temporary card, report or rate limit appears, keep the result and deliver once the gates clear. Interruptions stop the watch. A rejected write releases the reservation. The adapter must not deliver a pending instruction after the user steers or interrupts during a plan write.
+
+Conflicting assignments return the current version and next action. Rejected mutations cannot take ownership. Never append a raw validator issue, input value, source record or worker output to a recovery message. `scripts/bench-verified-delivery.mjs` uses the real controllers with synthetic events to count pre-event calls and verify resumption.
+
+### Decision updates in the same session
+
+`RunManager.sendTurn` distinguishes a primary typed message from a relay, control notification, review skip or voice delivery. All still invalidate prior input references before dispatch. When the user explicitly promised a follow-up and a matching decision arrives, the session can send a short reminder alongside the real message. The reminder is bound to that pending send. It introduces no earlier text, raw output fields, extra paid turn or new authority. The transcript, project knowledge lookup and `inputLines` selection use the actual user text.
+
+The host binds new input only after successful delivery. An interruption or a later send invalidates the pending reminder. Explicit task replacement clears advice for the old goal. Skip Review suppresses optional review suggestions only after acknowledgement. It cannot waive the required-delegation gate or merge review. A read-only status query may follow a known previous revision to its current version. Mutations still require the exact version.
+
 ## Parallel-first runs and Plan first (2026-11-30)
 
 Spec: `docs/design/orchestration-efficiency.md` 4.2 "Parallel-first additions" and 4.2a "Plan first".

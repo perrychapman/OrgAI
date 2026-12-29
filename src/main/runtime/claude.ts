@@ -2292,7 +2292,8 @@ export class ClaudeSession implements RuntimeSession {
     }
     // The transcript entry is what the user typed; the knowledge block's own row follows it.
     this.transcript(ROOT_ID, userBlock(text, images))
-    const forModel = delivery === 'voice' ? composeFirstMessage(text, VOICE_CONVERSATION) : text
+    const forModel = composeFirstMessage(text,
+      delivery === 'voice' ? VOICE_CONVERSATION : this.ctx.sessionLoop?.followupHint?.(text))
     const body = withUserMessageKnowledge(forModel, userMessageKnowledge(this.ctx, text, (m) => this.log('warn', m)))
     const compose = (parts: string[]) => {
       const n = parts.length ? parts.join('\n\n') : null
@@ -3768,7 +3769,8 @@ export class ClaudeSession implements RuntimeSession {
     const summary = result.stopped ? `${report.handle} was stopped.` : result.ok ? `${report.handle} reported back.` : `${report.handle} failed.`
     if (result.stopped || this.held || this.capTripped || this.limited) this.holdNotice(message, summary)
     else {
-      this.notifyOrchestrator(message, 'Reading a report…', { summary })
+      const hint = report.parentAgentId === ROOT_ID && this.ctx.sessionLoop?.reportHint?.(report.agentId)
+      this.notifyOrchestrator(hint ? `Harness: ${hint}\n\n${message}` : message, 'Reading a report…', { summary })
       if (result.ok) this.ctx.delegation?.delivered(report.agentId)
     }
   }

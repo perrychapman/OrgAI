@@ -18,7 +18,7 @@ export async function loadRuntime(root) {
   return Object.assign({}, ...await Promise.all([
     source('main/runtime/sessionLoop.ts'), source('main/runtime/staffingBook.ts'),
     source('main/runtime/staffing.ts'), source('main/runtime/types.ts'), source('shared/defaults.ts'),
-    source('main/runtime/projectMemory.ts'), source('shared/learningRouter.ts')
+    source('main/runtime/projectMemory.ts'), source('shared/learningRouter.ts'), source('main/runtime/continuation.ts')
   ]))
 }
 

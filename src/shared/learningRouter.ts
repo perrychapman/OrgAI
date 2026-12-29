@@ -1,6 +1,21 @@
 import type { Observation, PickResult, TaskShape } from './learning'
 import type { StaffingGoal } from './types'
 
+function demandingScope(t: string): boolean {
+  return t.length > 1200 || /\b(complex|multiple|migration|across|redesign)\b/.test(t)
+}
+
+/** Staffing may plan for size. A size adjective in a short answer request
+ * (a product label, a font or an object) is weaker evidence for buying an
+ * extra turn after the lead has answered. Keep scope and risk independent. */
+export function directReviewSignal(text: string, ordered = false): boolean {
+  const task = classifyTask(text)
+  if (task.risky || task.parallel) return true
+  if (task.complexity !== 'complex') return false
+  return ordered || demandingScope(text.toLowerCase()) || /\blarge[- ]scale\b/i.test(text) ||
+    ['implementation','design','debugging','review'].includes(task.kind)
+}
+
 export function classifyTask(text: string): TaskShape {
   const t = text.toLowerCase()
   const kind: TaskShape['kind'] = /\b(review|audit|inspect)\b/.test(t) ? 'review'
@@ -11,7 +26,7 @@ export function classifyTask(text: string): TaskShape {
             : /\b(find|lookup|look up|search|locate)\b/.test(t) ? 'lookup' : 'general'
   return {
     kind,
-    complexity: t.length > 1200 || /\b(complex|large|multiple|migration|across|redesign)\b/.test(t) ? 'complex'
+    complexity: demandingScope(t) || /\blarge\b/.test(t) ? 'complex'
       : /\b(small|simple|minor|one-line|typo)\b/.test(t) ? 'small' : 'standard',
     risky: /\b(security|payment|production|delete|migration|credentials|privacy|permissions?|race|authentication|authorization|data loss)\b/.test(t),
     ambiguous: t.trim().length < 20 || /\b(maybe|somehow|unclear|unsure)\b/.test(t),

@@ -2130,7 +2130,8 @@ export class MockSession implements RuntimeSession {
     this.transcript(ROOT_AGENT_ID, images?.length ? { kind: 'user', text, images } : { kind: 'user', text })
     // Notices held while the run waited for the user come first, like the Claude adapter's.
     const notes = [...this.heldNotices.splice(0), ...this.hostHeld.splice(0)]
-    const body = withUserMessageKnowledge(text, userMessageKnowledge(this.ctx, text, (m) => this.log('warn', m)))
+    const forModel = composeFirstMessage(text, this.ctx.sessionLoop?.followupHint?.(text))
+    const body = withUserMessageKnowledge(forModel, userMessageKnowledge(this.ctx, text, (m) => this.log('warn', m)))
     this.deliveredMessages.push({ agentId: ROOT_AGENT_ID, text: notes.length ? `${notes.join('\n\n')}\n\n---\n${body}` : body })
     this.setState(ROOT_AGENT_ID, 'thinking', 'Thinking…')
     // An image-only message is still a turn; give the scripted reply something to echo.

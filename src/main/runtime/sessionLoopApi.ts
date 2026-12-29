@@ -60,6 +60,14 @@ export interface SessionLoopPort {
   /** One event, only while a handoff lacks a provider completion event. */
   watchHandoff?(wake: () => void, registered: boolean): (() => void) | undefined
   suggestSpecialists?(): boolean
+  /** Only an explicit promise of more input on the current user turn. */
+  expectsDecision?(): boolean
+  /** An advisory reminder on a matching user send. Never included in the text transcript. */
+  followupHint?(text: string): string | undefined
+  /** Public-safe status for the existing report delivery to the lead. */
+  reportHint?(agentId: string): string | undefined
+  /** A single recovery action when all immediate work awaits the same checks. */
+  reviewRecovery?(): { key: string; text: string; summary: string; activity: string } | undefined
   /** A single bounded reconciliation on the existing close-plan call. */
   reviewForClose?(summary: string): { check?: string; note?: string } | undefined
   /** A limited, tool-free first reply may warrant the existing plan reminder. */
