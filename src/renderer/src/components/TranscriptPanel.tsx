@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode } from 'react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, ArrowDown, BookOpen, CheckCircle2, Database, ExternalLink, Files, Info, MessageSquare, Pause, XCircle } from 'lucide-react'
+import { AlertTriangle, ArrowDown, BookOpen, CheckCircle2, ChevronRight, Database, ExternalLink, Files, Info, MessageSquare, Pause, XCircle } from 'lucide-react'
 import type { AgentInstance, TranscriptEntry, TranscriptMedia, TranscriptContentPart } from '@shared/types'
 import { isRunWindow } from '../lib/runKnowledge'
 import { useAppStore, useRunIndexes, type LogLine } from '../store/useAppStore'
@@ -23,6 +23,7 @@ import { useTranscriptFollow } from '../lib/useTranscriptFollow'
 import { useArrival } from '../lib/useArrival'
 import { useReducedMotion } from '../lib/canvas'
 import { kindIcon, showsWho } from '../lib/liveStream'
+import { isRoutineReceipt, transcriptCalls, visibleHandoffs, waitingHint } from '../lib/transcriptActivity'
 import { collapseSelfHelp, type SelfHelpRow } from '../lib/selfHelpRows'
 import { collapseKnowledgeWrites, readRowText, recallOutputText, type KnowledgeRow } from '../lib/knowledgeRun'
 import { openOutputInPane } from './outputs/pane/openOutputPane'
@@ -91,6 +92,8 @@ const ToolRow = memo(function ToolRow({
   input,
   label,
   result,
+  handoff,
+  repeated,
   running,
   arrive,
   head
@@ -100,6 +103,8 @@ const ToolRow = memo(function ToolRow({
   /** A sentence that needed the result (lib/knowledgeRun.ts labels). */
   label?: string
   result?: { content: string; isError: boolean }
+  handoff?: string
+  repeated: boolean
   running: boolean
   arrive?: boolean
   head?: ReactNode
@@ -109,13 +114,16 @@ const ToolRow = memo(function ToolRow({
   const failed = !!result && (result.isError || !!out?.failed)
   const hasDetail = (row.details && row.details !== '{}') || !!result
   const state = running ? 'running' : failed ? 'failed' : result ? 'done' : 'called'
+  const headline = out?.headline ? out.label : handoff ?? label ?? row.label
+  const secondary = result && !repeated && !out?.headline && !failed && !isRoutineReceipt(name, result.content) ? out?.label : undefined
   const line = (
     <>
       <ActivityIcon kind={kindIcon(row.kind)} failed={failed} />
-      <span className="tool-label stream-tool-label">{label ?? row.label}</span>
-      {out?.label && !failed && <span className="tool-label stream-tool-result">{out.label}</span>}
+      <span className={`tool-label stream-tool-label${handoff ? ' is-handoff' : ''}`}>{headline}</span>
+      {secondary && <span className="tool-label stream-tool-result">{secondary}</span>}
       {running && <span className="stream-tool-state is-running">Running</span>}
-      {failed && <span className="stream-tool-state is-failed">Failed</span>}
+      {failed && <span className="stream-tool-state is-failed">{out?.headline && out.failed ? 'Declined' : 'Failed'}</span>}
+      {hasDetail && <span className="stream-tool-cue"><Icon icon={ChevronRight} size="xs" /></span>}
     </>
   )
   return (
@@ -446,17 +454,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [firstSession, runId])
 
-  const toolNames = useMemo(() => {
-    const m = new Map<string, string>()
-    for (const e of entries) if (e.block.kind === 'tool_use') m.set(e.block.id, e.block.name)
-    return m
-  }, [entries])
-  // A tool call and its plain result are one row (N10): the result's output sits inside the call's disclosure.
-  const results = useMemo(() => {
-    const m = new Map<string, TranscriptEntry>()
-    for (const e of entries) if (e.block.kind === 'tool_result') m.set(e.block.toolUseId, e)
-    return m
-  }, [entries])
+  const pairs = useMemo(() => transcriptCalls(items), [items])
   // One skill load is one row: the harness "Loaded skill <name>" row stands for the load_skill call and its result.
   const skillLoads = useMemo(() => collapseSkillLoads(entries), [entries])
   // One knowledge write is one row too (docs/design/knowledge.md section 7).
@@ -469,13 +467,14 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
   const merged = (e: TranscriptEntry): boolean =>
     e.block.kind === 'tool_result' &&
     !e.block.parts?.some((part) => part.type === 'media') &&
-    toolNames.has(e.block.toolUseId) &&
+    pairs.nameFor.has(e) &&
     !outputCalls.rows.has(e.id) &&
     !outputCalls.hidden.has(e.id)
   const shown = (e: TranscriptEntry): boolean =>
     (e.block.kind === 'tool_result' && !!e.block.parts?.some((part) => part.type === 'media')) ||
     ((showThinking || e.block.kind !== 'thinking') && !skillLoads.hidden.has(e.id) && !knowledge.hidden.has(e.id) && !selfHelp.hidden.has(e.id) && !outputCalls.hidden.has(e.id) && !merged(e))
   const visible = entries.filter(shown)
+  const handoffs = visibleHandoffs(runId, runAgents, pairs, visible)
 
   // Arrival (motion.md 2.2, 3.11): only rows appended to the newest session while the user follows the end rise in; bursts of more than 6, chain loads, run switches and the first paint never do.
   const newestStart = items.findIndex((i) => i.kind === 'divider' && i.divider.runId === runId)
@@ -502,6 +501,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
   const before = all[start - 1]
   const after = all[start + WINDOW_SIZE]
   const marks = (lines ?? []).filter(l =>
+    !(l.kind === 'handoff' && handoffs.represented.has(l.key)) &&
     (!before || before.kind !== 'entry' || before.runId !== runId || l.at > before.entry.at) &&
     (!after || (after.kind === 'entry' && after.runId === runId && l.at <= newestTimes[newestTimes.length - 1])))
   for (const l of marks.sort((a, b) => a.at - b.at).slice(-WINDOW_SIZE)) {
@@ -604,7 +604,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
           rows.push(<SelfHelpRowView key={e.id} row={sRow} arrive={arrive(e.id)} />)
           return
         }
-        const result = results.get(b.id)
+        const result = pairs.resultFor.get(e)
         const running = !result && runAgents?.[e.agentId]?.state === 'tool' && item.runId === runId
         rows.push(
           <ToolRow
@@ -613,6 +613,8 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
             name={b.name}
             input={b.input}
             label={knowledge.labels.get(e.id) ?? selfHelp.labels.get(e.id)}
+            handoff={handoffs.labels.get(e)}
+            repeated={handoffs.repeated.has(e)}
             result={result && result.block.kind === 'tool_result' && merged(result) ? result.block : undefined}
             running={running}
             head={head}
@@ -622,7 +624,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
       }
       case 'tool_result': {
         if (b.parts?.some((part) => part.type === 'media')) {
-          rows.push(<ToolResultRow key={e.id} arrive={arrive(e.id)} toolName={toolNames.get(b.toolUseId)} content={b.content} parts={b.parts} isError={b.isError} />)
+          rows.push(<ToolResultRow key={e.id} arrive={arrive(e.id)} toolName={pairs.nameFor.get(e)} content={b.content} parts={b.parts} isError={b.isError} />)
           return
         }
         const oRow = outputCalls.rows.get(e.id)
@@ -630,7 +632,7 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
           rows.push(<OutputWriteRowView key={e.id} arrive={arrive(e.id)} row={oRow} body={outputCalls.body.get(e.id)} runId={item.runId} tabRunId={runId} />)
           return
         }
-        rows.push(<ToolResultRow key={e.id} arrive={arrive(e.id)} toolName={toolNames.get(b.toolUseId)} content={b.content} parts={b.parts} isError={b.isError} />)
+        rows.push(<ToolResultRow key={e.id} arrive={arrive(e.id)} toolName={pairs.nameFor.get(e)} content={b.content} parts={b.parts} isError={b.isError} />)
         return
       }
       case 'system': {
@@ -661,6 +663,18 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
         }
         const skillName = harness ? b.text.match(/^Loaded skill (.+)$/)?.[1] : undefined
         const skillBody = skillName ? skillLoads.body.get(e.id) : undefined
+        if (waitingHint(e)) {
+          rows.push(
+            <div key={e.id} className={`entry system stream-line harness${arriveClass(arrive(e.id))}`}>
+              <Icon icon={Info} size="sm" />
+              <details className="entry-detail tool-main">
+                <summary>One report in progress</summary>
+                <pre>{b.text}</pre>
+              </details>
+            </div>
+          )
+          return
+        }
         // Harness lines (nudges, hand-offs, limit notices) and in-run agent messages are quiet rows; the full text sits behind a disclosure.
         rows.push(
           <div key={e.id} className={`entry system stream-line${harness ? ' harness' : ''}${arriveClass(arrive(e.id))}`}>
@@ -719,7 +733,16 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
   return (
     <div className="conversation-body" data-testid="conversation-transcript">
       <span className="sr-only" role="status">{pageNotice}</span>
-      <div ref={listRef} onScroll={event => {
+      <div ref={listRef} onFocusCapture={event => {
+        // Like a pointer press on a disclosure, keyboard focus means the
+        // reader wants to stay here while the content changes height.
+        if (event.target.closest('summary')) follow.holdHere()
+      }} onKeyDown={event => {
+        if (!(event.target instanceof Element) || !event.target.closest('summary')) return
+        if (event.key === 'Enter' || event.key === ' ') follow.holdHere()
+        // Keep the chart's window-wide Space-to-pan handler from cancelling activation.
+        if (event.key === ' ') event.stopPropagation()
+      }} onScroll={event => {
         const el = event.currentTarget
         const delta = el.scrollTop - lastTop.current
         lastTop.current = el.scrollTop

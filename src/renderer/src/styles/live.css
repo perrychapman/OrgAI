@@ -1330,6 +1330,7 @@ html[data-resizing] .live-split {
   cursor: default;
 }
 details.stream-tool > summary.stream-tool-line {
+  min-height: 28px;
   cursor: pointer;
   list-style: none;
 }
@@ -1352,6 +1353,32 @@ details.stream-tool > summary.stream-tool-line:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-primary);
+}
+.stream-tool-result {
+  min-width: 0;
+  max-inline-size: min(45%, 32ch);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stream-tool-cue {
+  flex: none;
+  display: inline-flex;
+}
+details.stream-tool[open] > summary .stream-tool-cue {
+  transform: rotate(90deg);
+}
+.stream-tool-label.is-handoff {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+details.stream-tool[open] .stream-tool-label,
+.stream-tool-line:not(summary) .stream-tool-label {
+  display: block;
+  white-space: normal;
+  overflow: visible;
 }
 .stream-tool-state {
   flex: none;

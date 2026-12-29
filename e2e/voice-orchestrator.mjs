@@ -246,6 +246,12 @@ try {
   await by('jarvis-agent').nth(5).waitFor()
   await sleep(550)
   await shot('branches')
+  const summaries = page.locator('.live-stream summary.stream-tool-line .stream-tool-label')
+  const top = (await summaries.allTextContents()).filter(s => /^Handed work to (build|review)\b/i.test(s))
+  check(top.length === 2 && top.some(s => /checking the latest build/i.test(s)) &&
+    top.some(s => /reviewing recent changes/i.test(s)), 'Both root handoffs retain their own assignment')
+  check(await page.locator('[data-testid=stream-handoff]').filter({ hasText: /handed work to (build|review)\b/i }).count() === 0,
+    'The same handoff is never announced a second time above or below its tool row')
   check(await page.locator('.jarvis-wires [data-from=build]').count()===2 &&
     await page.locator('.jarvis-wires [data-from=review]').count()===2,
     'Nested reports branch from their actual managers')

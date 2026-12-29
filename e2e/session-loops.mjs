@@ -121,6 +121,90 @@ try {
     'a second assignment reused that method and succeeded on its first attempt')
   check(done.sessionLoop.methods === 1 && done.sessionLoop.reuses === 1, 'a single checked method served both regions')
   check(done.summary.overrides?.proactive !== false && !done.roster, 'temporary profiles do not rewrite the roster')
+  const conversationTab = page.locator('[data-testid=side-tab-transcript]:visible,[data-testid=run-tab-conversation]:visible').first()
+  await conversationTab.click()
+  const stream = page.locator('.live-stream:visible').first()
+  const receipt = stream.locator('summary.stream-tool-line').filter({ hasText: 'Plan saved' }).first()
+  if (process.env.ORGAI_HANDOFF_SHOTS === '1') {
+    await stream.waitFor()
+    await page.screenshot({ path: 'e2e/shots/activity-' + (engagement ? 'engagement' : 'code') + '-overview.png', animations:'disabled' })
+  }
+  await receipt.waitFor()
+  check((await stream.locator('summary.stream-tool-line').allTextContents()).every(text =>
+    !/specialist prepare|complete_plan|Start independent work|Specialist request recorded/i.test(text)),
+    'Plan and specialist rows keep operating instructions in details')
+  check(await stream.locator('summary.stream-tool-line').filter({ hasText: 'Specialist assignment' }).count() >= 2,
+    'Each separate assignment has a readable label')
+  check(await stream.locator('summary.stream-tool-line').filter({ hasText: 'Started “Southern totals”' }).count() === 1,
+    'A temporary specialist uses its name once without a generated handle')
+  const focusReceipt = async () => {
+    await receipt.focus()
+    await page.keyboard.press('Space')
+    const details = await receipt.evaluate(el => ({
+      shown: el.parentElement.open, labelled: !!el.innerText.trim(),
+      instruction: el.parentElement.querySelector('.stream-tool-body')?.textContent.includes('complete_plan'),
+      cue: el.querySelector('.stream-tool-cue svg')?.getBoundingClientRect().width > 0,
+      height: el.getBoundingClientRect().height
+    }))
+    check(details.shown && details.labelled && details.instruction && details.cue && details.height >= 24,
+      'A labelled disclosure shows original plan instructions with the keyboard', JSON.stringify(details))
+    await page.keyboard.press('Enter')
+    check(await receipt.evaluate(el => !el.parentElement.open && document.activeElement === el),
+      'Closing the receipt returns to the same summary')
+  }
+  await focusReceipt()
+  if (process.env.ORGAI_HANDOFF_SHOTS === '1') {
+    for (const appearance of ['light','dark']) {
+      await setThemeAndWait(page, appearance)
+      await stream.evaluate(el => { el.style.maxInlineSize = '320px' })
+      await focusReceipt()
+      await receipt.evaluate(el => el.scrollIntoView({ block:'center' }))
+      await sleep(160)
+      const measured = await stream.evaluate(el => {
+        const rows = [...el.querySelectorAll('summary.stream-tool-line')]
+        const focus = rows.find(e => e === document.activeElement)
+        const style = focus && getComputedStyle(focus)
+        const rect = focus?.querySelector('.stream-tool-cue')?.getBoundingClientRect()
+        return {
+          width: el.clientWidth,
+          text: focus && getComputedStyle(focus.querySelector('.stream-tool-label')).color,
+          ring: style?.outlineColor,
+          at: rect && [Math.round(rect.left-4), Math.round(rect.top+rect.height/2)],
+          visible: rect && rect.top >= el.getBoundingClientRect().top && rect.bottom <= el.getBoundingClientRect().bottom,
+          scale: devicePixelRatio,
+          overflow: Math.max(...rows.map(e => e.scrollWidth - e.clientWidth)),
+          focus: style?.outlineStyle,
+          min: Math.min(...rows.map(e => e.getBoundingClientRect().height))
+        }
+      })
+      console.log('Transcript geometry', appearance, JSON.stringify(measured))
+      check(measured.visible && measured.focus === 'solid' && measured.width > 0 && measured.width <= 320 && measured.overflow <= 1 && measured.min >= 24,
+        'Tool rows fit a 320px conversation in ' + appearance, JSON.stringify(measured))
+      await page.screenshot({ path: 'e2e/shots/activity-' + (engagement ? 'engagement-' : 'code-') + appearance + '.png', animations:'disabled' })
+      await stream.evaluate(el => { el.style.maxInlineSize = '' })
+    }
+    const zoom = factor => app.evaluate(({ BrowserWindow }, value) =>
+      BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(value), factor)
+    try {
+      await zoom(2)
+      await sleep(400)
+      if (!await stream.isVisible()) {
+        const show = page.getByRole('button',{name:'Show run panel',exact:true})
+        if (await show.isVisible()) await show.click()
+        else await T('dock-show').click({timeout:t(3000)})
+      }
+      if (!await stream.isVisible()) await conversationTab.click({timeout:t(3000)})
+      await focusReceipt()
+      const fit = await receipt.evaluate(el => el.scrollWidth <= el.clientWidth + 1)
+      check(fit, 'The plan receipt opens and closes at 200% zoom')
+    } finally {
+      await zoom(1)
+      await sleep(400)
+      const agents = page.getByRole('button', { name:'Show agents', exact:true })
+      if (await agents.isVisible()) await agents.click()
+    }
+  }
+  await openPlan()
   await T('session-specialist').nth(1).waitFor()
   check(await T('session-specialist').count() === 2, 'details show both assignments')
   check(await page.locator('[data-plan-step-id="p2"] [data-testid=session-specialist]').count() === 1, 'assignment is in its plan step')

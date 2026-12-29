@@ -405,6 +405,33 @@ try {
     id, at: Date.now(), agentId: 'root', block: { kind: 'text', text }
   } })
   await push({ type: 'run.status', runId, status: 'running' })
+  // These are real renderer events in the disposable mock window. A refused
+  // close can be a successful transport call. Preserve its outcome and detail.
+  async function closeReceipt(id, content, isError = false) {
+    const append = block => push({ type: 'transcript', runId, entry: {
+      id: id + block.kind, agentId: 'root', at: Date.now(), block
+    } })
+    await append({ kind: 'tool_use', id, name: 'mcp__orgai__complete_plan', input: { summary: 'Check deliveries' } })
+    await append({ kind: 'tool_result', toolUseId: id, content, isError })
+  }
+  await closeReceipt('paused-plan', 'WAITING Plan still active. s1.1 running. Continue independent work or end this turn.')
+  await closeReceipt('changed-plan', 'RECHECK Plan still active. Check the latest supplier response. Then complete the plan.')
+  await closeReceipt('failed-plan', 'The connection was interrupted. Open the plan and try again.', true)
+  const activities = page.locator('.live-stream summary.stream-tool-line')
+  await activities.filter({ hasText:'Waiting for reports' }).last().waitFor()
+  await activities.filter({ hasText:'Plan needs review' }).last().waitFor()
+  const failure = activities.filter({ hasText:'Plan completion request' }).filter({ hasText:'Failed' }).last()
+  await failure.waitFor()
+  check(!/Plan marked complete|Give the user|independent work/.test((await activities.allTextContents()).slice(-3).join(' ')),
+    'Pending, changed and failed close requests do not announce a completed plan or expose control instructions')
+  await failure.focus()
+  await failure.press('Enter')
+  check(await failure.evaluate(el => el.parentElement.open && el.parentElement.querySelector('.is-failed:is(pre)')?.textContent.includes('try again')),
+    'Failure details remain available by keyboard')
+  await failure.press('Space')
+  check(await failure.evaluate(el => !el.parentElement.open && document.activeElement === el),
+    'Closing a failure keeps keyboard focus on the disclosure')
+  await shot('plan-outcomes')
   await leadText('early', 'Old update that should stay silent.')
   await leadText('another', 'I compared the bids.')
   await push({ type: 'plan.updated', runId, plan: {

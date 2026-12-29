@@ -111,6 +111,12 @@ export function bareToolName(name: string): string {
   return m ? m[1] : name
 }
 
+/** Codex records the launch marker in the public description slot. It
+ * addresses the harness and should never be presented as the assignment. */
+export function isSpecialistMarker(value: unknown): boolean {
+  return typeof value === 'string' && /^\s*@specialist\b/i.test(value)
+}
+
 /** Turns a snake_case or CamelCase tool name into words: "list_agents" -> "list agents". */
 export function toolWords(name: string): string {
   return bareToolName(name)
@@ -190,6 +196,21 @@ export function humanizeToolUse(name: string, input: unknown): ToolRow {
   const row = (kind: ToolKind, label: string): ToolRow => ({ kind, label, details })
   const path = str(i.file_path) ?? str(i.path) ?? str(i.notebook_path)
 
+  if (/^(?:mcp__orgai__|orgai[./_])?specialist$/.test(name)) {
+    switch (i.action) {
+      case 'prepare': return row('agent', 'Specialist assignment')
+      case 'revise': return row('agent', 'Assignment change')
+      case 'guide': return row('message', 'Specialist feedback')
+      case 'release': return row('agent', 'Specialist start request')
+      case 'accept': return row('agent', 'Report review')
+      case 'retry': return row('agent', 'Specialist retry')
+      case 'retire': return row('agent', 'Request to end assignment')
+      case 'status': return row('agent', 'Specialist status')
+      case 'models': return row('agent', 'Available models')
+      default: return row('agent', 'Specialist request')
+    }
+  }
+
   switch (bare) {
     case 'ask_user': {
       const first = Array.isArray(i.questions) ? i.questions[0] : undefined
@@ -204,7 +225,7 @@ export function humanizeToolUse(name: string, input: unknown): ToolRow {
     case 'orgai_update_plan':
       return row('plan', 'Updated the plan')
     case 'complete_plan':
-      return row('plan', 'Marked the plan complete')
+      return row('plan', 'Plan completion request')
     case 'mark_blocked':
       return row('plan', str(i.reason) ? `Reported a blocker: ${clip(str(i.reason)!)}` : 'Reported a blocker')
     case 'request_permission_rules':
@@ -249,6 +270,7 @@ export function humanizeToolUse(name: string, input: unknown): ToolRow {
     case 'Agent':
     case 'Task':
     case 'spawn_agent': {
+      if (isSpecialistMarker(i.description)) return row('agent', 'Specialist start request')
       const who = str(i.name) ?? str(i.subagent_type)
       const what = str(i.description)
       return row('agent', who ? `Handed work to ${who}${what ? `: ${clip(what, 80)}` : ''}` : what ? `Handed off: ${clip(what, 80)}` : 'Handed work to a report')
@@ -308,9 +330,47 @@ export interface ResultRow {
   full: string | null
   /** The tool answered a refusal ("REFUSED: ..."): shown in the error style although the call itself did not fail. */
   failed?: true
+  /** The outcome is the complete headline when the call and result share a row. */
+  headline?: true
 }
 
-const PLAN_TOOLS = new Set(['set_plan', 'update_plan', 'orgai_update_plan'])
+// Only OrgAI's own receipts have this grammar. A third-party MCP tool can
+// have the same short name. Unknown text must never turn into a success.
+function planOutcome(name: string, text: string): ResultRow | undefined {
+  const tool = name.replace(/^(?:mcp__orgai__|orgai[./_])/, '')
+  if (tool !== 'set_plan' && tool !== 'update_plan' && tool !== 'complete_plan') return
+  const outcome = (label: string): ResultRow => ({ label, full: label === text ? null : text, headline: true })
+  if (/^REFUSED\b/.test(text)) {
+    const reason = text.replace(/^REFUSED:?\s*/, '')
+    const label = /^reports are still running\b/i.test(reason)
+      ? 'Waiting for reports'
+      : reason ? `Plan request declined · ${clip(reason, 86)}` : 'Plan request declined'
+    return { ...outcome(label), failed: true }
+  }
+  if (/^RECHECK\b/.test(text)) return outcome('Plan needs review')
+  if (/^WAITING\b/.test(text)) return outcome('Waiting for reports')
+  if (/^NOT APPROVED: the user did not answer\b/.test(text)) return outcome('Plan approval unanswered')
+  if (/^REVISE\. The user asked for changes\b/.test(text)) return outcome('Plan changes requested')
+  if (/^APPROVED by the user\./.test(text)) return outcome('Plan approved')
+  if (/^There is no plan (?:yet|to complete)\./.test(text)) return outcome('No active plan')
+  if (/^No approved plan:/.test(text)) return outcome('Plan approval needed')
+
+  if (tool === 'complete_plan' && /^Plan marked complete\./.test(text)) {
+    if (text.includes('failing its required delegation')) return outcome('Plan closed with missing reports')
+    if (text.includes('not marked done')) return outcome('Plan closed with unfinished steps')
+    const more = text.replace(/^Plan marked complete\.(?: Give the user your final report(?: now)?\.)?/, '').trim()
+    return outcome(more ? 'Plan closed with notes' : 'Plan marked complete')
+  }
+  if (tool === 'set_plan' && /^Plan saved\b/.test(text)) return outcome('Plan saved')
+  if (tool !== 'update_plan' || !/^(?:Updated:|Nothing changed\.)/.test(text)) return
+  const changed = text.startsWith('Updated:')
+  if (text.includes('Unknown step ids:')) return outcome(changed ? 'Some plan steps were unknown' : 'Unknown plan steps')
+  const label = text.includes('The plan is active again.') ? 'Plan reopened' : changed ? 'Plan updated' : 'Plan unchanged'
+  // Read only the controller's count. Later coordination notes can quote arbitrary data.
+  const progress = /^(?:Updated: [^.]+|Nothing changed)\.(?: The plan is active again\.)? (?:Progress: )?(\d+)(?:\/| of )(\d+) done\./.exec(text)
+  return outcome(progress ? `${label} · ${progress[1]} of ${progress[2]} done` : label)
+}
+
 const KNOWLEDGE_TOOLS = new Set<string>([KNOWLEDGE_TOOL, ENGAGEMENT_CONTEXT_TOOL, KNOWLEDGE_RECALL_TOOL])
 
 /** "Looked up 4 kinds" from a vocabulary result: the kind lines between "kinds in use:" and "relations in use". */
@@ -373,6 +433,15 @@ export function humanizeToolResult(toolName: string | undefined, content: string
   if (!text && !isError) return null
   const multi = text.length > 100 || text.includes('\n')
   if (isError) return { label: `Failed: ${resultSummary(text, true)}`, full: multi ? text : null }
+  // Older transcripts can contain the wire status instead of the current
+  // fixed specialist receipt. Never summarize the embedded assignment.
+  if (toolName && /^(?:mcp__orgai__|orgai[./_])?specialist$/.test(toolName)) {
+    if (/^REFUSED\b/.test(text)) return { label:'Specialist request declined.', full:text, failed:true, headline:true }
+    if (/^WAITING\b/.test(text)) return { label:'Waiting for the specialist.', full:text, headline:true }
+    if (/^RECHECK\b/.test(text)) return { label:'Updated inputs need a fresh check.', full:text, headline:true }
+  }
+  const plan = toolName && planOutcome(toolName, text)
+  if (plan) return plan
   const bareName = toolName ? bareToolName(toolName) : undefined
   if (bareName && KNOWLEDGE_TOOLS.has(bareName)) {
     // The mock writes the bare tool name, the Claude adapter the mcp__orgai__ one: both are the harness's.
@@ -386,9 +455,7 @@ export function humanizeToolResult(toolName: string | undefined, content: string
     if (/^(approved|granted)\b/i.test(text)) label = 'Approved'
     else if (/^(denied|rejected|declined)\b/i.test(text)) label = 'Denied'
     else if (bare === 'ask_user') label = 'Answered'
-    else if (bare === 'complete_plan') label = 'Plan marked complete'
     else if (bare === 'mark_blocked') label = 'Blocker reported'
-    else if (PLAN_TOOLS.has(bare)) label = 'Plan saved'
     else if (bare === 'list_skills') label = 'Skills listed'
     else if (bare === 'load_skill') label = 'Skill text returned'
     if (label) return { label, full: text === label ? null : text }

@@ -145,6 +145,57 @@ describe('helpers', () => {
   })
 })
 
+describe('team activity in the conversation and terminal', () => {
+  it.each(['complete_plan', 'mcp__orgai__complete_plan'])('keeps %s requests distinct from outcomes', (name) => {
+    expect(humanizeToolUse(name, {}).label).toBe('Plan completion request')
+    for (const [text, label] of [
+      ['WAITING Plan still active. s1.2 running. Continue independent work or end this turn.', 'Waiting for reports'],
+      ['RECHECK Plan still active. Check the new input. Then complete the plan.', 'Plan needs review'],
+      ['There is no plan to complete. Give the user your final report.', 'No active plan'],
+      ['Plan marked complete. Give the user your final report now.', 'Plan marked complete'],
+      ['Plan marked complete. Give the user your final report now. Note: p2 was not marked done; say why in the report.', 'Plan closed with unfinished steps'],
+      ['Plan marked complete. Give the user your final report now. The run is recorded as failing its required delegation.', 'Plan closed with missing reports'],
+      ['Plan marked complete. Give the user your final report now. Review gap.', 'Plan closed with notes']
+    ]) expect(humanizeToolResult(name,text,false)).toMatchObject({ label, full:text, headline:true })
+    expect(humanizeToolResult(name, 'REFUSED: reports are still running. The plan stays active.', false)).toMatchObject({ label:'Waiting for reports', failed:true })
+    expect(humanizeToolResult(name, 'REFUSED: individual checks are still missing.', false)?.label).toContain('individual checks')
+    expect(humanizeToolResult(name, 'Unexpected response', false)?.label).toBe('Unexpected response')
+    expect(humanizeToolResult(name, 'Plan marked complete.', true)?.label).toMatch(/^Failed/)
+  })
+  it.each(['update_plan', 'orgai_update_plan', 'mcp__orgai__update_plan'])('shows progress without the next instruction on %s', (name) => {
+    const text = 'Updated: p1 done. 1/2 done. Start independent work now with specialist prepare.'
+    expect(humanizeToolResult(name,text,false)).toMatchObject({label:'Plan updated · 1 of 2 done',full:text,headline:true})
+    expect(humanizeToolResult(name,'Updated: p2 done. Progress: 2 of 2 done. Every step is done or skipped.',false)?.label).toBe('Plan updated · 2 of 2 done')
+    expect(humanizeToolResult(name,'Nothing changed. Unknown step ids: p3. 0/2 done.',false)?.label).toBe('Unknown plan steps')
+    expect(humanizeToolResult(name,'Updated: p1 done. Unknown step ids: p2. 1/2 done.',false)?.label).toBe('Some plan steps were unknown')
+    expect(humanizeToolResult(name,'Updated: p1 updated. The plan is active again. 1/2 done.',false)?.label).toBe('Plan reopened · 1 of 2 done')
+    expect(humanizeToolResult(name,'Nothing changed. 1/2 done.',false)?.label).toBe('Plan unchanged · 1 of 2 done')
+  })
+  it('keeps approval outcomes distinct, including a decision that was never answered', () => {
+    for (const [text,label] of [
+      ['Plan saved (p1–p3). Update progress and estimates together.', 'Plan saved'],
+      ['APPROVED by the user. Plan saved (p1).', 'Plan approved'],
+      ['REVISE. The user asked for changes. The plan was not saved.', 'Plan changes requested'],
+      ['NOT APPROVED: the user did not answer. The plan was not saved.', 'Plan approval unanswered'],
+      ['REFUSED: only the lead can save a plan.', 'Plan request declined · only the lead can save a plan.']
+    ]) expect(humanizeToolResult('mcp__orgai__set_plan',text,false)).toMatchObject({label,full:text,headline:true})
+    expect(humanizeToolResult('mcp__orgai__set_plan','There is already a plan.',false)?.label).toBe('There is already a plan.')
+    expect(humanizeToolResult('mcp__other__complete_plan','RECHECK external status',false)).toEqual({label:'RECHECK external status',full:null})
+    expect(humanizeToolResult('mcp__other__update_plan','Updated: p1 done. 1/2 done.',false)?.label).toBe('Updated: p1 done. 1/2 done.')
+  })
+  it('labels only the recorded specialist action, without inventing its outcome', () => {
+    expect(humanizeToolUse('Agent', { name:'totals-s1-1', description:'@specialist s1.1' }).label).toBe('Specialist start request')
+    expect(humanizeToolUse('specialist',{action:'prepare'}).label).toBe('Specialist assignment')
+    expect(humanizeToolUse('mcp__orgai__specialist',{action:'accept'}).label).toBe('Report review')
+    expect(humanizeToolUse('specialist',{action:'__proto__'}).label).toBe('Specialist request')
+    expect(humanizeToolResult('specialist','Waiting for the specialist.',false)?.label).toBe('Waiting for the specialist.')
+    expect(humanizeToolResult('specialist','Specialist request declined.',true)?.label).toMatch(/^Failed/)
+    expect(humanizeToolResult('mcp__orgai__specialist','RECHECK unverified draft',false)?.label).toBe('Updated inputs need a fresh check.')
+    expect(humanizeToolResult('specialist','WAITING s1.2 is running',false)?.label).toBe('Waiting for the specialist.')
+    expect(humanizeToolResult('specialist','REFUSED: assignment changed',false)).toMatchObject({failed:true,label:'Specialist request declined.'})
+  })
+})
+
 describe('humanizeToolResult', () => {
   it('shows harness results as short outcomes with the full text behind a disclosure', () => {
     const r = humanizeToolResult('mcp__orgai__request_permission_rules', 'APPROVED. Continue with the task now.', false)
