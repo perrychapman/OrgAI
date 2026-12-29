@@ -405,6 +405,18 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
     contentKey: `${lastEntryId ?? ''}|${partial?.length ?? 0}|${tailKey ?? ''}`,
     reducedMotion: reduced
   })
+  // Jump to latest takes space from the list. Keep the active disclosure
+  // above it without moving the rest of the page or stealing focus.
+  useLayoutEffect(() => {
+    const list = listRef.current
+    const summary = document.activeElement
+    if (!follow.away || !list || !summary?.matches('summary') || !list.contains(summary)) return
+    const edge = list.getBoundingClientRect()
+    const row = summary.getBoundingClientRect()
+    if (row.bottom > edge.bottom - 3) list.scrollTop += row.bottom - edge.bottom + 3
+    else if (row.top < edge.top + 3) list.scrollTop -= edge.top - row.top + 3
+  }, [follow.away])
+
   // Keep a surviving visible row stationary even when both ends of the window change.
   const page = (direction: number, keyboard = false): void => {
     const el = listRef.current
@@ -734,12 +746,19 @@ export default function TranscriptPanel({ runId, agent, entries: ownEntries, fee
     <div className="conversation-body" data-testid="conversation-transcript">
       <span className="sr-only" role="status">{pageNotice}</span>
       <div ref={listRef} onFocusCapture={event => {
-        // Like a pointer press on a disclosure, keyboard focus means the
-        // reader wants to stay here while the content changes height.
-        if (event.target.closest('summary')) follow.holdHere()
+        // Hold an older receipt if following the end would put it out of view.
+        // Tabbing through visible summaries must not insert Jump to latest
+        // between the keyboard user and a pinned decision.
+        const summary = event.target.closest('summary')
+        // The native pointer handler already owns mouse and touch scrolling.
+        if (!summary?.matches(':focus-visible')) return
+        const list = event.currentTarget
+        const bottom = list.scrollHeight - list.clientHeight
+        if (bottom > 0 && summary.getBoundingClientRect().top < list.getBoundingClientRect().top + bottom - list.scrollTop) {
+          follow.holdHere()
+        }
       }} onKeyDown={event => {
         if (!(event.target instanceof Element) || !event.target.closest('summary')) return
-        if (event.key === 'Enter' || event.key === ' ') follow.holdHere()
         // Keep the chart's window-wide Space-to-pan handler from cancelling activation.
         if (event.key === ' ') event.stopPropagation()
       }} onScroll={event => {

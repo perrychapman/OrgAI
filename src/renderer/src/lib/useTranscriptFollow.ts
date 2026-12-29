@@ -197,6 +197,7 @@ export function useTranscriptFollow(opts: TranscriptFollowOptions): TranscriptFo
       stamp()
       if (dir === 'up' && el.scrollTop > 0) release()
     }
+    let disclosurePress: AbortController | undefined
     const onPointerDown = (e: PointerEvent): void => {
       // A press on the scrollbar (the area right of the content box) starts a drag; presses on content are not scrolls.
       if (e.target === el && e.clientX > el.getBoundingClientRect().left + el.clientWidth) {
@@ -211,7 +212,27 @@ export function useTranscriptFollow(opts: TranscriptFollowOptions): TranscriptFo
         window.addEventListener('pointercancel', up, true)
         return
       }
-      // Opening a disclosure grows the list under the reader: hold still instead of chasing the end.
+      // Stop gliding under a press, but don't insert Jump to latest yet.
+      // Shrinking the list now could move the release to a different target.
+      if (st.raf && e.target instanceof Element && e.target.closest('summary')) {
+        stopGlide()
+        disclosurePress?.abort()
+        const press = new AbortController()
+        disclosurePress = press
+        const finished = (up: PointerEvent): void => {
+          if (up.pointerId !== e.pointerId) return
+          press.abort()
+          disclosurePress = undefined
+          // A cancelled press produces no click. Resume on the next frame.
+          // A successful click will stop that frame before it moves the list.
+          if (st.following && st.el === el) toEnd('smooth')
+        }
+        window.addEventListener('pointerup', finished, { capture: true, signal: press.signal })
+        window.addEventListener('pointercancel', finished, { capture: true, signal: press.signal })
+      }
+    }
+    const onClick = (e: MouseEvent): void => {
+      // Native disclosures activate on click for both pointer and keyboard.
       if (e.target instanceof Element && e.target.closest('summary')) {
         stamp()
         release()
@@ -236,6 +257,7 @@ export function useTranscriptFollow(opts: TranscriptFollowOptions): TranscriptFo
     el.addEventListener('touchmove', onTouchMove, { passive: true })
     el.addEventListener('keydown', onKeyDown)
     el.addEventListener('pointerdown', onPointerDown)
+    el.addEventListener('click', onClick)
     el.addEventListener('scroll', onScroll, { passive: true })
 
     const observed = new Set<Element>()
@@ -261,12 +283,14 @@ export function useTranscriptFollow(opts: TranscriptFollowOptions): TranscriptFo
     return () => {
       rendered.current.observe = null
       ro?.disconnect()
+      disclosurePress?.abort()
       stopGlide()
       el.removeEventListener('wheel', onWheel)
       el.removeEventListener('touchstart', onTouchStart)
       el.removeEventListener('touchmove', onTouchMove)
       el.removeEventListener('keydown', onKeyDown)
       el.removeEventListener('pointerdown', onPointerDown)
+      el.removeEventListener('click', onClick)
       el.removeEventListener('scroll', onScroll)
       st.pointerHeld = false
       st.el = null

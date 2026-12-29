@@ -426,11 +426,15 @@ try {
     'Pending, changed and failed close requests do not announce a completed plan or expose control instructions')
   await failure.focus()
   await failure.press('Enter')
-  check(await failure.evaluate(el => el.parentElement.open && el.parentElement.querySelector('.is-failed:is(pre)')?.textContent.includes('try again')),
+  check(await failure.evaluate(el => el.parentElement.open && el.parentElement.querySelector('pre.is-failed')?.textContent.includes('try again')),
     'Failure details remain available by keyboard')
   await failure.press('Space')
-  check(await failure.evaluate(el => !el.parentElement.open && document.activeElement === el),
-    'Closing a failure keeps keyboard focus on the disclosure')
+  await failure.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  check(await failure.evaluate(el => {
+    const list = el.closest('.live-stream').getBoundingClientRect()
+    const row = el.getBoundingClientRect()
+    return !el.parentElement.open && document.activeElement === el && row.top >= list.top && row.bottom <= list.bottom
+  }), 'Closing a failure keeps keyboard focus on the visible disclosure above Jump to latest')
   await shot('plan-outcomes')
   await leadText('early', 'Old update that should stay silent.')
   await leadText('another', 'I compared the bids.')
