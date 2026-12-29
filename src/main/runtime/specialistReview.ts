@@ -86,8 +86,9 @@ export function reviewHandoff(summary: string, checks: readonly CheckedReport[],
     gaps.push('The proposed summary disagrees with ' + versions + '. Compare the differing fields against the current source and resolve or explain the difference.')
   }
   if (expected && distinct < expected) {
+    const earlier = checks.filter(c => !c.current).slice(-4).map(c => c.version)
     gaps.push('Check the request for ' + expected + ' reviewers. Current specialist coverage is ' + distinct + ' of ' + expected + '.' +
-      (current.length < checks.length ? ' Keep earlier checks only where the inputs still apply.' : '') +
+      (earlier.length ? ' Compare earlier checks ' + earlier.join(', ') + ' against current inputs before reassigning.' : '') +
       ' Account for any separate reviews or report the gap. Do not repeat valid work.')
   } else if (expected && intent?.separateSections && intent.types.size >= expected &&
       distinctSections(intent,current) < expected) {

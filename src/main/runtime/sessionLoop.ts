@@ -871,9 +871,17 @@ export class SessionLoop implements SessionLoopPort {
         this.ctx.autoContinue === false || this.ctx.project.reviewPolicy === 'never' || !this.host.available()) return
     const format = deliveryIntent(text, prior.format)
     const reviewers = requestedReviewers(text) ?? prior.reviewers
+    const from = Math.max(this.taskStart, this.inputRevision - 1)
+    const earlier = reviewers ? this.validChecks(from).slice(-4).map(c => c.version) : []
+    const waiting = reviewers ? [...this.items.values()].filter(i => i.turn >= from &&
+      i.planGoal === this.plan?.goal && i.awaitingUpdate && i.when && i.view.phase === 'blocked')
+      .slice(-4).map(i=>version(i.view)) : []
     return [
       'Apply this update to the original task. The latest request controls.',
-      reviewers ? 'Preserve unaffected checks. For changed inputs give independent reviewers the source and question without suggesting an answer.' : '',
+      earlier.length ? 'Compare prior checks ' + earlier.join(', ') + ' with current inputs.' : '',
+      waiting.length ? 'Reassess drafts ' + waiting.join(', ') + ' before preparing more.' : '',
+      reviewers && this.plan?.status === 'active' ? 'Use update_plan. Reopen only affected steps.' : '',
+      reviewers ? 'Keep valid checks when only priority changes. Give independent reviewers changed or unchecked work with current inputs.' : '',
       format?.count ? 'Unless the requested format has changed, return all ' + format.count +
         ' fields together in one object. Copy the exact names from the source.' :
         'Deliver the complete requested answer, including any standing constraints. Omit superseded alternatives.'
@@ -1309,7 +1317,7 @@ export class SessionLoop implements SessionLoopPort {
             const confirmed = this.reviewerTarget ? new Set([...this.items.values()].flatMap(i =>
               i.view.phase === 'accepted' && i.assessment && i.turn === this.inputRevision && !i.recheck &&
                 i.planGoal === plan.goal ? [i.assessment.agentId] : [])).size : 0
-            const progress = this.reviewerTarget ? ' ' + confirmed + ' distinct workers checked on current inputs. Confirm coverage.' :
+            const progress = this.reviewerTarget ? ' ' + confirmed + ' distinct workers checked on current inputs.' :
               ` Reuse the method with reuse="${item.view.id}".`
             return `Lead accepted ${version(item.view)}.` + owner + progress + (review ? ' '+review : '')
           }
@@ -1795,6 +1803,8 @@ export class SessionLoop implements SessionLoopPort {
     }
     if (this.expectsDecision()) {
       this.hintedAt=this.inputRevision
+      if (this.reviewerTarget)
+        return 'Check stable facts now with one assignment per requested check. Reserve when for missing inputs only. Mark those steps pending. Do not duplicate work as drafts.'
       return 'An update is expected. Check stable facts now. Draft dependent checks with when and mark their evidence pending. Leave the plan active and end this turn with the useful findings.'
     }
     if (!orderedWork(this.requestText.slice(0,24000))) return
@@ -1873,20 +1883,26 @@ export class SessionLoop implements SessionLoopPort {
       ? 'Release with confirmed inputs and evidence, or retire with evidence.' : 'Check the current status for launch instructions.')
   }
 
+  /** An earlier report can inform a review. Only reports from the latest
+   * user turn count toward current independent coverage. */
+  private validChecks(from = this.taskStart) {
+    return [...this.items.values()].flatMap(i => {
+      const accepted = i.assessment
+      if (!accepted || i.turn < from || i.view.phase !== 'accepted' || i.recheck || accepted.version !== version(i.view) ||
+          i.planGoal !== this.plan?.goal || i.view.agentId !== accepted.agentId || this.invalid(i)) return []
+      const agent = this.host.record.agents[accepted.agentId]
+      if (!returned(agent) || agent?.result !== accepted.result) return []
+      return [{version:accepted.version,worker:accepted.agentId,current:i.turn === this.inputRevision,result:accepted.result}]
+    })
+  }
+
   /** Use the existing completion round trip. A changed premise may deserve
    * a fresh check. A review gap never starts a worker or lifts a gate. */
   reviewForClose(summary: string) {
     if (this.ended || !this.requestText || this.plan?.status !== 'active' || !this.host.available() ||
         this.ctx.autoContinue === false || this.ctx.project.reviewPolicy === 'never' ||
         this.ctx.pendingInteractions() || this.ctx.planSpawnRefusal?.()) return
-    const checks = [...this.items.values()].flatMap(i => {
-      const accepted = i.assessment
-      if (!accepted || i.turn < this.taskStart || i.view.phase !== 'accepted' || i.recheck || accepted.version !== version(i.view) ||
-          i.planGoal !== this.plan?.goal || i.view.agentId !== accepted.agentId || this.invalid(i)) return []
-      const agent = this.host.record.agents[accepted.agentId]
-      if (!returned(agent) || agent?.result !== accepted.result) return []
-      return [{version:accepted.version,worker:accepted.agentId,current:i.turn === this.inputRevision,result:accepted.result}]
-    })
+    const checks = this.validChecks()
     if (!checks.length && !this.reviewerTarget && !this.format) return
     const {gap,note} = reviewHandoff(summary,checks,this.reviewerTarget,this.format)
     if (gap && !this.reviewedClose) {

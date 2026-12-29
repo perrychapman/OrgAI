@@ -33,7 +33,7 @@ The lead receives the assignment ID and the next review action with the report. 
 
 For a requested JSON response, the lead can also compare a structured plan summary with simple field and type declarations. If separate reviewers were requested for named sections, two reviewers returning the same section do not establish separate coverage. These are reminders to check the answer. The harness leaves the final wording to the lead.
 
-When you promise a decision, the lead can work on independent steps and wait for your update. If the only blocker is unclear, it checks once before waiting. Your next message takes priority. The lead can carry forward a requested format or review count when your decision arrives. A new task clears that reminder.
+When you promise a decision, the lead can work on independent steps and wait for your update. It checks an unclear blocker once. When your decision arrives, the lead can keep the requested format and review count. It compares earlier checks against the new inputs before assigning more work. A change in priority alone leaves valid checks in place.
 
 ## Changing priorities
 

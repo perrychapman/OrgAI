@@ -122,6 +122,65 @@ describe('session-owned specialists', () => {
     expect(loop.reviewForClose('{"x":1}')).toBeUndefined()
   })
 
+  it('points to current draft and report versions on a promised update without treating earlier checks as fresh',()=>{
+    const {loop,finish,plan,last}=fixture(false,'Use two reviewers. I will send the decision in a follow-up.')
+    expect(loop.planHint()).toContain('one assignment per requested check')
+    loop.command(draft)
+    loop.reserve(spawn)!.started('agent')
+    finish()
+    loop.command(check)
+    loop.command({...draft,objective:'Different task',name:'Private branch',when:'Secret value'})
+    const msg='I confirm the revised priorities.'
+    loop.steer(msg)
+    const cue=loop.followupHint(msg)
+    expect(cue).toMatch(/prior checks s1\.1.*drafts s2\.1.*update_plan.*Keep valid checks/)
+    expect(cue).not.toMatch(/totals|Secret|Private|checksum|Different task/)
+    expect(last().phase).toBe('accepted')
+    loop.bindInput(msg)
+    loop.command({action:'retire',id:'s2.1',evidence:'No longer needed'})
+    for(const s of plan.steps)s.status='done'
+    expect(loop.reviewForClose('Ready')?.check).toMatch(/0 of 2.*earlier checks s1\.1/)
+    loop.dispose()
+  })
+
+  it.each(['replaced','role','report','solo'] as const)('excludes unavailable prior review references on %s',reason=>{
+    const {ctx,loop,plan,finish,record}=fixture(false,'Use two reviewers. I will send the decision in a follow-up.')
+    loop.command(draft)
+    loop.reserve(spawn)!.started('agent')
+    finish()
+    loop.command(check)
+    const msg='I confirm the change.'+(reason==='solo'?' Work alone.':'')
+    loop.steer(msg)
+    if(reason==='replaced')plan.goal='New scope'
+    if(reason==='role')ctx.roles.splice(1)
+    if(reason==='report')record.agents.agent.result='Updated result'
+    expect(loop.followupHint(msg)).not.toContain('s1.1')
+    loop.dispose()
+  })
+
+  it('keeps the same accepted check through a scheduling change but reopens on a changed dependency',async()=>{
+    const {ctx,loop,plan,call,finish,last}=fixture(false,'Use two reviewers. I will confirm the inputs in a follow-up.')
+    ctx.updatePlan=async next=>{Object.assign(plan,next);loop.changed()}
+    plan.steps[0].status='done'
+    plan.steps[0].note='First version'
+    loop.command({...draft,step:'p2'})
+    loop.reserve(spawn)!.started('agent')
+    finish()
+    expect(loop.command(check)).toContain('Lead accepted')
+    const msg='I confirm the inputs. Put the reconciliation first.'
+    loop.steer(msg)
+    expect(loop.followupHint(msg)).toContain('update_plan')
+    loop.bindInput(msg)
+    await call('update_plan',{steps:[{id:'p2',status:'in_progress',work:{focus:true,minutes:6}}]})
+    expect(plan.steps[1].work?.focus).toBe(true)
+    expect(last().phase).toBe('accepted')
+    plan.steps[0].note='Revised evidence'
+    loop.changed()
+    expect(last().phase).toBe('checking')
+    expect(loop.command(check)).toMatch(/^RECHECK/)
+    loop.dispose()
+  })
+
   it('drops pending notices on interruption, replacement, disposal and user opt-out',()=>{
     const prompt='Wait for my next message. Have two independent reviewers check the result. Return 2 fields in JSON.'
     const text='I confirm this revised source. Work alone. Return plain text instead.'
