@@ -38,7 +38,7 @@
 //    secret with s (the typed value never reaches the terminal), and /skills opens on a project without skills.
 // j. A team change an agent proposes mid-run (`[mock:org-change]`): the card says what changes compared with this run's
 //    team and its top shows the added role, v shows the whole diff (values from -> to) and counts as read, y then asks before it
-//    changes the live run, and after the second y the new role works in it.
+//    changes the live run, and after the second y a separate assignment approval lets the new role work in it.
 // h. SIGTERM in full screen: the tail has \x1b[?1049l and \x1b[?25h and the exit code is 143.
 //
 // Not covered here (unit tests only): merge review cards (the mock has no worktrees), the pager, TERM=dumb Enter
@@ -213,6 +213,18 @@ async function type(t, text) {
     t.write(ch)
     await sleep(8)
   }
+}
+/** Standalone CLI sessions ask before each assignment, even after approving a team change. */
+async function allowAssignment(t, role) {
+  const question = `Assign work to ${role}? Start this assignment?`
+  // Consecutive assignments can have identical questions. Wait for a new, unselected option.
+  await t.waitFor(s => s.includes(question) && s.includes('( ) 1. Allow once'), 40_000)
+  await sleep(900) // decision tray's 750 ms arrival guard
+  t.key('f2')
+  await t.waitFor('1-2 Pick', 5_000)
+  t.write('1')
+  await t.waitFor('(*) 1. Allow once', 5_000)
+  t.key('enter')
 }
 /** First (row, col) where `re` matches on the screen, or null. */
 function locate(t, re) {
@@ -560,7 +572,9 @@ try {
       await t.waitFor(UI.statusReady, 30_000)
       await type(t, '[mock:deep-tree] E2E deep tree')
       t.key('enter')
-      await t.waitFor('mock-lead', 40_000)
+      // The mock lead and both of its reports use the fixture's Implementer role.
+      for (let i = 0; i < 3; i++) await allowAssignment(t, 'Implementer')
+      await t.waitFor(/^.{79}.*mock-lead/m, 40_000)
       check(true, 'i: the deep-tree run shows mock-lead in the agents pane')
       // Configured roles stay visible after their agents finish. Unstarted roles remain Available.
       await t.waitFor(/^.{79}.*mock-lead[^\n]*\n.{79}[ │]+Finished/m, 30_000)
@@ -708,8 +722,9 @@ try {
       check(asked, 'j: y on a card that changes a live run asks before it approves', esc(t.screen()))
       check(!t.screen().includes('roster-tester-1'), 'j: ... and nothing has changed yet', esc(t.screen()))
       t.write('y')
+      await allowAssignment(t, 'Roster Tester')
       const used = await t.waitFor((s) => s.includes('roster-tester-1') && s.includes('Org change approved'), 40_000).then(() => true, () => false)
-      check(used, 'j: after the second y the new role joins this run and takes work in it', esc(t.screen()))
+      check(used, 'j: the approved role joins this run and takes its approved assignment', esc(t.screen()))
       const e = await quit(t, { confirm: true })
       check(e?.code === 0, 'j: quitting exits 0', JSON.stringify(e))
     } finally {

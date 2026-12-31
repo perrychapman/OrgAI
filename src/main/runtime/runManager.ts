@@ -264,13 +264,17 @@ import { skillAssistContext } from '../skills/assist'
 import { generateRunTitle } from '../ai/runTitle'
 import { validModelId } from '../connections/codexAccount'
 
-/** The path as the file system spells it (true case on Windows). Falls back to the input when it cannot be resolved. */
-export function canonicalPath(p: string): string {
+function resolvedProjectPath(p: string): string | undefined {
   try {
     return realpathSync.native(p)
   } catch {
-    return p
+    return undefined
   }
+}
+
+/** The path as the file system spells it (true case on Windows). Falls back to the input when it cannot be resolved. */
+export function canonicalPath(p: string): string {
+  return resolvedProjectPath(p) ?? p
 }
 
 /**
@@ -2886,7 +2890,8 @@ export class RunManager {
       }
       // Git and Claude Code compare paths case-sensitively on Windows; a project path typed in a different
       // case than the folder on disk makes worktree isolation refuse to start. Use the on-disk spelling.
-      project = noFolderWrites({ ...project, path: canonicalPath(project.path) })
+      const savedPath = project.path
+      project = noFolderWrites({ ...project, path: canonicalPath(savedPath) })
       live = project
       if (scaffold) {
         const updated = this.setup.markScaffolded(project.id)
@@ -3720,8 +3725,10 @@ export class RunManager {
             if (permissionCurrent !== undefined) return permissionCurrent
             const latest = this.options.resolveProject(project.id)
             queueMicrotask(()=>{ permissionCurrent=undefined })
-            return permissionCurrent = !!latest && latest.path === initialPath &&
+            // The registry may retain the original spelling. Both forms must still resolve to the run's folder.
+            return permissionCurrent = !!latest && latest.id === project.id &&
                 projectKindOf(latest) === projectKindOf(project) && latest.folderConfigTrust?.state !== 'untrusted' &&
+                (latest.path === savedPath || latest.path === initialPath) && resolvedProjectPath(latest.path) === initialPath &&
                 mapRole(team === 'single' ? singleRunProject(latest).roles[0] :
                   latest.roles.find(r => r.reportsTo === null && r.id === root?.id))
           },

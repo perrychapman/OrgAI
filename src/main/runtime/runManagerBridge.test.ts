@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -264,7 +264,9 @@ describe('project run provider continuation and caps', () => {
 
   it('authorizes a single assistant from the saved grants and notices edits after the prompt excerpt',async()=>{
     const data=join(dir,'data')
-    const p=makeProject({path:dir,kind:'engagement',provider:{id:'claude',label:'Claude',auth:{kind:'subscription'}},
+    // Exercise a saved spelling that differs from the real path even on Linux.
+    const savedPath = dir + '/.'
+    const p=makeProject({path:savedPath,kind:'engagement',provider:{id:'claude',label:'Claude',auth:{kind:'subscription'}},
       roles:[role({id:'lead',slug:'lead',tools:['Read','Glob']}),role({id:'worker',slug:'worker',reportsTo:'lead',tools:['Grep']})]})
     const target=engagementDocumentFile(data,p.id)
     mkdirSync(join(target,'..'),{recursive:true})
@@ -281,8 +283,34 @@ describe('project run provider continuation and caps', () => {
     update('The review owner is Ren.')
     expect(await map.check([ref])).toBe(false)
     expect(await map.lookup({query:'owner'})).toContain('Ren')
+    p.path=data
+    expect(await map.lookup({query:'owner'})).toMatch(/^REFUSED/)
+    p.path=savedPath
+    expect(await map.lookup({query:'owner',fresh:true})).toContain('Ren')
     p.roles[1].tools=[]
     expect(await map.lookup({query:'owner'})).toMatch(/^REFUSED/)
+    await m.stop(run.id)
+  })
+
+  it('refuses the engagement map when the original folder disappears or redirects', async () => {
+    const data = join(dir, 'data')
+    const path = realpathSync.native(mkdtempSync(join(dir, 'work-')))
+    const p = makeProject({
+      path, kind: 'engagement', provider: { id: 'claude', label: 'Claude', auth: { kind: 'subscription' } },
+      roles: [role({ id: 'lead', slug: 'lead', tools: ['Read', 'Glob', 'Grep'] })]
+    })
+    const target = engagementDocumentFile(data, p.id)
+    mkdirSync(join(target, '..'), { recursive: true })
+    writeFileSync(target, 'The review owner is Mira.')
+    const claude = fake('claude', 'claude-sonnet-4-5')
+    const { m } = setup(p, claude, fake('codex', 'gpt-5'), { dataDir: data, resolveProject: () => p })
+    const run = await m.start({ project: p, prompt: 'Find the review owner', team: 'single' })
+    const map = claude.ctxs[0].projectMap!
+    expect(await map.lookup({ query: 'owner' })).toContain('Mira')
+    renameSync(path, join(dir, 'moved'))
+    expect(await map.lookup({ query: 'owner' })).toMatch(/^REFUSED/)
+    symlinkSync(data, path, 'junction')
+    expect(await map.lookup({ query: 'owner' })).toMatch(/^REFUSED/)
     await m.stop(run.id)
   })
 

@@ -428,7 +428,9 @@ try {
   await T('usage-runs-summary').click()
 
   // ---------- 7. Export menu ----------
-  await page.evaluate(() => navigator.clipboard.writeText(''))
+  // The renderer can copy but cannot read the system clipboard. Verify the real export through Electron.
+  const readCsv = () => app.evaluate(({ clipboard }) => clipboard.readText())
+  await app.evaluate(({ clipboard }) => clipboard.clear())
   await T('usage-export').focus()
   await page.keyboard.press('Enter')
   await T('usage-copy-csv').waitFor({ timeout: t(5000) })
@@ -438,7 +440,7 @@ try {
   await page.waitForFunction(() => /Copied \d+ runs? as CSV/.test(document.querySelector('[data-testid=usage-csv-status]')?.textContent ?? ''), null, { timeout: t(10_000) })
   const status = clean(await T('usage-csv-status').innerText())
   check(/empty cost means not priced/.test(status), 'export: the status says how unknown cost is written', status)
-  const clip = await page.evaluate(() => navigator.clipboard.readText())
+  const clip = await readCsv()
   const lines = clip.split(/\r?\n/).filter(Boolean)
   check(/cost_usd/.test(lines[0] ?? ''), 'export: the CSV has a header with cost_usd')
   // Narrowed export: a project chip writes only that project's runs.
@@ -447,8 +449,9 @@ try {
   const shownRuns = Number((clean(await T('usage-period-label').innerText()).match(/· (\d+) runs?/) ?? [])[1])
   await T('usage-export').click()
   await T('usage-copy-csv').click()
-  await page.waitForFunction(() => /Copied/.test(document.querySelector('[data-testid=usage-csv-status]')?.textContent ?? ''), null, { timeout: t(10_000) })
-  const clip2 = (await page.evaluate(() => navigator.clipboard.readText())).split(/\r?\n/).filter(Boolean)
+  // Wait for the narrowed copy, since the preceding export's status can still be visible.
+  await page.waitForFunction(count => document.querySelector('[data-testid=usage-csv-status]')?.textContent?.includes(`Copied ${count} run`), shownRuns, { timeout: t(10_000) })
+  const clip2 = (await readCsv()).split(/\r?\n/).filter(Boolean)
   check(clip2.length - 1 === shownRuns, 'export: with a chip the CSV holds exactly the runs the page shows', `${clip2.length - 1} rows, page ${shownRuns}`)
   await clearAll()
 
